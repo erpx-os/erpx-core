@@ -1775,7 +1775,19 @@ fn next_scope() -> u64 {
     NEXT_SCOPE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-type FocusGen = Signal<std::rc::Rc<std::cell::Cell<u64>>>;
+type FocusCell = std::rc::Rc<std::cell::Cell<u64>>;
+
+type FocusGen = Signal<FocusCell>;
+
+type Mounts = Signal<FocusMounts>;
+
+#[derive(Default)]
+struct FocusMounts {
+    mounted: HashMap<String, std::rc::Rc<dioxus::html::MountedData>>,
+    pending: Option<(String, FocusCell, u64)>,
+    canvas: Option<std::rc::Rc<dioxus::html::MountedData>>,
+    svg: Option<std::rc::Rc<dioxus::html::MountedData>>,
+}
 
 #[cfg(target_arch = "wasm32")]
 fn esc_id(id: &str) -> String {
@@ -1815,7 +1827,7 @@ fn focus_id(scope: u64, id: &str) {
 fn focus_id(_scope: u64, _id: &str) {}
 
 #[cfg(target_arch = "wasm32")]
-fn restore_focus(cell: std::rc::Rc<std::cell::Cell<u64>>, stamp: u64, scope: u64, id: &str) {
+fn restore_focus(cell: FocusCell, stamp: u64, scope: u64, id: &str) {
     if cell.get() != stamp {
         return;
     }
@@ -1835,7 +1847,10 @@ fn restore_focus(cell: std::rc::Rc<std::cell::Cell<u64>>, stamp: u64, scope: u64
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn restore_focus(_cell: std::rc::Rc<std::cell::Cell<u64>>, _stamp: u64, _scope: u64, _id: &str) {
+fn restore_focus(cell: FocusCell, stamp: u64, mounts: Mounts, id: &str) {
+    if cell.get() == stamp {
+        focus_mount(mounts, cell, stamp, id);
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1854,6 +1869,101 @@ fn canvas_width_px(_scope: u64) -> f64 {
     0.0
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn measure_canvas(evt: dioxus::html::MountedEvent, mut measured: Signal<f64>, mut mounts: Mounts) {
+    let data = evt.data();
+    mounts.write().canvas = Some(data.clone());
+    dioxus::dioxus_vdom::spawn_forever(async move {
+        if let Ok(rect) = data.get_client_rect().await {
+            if rect.size.width.is_finite() && rect.size.width > 0.0 {
+                measured.set(rect.size.width);
+            }
+        }
+    });
+}
+
+#[cfg(target_arch = "wasm32")]
+fn measure_canvas(_evt: dioxus::html::MountedEvent, _measured: Signal<f64>, _mounts: Mounts) {}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fresh_rect(data: &std::rc::Rc<dioxus::html::MountedData>) -> Option<(f64, f64)> {
+    use std::future::Future as _;
+    let mut fut = data.get_client_rect();
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(&waker);
+    if let std::task::Poll::Ready(Ok(rect)) = std::pin::pin!(fut).poll(&mut cx) {
+        if rect.origin.x.is_finite() && rect.size.width.is_finite() {
+            return Some((rect.origin.x, rect.size.width));
+        }
+    }
+    None
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn fresh_canvas_px(mounts: Mounts, state: Signal<GraphEditorState>) -> f64 {
+    let tiles: Vec<(f64, std::rc::Rc<dioxus::html::MountedData>)> = {
+        let snapshot = state.read();
+        let guard = mounts.peek();
+        snapshot
+            .document()
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                guard
+                    .mounted
+                    .get(&format!("graph-node-{}", node.id))
+                    .map(|data| (f64::from(node.x), data.clone()))
+            })
+            .collect()
+    };
+    let mut lo: Option<(f64, f64)> = None;
+    let mut hi: Option<(f64, f64)> = None;
+    for (doc_x, data) in &tiles {
+        if let Some((anchor_x, _)) = fresh_rect(data) {
+            if lo.is_none_or(|(x, _)| *doc_x < x) {
+                lo = Some((*doc_x, anchor_x));
+            }
+            if hi.is_none_or(|(x, _)| *doc_x > x) {
+                hi = Some((*doc_x, anchor_x));
+            }
+        }
+    }
+    if let (Some((x0, a0)), Some((x1, a1))) = (lo, hi) {
+        if x1 > x0 {
+            let width = (a1 - a0) * f64::from(GRAPH_CANVAS_MAX) / (x1 - x0);
+            if width.is_finite() && width > 0.0 {
+                return width;
+            }
+        }
+    }
+    let (svg, canvas) = {
+        let guard = mounts.peek();
+        (guard.svg.clone(), guard.canvas.clone())
+    };
+    for data in [svg, canvas].into_iter().flatten() {
+        if let Some((_, width)) = fresh_rect(&data) {
+            if width > 0.0 {
+                return width;
+            }
+        }
+    }
+    0.0
+}
+
+#[cfg(target_arch = "wasm32")]
+fn fresh_canvas_px(_mounts: Mounts, _state: Signal<GraphEditorState>) -> f64 {
+    0.0
+}
+
+fn register_svg_mount(mut mounts: Mounts, evt: dioxus::html::MountedEvent) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        mounts.write().svg = Some(evt.data());
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (&mut mounts, evt);
+}
+
 #[cfg(target_arch = "wasm32")]
 fn capture_pointer(scope: u64, id: &str, pointer_id: i32) {
     if let Some(el) = scoped_el(scope, id) {
@@ -1864,16 +1974,127 @@ fn capture_pointer(scope: u64, id: &str, pointer_id: i32) {
 #[cfg(not(target_arch = "wasm32"))]
 fn capture_pointer(_scope: u64, _id: &str, _pointer_id: i32) {}
 
-fn focus_stamp(fgen: FocusGen) -> (std::rc::Rc<std::cell::Cell<u64>>, u64) {
+#[cfg(not(target_arch = "wasm32"))]
+fn evict_mount(
+    mounts: &mut FocusMounts,
+    id: &str,
+    data: &std::rc::Rc<dioxus::html::MountedData>,
+) -> bool {
+    match mounts.mounted.get(id) {
+        Some(current) if std::rc::Rc::ptr_eq(current, data) => {
+            mounts.mounted.remove(id);
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn forget_focus_mounts(mounts: &mut FocusMounts, ids: &[&str]) {
+    for id in ids {
+        mounts.mounted.remove(*id);
+    }
+    if mounts
+        .pending
+        .as_ref()
+        .is_some_and(|(pending, _, _)| ids.contains(&pending.as_str()))
+    {
+        mounts.pending = None;
+    }
+}
+
+fn forget_mount(mut mounts: Mounts, id: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    forget_focus_mounts(&mut mounts.write(), &[id]);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (&mut mounts, id);
+}
+
+fn register_focus_mount(mut mounts: Mounts, id: &str, evt: dioxus::html::MountedEvent) {
+    #[cfg(target_arch = "wasm32")]
+    let _ = (&mut mounts, id, evt);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let data = evt.data();
+        let take = {
+            let mut guard = mounts.write();
+            guard.mounted.insert(id.to_owned(), data.clone());
+            let hit = guard
+                .pending
+                .as_ref()
+                .is_some_and(|(pending, _, _)| pending.as_str() == id);
+            if hit {
+                guard.pending.take().map(|(_, cell, stamp)| (cell, stamp))
+            } else {
+                None
+            }
+        };
+        if let Some((cell, stamp)) = take {
+            let owned = id.to_owned();
+            dioxus::dioxus_vdom::spawn_forever(async move {
+                if cell.get() != stamp {
+                    return;
+                }
+                if data.set_focus(true).await.is_err() {
+                    let mut guard = mounts.write();
+                    evict_mount(&mut guard, &owned, &data);
+                }
+            });
+        }
+    }
+}
+
+fn focus_mount(mut mounts: Mounts, cell: FocusCell, stamp: u64, id: &str) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let hit = {
+            let mut guard = mounts.write();
+            let hit = guard.mounted.get(id).cloned();
+            if hit.is_some() {
+                if guard
+                    .pending
+                    .as_ref()
+                    .is_some_and(|(pending, _, _)| pending.as_str() == id)
+                {
+                    guard.pending = None;
+                }
+            } else {
+                guard.pending = Some((id.to_owned(), cell.clone(), stamp));
+            }
+            hit
+        };
+        if let Some(data) = hit {
+            let owned = id.to_owned();
+            dioxus::dioxus_vdom::spawn_forever(async move {
+                if cell.get() != stamp {
+                    return;
+                }
+                if data.set_focus(true).await.is_err() {
+                    let mut guard = mounts.write();
+                    if evict_mount(&mut guard, &owned, &data) && cell.get() == stamp {
+                        guard.pending = Some((owned, cell.clone(), stamp));
+                    }
+                }
+            });
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (&mut mounts, cell, stamp, id);
+    }
+}
+
+fn focus_stamp(fgen: FocusGen) -> (FocusCell, u64) {
     let cell = fgen.peek().clone();
     let stamp = cell.get().wrapping_add(1);
     cell.set(stamp);
     (cell, stamp)
 }
 
-fn focus_now(fgen: FocusGen, scope: u64, id: &str) {
-    focus_stamp(fgen);
+fn focus_now(fgen: FocusGen, mounts: Mounts, scope: u64, id: &str) {
+    let (cell, stamp) = focus_stamp(fgen);
     focus_id(scope, id);
+    focus_mount(mounts, cell, stamp, id);
 }
 
 fn selected_focus_id(state: &GraphEditorState) -> Option<String> {
@@ -1884,27 +2105,32 @@ fn selected_focus_id(state: &GraphEditorState) -> Option<String> {
     }
 }
 
-fn focus_selected(state: Signal<GraphEditorState>, fgen: FocusGen, scope: u64) {
+fn focus_selected(state: Signal<GraphEditorState>, fgen: FocusGen, mounts: Mounts, scope: u64) {
     let target = selected_focus_id(&state.read());
-    focus_stamp(fgen);
+    let (cell, stamp) = focus_stamp(fgen);
     if let Some(id) = target {
         focus_id(scope, &id);
+        focus_mount(mounts, cell, stamp, &id);
     }
 }
 
-fn queue_focus(fgen: FocusGen, scope: u64, target: Option<String>) {
+fn queue_focus(fgen: FocusGen, mounts: Mounts, scope: u64, target: Option<String>) {
     let Some(id) = target else {
         focus_stamp(fgen);
         return;
     };
     let (cell, stamp) = focus_stamp(fgen);
     focus_id(scope, &id);
+    focus_mount(mounts, cell.clone(), stamp, &id);
+    #[cfg(target_arch = "wasm32")]
     dioxus::dioxus_vdom::queue_effect(move || restore_focus(cell, stamp, scope, &id));
+    #[cfg(not(target_arch = "wasm32"))]
+    dioxus::dioxus_vdom::queue_effect(move || restore_focus(cell, stamp, mounts, &id));
 }
 
-fn retain_selected_focus(state: Signal<GraphEditorState>, fgen: FocusGen, scope: u64) {
+fn retain_selected_focus(state: Signal<GraphEditorState>, fgen: FocusGen, mounts: Mounts, scope: u64) {
     let target = selected_focus_id(&state.read());
-    queue_focus(fgen, scope, target);
+    queue_focus(fgen, mounts, scope, target);
 }
 
 fn acted_focus_target(state: &GraphEditorState, acted_id: &str) -> Option<String> {
@@ -1917,12 +2143,12 @@ fn acted_focus_target(state: &GraphEditorState, acted_id: &str) -> Option<String
     }
 }
 
-fn retain_tile_focus(state: Signal<GraphEditorState>, fgen: FocusGen, scope: u64, acted_id: &str) {
+fn retain_tile_focus(state: Signal<GraphEditorState>, fgen: FocusGen, mounts: Mounts, scope: u64, acted_id: &str) {
     let target = {
         let snapshot = state.read();
         acted_focus_target(&snapshot, acted_id)
     };
-    queue_focus(fgen, scope, target);
+    queue_focus(fgen, mounts, scope, target);
 }
 
 fn set_node_orders(document: &mut GraphDocumentView, ids: &[String]) {
@@ -1950,6 +2176,8 @@ fn node_tile(
     mut state: Signal<GraphEditorState>,
     mut xy_drag: Signal<Option<GraphDrag>>,
     focus_gen: FocusGen,
+    mounts: Mounts,
+    measured_canvas: Signal<f64>,
     scope: u64,
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
@@ -1995,6 +2223,7 @@ fn node_tile(
     let key_change = on_change.clone();
     let link_change = on_change.clone();
     let remove_change = on_change.clone();
+    let mount_id = format!("graph-node-{wid}");
     let link_label = if is_source {
         format!("Cancel link from {wid}")
     } else {
@@ -2010,6 +2239,7 @@ fn node_tile(
             style: "{full_style}",
             tabindex: "0",
             aria_label: "{aria}",
+            onmounted: move |evt| register_focus_mount(mounts, &mount_id, evt),
             onpointerdown: move |evt| {
                 if !on_canvas || !drag_button_ok(evt.trigger_button(), evt.is_primary()) {
                     return;
@@ -2031,6 +2261,12 @@ fn node_tile(
                 state.write().select_node(&down_id);
                 let client = evt.client_coordinates();
                 let mut canvas_px = canvas_width_px(scope);
+                if canvas_px <= 0.0 {
+                    canvas_px = fresh_canvas_px(mounts, state);
+                }
+                if canvas_px <= 0.0 {
+                    canvas_px = *measured_canvas.peek();
+                }
                 if canvas_px <= 0.0 {
                     canvas_px = f64::from(preview_width);
                 }
@@ -2070,7 +2306,7 @@ fn node_tile(
                     if changed {
                         emit(&up_change, state);
                     }
-                    focus_now(focus_gen, scope, &format!("graph-node-{}", finished.id));
+                    focus_now(focus_gen, mounts, scope, &format!("graph-node-{}", finished.id));
                 }
             },
             onpointercancel: move |evt| {
@@ -2101,6 +2337,7 @@ fn node_tile(
                         state.write().select_node(&click_id);
                     }
                 }
+                focus_now(focus_gen, mounts, scope, &format!("graph-node-{click_id}"));
             },
             onkeydown: move |evt| {
                 if let Some(action) = shortcut_action(&evt.key(), evt.modifiers()) {
@@ -2111,14 +2348,14 @@ fn node_tile(
                             let changed = state.write().undo();
                             if changed {
                                 emit(&key_change, state);
-                                retain_tile_focus(state, focus_gen, scope, &key_id);
+                                retain_tile_focus(state, focus_gen, mounts, scope, &key_id);
                             }
                         }
                         GraphShortcut::Redo => {
                             let changed = state.write().redo();
                             if changed {
                                 emit(&key_change, state);
-                                retain_tile_focus(state, focus_gen, scope, &key_id);
+                                retain_tile_focus(state, focus_gen, mounts, scope, &key_id);
                             }
                         }
                         GraphShortcut::Delete => {
@@ -2128,7 +2365,8 @@ fn node_tile(
                             };
                             if changed {
                                 emit(&key_change, state);
-                                retain_tile_focus(state, focus_gen, scope, &key_id);
+                                forget_mount(mounts, &format!("graph-node-{key_id}"));
+                                retain_tile_focus(state, focus_gen, mounts, scope, &key_id);
                             }
                         }
                     }
@@ -2148,7 +2386,7 @@ fn node_tile(
                     };
                     if changed {
                         emit(&key_change, state);
-                        retain_tile_focus(state, focus_gen, scope, &key_id);
+                        retain_tile_focus(state, focus_gen, mounts, scope, &key_id);
                     }
                 } else if evt.key() == Key::Named(NamedKey::Escape) {
                     evt.prevent_default();
@@ -2159,7 +2397,7 @@ fn node_tile(
                             editor.deselect();
                         }
                     }
-                    retain_tile_focus(state, focus_gen, scope, &key_id);
+                    retain_tile_focus(state, focus_gen, mounts, scope, &key_id);
                 } else if let Some(dir) = key_dir(&evt.key()) {
                     evt.prevent_default();
                     let changed = {
@@ -2168,7 +2406,7 @@ fn node_tile(
                     };
                     if changed {
                         emit(&key_change, state);
-                        retain_tile_focus(state, focus_gen, scope, &key_id);
+                        retain_tile_focus(state, focus_gen, mounts, scope, &key_id);
                     }
                 }
             },
@@ -2210,7 +2448,8 @@ fn node_tile(
                         };
                         if changed {
                             emit(&remove_change, state);
-                            focus_selected(state, focus_gen, scope);
+                            forget_mount(mounts, &format!("graph-node-{remove_id}"));
+                            focus_selected(state, focus_gen, mounts, scope);
                         }
                     },
                     "Remove"
@@ -2228,6 +2467,7 @@ fn order_row(
     mut state: Signal<GraphEditorState>,
     mut drag: Signal<Option<String>>,
     focus_gen: FocusGen,
+    mounts: Mounts,
     scope: u64,
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
@@ -2334,7 +2574,8 @@ fn order_row(
                         };
                         if changed {
                             emit(&remove_change, state);
-                            focus_selected(state, focus_gen, scope);
+                            forget_mount(mounts, &format!("graph-node-{remove_id}"));
+                            focus_selected(state, focus_gen, mounts, scope);
                         }
                     },
                     "Remove"
@@ -2352,6 +2593,7 @@ fn edge_row(
     busy: bool,
     mut state: Signal<GraphEditorState>,
     focus_gen: FocusGen,
+    mounts: Mounts,
     scope: u64,
     on_change: Option<EventHandler<GraphDocumentView>>,
 ) -> Element {
@@ -2383,6 +2625,7 @@ fn edge_row(
     } else {
         "Make next"
     };
+    let mount_id = format!("graph-edge-{eid}");
     let remove_label = format!("Remove connection {} to {}", edge.from, edge.to);
     let pressed = if selected { "true" } else { "false" };
     rsx! {
@@ -2393,6 +2636,7 @@ fn edge_row(
                 r#type: "button",
                 aria_label: "{select_label}",
                 aria_pressed: "{pressed}",
+                onmounted: move |evt| register_focus_mount(mounts, &mount_id, evt),
                 onclick: move |_| {
                     state.write().select_edge(&select_id);
                 },
@@ -2427,7 +2671,8 @@ fn edge_row(
                         };
                         if changed {
                             emit(&remove_change, state);
-                            focus_selected(state, focus_gen, scope);
+                            forget_mount(mounts, &format!("graph-edge-{remove_id}"));
+                            focus_selected(state, focus_gen, mounts, scope);
                         }
                     },
                     "Remove"
@@ -2450,6 +2695,8 @@ pub fn GraphEditor(
     let mut xy_drag = use_signal(|| None::<GraphDrag>);
     let mut reorder_drag = use_signal(|| None::<String>);
     let mut focus_gen: FocusGen = use_signal(|| std::rc::Rc::new(std::cell::Cell::new(0u64)));
+    let mut focus_mounts: Mounts = use_signal(|| FocusMounts::default());
+    let mut measured_canvas: Signal<f64> = use_signal(|| 0.0f64);
     let scope = use_signal(next_scope);
     let scope_id = *scope.read();
     let props_changed = {
@@ -2527,6 +2774,25 @@ pub fn GraphEditor(
     let mut nodes = snapshot.document().nodes.clone();
     let edges = snapshot.document().edges.clone();
     drop(snapshot);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut live: HashSet<String> = HashSet::with_capacity(nodes.len() + edges.len());
+        for node in &nodes {
+            live.insert(format!("graph-node-{}", node.id));
+        }
+        for edge in &edges {
+            live.insert(format!("graph-edge-{}", edge.id));
+        }
+        let mut guard = focus_mounts.write();
+        guard.mounted.retain(|id, _| live.contains(id));
+        if guard
+            .pending
+            .as_ref()
+            .is_some_and(|(pending, _, _)| !live.contains(pending))
+        {
+            guard.pending = None;
+        }
+    }
     let selected_label = selected_node_id
         .as_ref()
         .and_then(|id| nodes.iter().find(|node| &node.id == id))
@@ -2591,7 +2857,7 @@ pub fn GraphEditor(
                         let changed = state.write().undo();
                         if changed {
                             emit(&root_undo_change, state);
-                            retain_selected_focus(state, focus_gen, scope_id);
+                            retain_selected_focus(state, focus_gen, focus_mounts, scope_id);
                         }
                     }
                     Some(GraphShortcut::Redo) => {
@@ -2599,7 +2865,7 @@ pub fn GraphEditor(
                         let changed = state.write().redo();
                         if changed {
                             emit(&root_redo_change, state);
-                            retain_selected_focus(state, focus_gen, scope_id);
+                            retain_selected_focus(state, focus_gen, focus_mounts, scope_id);
                         }
                     }
                     Some(GraphShortcut::Delete) => {
@@ -2612,6 +2878,10 @@ pub fn GraphEditor(
                             .read()
                             .selected_edge()
                             .map(|id| id.to_owned());
+                        let forget_id = target_node
+                            .as_ref()
+                            .map(|id| format!("graph-node-{id}"))
+                            .or_else(|| target_edge.as_ref().map(|id| format!("graph-edge-{id}")));
                         let changed = if let Some(node_id) = target_node {
                             let mut editor = state.write();
                             matches!(editor.remove_node(&node_id), Ok(true))
@@ -2623,7 +2893,10 @@ pub fn GraphEditor(
                         };
                         if changed {
                             emit(&root_delete_change, state);
-                            retain_selected_focus(state, focus_gen, scope_id);
+                            if let Some(forget_id) = forget_id.as_deref() {
+                                forget_mount(focus_mounts, forget_id);
+                            }
+                            retain_selected_focus(state, focus_gen, focus_mounts, scope_id);
                         }
                     }
                     None => {
@@ -2711,7 +2984,7 @@ pub fn GraphEditor(
                             let added = state.write().add_node(&new_id, GraphNodeKind::Task);
                             if let Ok(created_id) = added {
                                 emit(&add_change, state);
-                                focus_now(focus_gen, scope_id, &format!("graph-node-{created_id}"));
+                                focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{created_id}"));
                             }
                         },
                         "Add task"
@@ -2725,7 +2998,7 @@ pub fn GraphEditor(
                             let added = state.write().add_node(&new_id, GraphNodeKind::Approval);
                             if let Ok(created_id) = added {
                                 emit(&add_approval_change, state);
-                                focus_now(focus_gen, scope_id, &format!("graph-node-{created_id}"));
+                                focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{created_id}"));
                             }
                         },
                         "Add approval"
@@ -2738,7 +3011,7 @@ pub fn GraphEditor(
                             let added = state.write().insert_split_join_on_selected_edge();
                             if let Ok(created_id) = added {
                                 emit(&add_pair_change, state);
-                                focus_now(focus_gen, scope_id, &format!("graph-node-{created_id}"));
+                                focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{created_id}"));
                             }
                         },
                         "Add parallel branches"
@@ -2831,7 +3104,7 @@ pub fn GraphEditor(
                                         };
                                         if changed {
                                             emit(&rename_change, state);
-                                            focus_now(focus_gen, scope_id, &format!("graph-node-{commit_id}"));
+                                            focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{commit_id}"));
                                         }
                                     }
                                 }
@@ -2860,7 +3133,7 @@ pub fn GraphEditor(
                                     };
                                     if changed {
                                         emit(&rename_change, state);
-                                        focus_now(focus_gen, scope_id, &format!("graph-node-{commit_id}"));
+                                        focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{commit_id}"));
                                     }
                                 }
                             },
@@ -2880,7 +3153,7 @@ pub fn GraphEditor(
                                     };
                                     if changed {
                                         emit(&rename_clear_change, state);
-                                        focus_now(focus_gen, scope_id, &format!("graph-node-{clear_id}"));
+                                        focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{clear_id}"));
                                     }
                                 }
                             },
@@ -2898,7 +3171,7 @@ pub fn GraphEditor(
                     style: "display:flex;flex-direction:column;gap:0.5rem;",
                     for node in &nodes {
                         {
-                            node_tile(node.clone(), "", state, xy_drag, focus_gen, scope_id, on_change.clone())
+                            node_tile(node.clone(), "", state, xy_drag, focus_gen, focus_mounts, measured_canvas, scope_id, on_change.clone())
                         }
                     }
                 }
@@ -2907,6 +3180,7 @@ pub fn GraphEditor(
                     id: "graph-editor-canvas",
                     class: "graph-editor-canvas-wrap",
                     style: "position:relative;",
+                    onmounted: move |evt| measure_canvas(evt, measured_canvas, focus_mounts),
                     onpointermove: move |evt| {
                         let client = evt.client_coordinates();
                         let mut session = { xy_drag.read().clone() };
@@ -2926,7 +3200,7 @@ pub fn GraphEditor(
                             if changed {
                                 emit(&canvas_change, state);
                             }
-                            focus_now(focus_gen, scope_id, &format!("graph-node-{}", finished.id));
+                            focus_now(focus_gen, focus_mounts, scope_id, &format!("graph-node-{}", finished.id));
                         }
                     },
                     onpointercancel: move |evt| {
@@ -2948,6 +3222,7 @@ pub fn GraphEditor(
                         view_box: "0 0 1000 1000",
                         preserve_aspect_ratio: "none",
                         style: "display:block;width:100%;height:auto;",
+                        onmounted: move |evt| register_svg_mount(focus_mounts, evt),
                         for edge in &edges {
                             {
                                 let from_pos = positions.get(&edge.from).copied().unwrap_or((500, 500));
@@ -2985,7 +3260,7 @@ pub fn GraphEditor(
                                 display_x / 10,
                                 display_y / 10
                             );
-                            node_tile(node.clone(), &node_style, state, xy_drag, focus_gen, scope_id, on_change.clone())
+                            node_tile(node.clone(), &node_style, state, xy_drag, focus_gen, focus_mounts, measured_canvas, scope_id, on_change.clone())
                         }
                     }
                 }
@@ -2994,7 +3269,7 @@ pub fn GraphEditor(
                 p { class: "fx-muted", "Node order" }
                 for (position, node) in nodes.iter().enumerate() {
                     {
-                        order_row(node.clone(), position, last, state, reorder_drag, focus_gen, scope_id, on_change.clone())
+                        order_row(node.clone(), position, last, state, reorder_drag, focus_gen, focus_mounts, scope_id, on_change.clone())
                     }
                 }
             }
@@ -3006,7 +3281,7 @@ pub fn GraphEditor(
                 for edge in &edges {
                     {
                         let is_selected = selected_edge.as_deref() == Some(edge.id.as_str());
-                        edge_row(edge.clone(), is_selected, editable, pending, state, focus_gen, scope_id, on_change.clone())
+                        edge_row(edge.clone(), is_selected, editable, pending, state, focus_gen, focus_mounts, scope_id, on_change.clone())
                     }
                 }
             }
@@ -5730,5 +6005,46 @@ mod tests {
         assert!(editor.accept());
         assert_eq!(editor.document().edges, edges);
         assert_eq!(editor.order(), vec!["s", "b", "a", "e"]);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn mount_data() -> std::rc::Rc<dioxus::html::MountedData> {
+        std::rc::Rc::new(dioxus::html::MountedData::new(()))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn forget_focus_mounts_drops_deleted_handle_and_its_pending_request() {
+        let cell = std::rc::Rc::new(std::cell::Cell::new(1u64));
+        let mut mounts = FocusMounts {
+            mounted: HashMap::new(),
+            pending: Some(("graph-node-a".to_owned(), cell, 1)),
+            ..FocusMounts::default()
+        };
+        mounts
+            .mounted
+            .insert("graph-node-a".to_owned(), mount_data());
+        mounts
+            .mounted
+            .insert("graph-node-b".to_owned(), mount_data());
+        forget_focus_mounts(&mut mounts, &["graph-node-a"]);
+        assert!(!mounts.mounted.contains_key("graph-node-a"));
+        assert!(mounts.mounted.contains_key("graph-node-b"));
+        assert!(mounts.pending.is_none());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn evict_mount_only_drops_the_stale_handle_it_failed_on() {
+        let first = mount_data();
+        let second = mount_data();
+        let mut mounts = FocusMounts::default();
+        mounts
+            .mounted
+            .insert("graph-node-a".to_owned(), second.clone());
+        assert!(!evict_mount(&mut mounts, "graph-node-a", &first));
+        assert!(mounts.mounted.contains_key("graph-node-a"));
+        assert!(evict_mount(&mut mounts, "graph-node-a", &second));
+        assert!(mounts.mounted.is_empty());
     }
 }
