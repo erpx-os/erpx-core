@@ -168,6 +168,9 @@ pub const ASSERTION_CONDITION_IDENTIFIERS: &[&str] = &[
     "identity.staff_person_assignment_guard",
     "identity.staff_task_configure_guard",
     "identity.collaboration_home_person_guard",
+    "identity.payroll_mapping_review_guard",
+    "identity.payroll_run_review_guard",
+    "identity.payroll_batch_review_guard",
     "projects.guard_member_scope",
     "organization.acceptance_submit_version_check",
     "organization.acceptance_review_version_check",
@@ -346,6 +349,9 @@ pub fn assertion_condition_by_identifier(identifier: &str) -> Option<&'static st
         "identity.staff_person_assignment_guard" => Some(IDENTITY_STAFF_PERSON_ASSIGNMENT_GUARD_CONDITION),
         "identity.staff_task_configure_guard" => Some(IDENTITY_STAFF_TASK_CONFIGURE_GUARD_CONDITION),
         "identity.collaboration_home_person_guard" => Some(IDENTITY_COLLABORATION_HOME_PERSON_GUARD_CONDITION),
+        "identity.payroll_mapping_review_guard" => Some(IDENTITY_PAYROLL_MAPPING_REVIEW_GUARD_CONDITION),
+        "identity.payroll_run_review_guard" => Some(IDENTITY_PAYROLL_RUN_REVIEW_GUARD_CONDITION),
+        "identity.payroll_batch_review_guard" => Some(IDENTITY_PAYROLL_BATCH_REVIEW_GUARD_CONDITION),
         "projects.guard_member_scope" => Some(PROJECTS_GUARD_MEMBER_SCOPE_CONDITION),
         "organization.acceptance_submit_version_check" => Some(ORGANIZATION_ACCEPTANCE_SUBMIT_VERSION_CHECK_CONDITION),
         "organization.acceptance_review_version_check" => Some(ORGANIZATION_ACCEPTANCE_REVIEW_VERSION_CHECK_CONDITION),
@@ -1196,6 +1202,9 @@ pub const IDENTITY_STAFF_PERSON_ASSIGNMENT_GUARD_CONDITION: &str = r#"(SELECT CO
     AND EXISTS(SELECT 1 FROM assignments WHERE iam_same_person(user_id,?,company_id) AND company_id=? AND revoked_at IS NULL AND iam_assignment_active(id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(user_id,company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND valid_from<=? AND valid_until>?)"#;
 pub const IDENTITY_STAFF_TASK_CONFIGURE_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\", \"company_id\", \"branch_id\", \"department_id\", \"title\", \"description\", \"creator_user_id\", \"assignee_user_id\", \"due_at\", \"project_id\", \"completion_note\", \"start_approvers_json\", \"completion_approvers_json\", \"state\", \"blocked_reason\", \"revision\", \"version\", \"template_id\", \"template_version\", \"schedule_id\", \"occurrence_at\", \"created_at\", \"updated_at\" FROM staff_tasks) t LEFT JOIN staff_projects p ON p.id=t.project_id AND p.company_id=t.company_id WHERE t.id=? AND t.company_id=? AND (iam_same_person(t.creator_user_id,?,t.company_id) OR iam_same_person(p.owner_user_id,?,t.company_id)))";
 pub const IDENTITY_COLLABORATION_HOME_PERSON_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM assignments a WHERE a.user_id=? AND a.company_id=? AND a.revoked_at IS NULL AND a.valid_from<=? AND a.valid_until>? AND (CASE WHEN ?::text IS NOT NULL THEN a.scope_kind='department' AND a.scope_node_id=? WHEN ?::text IS NOT NULL THEN a.scope_kind='holding' OR (a.scope_kind='branch' AND a.scope_node_id=?) OR (a.scope_kind='department' AND EXISTS(SELECT 1 FROM organization_nodes n WHERE n.id=a.scope_node_id AND n.company_id=a.company_id AND n.branch_id=?)) ELSE TRUE END))";
+pub const IDENTITY_PAYROLL_MAPPING_REVIEW_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\", \"company_id\", \"pay_group_id\", \"chart_id\", \"accounts_json\", \"status\", \"version\", \"created_by\", \"approved_by\", \"created_at\", \"updated_at\" FROM hr_payroll_account_mappings) hr_payroll_account_mappings WHERE id=? AND company_id=? AND status='draft' AND version=? AND NOT iam_same_person(created_by,?,company_id))";
+pub const IDENTITY_PAYROLL_RUN_REVIEW_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\", \"company_id\", \"pay_group_id\", \"country_pack_id\", \"period_start\", \"period_end\", \"pay_date\", \"currency\", \"mode\", \"status\", \"revision\", \"totals_json\", \"input_digest\", \"error_message\", \"version\", \"created_by\", \"approved_by\", \"posted_by\", \"created_at\", \"updated_at\", \"scope_engagement_id\", \"submitted_by\", \"submitted_digest\", \"submitted_at\", \"adjustment_of_run_id\" FROM hr_payroll_runs) hr_payroll_runs WHERE id=? AND company_id=? AND version=? AND status='in_review' AND submitted_by IS NOT NULL AND NOT iam_same_person(submitted_by,?,company_id) AND submitted_digest=input_digest AND input_digest IS NOT NULL)";
+pub const IDENTITY_PAYROLL_BATCH_REVIEW_GUARD_CONDITION: &str = "EXISTS(SELECT 1 FROM (SELECT \"id\", \"company_id\", \"source_type\", \"source_id\", \"currency\", \"status\", \"format_code\", \"file_key\", \"file_checksum\", \"total_minor\", \"version\", \"created_by\", \"approved_by\", \"exported_at\", \"created_at\", \"updated_at\", \"bank_account_id\", \"retry_requested_by\" FROM hr_payment_batches) hr_payment_batches WHERE id=? AND company_id=? AND version=? AND status='draft' AND NOT iam_same_person(COALESCE(retry_requested_by,created_by),?,company_id))";
 pub const PROJECTS_GUARD_MEMBER_SCOPE_CONDITION: &str = "EXISTS(SELECT 1 FROM staff_projects p WHERE p.id=? AND p.company_id=? AND (p.owner_user_id=? OR EXISTS(SELECT 1 FROM staff_project_members m WHERE m.project_id=p.id AND m.user_id=?)))";
 pub const ORGANIZATION_ACCEPTANCE_SUBMIT_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status IN ('draft','rejected','revoked'))";
 pub const ORGANIZATION_ACCEPTANCE_REVIEW_VERSION_CHECK_CONDITION: &str = "EXISTS(SELECT 1 FROM company_business_acceptance WHERE company_id=? AND version=? AND status='submitted')";

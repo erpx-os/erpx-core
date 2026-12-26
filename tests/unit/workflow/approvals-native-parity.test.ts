@@ -145,6 +145,28 @@ describe('staff company authority assertion registration', () => {
   });
 });
 
+describe('payroll review guard assertion registration', () => {
+  const db = {} as SqlDatabase;
+  const cases: ReadonlyArray<readonly [string, string, readonly unknown[], string]> = [
+    ['mapping-review', 'EXISTS(SELECT 1 FROM (SELECT "id", "company_id", "pay_group_id", "chart_id", "accounts_json", "status", "version", "created_by", "approved_by", "created_at", "updated_at" FROM hr_payroll_account_mappings) hr_payroll_account_mappings WHERE id=? AND company_id=? AND status=\'draft\' AND version=? AND NOT iam_same_person(created_by,?,company_id))', ['mapping-1', 'company-1', 1, 'user-1'], 'identity.payroll_mapping_review_guard'],
+    ['run', 'EXISTS(SELECT 1 FROM (SELECT "id", "company_id", "pay_group_id", "country_pack_id", "period_start", "period_end", "pay_date", "currency", "mode", "status", "revision", "totals_json", "input_digest", "error_message", "version", "created_by", "approved_by", "posted_by", "created_at", "updated_at", "scope_engagement_id", "submitted_by", "submitted_digest", "submitted_at", "adjustment_of_run_id" FROM hr_payroll_runs) hr_payroll_runs WHERE id=? AND company_id=? AND version=? AND status=\'in_review\' AND submitted_by IS NOT NULL AND NOT iam_same_person(submitted_by,?,company_id) AND submitted_digest=input_digest AND input_digest IS NOT NULL)', ['run-1', 'company-1', 1, 'user-1'], 'identity.payroll_run_review_guard'],
+    ['batch-version', 'EXISTS(SELECT 1 FROM (SELECT "id", "company_id", "source_type", "source_id", "currency", "status", "format_code", "file_key", "file_checksum", "total_minor", "version", "created_by", "approved_by", "exported_at", "created_at", "updated_at", "bank_account_id", "retry_requested_by" FROM hr_payment_batches) hr_payment_batches WHERE id=? AND company_id=? AND version=? AND status=\'draft\' AND NOT iam_same_person(COALESCE(retry_requested_by,created_by),?,company_id))', ['batch-1', 'company-1', 1, 'user-1'], 'identity.payroll_batch_review_guard'],
+  ];
+
+  it.each(cases)('plans %s through %s', (step, sql, values, identifier) => {
+    const descriptor = assertionPlan(db, 'command-1', step, { sql, values }) as unknown as { kind: string; values: readonly unknown[] };
+    expect(descriptor.kind).toBe('wf_native_command_assertions_3');
+    expect(descriptor.values).toEqual(['command-1', step, ...values, identifier]);
+  });
+
+  it('plans the wrapped mapping review guard through the same identifier', () => {
+    const [, sql, values] = cases[0]!;
+    const wrapped = `INSERT INTO command_assertions(command_id,step,ok) VALUES(?,?,CASE WHEN (${sql}) THEN 1 ELSE 0 END)`;
+    const descriptor = assertionPlan(db, 'command-1', 'mapping-review', { sql: wrapped, values }) as unknown as { values: readonly unknown[] };
+    expect(descriptor.values.at(-1)).toBe('identity.payroll_mapping_review_guard');
+  });
+});
+
 describe('marketing guard assertion registration', () => {
   const db = {} as SqlDatabase;
   const cases: ReadonlyArray<readonly [string, readonly unknown[], string]> = [
