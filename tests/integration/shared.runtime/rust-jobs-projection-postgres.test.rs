@@ -6,12 +6,14 @@
 mod fixture;
 
 use erpx_platform_composition::workflow_projection_worker::{
-    ProjectionHolding, run_workflow_projection_once,
+    ProjectionAdmission, ProjectionHolding, run_workflow_projection_once,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, attest_outbox_holding, load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{Clock, TimestampMillis};
+use erpx_workflow_server::public::default_workflow::{Catalogue, WorkflowDefault};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -28,7 +30,11 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/postgres")
 }
 
-async fn holding(write: &DatabasePool, read: &DatabasePool) -> ProjectionHolding {
+async fn holding(
+    write: &DatabasePool,
+    read: &DatabasePool,
+    admission: Option<Arc<ProjectionAdmission>>,
+) -> ProjectionHolding {
     let files = load_migrations(root(), MigrationTrack::HoldingWrite)
         .await
         .unwrap();
@@ -51,6 +57,7 @@ async fn holding(write: &DatabasePool, read: &DatabasePool) -> ProjectionHolding
         write: write.clone(),
         read: read.clone(),
         attestation,
+        admission,
     }
 }
 
@@ -73,7 +80,7 @@ async fn seed(pool: &DatabasePool, id: &str, event_type: &str, created_at: i64) 
 async fn reconcile_is_projected_natively_and_a_ts_ai_family_is_never_claimed() {
     fixture::with_database(2, |write| async move {
         fixture::with_database(2, |read| async move {
-            let holding = holding(&write, &read).await;
+            let holding = holding(&write, &read, None).await;
             seed(
                 &write,
                 "reconcile",
@@ -162,7 +169,7 @@ async fn seed_with_aggregate(
 async fn customer_notification_retry_arm_completes_through_trait_mount() {
     fixture::with_database(2, |write| async move {
         fixture::with_database(2, |read| async move {
-            let holding = holding(&write, &read).await;
+            let holding = holding(&write, &read, None).await;
             seed_with_aggregate(
                 &write,
                 "retry",
@@ -197,7 +204,7 @@ async fn customer_notification_retry_arm_completes_through_trait_mount() {
 async fn customer_notification_queue_arm_completes_through_trait_mount() {
     fixture::with_database(2, |write| async move {
         fixture::with_database(2, |read| async move {
-            let holding = holding(&write, &read).await;
+            let holding = holding(&write, &read, None).await;
             seed_with_aggregate(
                 &write,
                 "queue",
@@ -244,7 +251,7 @@ async fn request_ai_effect_failure_never_receipts_or_completes() {
     }
     fixture::with_database(2, |write| async move {
         fixture::with_database(2, |read| async move {
-            let holding = holding(&write, &read).await;
+            let holding = holding(&write, &read, None).await;
             seed_with_aggregate(
                 &write,
                 "request-ai",
@@ -274,6 +281,148 @@ async fn request_ai_effect_failure_never_receipts_or_completes() {
             .await
             .unwrap();
             assert!(receipt.is_none(), "failed effect never writes a receipt");
+        })
+        .await;
+    })
+    .await;
+}
+
+fn pinned_admission() -> Arc<ProjectionAdmission> {
+    Arc::new(ProjectionAdmission {
+        catalogue: Catalogue::new([WorkflowDefault::new("operations", "approve", 3).unwrap()])
+            .unwrap(),
+        products: BTreeMap::from([("task.start".to_owned(), "operations".to_owned())]),
+    })
+}
+
+async fn seed_task_start(pool: &DatabasePool) {
+    sqlx::query(
+        "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+         assignee_user_id,due_at,state,version,created_at,updated_at) VALUES\
+         ('task-1','fresh-company','fresh-branch',NULL,'Inspect deliveries','creator','assignee',\
+          1790000000000,'completed',8,0,0)",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,\
+         aggregate_version,payload_json,created_at,attempts,next_attempt_at) \
+         VALUES('task-start','command-task-start','task.start','synthetic','task-1',2,$1,10,0,0)",
+    )
+    .bind(r#"{"id":"task-1","state":"ready","version":2,"companyId":"fresh-company"}"#)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn task_start_without_selection_never_receipts_then_pinned_selection_projects() {
+    fixture::with_database(2, |write| async move {
+        fixture::with_database(2, |read| async move {
+            let holding = holding(&write, &read, Some(pinned_admission())).await;
+            seed_task_start(&write).await;
+
+            let report =
+                run_workflow_projection_once(vec![holding.clone()], Arc::new(FixedClock(NOW)))
+                    .await
+                    .unwrap();
+            assert_eq!(report.completed, 0);
+            assert_eq!(report.retried, 1);
+            assert_eq!(report.rejected, 0);
+
+            let unclaimed: (Option<i64>, i64, Option<String>) = sqlx::query_as(
+                "SELECT processed_at,attempts,last_error FROM outbox_events WHERE id='task-start'",
+            )
+            .fetch_one(write.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                unclaimed,
+                (None, 1, Some("DEFAULT_WORKFLOW_SELECTION_MISSING".to_owned())),
+                "absent selection retries without processing the event"
+            );
+
+            let receipt: Option<i64> = sqlx::query_scalar(
+                "SELECT applied_at FROM projection_receipts WHERE event_id='task-start'",
+            )
+            .fetch_optional(read.raw())
+            .await
+            .unwrap();
+            assert!(receipt.is_none(), "absent selection never writes a receipt");
+
+            let work: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM work_items WHERE source_type='staff_task' AND source_id='task-1'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(work, 0, "absent selection never projects a work item");
+
+            sqlx::query(
+                "INSERT INTO default_workflow_selections(company_id,product,workflow,version,origin,created_at,updated_at) \
+                 VALUES('fresh-company','operations','approve',3,'default',1,1)",
+            )
+            .execute(write.raw())
+            .await
+            .unwrap();
+
+            let report = run_workflow_projection_once(
+                vec![holding],
+                Arc::new(FixedClock(NOW + 60_000)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(report.completed, 1);
+            assert_eq!(report.retried, 0);
+            assert_eq!(report.rejected, 0);
+
+            let processed: Option<i64> =
+                sqlx::query_scalar("SELECT processed_at FROM outbox_events WHERE id='task-start'")
+                    .fetch_one(write.raw())
+                    .await
+                    .unwrap();
+            assert!(
+                processed.is_some_and(|value| value >= NOW + 60_000),
+                "pinned selection completes the event"
+            );
+
+            let receipt: (String, i64) = sqlx::query_as(
+                "SELECT aggregate_id,aggregate_version FROM projection_receipts \
+                 WHERE event_id='task-start'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(receipt, ("task-1".to_owned(), 2));
+
+            let work: (i64, String, String, String, String, Option<String>) = sqlx::query_as(
+                "SELECT source_version,title,subtitle,queue,company_id,branch_id FROM work_items \
+                 WHERE source_type='staff_task' AND source_id='task-1'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                work,
+                (
+                    8,
+                    "Staff task".to_owned(),
+                    "completed".to_owned(),
+                    "completed".to_owned(),
+                    "fresh-company".to_owned(),
+                    Some("fresh-branch".to_owned()),
+                ),
+                "the work item carries the refreshed owner facts"
+            );
+
+            let checkpoint: String = sqlx::query_scalar(
+                "SELECT last_event_id FROM projection_checkpoints WHERE projector='work-items:fresh-company'",
+            )
+            .fetch_one(read.raw())
+            .await
+            .unwrap();
+            assert_eq!(checkpoint, "task-start");
         })
         .await;
     })
