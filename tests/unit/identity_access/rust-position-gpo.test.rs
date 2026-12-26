@@ -415,10 +415,18 @@ fn task_status_and_presentation_follow_the_oracle_precedence() {
         present_gpo_task(&row),
         json!({
             "positionId": "position-1", "positionName": "Head", "version": 3,
+            "policyVersion": 0,
             "reason": "No policy", "mappingCount": 2, "verifiedCount": 1,
             "status": "not_required"
         })
     );
+
+    let unmapped = json!({
+        "positionId": "position-1", "positionName": "Head", "version": 4,
+        "policyVersion": 2, "mappingCount": 0, "verifiedCount": 0
+    });
+    assert_eq!(present_gpo_task(&unmapped)["policyVersion"], json!(2));
+    assert_eq!(present_gpo_task(&unmapped)["status"], "pending");
 }
 
 #[test]
@@ -429,10 +437,22 @@ fn overview_presentation_defaults_missing_facts_and_keeps_null_reason() {
         present_gpo_task(&sparse),
         json!({
             "positionId": "position-2", "positionName": "Staff",
+            "policyVersion": 0,
             "version": serde_json::Value::Null, "reason": serde_json::Value::Null,
             "mappingCount": 0, "verifiedCount": 0, "status": "pending"
         })
     );
+    let null_policy = json!({
+        "positionId": "position-4", "positionName": "Ops", "version": 1,
+        "policyVersion": serde_json::Value::Null
+    });
+    assert_eq!(present_gpo_task(&null_policy)["policyVersion"], json!(0));
+    let mapped = json!({
+        "positionId": "position-5", "positionName": "Principal", "version": 2,
+        "policyVersion": 3, "mappingCount": 1, "verifiedCount": 1
+    });
+    assert_eq!(present_gpo_task(&mapped)["policyVersion"], json!(3));
+    assert_eq!(present_gpo_task(&mapped)["status"], "completed");
     let blocked = json!({
         "positionId": "position-3", "positionName": "Lead", "version": 1,
         "mappingCount": 1, "verifiedCount": 1, "blockedCount": 1

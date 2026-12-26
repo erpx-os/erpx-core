@@ -760,22 +760,26 @@ impl PositionGpoRepository for PgPositionGpo<'_> {
             let task_rows: Value = sqlx::query_scalar(
                 "SELECT COALESCE(jsonb_agg(jsonb_build_object( \
                   'positionId',x.position_id,'positionName',x.position_name,'version',x.version, \
+                  'policyVersion',x.policy_version, \
                   'disposition',x.disposition,'reason',x.reason, \
                   'mappingCount',x.mapping_count,'verifiedCount',x.verified_count, \
                   'blockedCount',x.blocked_count) ORDER BY x.position_name,x.position_id),'[]'::jsonb) \
                  FROM ( \
-                  SELECT t.position_id,p.title position_name,t.version,t.disposition,t.reason, \
+                  SELECT t.position_id,p.title position_name,t.version, \
+                   COALESCE(pol.version,0)::bigint policy_version,t.disposition,t.reason, \
                    count(g.id)::integer mapping_count, \
                    count(g.id) FILTER (WHERE g.directory_config_status='directory_applied')::integer verified_count, \
                    count(g.id) FILTER (WHERE g.directory_config_status='blocked')::integer blocked_count \
                   FROM position_gpo_tasks t \
                   JOIN organization_positions p ON p.id=t.position_id AND p.company_id=t.company_id \
+                  LEFT JOIN position_gpo_policies pol ON pol.company_id=t.company_id \
+                   AND pol.position_id=t.position_id \
                   LEFT JOIN organization_gpo_rules g ON g.company_id=t.company_id \
                    AND g.target_kind='position' AND g.target_id=t.position_id AND g.active \
                   WHERE t.company_id=$1 AND p.active=1 \
                    AND ($2::text IS NULL OR p.branch_id=$2) \
                    AND ($3::text IS NULL OR p.department_id=$3) \
-                  GROUP BY t.position_id,p.title,t.version,t.disposition,t.reason) x",
+                  GROUP BY t.position_id,p.title,t.version,pol.version,t.disposition,t.reason) x",
             )
             .bind(company_id)
             .bind(branch_id)

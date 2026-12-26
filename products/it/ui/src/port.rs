@@ -32,6 +32,9 @@ use crate::directory::{
     DirRefresh, DirSaveReceipt, DirSubmit, DirTestReceipt, DirectoryData, DirectoryPort,
     HttpDirectoryPort,
 };
+use crate::gpo::{
+    GpoFut, GpoOverview, GpoPolicyInput, GpoPort, GpoPreview, GpoReceipt, HttpGpoPort,
+};
 use crate::resources::{
     HttpResourcesPort, ResApply, ResFut, ResOperation, ResPreview, ResProvisioning, ResReceipt,
     ResourcesData, ResourcesPort,
@@ -1009,6 +1012,41 @@ pub trait ItPort: Send + Sync {
     fn settings_scope_stamp(&self) -> String {
         String::new()
     }
+
+    fn list_gpo_overview<'a>(&'a self) -> GpoFut<'a, GpoOverview> {
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "policies are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn preview_gpo_policy<'a>(&'a self, input: &'a GpoPolicyInput) -> GpoFut<'a, GpoPreview> {
+        let _ = input;
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "policy actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn publish_gpo_policy<'a>(
+        &'a self,
+        input: &'a GpoPolicyInput,
+        token: &'a str,
+        key: &'a str,
+    ) -> GpoFut<'a, GpoReceipt> {
+        let _ = (input, token, key);
+        Box::pin(async {
+            Err(ItError::Invalid(
+                "policy actions are not available on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn gpo_scope_stamp(&self) -> String {
+        String::new()
+    }
 }
 
 const CTX_HEADERS: [&str; 6] = [
@@ -1207,6 +1245,23 @@ impl<T: Transport> HttpItPort<T> {
 
     fn directory_adapter<'a>(&'a self) -> HttpDirectoryPort<SharedTransport<'a, T>> {
         let port = HttpDirectoryPort::new(
+            self.base.clone(),
+            self.slug.clone(),
+            self.headers.clone(),
+            SharedTransport { inner: self },
+        );
+        let port = match &self.origin {
+            Some(origin) => port.with_origin(origin.clone()),
+            None => port,
+        };
+        match &self.context {
+            Some(context) => port.with_context(context.clone()),
+            None => port,
+        }
+    }
+
+    fn gpo_adapter<'a>(&'a self) -> HttpGpoPort<SharedTransport<'a, T>> {
+        let port = HttpGpoPort::new(
             self.base.clone(),
             self.slug.clone(),
             self.headers.clone(),
@@ -3130,6 +3185,36 @@ impl<T: Transport + Send + Sync> ItPort for HttpItPort<T> {
     }
 
     fn settings_scope_stamp(&self) -> String {
+        self.scope_stamp()
+    }
+
+    fn list_gpo_overview<'a>(&'a self) -> GpoFut<'a, GpoOverview> {
+        Box::pin(async move {
+            let port = self.gpo_adapter();
+            port.list_gpo().await
+        })
+    }
+
+    fn preview_gpo_policy<'a>(&'a self, input: &'a GpoPolicyInput) -> GpoFut<'a, GpoPreview> {
+        Box::pin(async move {
+            let port = self.gpo_adapter();
+            port.preview_policy(input).await
+        })
+    }
+
+    fn publish_gpo_policy<'a>(
+        &'a self,
+        input: &'a GpoPolicyInput,
+        token: &'a str,
+        key: &'a str,
+    ) -> GpoFut<'a, GpoReceipt> {
+        Box::pin(async move {
+            let port = self.gpo_adapter();
+            port.publish_policy(input, token, key).await
+        })
+    }
+
+    fn gpo_scope_stamp(&self) -> String {
         self.scope_stamp()
     }
 }

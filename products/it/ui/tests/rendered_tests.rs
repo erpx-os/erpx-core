@@ -13,6 +13,10 @@ use erpx_it_product_ui::directory::{
     DirCase, DirConnection, DirFut, DirJob, DirectoryData,
 };
 use erpx_it_product_ui::executive::{ExecutiveLibrary, ReportSummary};
+use erpx_it_product_ui::gpo::{
+    GpoChanges, GpoFut, GpoHolder, GpoOverview, GpoPolicyInput, GpoPosition, GpoPreview,
+    GpoReceipt, GpoRule, GpoTask,
+};
 use erpx_it_product_ui::notifications::{PushPreferences, PushSettings};
 use erpx_it_product_ui::port::{
     AccessPermission, AccessRole, AccessSnapshot, AccessSubject, AccessUnit, AgentAssign,
@@ -27,7 +31,7 @@ use erpx_it_product_ui::resources::{ResFut, ResOperation, ResPackage, ResourcesD
 use erpx_it_product_ui::screens::{
     AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
     AssignmentRecord, EntryList, EntryRecord, ExecutiveSection, ItSuite, NotificationsSection,
-    PlatformUsageSection, ReadinessSection, UsageSection, it_home,
+    PlatformUsageSection, PoliciesSection, ReadinessSection, UsageSection, it_home,
 };
 use erpx_it_product_ui::settings::{SetFut, SetGroup, SetMapping, SetNode, SetRole, SettingsData};
 use erpx_it_product_ui::usage::{
@@ -106,6 +110,10 @@ fn exec_root(props: RootProps) -> Element {
 
 fn ready_root(props: RootProps) -> Element {
     ReadinessSection(props.port.0, props.slug)
+}
+
+fn policies_root(props: RootProps) -> Element {
+    PoliciesSection(props.port.0, props.slug)
 }
 
 fn usage_root(props: RootProps) -> Element {
@@ -2372,4 +2380,284 @@ fn assignment_record_after_success_denied_swap_clears_detail_and_recovers_withou
     assert_eq!(first_revokes.load(Ordering::SeqCst), 0);
     assert_eq!(denied_revokes.load(Ordering::SeqCst), 0);
     assert_has(&leg, "Revoked. This assignment is now inactive.");
+}
+
+fn fill_labeled(dom: &mut VirtualDom, tree: &mut Tree, out: &mut Rendered, label: &str, value: &str) {
+    let node = tree
+        .live()
+        .into_iter()
+        .find(|idx| tree.els[*idx].attrs.iter().any(|(_, found)| found == label))
+        .expect("labeled element");
+    let id = tree.id_of(node);
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(FormText {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+    pump(dom, tree, out);
+}
+
+fn sample_gpo_overview(can_manage: bool) -> GpoOverview {
+    GpoOverview {
+        rules: vec![GpoRule {
+            id: "rule-1".to_owned(),
+            target_kind: "position".to_owned(),
+            target_id: "pos-1".to_owned(),
+            target_name: "Operations Manager".to_owned(),
+            version: 3,
+            revision: 2,
+            connection_id: "conn-1".to_owned(),
+            gpo_id: "gpo-1".to_owned(),
+            user_filter_group_id: "grp-1".to_owned(),
+            computer_target_ou_id: "ou-1".to_owned(),
+            active: true,
+            directory_status: "pending".to_owned(),
+            legacy_position_id: "pos-1".to_owned(),
+        }],
+        tasks: vec![GpoTask {
+            position_id: "pos-1".to_owned(),
+            position_name: "Operations Manager".to_owned(),
+            version: 5,
+            policy_version: 3,
+            status: "pending".to_owned(),
+            mapping_count: 1,
+            verified_count: 0,
+        }],
+        can_manage,
+    }
+}
+
+struct PoliciesFake {
+    overview: GpoOverview,
+    previews: Arc<AtomicUsize>,
+    publishes: Arc<AtomicUsize>,
+}
+
+impl PoliciesFake {
+    fn writer() -> Self {
+        Self {
+            overview: sample_gpo_overview(true),
+            previews: Arc::new(AtomicUsize::new(0)),
+            publishes: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn reader() -> Self {
+        Self {
+            overview: sample_gpo_overview(false),
+            previews: Arc::new(AtomicUsize::new(0)),
+            publishes: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+}
+
+impl ItPort for PoliciesFake {
+    fn list_entries<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, EntryPage> {
+        Box::pin(async { Err(ItError::Unauthorized) })
+    }
+
+    fn get_entry<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<EntryDetail>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn list_assignments<'a>(&'a self) -> Fut<'a, AssignmentPage> {
+        Box::pin(async { Err(ItError::Unauthorized) })
+    }
+
+    fn get_assignment<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Assignment>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn list_gpo_overview<'a>(&'a self) -> GpoFut<'a, GpoOverview> {
+        let overview = self.overview.clone();
+        Box::pin(async move { Ok(overview) })
+    }
+
+    fn preview_gpo_policy<'a>(&'a self, _input: &'a GpoPolicyInput) -> GpoFut<'a, GpoPreview> {
+        self.previews.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(GpoPreview {
+                token: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+                    .to_owned(),
+                expires_at: 1700000600000,
+                target_name: "Operations Manager".to_owned(),
+                positions: vec![GpoPosition {
+                    id: "pos-1".to_owned(),
+                    title: "Operations Manager".to_owned(),
+                }],
+                holders: vec![GpoHolder {
+                    person_id: "p-1".to_owned(),
+                    engagement_id: "e-1".to_owned(),
+                    name: "Ada".to_owned(),
+                    account_ids: vec!["acct-1".to_owned()],
+                }],
+                changes: GpoChanges {
+                    add: vec!["acct-1".to_owned()],
+                    remove: Vec::new(),
+                    retained: Vec::new(),
+                },
+            })
+        })
+    }
+
+    fn publish_gpo_policy<'a>(
+        &'a self,
+        _input: &'a GpoPolicyInput,
+        _token: &'a str,
+        _key: &'a str,
+    ) -> GpoFut<'a, GpoReceipt> {
+        self.publishes.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(GpoReceipt {
+                position_id: "pos-1".to_owned(),
+                version: 4,
+                revision: 3,
+                queued: 1,
+                awaiting_account_linkage: 0,
+                directory_status: "pending".to_owned(),
+                endpoint_status: "unconfirmed".to_owned(),
+            })
+        })
+    }
+}
+
+fn policies_props(fake: PoliciesFake) -> RootProps {
+    RootProps {
+        port: Port(Arc::new(fake)),
+        slug: "acme".to_owned(),
+        id: String::new(),
+        kind: String::new(),
+        month: "2026-12".to_owned(),
+    }
+}
+
+#[test]
+fn policies_section_writer_sees_preview_then_publish() {
+    let fake = PoliciesFake::writer();
+    let previews = fake.previews.clone();
+    let publishes = fake.publishes.clone();
+    let (mut dom, mut tree, mut out) = start(policies_root, policies_props(fake));
+    assert_has(&out, "Operations Manager");
+    assert_has(&out, "Publish a position policy");
+    assert_has(&out, "Preview change");
+    fill_labeled(&mut dom, &mut tree, &mut out, "Connection ID", "conn-1");
+    fill_labeled(&mut dom, &mut tree, &mut out, "Group Policy ID", "gpo-9");
+    fill_labeled(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "User filter group ID",
+        "grp-1",
+    );
+    fill_labeled(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "Computer target OU ID",
+        "ou-1",
+    );
+    fill(&mut dom, &mut tree, &mut out, "Map the operations GPO");
+    press(&mut dom, &tree, "Preview change");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_has(&leg, "Preview");
+    assert_has(&leg, "Ada");
+    assert_has(&leg, "Publish policy");
+    press(&mut dom, &tree, "Publish policy");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(previews.load(Ordering::SeqCst), 1);
+    assert_eq!(publishes.load(Ordering::SeqCst), 1);
+    assert_has(&leg, "published at version 4");
+    assert_has(&leg, "1 holder(s) queued");
+    assert_has(&leg, "0 awaiting account linkage");
+}
+
+#[test]
+fn policies_section_unconfirmed_version_blocks_preview() {
+    let mut fake = PoliciesFake::writer();
+    let mut duplicate = fake.overview.rules[0].clone();
+    duplicate.id = "rule-2".to_owned();
+    duplicate.version = 4;
+    fake.overview.rules.push(duplicate);
+    let previews = fake.previews.clone();
+    let publishes = fake.publishes.clone();
+    let (mut dom, mut tree, mut out) = start(policies_root, policies_props(fake));
+    assert_has(&out, "policy version can't be confirmed");
+    fill_labeled(&mut dom, &mut tree, &mut out, "Connection ID", "conn-1");
+    fill_labeled(&mut dom, &mut tree, &mut out, "Group Policy ID", "gpo-9");
+    fill_labeled(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "User filter group ID",
+        "grp-1",
+    );
+    fill_labeled(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "Computer target OU ID",
+        "ou-1",
+    );
+    fill(&mut dom, &mut tree, &mut out, "Map the operations GPO");
+    press(&mut dom, &tree, "Preview change");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(previews.load(Ordering::SeqCst), 0);
+    assert_eq!(publishes.load(Ordering::SeqCst), 0);
+    assert_lacks(&leg, "Publish policy");
+}
+
+#[test]
+fn policies_section_initial_zero_policy_version_allows_preview() {
+    let mut fake = PoliciesFake::writer();
+    fake.overview.rules.clear();
+    fake.overview.tasks[0].policy_version = 0;
+    let previews = fake.previews.clone();
+    let publishes = fake.publishes.clone();
+    let (mut dom, mut tree, mut out) = start(policies_root, policies_props(fake));
+    assert_lacks(&out, "policy version can't be confirmed");
+    fill_labeled(&mut dom, &mut tree, &mut out, "Connection ID", "conn-1");
+    fill_labeled(&mut dom, &mut tree, &mut out, "Group Policy ID", "gpo-9");
+    fill_labeled(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "User filter group ID",
+        "grp-1",
+    );
+    fill_labeled(
+        &mut dom,
+        &mut tree,
+        &mut out,
+        "Computer target OU ID",
+        "ou-1",
+    );
+    fill(&mut dom, &mut tree, &mut out, "Map the operations GPO");
+    press(&mut dom, &tree, "Preview change");
+    let mut leg = Rendered::default();
+    pump(&mut dom, &mut tree, &mut leg);
+    assert_eq!(previews.load(Ordering::SeqCst), 1);
+    assert_eq!(publishes.load(Ordering::SeqCst), 0);
+    assert_has(&leg, "Preview");
+    assert_has(&leg, "Ada");
+}
+
+#[test]
+fn policies_section_reader_without_can_manage_sees_rules_only() {
+    let fake = PoliciesFake::reader();
+    let previews = fake.previews.clone();
+    let publishes = fake.publishes.clone();
+    let rendered = render(policies_root, policies_props(fake));
+    assert_has(&rendered, "Operations Manager");
+    assert_has(&rendered, "Position tasks");
+    assert_lacks(&rendered, "Publish a position policy");
+    assert_lacks(&rendered, "Preview change");
+    assert_lacks(&rendered, "Publish policy");
+    assert_eq!(previews.load(Ordering::SeqCst), 0);
+    assert_eq!(publishes.load(Ordering::SeqCst), 0);
 }

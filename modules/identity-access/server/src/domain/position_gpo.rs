@@ -712,9 +712,14 @@ pub fn present_gpo_task(row: &Value) -> Value {
         .get("verifiedCount")
         .and_then(Value::as_i64)
         .unwrap_or_default();
+    let policy_version = row
+        .get("policyVersion")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
     json!({
         "positionId": row.get("positionId").cloned().unwrap_or(Value::Null),
         "positionName": row.get("positionName").cloned().unwrap_or(Value::Null),
+        "policyVersion": policy_version,
         "version": row.get("version").cloned().unwrap_or(Value::Null),
         "reason": row.get("reason").cloned().unwrap_or(Value::Null),
         "mappingCount": mapping,

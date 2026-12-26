@@ -38,6 +38,10 @@ use crate::directory::{
     DirReceipt, DirRefresh, DirSaveReceipt, DirSubmit, DirTestReceipt, DirectoryData,
     DirectoryList, DirectoryPort, directory_grant,
 };
+use crate::gpo::{
+    GpoFut, GpoOverview, GpoPolicyInput, GpoPort, GpoPreview, GpoReceipt, PoliciesList,
+    policies_grant,
+};
 use crate::resources::{
     ResApply, ResFut, ResOperation, ResPackage, ResPreview, ResProvisioning, ResReceipt,
     ResourcesData, ResourcesList, ResourcesPort, resources_grant,
@@ -75,7 +79,7 @@ pub fn view<'a, T>(value: Option<&'a Result<T, ItError>>) -> View<'a, T> {
 
 fn scope_key(port: &Arc<dyn ItPort>, slug: &str) -> String {
     format!(
-        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
         slug,
         port.readiness_scope_stamp(),
         port.approval_scope_stamp(),
@@ -85,6 +89,7 @@ fn scope_key(port: &Arc<dyn ItPort>, slug: &str) -> String {
         port.directory_scope_stamp(),
         port.resources_scope_stamp(),
         port.settings_scope_stamp(),
+        port.gpo_scope_stamp(),
         Arc::as_ptr(port) as *const () as usize,
     )
 }
@@ -379,6 +384,7 @@ pub enum Section {
     Entries,
     Assignments,
     Directory,
+    Policies,
     Resources,
     Settings,
     Agents,
@@ -392,12 +398,13 @@ pub enum Section {
 }
 
 impl Section {
-    pub fn all() -> [Section; 14] {
+    pub fn all() -> [Section; 15] {
         [
             Section::Home,
             Section::Entries,
             Section::Assignments,
             Section::Directory,
+            Section::Policies,
             Section::Resources,
             Section::Settings,
             Section::Agents,
@@ -417,6 +424,7 @@ impl Section {
             Section::Entries => "People & access",
             Section::Assignments => "Assignments",
             Section::Directory => "Directory",
+            Section::Policies => "Policies",
             Section::Resources => "Resources",
             Section::Settings => "Access settings",
             Section::Agents => "Agents",
@@ -450,6 +458,7 @@ pub fn tab_id(section: Section) -> String {
         Section::Entries => "it-tab-entries".to_owned(),
         Section::Assignments => "it-tab-assignments".to_owned(),
         Section::Directory => "it-tab-directory".to_owned(),
+        Section::Policies => "it-tab-policies".to_owned(),
         Section::Resources => "it-tab-resources".to_owned(),
         Section::Settings => "it-tab-settings".to_owned(),
         Section::Agents => "it-tab-agents".to_owned(),
@@ -504,6 +513,7 @@ pub fn section_grant(
         Section::Agents => probe_grant(agents),
         Section::Approvals
         | Section::Directory
+        | Section::Policies
         | Section::Resources
         | Section::Settings
         | Section::AiProviders
@@ -567,6 +577,7 @@ pub struct Probes<'a> {
     pub notif: Option<&'a Result<PushSettings, ItError>>,
     pub exec: Option<&'a Result<ExecutiveLibrary, ItError>>,
     pub directory: Option<&'a Result<DirectoryData, ItError>>,
+    pub policies: Option<&'a Result<GpoOverview, ItError>>,
     pub resources: Option<&'a Result<ResourcesData, ItError>>,
     pub settings: Option<&'a Result<SettingsData, ItError>>,
     pub ready: Option<&'a Result<Readiness, ItError>>,
@@ -581,6 +592,7 @@ pub fn suite_grant(section: Section, probes: Probes) -> Grant {
         Section::Notifications => notification_grant(probes.notif),
         Section::ExecutiveReports => executive_grant(probes.exec),
         Section::Directory => directory_grant(probes.directory),
+        Section::Policies => policies_grant(probes.policies),
         Section::Resources => resources_grant(probes.resources),
         Section::Settings => settings_grant(probes.settings),
         Section::Readiness => readiness_grant(probes.ready),
@@ -2023,6 +2035,45 @@ pub fn DirectorySection(port: Arc<dyn ItPort>, holding_slug: String) -> Element 
         div { key: "{key}",
             section { class: "it-admin-section", aria_label: "Directory",
                 { DirectoryList(bridge, holding_slug) }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+struct GpoBridge(Arc<dyn ItPort>);
+
+impl GpoPort for GpoBridge {
+    fn list_gpo<'a>(&'a self) -> GpoFut<'a, GpoOverview> {
+        self.0.list_gpo_overview()
+    }
+
+    fn preview_policy<'a>(&'a self, input: &'a GpoPolicyInput) -> GpoFut<'a, GpoPreview> {
+        self.0.preview_gpo_policy(input)
+    }
+
+    fn publish_policy<'a>(
+        &'a self,
+        input: &'a GpoPolicyInput,
+        token: &'a str,
+        key: &'a str,
+    ) -> GpoFut<'a, GpoReceipt> {
+        self.0.publish_gpo_policy(input, token, key)
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.0.gpo_scope_stamp()
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn PoliciesSection(port: Arc<dyn ItPort>, holding_slug: String) -> Element {
+    let key = scope_key(&port, &holding_slug);
+    let bridge: Arc<dyn GpoPort> = Arc::new(GpoBridge(port));
+    rsx! {
+        div { key: "{key}",
+            section { class: "it-admin-section", aria_label: "Policies",
+                { PoliciesList(bridge, holding_slug) }
             }
         }
     }
@@ -5495,6 +5546,11 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
         let p = dir_port.clone();
         async move { p.list_directory().await }
     });
+    let gpo_port = port.clone();
+    let gpo_probe = use_resource(move || {
+        let p = gpo_port.clone();
+        async move { p.list_gpo_overview().await }
+    });
     let res_port = port.clone();
     let res_probe = use_resource(move || {
         let p = res_port.clone();
@@ -5534,6 +5590,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
         let got_ntf = ntf_probe.read();
         let got_exc = exc_probe.read();
         let got_dir = dir_probe.read();
+        let got_gpo = gpo_probe.read();
         let got_res = res_probe.read();
         let got_set = set_probe.read();
         let got_rdy = rdy_probe.read();
@@ -5553,6 +5610,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
             notif: (*got_ntf).as_ref(),
             exec: (*got_exc).as_ref(),
             directory: (*got_dir).as_ref(),
+            policies: (*got_gpo).as_ref(),
             resources: (*got_res).as_ref(),
             settings: (*got_set).as_ref(),
             ready: (*got_rdy).as_ref(),
@@ -5576,6 +5634,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
     let got_ntf = ntf_probe.read();
     let got_exc = exc_probe.read();
     let got_dir = dir_probe.read();
+    let got_gpo = gpo_probe.read();
     let got_res = res_probe.read();
     let got_set = set_probe.read();
     let got_rdy = rdy_probe.read();
@@ -5595,6 +5654,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
         notif: (*got_ntf).as_ref(),
         exec: (*got_exc).as_ref(),
         directory: (*got_dir).as_ref(),
+        policies: (*got_gpo).as_ref(),
         resources: (*got_res).as_ref(),
         settings: (*got_set).as_ref(),
         ready: (*got_rdy).as_ref(),
@@ -5611,6 +5671,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
         && (*got_ntf).is_some()
         && (*got_exc).is_some()
         && (*got_dir).is_some()
+        && (*got_gpo).is_some()
         && (*got_res).is_some()
         && (*got_set).is_some()
         && (*got_rdy).is_some()
@@ -5656,6 +5717,10 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
             _ => "Something went wrong. Try again.".to_owned(),
         },
         Section::Directory => match &*got_dir {
+            Some(Err(error)) => error_line(error),
+            _ => "Something went wrong. Try again.".to_owned(),
+        },
+        Section::Policies => match &*got_gpo {
             Some(Err(error)) => error_line(error),
             _ => "Something went wrong. Try again.".to_owned(),
         },
@@ -5709,6 +5774,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
     let ntf_unknown = section_retry(notification_grant((*got_ntf).as_ref()));
     let exc_unknown = section_retry(executive_grant((*got_exc).as_ref()));
     let dir_unknown = section_retry(directory_grant((*got_dir).as_ref()));
+    let gpo_unknown = section_retry(policies_grant((*got_gpo).as_ref()));
     let res_unknown = section_retry(resources_grant((*got_res).as_ref()));
     let set_unknown = section_retry(settings_grant((*got_set).as_ref()));
     let rdy_unknown = section_retry(readiness_grant((*got_rdy).as_ref()));
@@ -5736,6 +5802,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
                             let got_ntf = ntf_probe.read();
                             let got_exc = exc_probe.read();
                             let got_dir = dir_probe.read();
+                            let got_gpo = gpo_probe.read();
                             let got_res = res_probe.read();
                             let got_set = set_probe.read();
                             let got_rdy = rdy_probe.read();
@@ -5759,6 +5826,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
                                 notif: (*got_ntf).as_ref(),
                                 exec: (*got_exc).as_ref(),
                                 directory: (*got_dir).as_ref(),
+                                policies: (*got_gpo).as_ref(),
                                 resources: (*got_res).as_ref(),
                                 settings: (*got_set).as_ref(),
                                 ready: (*got_rdy).as_ref(),
@@ -5809,6 +5877,7 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
                         Section::Notifications => rsx! { { NotificationsSection(port.clone(), holding_slug.clone()) } },
                         Section::ExecutiveReports => rsx! { { ExecutiveSection(port.clone(), holding_slug.clone()) } },
                         Section::Directory => rsx! { { DirectorySection(port.clone(), holding_slug.clone()) } },
+                        Section::Policies => rsx! { { PoliciesSection(port.clone(), holding_slug.clone()) } },
                         Section::Resources => rsx! { { ResourcesSection(port.clone(), holding_slug.clone()) } },
                         Section::Settings => rsx! { { SettingsSection(port.clone(), holding_slug.clone()) } },
                         Section::Readiness => rsx! { { ReadinessSection(port.clone(), holding_slug.clone()) } },
@@ -5857,6 +5926,10 @@ fn SuiteBody(port: PortHandle, holding_slug: String) -> Element {
                             if dir_unknown {
                                 let mut dir = dir_probe;
                                 dir.restart();
+                            }
+                            if gpo_unknown {
+                                let mut gpo = gpo_probe;
+                                gpo.restart();
                             }
                             if res_unknown {
                                 let mut res = res_probe;
@@ -6028,7 +6101,8 @@ mod suite_tests {
         assert_eq!(section_step(Section::Home, true), Section::Entries);
         assert_eq!(section_step(Section::Entries, true), Section::Assignments);
         assert_eq!(section_step(Section::Assignments, true), Section::Directory);
-        assert_eq!(section_step(Section::Directory, true), Section::Resources);
+        assert_eq!(section_step(Section::Directory, true), Section::Policies);
+        assert_eq!(section_step(Section::Policies, true), Section::Resources);
         assert_eq!(section_step(Section::Resources, true), Section::Settings);
         assert_eq!(section_step(Section::Settings, true), Section::Agents);
         assert_eq!(section_step(Section::Agents, true), Section::AccessSetup);
@@ -6053,14 +6127,15 @@ mod suite_tests {
         assert_eq!(section_step(Section::AccessSetup, false), Section::Agents);
         assert_eq!(section_step(Section::Agents, false), Section::Settings);
         assert_eq!(section_step(Section::Settings, false), Section::Resources);
-        assert_eq!(section_step(Section::Resources, false), Section::Directory);
+        assert_eq!(section_step(Section::Resources, false), Section::Policies);
+        assert_eq!(section_step(Section::Policies, false), Section::Directory);
         assert_eq!(section_step(Section::Directory, false), Section::Assignments);
         assert_eq!(section_step(Section::Entries, false), Section::Home);
     }
 
     #[test]
     fn tab_ids_are_stable_and_unique() {
-        assert_eq!(Section::all().len(), 14);
+        assert_eq!(Section::all().len(), 15);
         let ids: Vec<String> = Section::all().iter().map(|sec| tab_id(*sec)).collect();
         assert_eq!(
             ids,
@@ -6069,6 +6144,7 @@ mod suite_tests {
                 "it-tab-entries",
                 "it-tab-assignments",
                 "it-tab-directory",
+                "it-tab-policies",
                 "it-tab-resources",
                 "it-tab-settings",
                 "it-tab-agents",

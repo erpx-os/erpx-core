@@ -388,6 +388,17 @@ async fn publish_commits_revision_policy_receipt_audit_and_replays() {
             "pending"
         );
 
+        let overview = gpo_overview(&pool, &it_actor()).await;
+        let task = overview["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["positionId"] == json!("position-1"))
+            .unwrap()
+            .clone();
+        assert_eq!(task["policyVersion"], json!(1));
+        assert_eq!(task["mappingCount"], json!(1));
+
         let revision = sqlx::query(
             "SELECT affected_person_ids,published_by,command_id,directory_gpo_version \
              FROM position_gpo_revisions WHERE company_id='company' AND position_id='position-1'",
@@ -582,6 +593,18 @@ async fn unmap_clears_the_mapping_and_records_an_immutable_revision() {
         .await
         .unwrap();
         assert!(!rule);
+
+        let overview = gpo_overview(&pool, &it_actor()).await;
+        let task = overview["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["positionId"] == json!("position-1"))
+            .unwrap()
+            .clone();
+        assert_eq!(task["policyVersion"], json!(2));
+        assert_eq!(task["mappingCount"], json!(0));
+        assert_eq!(task["verifiedCount"], json!(0));
 
         // A stale unmap precondition is rejected without a partial commit.
         let stale = UnmapInput::parse(&json!({
@@ -1042,6 +1065,15 @@ async fn overview_emits_oracle_fields_with_branch_department_scope_and_read_pari
         assert_eq!(head["status"], json!("completed"));
         assert_eq!(head["mappingCount"], json!(1));
         assert_eq!(head["verifiedCount"], json!(1));
+        for position in ["position-1", "position-2", "position-3"] {
+            let task = it["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|task| task["positionId"] == json!(position))
+                .unwrap();
+            assert_eq!(task["policyVersion"], json!(0), "{position} has no policy row");
+        }
         assert!(it["jobs"].is_array());
 
         let mut scoped = actor("hr_admin", &["people.read"]);
@@ -1055,6 +1087,7 @@ async fn overview_emits_oracle_fields_with_branch_department_scope_and_read_pari
         assert_eq!(hr["effectiveByPosition"]["position-2"][0]["id"], json!("rule-2"));
         assert_eq!(hr["tasks"].as_array().unwrap().len(), 1);
         assert_eq!(hr["tasks"][0]["positionId"], json!("position-2"));
+        assert_eq!(hr["tasks"][0]["policyVersion"], json!(0));
 
         let unprivileged = actor("employee", &["iam.self"]);
         let mut tx = pool

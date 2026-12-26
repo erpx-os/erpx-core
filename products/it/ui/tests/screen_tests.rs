@@ -14,6 +14,10 @@ use erpx_it_product_ui::directory::{
 use erpx_it_product_ui::resources::{
     ResOperation, ResPackage, ResReceipt, ResourcesData, res_can_retry, res_retry_key,
 };
+use erpx_it_product_ui::gpo::{
+    GpoOverview, GpoPolicyInput, GpoPreview, GpoReceipt, GpoRule, GpoTask, gpo_expected_version,
+    gpo_publish_key, new_gpo_policy, policies_grant,
+};
 use erpx_it_product_ui::settings::{
     MappingProposal, SetGroup, SetMapping, SetNode, SetReceipt, SetRole, SettingsData,
     new_mapping_proposal, set_mapping_key,
@@ -163,6 +167,9 @@ struct Mock {
     res_retry: Option<Result<ResReceipt, ItError>>,
     settings: Option<Result<SettingsData, ItError>>,
     set_propose: Option<Result<SetReceipt, ItError>>,
+    gpo: Option<Result<GpoOverview, ItError>>,
+    gpo_preview: Option<Result<GpoPreview, ItError>>,
+    gpo_publish: Option<Result<GpoReceipt, ItError>>,
     fail: Option<ItError>,
 }
 
@@ -280,6 +287,9 @@ impl Mock {
             res_retry: None,
             settings: None,
             set_propose: None,
+            gpo: None,
+            gpo_preview: None,
+            gpo_publish: None,
             fail: None,
         }
     }
@@ -455,6 +465,106 @@ impl ItPort for Mock {
                 )),
             }
         })
+    }
+
+    fn list_gpo_overview<'a>(&'a self) -> Fut<'a, GpoOverview> {
+        let gpo = self.gpo.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => match gpo {
+                    Some(result) => result,
+                    None => Err(ItError::Invalid(
+                        "policies are not available on this access path".to_owned(),
+                    )),
+                },
+            }
+        })
+    }
+
+    fn preview_gpo_policy<'a>(&'a self, _input: &'a GpoPolicyInput) -> Fut<'a, GpoPreview> {
+        let stored = self.gpo_preview.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "policy actions are not available on this access path".to_owned(),
+                )),
+            }
+        })
+    }
+
+    fn publish_gpo_policy<'a>(
+        &'a self,
+        _input: &'a GpoPolicyInput,
+        _token: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, GpoReceipt> {
+        let stored = self.gpo_publish.clone();
+        Box::pin(async move {
+            match stored {
+                Some(result) => result,
+                None => Err(ItError::Invalid(
+                    "policy actions are not available on this access path".to_owned(),
+                )),
+            }
+        })
+    }
+}
+
+fn sample_gpo() -> GpoOverview {
+    GpoOverview {
+        rules: vec![GpoRule {
+            id: "rule-1".to_owned(),
+            target_kind: "position".to_owned(),
+            target_id: "pos-1".to_owned(),
+            target_name: "Operations Manager".to_owned(),
+            version: 3,
+            revision: 2,
+            connection_id: "conn-1".to_owned(),
+            gpo_id: "gpo-1".to_owned(),
+            user_filter_group_id: "grp-1".to_owned(),
+            computer_target_ou_id: "ou-1".to_owned(),
+            active: true,
+            directory_status: "pending".to_owned(),
+            legacy_position_id: "pos-1".to_owned(),
+        }],
+        tasks: vec![GpoTask {
+            position_id: "pos-1".to_owned(),
+            position_name: "Operations Manager".to_owned(),
+            version: 5,
+            policy_version: 3,
+            status: "pending".to_owned(),
+            mapping_count: 1,
+            verified_count: 0,
+        }],
+        can_manage: true,
+    }
+}
+
+const GPO_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+fn sample_gpo_preview() -> GpoPreview {
+    GpoPreview {
+        token: GPO_TOKEN.to_owned(),
+        expires_at: 1700000600000,
+        target_name: "Operations Manager".to_owned(),
+        positions: vec![erpx_it_product_ui::gpo::GpoPosition {
+            id: "pos-1".to_owned(),
+            title: "Operations Manager".to_owned(),
+        }],
+        holders: vec![erpx_it_product_ui::gpo::GpoHolder {
+            person_id: "p-1".to_owned(),
+            engagement_id: "e-1".to_owned(),
+            name: "Ada".to_owned(),
+            account_ids: vec!["acct-1".to_owned()],
+        }],
+        changes: erpx_it_product_ui::gpo::GpoChanges {
+            add: vec!["acct-1".to_owned()],
+            remove: Vec::new(),
+            retained: Vec::new(),
+        },
     }
 }
 
@@ -5281,4 +5391,242 @@ fn readiness_read_invalid_is_denied_and_closed() {
     assert_eq!(suite_grant(Section::Readiness, probes), Grant::Denied);
     assert!(!suite_open(probes).contains(&Section::Readiness));
     assert!(!retryable(ready.as_ref().expect_err("read invalid")));
+}
+
+#[test]
+fn mock_policies_preview_publish_round_trip() {
+    let mut mock = Mock::sample();
+    mock.gpo = Some(Ok(sample_gpo()));
+    let overview = run(mock.list_gpo_overview()).expect("gpo overview");
+    assert!(overview.can_manage);
+    assert_eq!(overview.position_rules().len(), 1);
+    assert_eq!(overview.tasks[0].position_name, "Operations Manager");
+    let input = new_gpo_policy(
+        &overview,
+        "pos-1",
+        "conn-1",
+        "gpo-9",
+        "grp-1",
+        "ou-1",
+        "Map the operations GPO",
+    )
+    .expect("policy input");
+    assert_eq!(input.expected_version, 3);
+    assert!(matches!(
+        run(mock.preview_gpo_policy(&input)),
+        Err(ItError::Invalid(_))
+    ));
+    mock.gpo_preview = Some(Ok(sample_gpo_preview()));
+    let preview = run(mock.preview_gpo_policy(&input)).expect("gpo preview");
+    assert_eq!(preview.token, GPO_TOKEN);
+    assert_eq!(preview.changes.add, vec!["acct-1".to_owned()]);
+    let key = gpo_publish_key(&input, &preview.token);
+    assert!(matches!(
+        run(mock.publish_gpo_policy(&input, &preview.token, &key)),
+        Err(ItError::Invalid(_))
+    ));
+    mock.gpo_publish = Some(Ok(GpoReceipt {
+        position_id: "pos-1".to_owned(),
+        version: 4,
+        revision: 3,
+        queued: 1,
+        awaiting_account_linkage: 0,
+        directory_status: "pending".to_owned(),
+        endpoint_status: "unconfirmed".to_owned(),
+    }));
+    let receipt = run(mock.publish_gpo_policy(&input, &preview.token, &key)).expect("gpo publish");
+    assert_eq!(receipt.position_id, "pos-1");
+    assert_eq!(receipt.version, 4);
+    assert_eq!(receipt.queued, 1);
+    assert_eq!(receipt.awaiting_account_linkage, 0);
+    mock.gpo_publish = Some(Err(ItError::Unauthorized));
+    assert_eq!(
+        run(mock.publish_gpo_policy(&input, &preview.token, &key)),
+        Err(ItError::Unauthorized)
+    );
+}
+
+#[test]
+fn mock_policies_task_policy_version_covers_nonlegacy_rule() {
+    let mut overview = sample_gpo();
+    overview.rules.push(GpoRule {
+        id: "rule-9".to_owned(),
+        target_kind: "position".to_owned(),
+        target_id: "pos-2".to_owned(),
+        target_name: "Support Lead".to_owned(),
+        version: 7,
+        revision: 1,
+        connection_id: "conn-1".to_owned(),
+        gpo_id: "gpo-2".to_owned(),
+        user_filter_group_id: "grp-2".to_owned(),
+        computer_target_ou_id: "ou-2".to_owned(),
+        active: true,
+        directory_status: "pending".to_owned(),
+        legacy_position_id: String::new(),
+    });
+    overview.tasks.push(GpoTask {
+        position_id: "pos-2".to_owned(),
+        position_name: "Support Lead".to_owned(),
+        version: 2,
+        policy_version: 6,
+        status: "pending".to_owned(),
+        mapping_count: 1,
+        verified_count: 0,
+    });
+    assert_eq!(gpo_expected_version(&overview, "pos-1"), Some(3));
+    assert_eq!(gpo_expected_version(&overview, "pos-2"), Some(6));
+    assert_eq!(gpo_expected_version(&overview, "pos-9"), None);
+    assert!(new_gpo_policy(
+        &overview,
+        "pos-1",
+        "conn-1",
+        "gpo-9",
+        "grp-1",
+        "ou-1",
+        "Map the operations GPO",
+    )
+    .is_some());
+    assert_eq!(
+        new_gpo_policy(
+            &overview,
+            "pos-2",
+            "conn-1",
+            "gpo-9",
+            "grp-1",
+            "ou-1",
+            "Map the operations GPO",
+        )
+        .map(|input| input.expected_version),
+        Some(6)
+    );
+}
+
+#[test]
+fn mock_policies_policy_version_covers_unmapped_and_never_mapped() {
+    let mut overview = sample_gpo();
+    overview.rules.push(GpoRule {
+        id: "legacy-position:pos-2".to_owned(),
+        target_kind: "position".to_owned(),
+        target_id: "pos-2".to_owned(),
+        target_name: "Support Lead".to_owned(),
+        version: 9,
+        revision: 1,
+        connection_id: "conn-1".to_owned(),
+        gpo_id: "gpo-2".to_owned(),
+        user_filter_group_id: "grp-2".to_owned(),
+        computer_target_ou_id: "ou-2".to_owned(),
+        active: false,
+        directory_status: "pending".to_owned(),
+        legacy_position_id: "pos-2".to_owned(),
+    });
+    overview.tasks.push(GpoTask {
+        position_id: "pos-2".to_owned(),
+        position_name: "Support Lead".to_owned(),
+        version: 2,
+        policy_version: 4,
+        status: "pending".to_owned(),
+        mapping_count: 0,
+        verified_count: 0,
+    });
+    overview.tasks.push(GpoTask {
+        position_id: "pos-3".to_owned(),
+        position_name: "Field Lead".to_owned(),
+        version: 1,
+        policy_version: 0,
+        status: "pending".to_owned(),
+        mapping_count: 0,
+        verified_count: 0,
+    });
+    assert_eq!(gpo_expected_version(&overview, "pos-2"), Some(4));
+    assert_eq!(gpo_expected_version(&overview, "pos-3"), Some(0));
+    assert_eq!(
+        new_gpo_policy(
+            &overview,
+            "pos-2",
+            "conn-1",
+            "gpo-9",
+            "grp-1",
+            "ou-1",
+            "Map the operations GPO",
+        )
+        .map(|input| input.expected_version),
+        Some(4)
+    );
+    assert_eq!(
+        new_gpo_policy(
+            &overview,
+            "pos-3",
+            "conn-1",
+            "gpo-9",
+            "grp-1",
+            "ou-1",
+            "Map the operations GPO",
+        )
+        .map(|input| input.expected_version),
+        Some(0)
+    );
+    for rule_id in ["rule-dup-1", "rule-dup-2"] {
+        overview.rules.push(GpoRule {
+            id: rule_id.to_owned(),
+            target_kind: "position".to_owned(),
+            target_id: "pos-2".to_owned(),
+            target_name: "Support Lead".to_owned(),
+            version: 5,
+            revision: 1,
+            connection_id: "conn-1".to_owned(),
+            gpo_id: "gpo-2".to_owned(),
+            user_filter_group_id: "grp-2".to_owned(),
+            computer_target_ou_id: "ou-2".to_owned(),
+            active: true,
+            directory_status: "pending".to_owned(),
+            legacy_position_id: "pos-2".to_owned(),
+        });
+    }
+    assert_eq!(gpo_expected_version(&overview, "pos-2"), None);
+    assert!(new_gpo_policy(
+        &overview,
+        "pos-2",
+        "conn-1",
+        "gpo-9",
+        "grp-1",
+        "ou-1",
+        "Map the operations GPO",
+    )
+    .is_none());
+}
+
+#[test]
+fn policies_grant_opens_only_for_allowed_ready_and_unknown() {
+    assert_eq!(policies_grant(None), Grant::Pending);
+    let ready = Ok(sample_gpo());
+    assert_eq!(policies_grant(Some(&ready)), Grant::Granted);
+    for error in [
+        ItError::Unauthorized,
+        ItError::Denied("no".to_owned()),
+        ItError::NotFound,
+    ] {
+        let denied = Err(error);
+        assert_eq!(policies_grant(Some(&denied)), Grant::Denied);
+        let probes = Probes {
+            policies: Some(&denied),
+            ..Default::default()
+        };
+        assert_eq!(suite_grant(Section::Policies, probes), Grant::Denied);
+        assert!(!suite_open(probes).contains(&Section::Policies));
+    }
+    for error in [
+        ItError::Unavailable("down".to_owned()),
+        ItError::Invalid("bad".to_owned()),
+        ItError::Conflict("changed".to_owned()),
+        ItError::Uncertain("lost".to_owned()),
+    ] {
+        let unknown = Err(error);
+        assert_eq!(policies_grant(Some(&unknown)), Grant::Unknown);
+    }
+    let probes = Probes {
+        policies: Some(&ready),
+        ..Default::default()
+    };
+    assert_eq!(suite_grant(Section::Policies, probes), Grant::Granted);
+    assert!(suite_open(probes).contains(&Section::Policies));
 }

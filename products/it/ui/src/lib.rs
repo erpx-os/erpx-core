@@ -2,6 +2,7 @@ pub mod ai_admin;
 pub mod approvals;
 pub mod directory;
 pub mod executive;
+pub mod gpo;
 pub mod notifications;
 pub mod port;
 pub mod readiness;
@@ -41,6 +42,12 @@ pub use executive::{
     build_save_request, can_change_widgets, can_restore, can_save, parse_saved, restore_key,
     revoke_shares, save_filters_ok, save_key, save_request_ok, save_signature, share_revoke_key,
 };
+pub use gpo::{
+    GpoChanges, GpoFut, GpoHolder, GpoOverview, GpoPolicyInput, GpoPort, GpoPosition, GpoPreview,
+    GpoReceipt, GpoRule, GpoTask, HttpGpoPort, PoliciesList, gpo_expected_version,
+    gpo_positions, gpo_publish_key, new_gpo_policy, parse_gpo_preview, parse_gpo_receipt,
+    parse_overview, policies_grant,
+};
 pub use notifications::{HttpNotificationsPort, NotificationPort, Notifications};
 pub use port::{
     AccessPermission, AccessPreview, AccessReceipt, AccessRole, AccessSnapshot, AccessSubject,
@@ -63,7 +70,7 @@ pub use resources::{
 pub use screens::{
     AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
     AssignmentRecord, DirectorySection, EntryList, EntryRecord, ExecutiveSection, Grant, HeldApply, ItSuite,
-    NotificationsSection, PlatformUsageSection, Probes, ReadinessSection, ResourcesSection, Section, SettingsSection, UsageSection, agent_row,
+    NotificationsSection, PlatformUsageSection, PoliciesSection, Probes, ReadinessSection, ResourcesSection, Section, SettingsSection, UsageSection, agent_row,
     dir_case_row, dir_case_rows, dir_connection_row, dir_connection_rows, dir_job_row, dir_job_rows,
     res_operation_row, res_operation_rows, res_package_row, res_package_rows,
     set_group_row, set_group_rows, set_mapping_row, set_mapping_rows, set_role_row, set_role_rows,
