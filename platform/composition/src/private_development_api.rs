@@ -1429,6 +1429,15 @@ enum Profile {
     Production,
     Test,
 }
+fn public_assignment_selection(profile: Profile) -> bool {
+    matches!(
+        profile,
+        Profile::OasisDemoStaging
+            | Profile::Development
+            | Profile::Production
+            | Profile::Test
+    )
+}
 /// A selected database is either a disposable leased development database or a
 /// durable private production database. Both expose the same pool operations.
 pub(crate) struct HoldingConfiguration {
@@ -13777,6 +13786,15 @@ fn branding_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<Compa
     (!companies.is_empty()).then_some(companies)
 }
 
+fn pms_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<CompanyId>> {
+    (!companies.is_empty()).then_some(companies)
+}
+
+#[cfg(feature = "existing-business")]
+fn organization_nodes_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<CompanyId>> {
+    (!companies.is_empty()).then_some(companies)
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -15592,6 +15610,8 @@ async fn assemble_checked(
             );
         }
     }
+    let assignment_selection = public_assignment_selection(config.profile);
+    let company_selection = public_assignment_selection(config.profile);
     let mut pms_night_targets = Vec::new();
     if let Some(catalogue) = business_catalogue {
         let finance_package_mode =
@@ -18020,6 +18040,170 @@ async fn assemble_checked(
                     },
                 );
             }
+            if let Some(authorized) = pms_companies(companies) {
+                let pms_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pms",
+                    pools[i + 1].clone(),
+                )?;
+                let pms_authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pms_pool.clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_PMS_CONFIGURATION_INVALID")?,
+                );
+                let mut pms_service = crate::pms::PmsService::new(
+                    pms_authorizer.clone(),
+                    crate::pms::PmsConfiguration::with_companies(
+                        holding.registration.holding_id.clone(),
+                        authorized.clone(),
+                    ),
+                    Arc::new(SharedClock(clock.clone())),
+                );
+                if let Some(booking_mail) =
+                    crate::pms::PmsService::<SharedClock>::booking_mail_config(format!(
+                        "https://{}",
+                        holding.host
+                    ))
+                {
+                    pms_service = pms_service.with_booking_mail_config(booking_mail);
+                }
+                pms_service = pms_service.with_pool(pms_pool.clone());
+                match holding_product_pools
+                    .get(&(holding.registration.holding_id.clone(), "pos".to_owned()))
+                {
+                    Some(pos_pool) => {
+                        pms_service = pms_service.with_pos_pool(pos_pool.clone());
+                    }
+                    None => {
+                        match config
+                            .scoped_product_database(&holding.registration.holding_id, "pos")
+                        {
+                            Ok(_) => {
+                                let pos_pool = selected_product_pool(
+                                    config,
+                                    holding_product_pools,
+                                    &holding.registration.holding_id,
+                                    "pos",
+                                    pms_pool.clone(),
+                                )?;
+                                pms_service = pms_service.with_pos_pool(pos_pool);
+                            }
+                            Err(error) if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
+                            Err(_) => return Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
+                        }
+                    }
+                }
+                let pms_service = Arc::new(pms_service);
+                for night_company in authorized.iter() {
+                    if let Some(target) = pms_night_jobs::Target::installed(
+                        Arc::clone(&pms_service),
+                        holding.registration.holding_id.clone(),
+                        night_company.clone(),
+                    ) {
+                        pms_night_targets.push(target);
+                    }
+                }
+                let pms_backend = Arc::new(crate::pms::PmsBackend::new(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    pms_service,
+                ));
+                pms_targets.push(erpx_pms_server::public::pms_http::PmsHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: pms_backend.clone(),
+                });
+                front_catch_all_targets.push(
+                    erpx_work_projection_server::public::front_catchall::FrontCatchAllTarget {
+                        host: holding.host.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: front_backend.clone(),
+                    },
+                );
+                for host in [
+                    holding.host.clone(),
+                    "booking-dev-erpx.jesadakorn.com".to_owned(),
+                ] {
+                    pms_public_booking_targets.push(
+                        erpx_pms_server::public::public_booking_http::PublicBookingTarget {
+                            origin: format!("https://{host}"),
+                            host,
+                            holding_slug: holding.registration.slug.clone(),
+                            backend: pms_backend.clone(),
+                        },
+                    );
+                }
+                pms_payment_status_targets.push(
+                    erpx_pms_server::public::payment_status::PmsPaymentStatusHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        backend: pms_backend.clone(),
+                    },
+                );
+                pms_stay_room_targets.push(
+                    erpx_pms_server::public::stay_room::PmsStayRoomHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: pms_backend.clone(),
+                    },
+                );
+                pms_room_command_targets.push(
+                    erpx_pms_server::public::room_command::PmsRoomCommandHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: pms_backend.clone(),
+                    },
+                );
+                pms_report_targets.push(erpx_pms_server::public::report::PmsReportHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: pms_backend.clone(),
+                });
+                pms_reservation_targets.push(
+                    erpx_pms_server::public::reservation::PmsReservationHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: pms_backend.clone(),
+                    },
+                );
+                pms_guest_account_targets.push(
+                    erpx_pms_server::public::guest_account::PmsGuestAccountHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: pms_backend,
+                    },
+                );
+            }
+            #[cfg(feature = "existing-business")]
+            if let Some(authorized) = organization_nodes_companies(companies) {
+                organization_targets
+                    .push(crate::organization_nodes_http::OrganizationNodesTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    service: Arc::new(crate::organization_nodes::OrganizationNodeService::new(
+                        authorizer.clone(),
+                        crate::organization_nodes::OrganizationNodesConfiguration::with_companies(
+                            holding.registration.holding_id.clone(),
+                            authorized.clone(),
+                        ),
+                        Arc::new(SharedClock(clock.clone())),
+                    )),
+                });
+            }
             for company in companies {
                 if !config
                     .finance_journal_reads
@@ -18253,130 +18437,6 @@ async fn assemble_checked(
                     )
                     .map_err(|_| "PRIVATE_API_ASSETS_READ_CONFIGURATION_INVALID")?,
                 );
-                let pms_pool = selected_product_pool(
-                    config,
-                    holding_product_pools,
-                    &holding.registration.holding_id,
-                    "pms",
-                    pools[i + 1].clone(),
-                )?;
-                let pms_authorizer = Arc::new(
-                    HoldingWorkAuthorizer::new(
-                        pools[0].clone(),
-                        pms_pool.clone(),
-                        holding.registration.holding_id.clone(),
-                        (*config.policy).clone(),
-                        clock.clone(),
-                        config.holdings_registry.clone(),
-                    )
-                    .map_err(|_| "PRIVATE_API_PMS_CONFIGURATION_INVALID")?,
-                );
-                let mut pms_service = crate::pms::PmsService::new(
-                    pms_authorizer.clone(),
-                    crate::pms::PmsConfiguration::new(
-                        holding.registration.holding_id.clone(),
-                        company.clone(),
-                    ),
-                    Arc::new(SharedClock(clock.clone())),
-                );
-                if let Some(booking_mail) =
-                    crate::pms::PmsService::<SharedClock>::booking_mail_config(format!(
-                        "https://{}",
-                        holding.host
-                    ))
-                {
-                    pms_service = pms_service.with_booking_mail_config(booking_mail);
-                }
-                pms_service = pms_service.with_pool(pms_pool.clone());
-                match holding_product_pools
-                    .get(&(holding.registration.holding_id.clone(), "pos".to_owned()))
-                {
-                    Some(pos_pool) => {
-                        pms_service = pms_service.with_pos_pool(pos_pool.clone());
-                    }
-                    None => {
-                        match config.scoped_product_database(
-                            &holding.registration.holding_id,
-                            "pos",
-                        ) {
-                            Ok(_) => {
-                                let pos_pool = selected_product_pool(
-                                    config,
-                                    holding_product_pools,
-                                    &holding.registration.holding_id,
-                                    "pos",
-                                    pms_pool.clone(),
-                                )?;
-                                pms_service = pms_service.with_pos_pool(pos_pool);
-                            }
-                            Err(error)
-                                if error.code == "SCOPED_PRODUCT_DATABASE_REQUIRED" => {}
-                            Err(_) => return Err("SCOPED_PRODUCT_DATABASE_MISMATCH"),
-                        }
-                    }
-                }
-                let pms_service = Arc::new(pms_service);
-                if let Some(target) = pms_night_jobs::Target::installed(
-                    Arc::clone(&pms_service),
-                    holding.registration.holding_id.clone(),
-                    company.clone(),
-                ) {
-                    pms_night_targets.push(target);
-                }
-                let pms_backend = Arc::new(crate::pms::PmsBackend::new(
-                    config.policy.clone(),
-                    Arc::new(FinanceJournalReadScopeHeaders),
-                    pms_service,
-                ));
-                pms_targets.push(erpx_pms_server::public::pms_http::PmsHttpTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: pms_backend.clone(),
-                });
-                front_catch_all_targets.push(
-                    erpx_work_projection_server::public::front_catchall::FrontCatchAllTarget {
-                        host: holding.host.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: front_backend.clone(),
-                    },
-                );
-                for host in [
-                    holding.host.clone(),
-                    "booking-dev-erpx.jesadakorn.com".to_owned(),
-                ] {
-                    pms_public_booking_targets.push(
-                        erpx_pms_server::public::public_booking_http::PublicBookingTarget {
-                            origin: format!("https://{host}"),
-                            host,
-                            holding_slug: holding.registration.slug.clone(),
-                            backend: pms_backend.clone(),
-                        },
-                    );
-                }
-                pms_payment_status_targets.push(
-                    erpx_pms_server::public::payment_status::PmsPaymentStatusHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        backend: pms_backend.clone(),
-                    },
-                );
-                pms_stay_room_targets.push(
-                    erpx_pms_server::public::stay_room::PmsStayRoomHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: pms_backend.clone(),
-                    },
-                );
-                pms_room_command_targets.push(
-                    erpx_pms_server::public::room_command::PmsRoomCommandHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: pms_backend.clone(),
-                    },
-                );
                 routine_targets.push(
                     erpx_operations_server::public::routine_commands_http::RoutineHttpTarget {
                         host: holding.host.clone(),
@@ -18394,28 +18454,6 @@ async fn assemble_checked(
                                 Arc::new(SharedClock(clock.clone())),
                             )),
                         )),
-                    },
-                );
-                pms_report_targets.push(erpx_pms_server::public::report::PmsReportHttpTarget {
-                    host: holding.host.clone(),
-                    holding_slug: holding.registration.slug.clone(),
-                    origin: format!("https://{}", holding.host),
-                    backend: pms_backend.clone(),
-                });
-                pms_reservation_targets.push(
-                    erpx_pms_server::public::reservation::PmsReservationHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: pms_backend.clone(),
-                    },
-                );
-                pms_guest_account_targets.push(
-                    erpx_pms_server::public::guest_account::PmsGuestAccountHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: pms_backend,
                     },
                 );
                 #[cfg(feature = "existing-business")]
@@ -19559,21 +19597,6 @@ async fn assemble_checked(
                         )),
                     ));
                 }
-                #[cfg(feature = "existing-business")]
-                organization_targets.push(
-                    crate::organization_nodes_http::OrganizationNodesTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        service: Arc::new(crate::organization_nodes::OrganizationNodeService::new(
-                            authorizer.clone(),
-                            crate::organization_nodes::OrganizationNodesConfiguration::new(
-                                holding.registration.holding_id.clone(),
-                                company.clone(),
-                            ),
-                            Arc::new(SharedClock(clock.clone())),
-                        )),
-                    },
-                );
                 #[cfg(feature = "existing-business")]
                 let talent_lifecycle_backend =
                     Arc::new(crate::talent_lifecycle::TalentBackend::new(
@@ -27684,7 +27707,7 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_identity_access_server::public::native_lane_44::router_for_holdings_with_browser_selection(
                     identity_targets,
-                    matches!(config.profile, Profile::Test),
+                    !assignment_selection,
                 )
                 .map_err(|_| "PRIVATE_API_IDENTITY_LANE44_INVALID")?,
             );
@@ -30730,20 +30753,8 @@ if !finance_payment_export_stub_targets.is_empty() {
                 Arc::new(FieldServiceReadScopeHeaders),
                 Arc::new(SharedClock(clock.clone())),
                 work_roles,
-                matches!(
-                    config.profile,
-                    Profile::OasisDemoStaging
-                        | Profile::Development
-                        | Profile::Production
-                        | Profile::Test
-                ),
-                matches!(
-                    config.profile,
-                    Profile::OasisDemoStaging
-                        | Profile::Development
-                        | Profile::Production
-                        | Profile::Test
-                ),
+                assignment_selection,
+                company_selection,
             )
             .map_err(|_| "PRIVATE_API_FIELD_SERVICE_CONFIGURATION_INVALID")?,
         );
@@ -49307,5 +49318,86 @@ mod branding_companies_tests {
     #[test]
     fn branding_companies_rejects_empty_set() {
         assert_eq!(branding_companies(&BTreeSet::new()), None);
+    }
+}
+#[cfg(test)]
+mod pms_companies_tests {
+    use super::*;
+
+    #[test]
+    fn pms_companies_accepts_every_authorized_company_per_holding() {
+        let many: BTreeSet<CompanyId> = (0..257)
+            .map(|i| CompanyId::new(format!("local-co-{i}")).unwrap())
+            .collect();
+        let accepted = pms_companies(&many).unwrap();
+        assert_eq!(accepted.len(), 257);
+        assert!(accepted.contains(&CompanyId::new("local-co-0").unwrap()));
+        assert!(accepted.contains(&CompanyId::new("local-co-256").unwrap()));
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration =
+            crate::pms::PmsConfiguration::with_companies(holding.clone(), accepted.clone());
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        assert!(configuration.allows(&holding, &CompanyId::new("local-co-256").unwrap()));
+        assert!(!configuration.allows(&holding, &CompanyId::new("local-co-257").unwrap()));
+        assert!(!configuration.allows(
+            &HoldingId::new("h002").unwrap(),
+            &CompanyId::new("local-co-0").unwrap()
+        ));
+    }
+
+    #[test]
+    fn pms_companies_rejects_empty_set() {
+        assert_eq!(pms_companies(&BTreeSet::new()), None);
+    }
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod organization_nodes_companies_tests {
+    use super::*;
+
+    #[test]
+    fn organization_nodes_companies_accepts_every_authorized_company_per_holding() {
+        let many: BTreeSet<CompanyId> = (0..257)
+            .map(|i| CompanyId::new(format!("local-co-{i}")).unwrap())
+            .collect();
+        let accepted = organization_nodes_companies(&many).unwrap();
+        assert_eq!(accepted.len(), 257);
+        assert!(accepted.contains(&CompanyId::new("local-co-0").unwrap()));
+        assert!(accepted.contains(&CompanyId::new("local-co-256").unwrap()));
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration =
+            crate::organization_nodes::OrganizationNodesConfiguration::with_companies(
+                holding.clone(),
+                accepted.clone(),
+            );
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        assert!(configuration.allows(&holding, &CompanyId::new("local-co-256").unwrap()));
+        assert!(!configuration.allows(&holding, &CompanyId::new("local-co-257").unwrap()));
+        assert!(!configuration.allows(
+            &HoldingId::new("h002").unwrap(),
+            &CompanyId::new("local-co-0").unwrap()
+        ));
+    }
+
+    #[test]
+    fn organization_nodes_companies_rejects_empty_set() {
+        assert_eq!(organization_nodes_companies(&BTreeSet::new()), None);
+    }
+}
+#[cfg(test)]
+mod assignment_selection_tests {
+    use super::*;
+
+    #[test]
+    fn work_roles_owns_assignment_selection_in_every_profile() {
+        for profile in [
+            Profile::OasisDemoStaging,
+            Profile::Development,
+            Profile::Production,
+            Profile::Test,
+        ] {
+            assert!(public_assignment_selection(profile));
+        }
     }
 }

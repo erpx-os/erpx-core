@@ -2176,6 +2176,9 @@ mod tests {
         }
     }
     fn launch_router() -> axum::Router {
+        test_router(true, false)
+    }
+    fn test_router(assignment_selection: bool, company_selection: bool) -> axum::Router {
         let policy = super::Arc::new(super::AccountPolicy {
             account_origin: "https://account.example.test".into(),
             account_host: "account.example.test".into(),
@@ -2207,8 +2210,8 @@ mod tests {
             super::Arc::new(NoScopes),
             super::Arc::new(FixedClock),
             Vec::new(),
-            true,
-            false,
+            assignment_selection,
+            company_selection,
         )
         .unwrap()
     }
@@ -2248,6 +2251,92 @@ mod tests {
             .unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
         assert!(response.headers().get(axum::http::header::LOCATION).is_none());
+    }
+    struct LaneProbe;
+
+    impl erpx_identity_access_server::public::native_lane_44::NativeRouteBackend for LaneProbe {
+        fn execute<'a>(
+            &'a self,
+            request: erpx_identity_access_server::public::native_lane_44::RouteRequest<'a>,
+        ) -> erpx_identity_access_server::public::native_lane_44::RouteFuture<'a, erpx_identity_access_server::public::native_lane_44::RouteReply> {
+            Box::pin(async move {
+                Ok(erpx_identity_access_server::public::native_lane_44::RouteReply::data(
+                    serde_json::json!({
+                        "family": format!("{:?}", request.family),
+                        "method": format!("{:?}", request.method),
+                    }),
+                ))
+            })
+        }
+    }
+    fn lane44_router(browser_selection: bool) -> axum::Router {
+        erpx_identity_access_server::public::native_lane_44::router_for_holdings_with_browser_selection(
+            vec![(
+                erpx_identity_access_server::public::native_lane_44::LaneTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "acme".into(),
+                    origin: "https://acme.example.test".into(),
+                },
+                super::Arc::new(LaneProbe)
+                    as super::Arc<
+                        dyn erpx_identity_access_server::public::native_lane_44::NativeRouteBackend,
+                    >,
+            )],
+            browser_selection,
+        )
+        .unwrap()
+    }
+    #[tokio::test]
+    async fn selection_and_lane44_routers_merge_without_duplicate_assignment_route() {
+        use axum::body::Body;
+        use axum::http::Request;
+        use tower::ServiceExt;
+        let send = |method: &'static str, uri: &'static str, body: &'static str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .header("host", "acme.example.test")
+                .header("origin", "https://acme.example.test")
+                .body(Body::from(body.to_owned()))
+                .unwrap()
+        };
+        let payload = |bytes: axum::body::Bytes| {
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()
+        };
+        let router = test_router(true, true).merge(lane44_router(false));
+        let response = router
+            .clone()
+            .oneshot(send("GET", "/api/v1/holdings/acme/assignments/active", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        let body = payload(axum::body::to_bytes(response.into_body(), 65536).await.unwrap());
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let response = router
+            .clone()
+            .oneshot(send("POST", "/api/v1/holdings/acme/assignments/active", "{}"))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::NOT_FOUND);
+        let body = payload(axum::body::to_bytes(response.into_body(), 65536).await.unwrap());
+        assert_eq!(body["error"]["code"], "NOT_FOUND");
+        let response = router
+            .clone()
+            .oneshot(send("GET", "/api/v1/holdings/acme/iam/overview", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = payload(axum::body::to_bytes(response.into_body(), 65536).await.unwrap());
+        assert_eq!(body["data"]["family"], "Iam");
+        let router = test_router(false, false).merge(lane44_router(true));
+        let response = router
+            .oneshot(send("GET", "/api/v1/holdings/acme/assignments/active", ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), axum::http::StatusCode::OK);
+        let body = payload(axum::body::to_bytes(response.into_body(), 65536).await.unwrap());
+        assert_eq!(body["data"]["family"], "AssignmentsActive");
+        assert_eq!(body["data"]["method"], "Get");
     }
     #[test]
     fn launch_form_reads_the_triple() {

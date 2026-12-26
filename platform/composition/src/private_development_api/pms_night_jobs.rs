@@ -25,7 +25,7 @@ impl<C: Clock + Send + Sync + 'static> Target<C> {
         holding: HoldingId,
         company: CompanyId,
     ) -> Option<Self> {
-        if service.company() != &company {
+        if !service.allows(&holding, &company) {
             return None;
         }
         Some(Self {
@@ -92,7 +92,7 @@ pub fn register<C: Clock + Send + Sync + 'static>(targets: Vec<Target<C>>) -> Op
         Box::pin(async move {
             let mut first_error: Option<BusinessError> = None;
             for target in targets.iter() {
-                match target.service.drain_night_audit_installed().await {
+                match target.service.drain_night_audit_installed_for(&target.company).await {
                     Ok(report) => {
                         if report.completed + report.blocked + report.retry > 0 {
                             eprintln!(
@@ -293,5 +293,121 @@ mod tests {
         assert!(calls.load(Ordering::SeqCst) >= 2);
         handle.stop().await;
         assert!(!handle.is_running());
+    }
+
+    fn lazy_pool() -> erpx_platform_runtime_server::public::postgres::DatabasePool {
+        use erpx_platform_runtime_server::public::postgres::{
+            DatabaseConfig, PoolLimits, connect_pool_lazy,
+        };
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn service(
+        configuration: crate::pms::PmsConfiguration,
+    ) -> Arc<crate::pms::PmsService<erpx_identity_access_server::public::SystemAccountClock>> {
+        use erpx_identity_access_server::public::{
+            AccountPolicy, HoldingOrigin, effective_authority::HoldingWorkAuthorizer,
+        };
+        let policy = AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: Vec::new(),
+        };
+        let registry = Arc::new(
+            erpx_identity_access_server::public::account_holding_bindings::ConfiguredHoldingRegistry::new(
+                &policy,
+                vec![erpx_identity_access_server::public::account_holding_bindings::ConfiguredAccountHolding {
+                    holding_id: HoldingId::new("h001").unwrap(),
+                    slug: "acme".to_owned(),
+                    write_binding: "HOLDING_H001_DB".to_owned(),
+                    read_binding: "HOLDING_H001_READ_DB".to_owned(),
+                    files_binding: "HOLDING_H001_FILES".to_owned(),
+                }],
+            )
+            .unwrap(),
+        );
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                lazy_pool(),
+                lazy_pool(),
+                HoldingId::new("h001").unwrap(),
+                policy,
+                Arc::new(erpx_identity_access_server::public::SystemAccountClock),
+                registry,
+            )
+            .unwrap(),
+        );
+        Arc::new(crate::pms::PmsService::new(
+            authorizer,
+            configuration,
+            Arc::new(erpx_identity_access_server::public::SystemAccountClock),
+        ))
+    }
+
+    #[tokio::test]
+    async fn installed_accepts_only_authorized_company_in_holding() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other_holding = HoldingId::new("h002").unwrap();
+        let multi = service(crate::pms::PmsConfiguration::with_companies(
+            holding.clone(),
+            BTreeSet::from([
+                CompanyId::new("acme-co").unwrap(),
+                CompanyId::new("north-co").unwrap(),
+            ]),
+        ));
+        assert!(
+            Target::installed(
+                Arc::clone(&multi),
+                holding.clone(),
+                CompanyId::new("acme-co").unwrap(),
+            )
+            .is_some()
+        );
+        assert!(
+            Target::installed(
+                Arc::clone(&multi),
+                holding.clone(),
+                CompanyId::new("north-co").unwrap(),
+            )
+            .is_some()
+        );
+        assert!(
+            Target::installed(
+                Arc::clone(&multi),
+                holding.clone(),
+                CompanyId::new("other-co").unwrap(),
+            )
+            .is_none()
+        );
+        assert!(
+            Target::installed(multi, other_holding, CompanyId::new("acme-co").unwrap()).is_none()
+        );
+        let sole = service(crate::pms::PmsConfiguration::new(
+            holding.clone(),
+            CompanyId::new("acme-co").unwrap(),
+        ));
+        assert!(
+            Target::installed(
+                Arc::clone(&sole),
+                holding.clone(),
+                CompanyId::new("acme-co").unwrap(),
+            )
+            .is_some()
+        );
+        assert!(
+            Target::installed(sole, holding, CompanyId::new("north-co").unwrap()).is_none()
+        );
     }
 }
