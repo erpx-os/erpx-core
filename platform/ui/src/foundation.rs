@@ -24439,24 +24439,133 @@ impl PartialEq for RecruitPort {
     }
 }
 
+struct RecruitBytes {
+    inner: Live,
+    base: String,
+    slug: String,
+}
+
+fn recruit_upload_ok(base: &str, slug: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if !erpx_client::slug(slug)
+        || url.is_empty()
+        || url.bytes().any(|byte| {
+            byte <= b' ' || byte == b'\\' || byte == b'?' || byte == b'#'
+        })
+    {
+        return false;
+    }
+    let prefix = format!("{base}/api/v1/holdings/{slug}/uploads/");
+    let Some(intent) = url
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    let lower = intent.to_ascii_lowercase();
+    !intent.is_empty()
+        && !intent.contains('/')
+        && !intent.contains('@')
+        && intent != "."
+        && intent != ".."
+        && !intent.contains("..")
+        && !lower.contains("%2f")
+        && !lower.contains("%5c")
+        && !lower.contains("%2e")
+        && upload_segment_ok(intent)
+}
+
+fn recruit_bytes(
+    inner: Live,
+    base: String,
+    slug: String,
+) -> Arc<dyn erpx_recruit_product_ui::BytesTransport> {
+    Arc::new(RecruitBytes { inner, base, slug })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_recruit_product_ui::BytesTransport for RecruitBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !recruit_upload_ok(&self.base, &self.slug, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_recruit_product_ui::BytesTransport for RecruitBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !recruit_upload_ok(&self.base, &self.slug, url) {
+            return Err("document upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn recruit_xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| "browser request failed: network unavailable".to_owned())
+}
+
 fn live_recruit_port(held: Option<erpx_client::Context>) -> RecruitPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
+    let (base, slug, anchor, transport, bytes) = match live_config() {
         Ok(config) => (
             config.base.clone(),
             config.slug.clone(),
             config.anchor.clone(),
             client_transport(config.fingerprint.clone()),
+            Some(recruit_bytes(
+                client_transport(config.fingerprint.clone()),
+                config.base.clone(),
+                config.slug.clone(),
+            )),
         ),
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
             blocked_transport(error),
+            None,
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -24471,6 +24580,9 @@ fn live_recruit_port(held: Option<erpx_client::Context>) -> RecruitPort {
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_recruit_product_ui::HttpRecruitPort::new(base, slug, headers, transport);
+    if let Some(bytes) = bytes {
+        http = http.with_document_transport(bytes);
+    }
     if let Some(context) = context {
         http = http.with_context(context);
     }
@@ -24507,6 +24619,209 @@ fn recruit_id_trims_and_rejects_empty() {
     assert_eq!(recruit_id("req\n1"), None);
     assert_eq!(recruit_id(&"x".repeat(200)), Some("x".repeat(200)));
     assert_eq!(recruit_id(&"x".repeat(201)), None);
+}
+
+#[cfg(test)]
+#[test]
+fn recruit_upload_ok_allows_only_same_origin_upload_content() {
+    let base = "https://acme.example.test";
+    let good = "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content";
+    assert!(recruit_upload_ok(base, "acme", good));
+    assert!(recruit_upload_ok(
+        "https://acme.example.test/",
+        "acme",
+        good
+    ));
+    assert!(recruit_upload_ok(
+        "",
+        "acme",
+        "/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!recruit_upload_ok(base, "other", good));
+    assert!(!recruit_upload_ok(base, "", good));
+    assert!(recruit_upload_ok(
+        base,
+        "a1-b_c",
+        &format!("{base}/api/v1/holdings/a1-b_c/uploads/intent-1/content")
+    ));
+    for slug in [
+        "acme/../victim",
+        "acme%2f..%2fvictim",
+        "acme%252f..%252fvictim",
+        "%2e%2e",
+        ".",
+        "..",
+        "acme\\victim",
+        "acme@evil",
+        "ac me",
+        "ACME",
+        "ac.me",
+        "acme?x=1",
+        "acme#frag",
+    ] {
+        assert!(
+            !recruit_upload_ok(
+                base,
+                slug,
+                &format!("{base}/api/v1/holdings/{slug}/uploads/intent-1/content")
+            ),
+            "{slug}"
+        );
+    }
+    assert!(!recruit_upload_ok(
+        base,
+        &"x".repeat(129),
+        &format!(
+            "{base}/api/v1/holdings/{}/uploads/intent-1/content",
+            "x".repeat(129)
+        )
+    ));
+    for denied in [
+        "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+        "https://acme.example.test.evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+        "https://acme.example.test@evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+        "//evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/other/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/talent/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/other",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content?x=1",
+        "https://acme.example.test\\api\\v1\\holdings\\acme\\uploads\\intent-1\\content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads//content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads//intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/extra/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/../../evil/content",
+        "https://acme.example.test/api/v1/holdings/../uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/./content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/.%2E/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e./content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%2e/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent%2f1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent%5c1/content",
+        "https://acme.example.test/api/v1/holdings/acme%5C..%5Cvictim/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/%252e%252e/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%252f..%252fevil/content",
+        "https://acme.example.test/api/v1/holdings/acme%2f..%2fvictim/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent 1/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent@evil/content",
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1%09/content",
+        "",
+    ] {
+        assert!(!recruit_upload_ok(base, "acme", denied), "{denied}");
+    }
+    assert!(!recruit_upload_ok(
+        "",
+        "acme",
+        "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!recruit_upload_ok(
+        "",
+        "acme",
+        "//evil.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(!recruit_upload_ok(
+        "",
+        "acme",
+        "/api/v1/holdings/acme/uploads/../evil/content"
+    ));
+    assert!(!recruit_upload_ok(
+        "",
+        "acme",
+        "/api/v1/holdings/acme/uploads/%2e%2e%2fevil/content"
+    ));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let bytes = RecruitBytes {
+            inner: blocked_transport("config invalid".to_owned()),
+            base: base.to_owned(),
+            slug: "acme".to_owned(),
+        };
+        let denied = erpx_recruit_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://evil.example.test/api/v1/holdings/acme/uploads/intent-1/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(denied.err(), Some("document upload URL refused".to_owned()));
+        let traversal = erpx_recruit_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://acme.example.test/api/v1/holdings/acme/uploads/%2e%2e/evil/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(
+            traversal.err(),
+            Some("document upload URL refused".to_owned())
+        );
+        let wrong_slug = erpx_recruit_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://acme.example.test/api/v1/holdings/other/uploads/intent-1/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(
+            wrong_slug.err(),
+            Some("document upload URL refused".to_owned())
+        );
+        let bad_slug = RecruitBytes {
+            inner: blocked_transport("config invalid".to_owned()),
+            base: base.to_owned(),
+            slug: "acme%2f..%2fvictim".to_owned(),
+        };
+        let denied_bad_slug = erpx_recruit_product_ui::BytesTransport::put_bytes(
+            &bad_slug,
+            "https://acme.example.test/api/v1/holdings/acme%2f..%2fvictim/uploads/intent-1/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(
+            denied_bad_slug.err(),
+            Some("document upload URL refused".to_owned())
+        );
+        let allowed =
+            erpx_recruit_product_ui::BytesTransport::put_bytes(&bytes, good, &[], b"%PDF-1.7");
+        assert_eq!(allowed.err(), Some("config invalid".to_owned()));
+    }
+    use erpx_recruit_product_ui::RecruitPort as _;
+    use std::future::Future as _;
+    let expected = live_config().is_ok();
+    let port = live_recruit_port(None);
+    let mut available = Box::pin(port.0.document_upload_available());
+    let waker = std::task::Waker::noop();
+    let mut cx = std::task::Context::from_waker(&waker);
+    assert_eq!(
+        available.as_mut().poll(&mut cx),
+        std::task::Poll::Ready(Ok(expected))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn recruit_shell_port_wires_document_transport() {
+    let source = include_str!("foundation.rs");
+    let start = source.find("fn live_recruit_port").expect("recruit port builder");
+    let rest = &source[start..];
+    let end = rest.find("enum RecruitScreen").expect("recruit screen");
+    let builder = &rest[..end];
+    let err_at = builder.find("Err(error)").expect("invalid config arm");
+    let ok = &builder[..err_at];
+    let invalid = &builder[err_at..];
+    assert!(ok.contains("Some(recruit_bytes("));
+    assert!(!invalid.contains("recruit_bytes("));
+    assert!(invalid.contains("None,"));
+    assert_eq!(builder.matches("recruit_bytes(").count(), 1);
+    assert_eq!(
+        builder
+            .matches("client_transport(config.fingerprint.clone())")
+            .count(),
+        2
+    );
+    let port_at = builder.find("HttpRecruitPort::new").expect("http recruit port");
+    let bytes_at = builder
+        .find(".with_document_transport(bytes)")
+        .expect("document transport");
+    assert!(port_at < bytes_at);
+    assert_eq!(builder.matches(".with_document_transport(bytes)").count(), 1);
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
