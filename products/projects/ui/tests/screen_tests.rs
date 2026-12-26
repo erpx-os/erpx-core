@@ -10,11 +10,12 @@ use erpx_projects_product_ui::port::{
     CreateMilestone, DecideCost, DecideHandoff, DecideWorkLog, Fut, GraphActual, GraphEdge,
     GraphPackage, GraphTask, GraphTotals, HandoffPage, HandoffReceipt, HandoffView,
     HttpProjectsPort, LinkActual, Milestone, MilestonePage, PrepareHandoff, Project, ProjectGraph,
-    ProjectTask, ProjectTaskDetail, ProjectPage, ProjectsError, ProjectsPort,
+    ProjectTask, ProjectTaskDetail, ProjectPage, ProjectTaskPage, ProjectsError, ProjectsPort,
     ReserveAttachmentFile, ReserveReceipt,
     ReviseMilestone, ReviseProjectTask, SaveProject, SaveWorkLog, StructureReceipt,
     TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
-    TaskCreationPersonOption, TransitionMilestone, TransitionProjectTask, UnassignTask,
+    TaskCreationPersonOption, TaskCreationWorkspace, TransitionMilestone, TransitionProjectTask,
+    UnassignTask,
     UploadStatus, Wbs, WorkLog,
     WorkLogPage, WorkerAccount, WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption,
     WorkerPersonRef, WorkerStartupView, filter_projects, handoff_next_state, save_command_key,
@@ -42,7 +43,8 @@ use erpx_projects_product_ui::screens::{
     transition_task_key, unassign_task_draft, unassign_task_key, update_task_draft,
     update_task_key,
     upload_file_ok, upload_media_type, upload_status_row, wbs_milestone_sub, worker_denied,
-    worker_searches_visible, worker_view_matches,
+    worker_searches_visible, worker_view_matches, section_fail_visible, task_create_allowed,
+    task_create_denied_reason, tasks_visible,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -6305,4 +6307,102 @@ fn http_get_project_graph_forbidden_and_missing_never_empty() {
     let err = run(http(Rec::down("connection refused")).get_project_graph("project-1"))
         .expect_err("transport down must fail");
     assert_eq!(err, ProjectsError::Unavailable("connection refused".to_owned()));
+}
+
+#[test]
+fn task_creation_hidden_for_denied_and_stale_project() {
+    let template = r#"{"data":{"project":{"id":"ID","company_id":"co1","branch_id":null,"department_id":null,"title":"Alpha","description":"Site build","owner_user_id":"user-1","lifecycle_status":"active","version":2,"updated_at":1768435200000},"can_create":CAN,"reason":REASON,"options":{"people":[],"levels":[],"departments":[]}}}"#;
+    let body = |id: &str, can_create: bool, reason: &str| {
+        template
+            .replace("ID", id)
+            .replace("CAN", &can_create.to_string())
+            .replace("REASON", reason)
+    };
+    let empty_page: Result<ProjectTaskPage, ProjectsError> =
+        Ok(ProjectTaskPage { items: Vec::new() });
+    let denied_record: Result<Option<Project>, ProjectsError> =
+        Err(ProjectsError::Forbidden("No access".to_owned()));
+    assert!(!tasks_visible(
+        "project-1",
+        Some(&denied_record),
+        Some(&empty_page)
+    ));
+    let stale_record: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("project-2", "Beta")));
+    assert!(!tasks_visible(
+        "project-1",
+        Some(&stale_record),
+        Some(&empty_page)
+    ));
+    let denied: Result<TaskCreationWorkspace, ProjectsError> = run(
+        http(Rec::new(
+            403,
+            r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
+        ))
+        .get_project_task_creation_workspace("project-1"),
+    );
+    assert_eq!(
+        denied,
+        Err(ProjectsError::Forbidden("No access".to_owned()))
+    );
+    assert!(!task_create_allowed(Some(&denied)));
+    assert_eq!(task_create_denied_reason(Some(&denied)), None);
+    assert!(!section_fail_visible(Some(&denied)));
+    let missing: Result<TaskCreationWorkspace, ProjectsError> = run(
+        http(Rec::new(
+            404,
+            r#"{"error":{"code":"PROJECT_NOT_FOUND","message":"Project not found."}}"#,
+        ))
+        .get_project_task_creation_workspace("gone"),
+    );
+    assert_eq!(missing, Err(ProjectsError::NotFound));
+    assert!(!task_create_allowed(Some(&missing)));
+    assert!(!section_fail_visible(Some(&missing)));
+    let refused: Result<TaskCreationWorkspace, ProjectsError> = run(
+        http(Rec::new(
+            200,
+            &body("project-1", false, r#""New tasks are unavailable.""#),
+        ))
+        .get_project_task_creation_workspace("project-1"),
+    );
+    let refused_ok = refused.expect("refused workspace");
+    assert!(!refused_ok.can_create);
+    assert_eq!(refused_ok.project.id, "project-1");
+    let refused: Result<TaskCreationWorkspace, ProjectsError> = Ok(refused_ok);
+    assert!(!task_create_allowed(Some(&refused)));
+    assert_eq!(
+        task_create_denied_reason(Some(&refused)).as_deref(),
+        Some("New tasks are unavailable.")
+    );
+    let stale: Result<TaskCreationWorkspace, ProjectsError> = run(
+        http(Rec::new(200, &body("project-2", true, "null")))
+            .get_project_task_creation_workspace("project-1"),
+    );
+    assert_eq!(
+        stale,
+        Err(ProjectsError::Unavailable(
+            "malformed project row in projects response".to_owned()
+        ))
+    );
+    assert!(!task_create_allowed(Some(&stale)));
+    assert!(section_fail_visible(Some(&stale)));
+    let rec = Rec::new(200, &body("project-1", true, "null"));
+    let allowed_ok = run(http(rec.clone()).get_project_task_creation_workspace("project-1"))
+        .expect("allowed workspace");
+    assert!(allowed_ok.can_create);
+    assert_eq!(allowed_ok.project.id, "project-1");
+    let allowed: Result<TaskCreationWorkspace, ProjectsError> = Ok(allowed_ok);
+    assert!(task_create_allowed(Some(&allowed)));
+    assert_eq!(task_create_denied_reason(Some(&allowed)), None);
+    let ok_record: Result<Option<Project>, ProjectsError> =
+        Ok(Some(sample_project("project-1", "Alpha")));
+    assert!(tasks_visible(
+        "project-1",
+        Some(&ok_record),
+        Some(&empty_page)
+    ));
+    assert_eq!(
+        rec.calls()[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/task-creation"
+    );
 }
