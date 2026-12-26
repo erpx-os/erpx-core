@@ -282,6 +282,7 @@
 @source "../../../../platform/runtime/server/src/adapters/runtime/postgres.ts";
 @source "../../../../platform/runtime/server/src/adapters/runtime/read-metrics.ts";
 @source "../../../../platform/runtime/server/src/adapters/runtime/resources.ts";
+@source "../../../../platform/runtime/server/src/adapters/runtime/types.ts";
 @source "../../../../platform/runtime/server/src/domain/native-engineering-roster.ts";
 @source "../../../../platform/runtime/server/src/public/db/auth-schema.ts";
 @source "../../../../platform/runtime/server/src/public/http.ts";
@@ -294,6 +295,7 @@
 @source "../../../../platform/runtime/server/src/public/runtime/postgres.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/read-metrics.ts";
 @source "../../../../platform/runtime/server/src/public/runtime/request-memo.ts";
+@source "../../../../platform/runtime/server/src/public/runtime/types.ts";
 @source "../../../../platform/runtime/ui/src/lib/application-origins.ts";
 @source "../../../../platform/runtime/ui/src/lib/console-retirement.ts";
 @source "../../../../platform/runtime/ui/src/lib/database-pool-policy.ts";
