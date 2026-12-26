@@ -3,6 +3,7 @@ use crate::finance_journal_create::{
     Authority, FinanceJournalCreateConfiguration, Ids, PreparationAuthority, denied, finance_error,
 };
 use crate::finance_journal_review::{command_actor, finance_actor};
+use crate::workflow_install::MandatoryWorkflowAdmission;
 use erpx_finance_server::public::{
     FinanceActor, FinanceCollation, JournalDraft, JournalPreparation, JournalStatus,
     ManualJournalEditResult, PgJournalPreparation, PgManualJournalCreateSources,
@@ -32,10 +33,19 @@ use erpx_workflow_server::public::record_origin::{
 use sqlx::PgConnection;
 use std::sync::Arc;
 type Error = PgTransactionError<BusinessError>;
+fn missing_admission() -> Error {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "DEFAULT_WORKFLOW_ABSENT",
+        "No default workflow admission is installed for this Finance journal edit.",
+    )
+    .into()
+}
 pub struct FinanceJournalEditService<C> {
     authorizer: Arc<HoldingWorkAuthorizer>,
     configuration: FinanceJournalCreateConfiguration,
     clock: Arc<C>,
+    admission: Option<MandatoryWorkflowAdmission>,
 }
 impl<C: Clock + Send + Sync + 'static> FinanceJournalEditService<C> {
     pub fn new(
@@ -47,7 +57,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalEditService<C> {
             authorizer,
             configuration,
             clock,
+            admission: None,
         }
+    }
+    pub fn with_admission(mut self, admission: Option<MandatoryWorkflowAdmission>) -> Self {
+        self.admission = admission;
+        self
     }
     pub async fn edit<Input, Prepare>(
         &self,
@@ -76,6 +91,8 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalEditService<C> {
         };
         let configuration = self.configuration.clone();
         let clock = self.clock.clone();
+        let admission = self.admission.clone();
+        let admission_company = self.configuration.company.clone();
         self.authorizer
             .execute_with_sources_deferred(
                 host,
@@ -93,78 +110,122 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalEditService<C> {
                     let clock = clock.clone();
                     let prepare = prepare.clone();
                     let journal_id = journal_id.clone();
+                    let admission = admission.clone();
+                    let admission_company = admission_company.clone();
                     Box::pin(async move {
-                        let (key, wire) = prepare()?;
-                        let journal_id = RecordId::new(&journal_id)?;
-                        let request = WorkflowRequest {
-                            key: key.as_str().into(),
-                            operation: "finance.manual-draft.edit".into(),
-                            record_id: journal_id.as_str().into(),
-                            input: wire.normalized().clone(),
-                        };
-                        let actor = finance_actor(current);
-                        let mut authority = Authority {
-                            current,
-                            configuration: &configuration,
-                            clock: clock.as_ref(),
-                            purchase: None,
-                            source: None,
-                        };
-                        let mut effects = Effects {
-                            current,
-                            actor,
-                            draft: wire.draft().clone(),
-                            journal_id: journal_id.as_str().into(),
-                            expected_version: wire.expected_version(),
-                            reason: wire.reason().into(),
-                            captured: None,
-                            applied: None,
-                            clock: clock.as_ref(),
-                            plan: None,
-                            sources: None,
-                        };
-                        let mut ids = Ids;
-                        let outcome = PgCommandLedger::new(
-                            configuration.company.clone(),
-                            c,
-                            &mut authority,
-                            clock.as_ref(),
-                            &mut ids,
-                        )
-                        .execute(&request, &mut effects)
-                        .await?;
-                        if !outcome.replayed {
-                            sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
-                                .execute(&mut *c)
-                                .await?;
-                            let actor = command_actor(current)?;
-                            effects.retain(c, &actor, &request).await?;
-                            authority
-                                .verify_command(c, &actor, &request, CommandDisposition::Execute)
-                                .await?;
-                            let origin = read_record_origin(
-                                c,
-                                RecordOriginRequest {
-                                    command_key: request.key.clone(),
-                                    operation: request.operation.clone(),
-                                    record_id: request.record_id.clone(),
-                                    creator_user_id: current.user_id().clone(),
-                                    company_id: configuration.company.clone(),
-                                },
-                            )
-                            .await?
-                            .ok_or_else(denied)?;
-                            if origin.result() != &outcome.result {
-                                return Err(denied().into());
+                        match admission {
+                            Some(admission) => {
+                                admission
+                                    .run_authorized(
+                                        c,
+                                        &admission_company,
+                                        move |connection, _selection| {
+                                            let configuration = configuration.clone();
+                                            let clock = clock.clone();
+                                            let prepare = prepare.clone();
+                                            let journal_id = journal_id.clone();
+                                            Box::pin(async move {
+                                                edit_journal_body(
+                                                    connection,
+                                                    current,
+                                                    &configuration,
+                                                    &clock,
+                                                    &prepare,
+                                                    &journal_id,
+                                                )
+                                                .await
+                                            })
+                                        },
+                                    )
+                                    .await
                             }
-                            verify_record_origin(c, &origin).await?;
+                            None => Err(missing_admission()),
                         }
-                        Ok(outcome.result)
                     })
                 },
             )
             .await
     }
+}
+async fn edit_journal_body<C, Prepare>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    configuration: &FinanceJournalCreateConfiguration,
+    clock: &Arc<C>,
+    prepare: &Prepare,
+    journal_id: &str,
+) -> Result<CommandJson, Error>
+where
+    C: Clock + Send + Sync + 'static,
+    Prepare:
+        Fn() -> Result<(CommandKey, ManualJournalEditWire), BusinessError> + Clone + Send + Sync,
+{
+    let (key, wire) = prepare()?;
+    let journal_id = RecordId::new(journal_id)?;
+    let request = WorkflowRequest {
+        key: key.as_str().into(),
+        operation: "finance.manual-draft.edit".into(),
+        record_id: journal_id.as_str().into(),
+        input: wire.normalized().clone(),
+    };
+    let actor = finance_actor(current);
+    let mut authority = Authority {
+        current,
+        configuration,
+        clock: clock.as_ref(),
+        purchase: None,
+        source: None,
+    };
+    let mut effects = Effects {
+        current,
+        actor,
+        draft: wire.draft().clone(),
+        journal_id: journal_id.as_str().into(),
+        expected_version: wire.expected_version(),
+        reason: wire.reason().into(),
+        captured: None,
+        applied: None,
+        clock: clock.as_ref(),
+        plan: None,
+        sources: None,
+    };
+    let mut ids = Ids;
+    let outcome = PgCommandLedger::new(
+        configuration.company.clone(),
+        connection,
+        &mut authority,
+        clock.as_ref(),
+        &mut ids,
+    )
+    .execute(&request, &mut effects)
+    .await?;
+    if !outcome.replayed {
+        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+            .execute(&mut *connection)
+            .await?;
+        let actor = command_actor(current)?;
+        effects.retain(connection, &actor, &request).await?;
+        authority
+            .verify_command(connection, &actor, &request, CommandDisposition::Execute)
+            .await?;
+        let origin = read_record_origin(
+            connection,
+            RecordOriginRequest {
+                command_key: request.key.clone(),
+                operation: request.operation.clone(),
+                record_id: request.record_id.clone(),
+                creator_user_id: current.user_id().clone(),
+                company_id: configuration.company.clone(),
+            },
+        )
+        .await?
+        .ok_or_else(denied)?;
+        if origin.result() != &outcome.result {
+            return Err(denied().into());
+        }
+        verify_record_origin(connection, &origin).await?;
+    }
+    Ok(outcome.result)
 }
 struct Effects<'a, C> {
     current: &'a AuthorizedWorkContext,
@@ -325,5 +386,40 @@ impl<C: Clock + Sync + Send> PgOwnerCommandEffects for Effects<'_, C> {
             .into());
         }
         Ok(())
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn absent_edit_admission_fails_closed() {
+        match missing_admission() {
+            PgTransactionError::Business(error) => {
+                assert_eq!(error.code, "DEFAULT_WORKFLOW_ABSENT");
+                assert_eq!(error.kind, FailureKind::Unavailable);
+                assert_eq!(
+                    error.message,
+                    "No default workflow admission is installed for this Finance journal edit."
+                );
+            }
+            PgTransactionError::Persistence(_) => {
+                panic!("absent admission must deny as a business error")
+            }
+        }
+    }
+    #[test]
+    fn absent_edit_admission_is_distinct_from_scope_denial() {
+        match missing_admission() {
+            PgTransactionError::Business(error) => {
+                let scope = denied();
+                assert_eq!(scope.code, "FINANCE_CURRENT_AUTHORITY_REQUIRED");
+                assert_eq!(scope.kind, FailureKind::Forbidden);
+                assert_ne!(error.code, scope.code);
+                assert_ne!(error.kind, scope.kind);
+            }
+            PgTransactionError::Persistence(_) => {
+                panic!("absent admission must deny as a business error")
+            }
+        }
     }
 }

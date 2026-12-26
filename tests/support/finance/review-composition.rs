@@ -4,6 +4,11 @@
 #[path = "../rust-account-revocation.rs"]
 pub mod account;
 use account::System;
+#[cfg(feature = "existing-business")]
+use erpx_catalog::{
+    Ed25519Trust, Manifest, Migration, ProductId, Surface, TrustSnapshot, TrustedEntry, Version,
+    WorkflowRef, sign,
+};
 use erpx_commercial_server::public::purchases::*;
 use erpx_finance_server::public::{journal_review::*, *};
 use erpx_identity_access_server::public::{
@@ -14,6 +19,11 @@ use erpx_identity_access_server::public::{
     work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest, WorkScopeKind},
 };
 use erpx_platform_composition::finance_journal_review::*;
+#[cfg(feature = "existing-business")]
+use erpx_platform_composition::workflow_install::{
+    MandatoryWorkflowAdmission, SignedManifestTrust, install_signed_product_default_workflow,
+    load_trust,
+};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CommandKey, CompanyId, FailureKind, HoldingId,
@@ -37,8 +47,129 @@ pub struct Prepared {
     pub authorizer: Arc<HoldingWorkAuthorizer>,
     pub configuration: FinanceJournalConfiguration,
 }
+#[cfg(feature = "existing-business")]
+pub const FINANCE_WORKFLOW_MANIFEST_ENV: &str = "ERPX_FINANCE_WORKFLOW_MANIFEST";
+#[cfg(feature = "existing-business")]
+fn ephemeral_workflow(company: &CompanyId) -> (SignedManifestTrust, Manifest, TrustSnapshot) {
+    use erpx_catalog::{RingSeal, SealPort as _};
+    let key = RingSeal.generate().unwrap();
+    let mut manifest = Manifest {
+        schema: 1,
+        product_id: ProductId::new("finance").unwrap(),
+        owner: "finance-team".into(),
+        publisher: "ERPX".into(),
+        version: Version::new(1, 0, 0),
+        digest: "a".repeat(64),
+        signature: None,
+        provides_api_major: 3,
+        requires_api_major_min: 2,
+        surfaces: vec![Surface::Standalone],
+        permissions: Vec::new(),
+        routes: vec!["/finance".into()],
+        entrypoint: "/finance".into(),
+        depends_on: Vec::new(),
+        companies: vec![company.as_str().to_owned()],
+        migration: Migration {
+            id: "m1".into(),
+            reversible: true,
+        },
+        default_workflow: Some(WorkflowRef::new("approve", 3).unwrap()),
+    };
+    manifest.signature = Some(sign(key.pkcs8(), &manifest).unwrap());
+    let entry = TrustedEntry::new(
+        manifest.publisher.clone(),
+        manifest.owner.clone(),
+        manifest.product_id.clone(),
+        &hex::encode(key.public_key()),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let snapshot = TrustSnapshot::new(vec![entry], now, 86_400);
+    let trust =
+        SignedManifestTrust::new(Ed25519Trust::from_snapshot(snapshot.clone(), now).unwrap());
+    (trust, manifest, snapshot)
+}
+#[cfg(feature = "existing-business")]
+pub fn local_workflow_anchor(company: &CompanyId) -> (serde_json::Value, serde_json::Value) {
+    let (_, manifest, snapshot) = ephemeral_workflow(company);
+    let trust = serde_json::json!({
+        "issued_at_unix": snapshot.issued_at_unix,
+        "max_age_secs": snapshot.max_age_secs,
+        "entries": snapshot.entries.iter().map(|entry| serde_json::json!({
+            "publisher": entry.publisher,
+            "owner": entry.owner,
+            "product_id": entry.product_id.as_str(),
+            "public_key_hex": hex::encode(entry.public_key),
+        })).collect::<Vec<_>>(),
+    });
+    (serde_json::to_value(&manifest).unwrap(), trust)
+}
+#[cfg(feature = "existing-business")]
+fn signed_workflow(company: &CompanyId) -> (SignedManifestTrust, Manifest) {
+    let trust_path =
+        std::env::var(erpx_platform_composition::catalog_verify::TRUST_ENV).unwrap_or_default();
+    let manifest_path = std::env::var(FINANCE_WORKFLOW_MANIFEST_ENV).unwrap_or_default();
+    if trust_path.is_empty() != manifest_path.is_empty() {
+        panic!(
+            "ARCH-05 canonical signer absent: ERPX_CATALOG_TRUST_CONFIG and ERPX_FINANCE_WORKFLOW_MANIFEST must be set together or both unset; partial trust configuration refused"
+        );
+    }
+    if !trust_path.is_empty() {
+        let trust = load_trust(std::path::Path::new(&trust_path)).unwrap_or_else(|error| {
+            panic!(
+                "ARCH-05 canonical signer absent: ERPX_CATALOG_TRUST_CONFIG snapshot rejected: {}",
+                error.code
+            )
+        });
+        let raw = std::fs::read_to_string(&manifest_path).unwrap_or_else(|_| {
+            panic!(
+                "ARCH-05 canonical signer absent: signed finance manifest unreadable at ERPX_FINANCE_WORKFLOW_MANIFEST"
+            )
+        });
+        let manifest = Manifest::from_json(&raw).unwrap_or_else(|_| {
+            panic!(
+                "ARCH-05 canonical signer absent: signed finance manifest invalid at ERPX_FINANCE_WORKFLOW_MANIFEST"
+            )
+        });
+        return (trust, manifest);
+    }
+    let (trust, manifest, _) = ephemeral_workflow(company);
+    (trust, manifest)
+}
+#[cfg(feature = "existing-business")]
+pub fn fixture_admission(company: &CompanyId) -> MandatoryWorkflowAdmission {
+    let (trust, manifest) = signed_workflow(company);
+    MandatoryWorkflowAdmission::from_verified_manifest(&trust, &manifest, company).unwrap_or_else(
+        |error| {
+            panic!(
+                "ARCH-05 signed finance workflow admission rejected for company {}: {}",
+                company.as_str(),
+                error.code
+            )
+        },
+    )
+}
 impl Prepared {
+    #[cfg(feature = "existing-business")]
+    pub fn admission(&self) -> MandatoryWorkflowAdmission {
+        fixture_admission(&CompanyId::new("company").unwrap())
+    }
     pub fn administration(&self) -> FinanceJournalReviewAdministration<TestClock> {
+        let administration = FinanceJournalReviewAdministration::new(
+            self.authorizer.clone(),
+            self.configuration.clone(),
+            self.system.scenario.clock.clone(),
+        );
+        #[cfg(feature = "existing-business")]
+        let administration = administration.with_admission(Some(self.admission()));
+        administration
+    }
+    pub fn administration_without_admission(
+        &self,
+    ) -> FinanceJournalReviewAdministration<TestClock> {
         FinanceJournalReviewAdministration::new(
             self.authorizer.clone(),
             self.configuration.clone(),
@@ -171,7 +302,10 @@ pub async fn assert_people_isolated_from(p: &Prepared, finance: &DatabasePool) {
     .fetch_one(finance.raw())
     .await
     .unwrap();
-    assert_eq!(leaked, 0, "people assignments must not land on the finance pool");
+    assert_eq!(
+        leaked, 0,
+        "people assignments must not land on the finance pool"
+    );
 }
 pub async fn assert_people_isolated(p: &Prepared) {
     let grants: i64 = sqlx::query_scalar(
@@ -181,11 +315,12 @@ pub async fn assert_people_isolated(p: &Prepared) {
     .await
     .unwrap();
     assert_eq!(grants, 0, "people fixture must not grant finance");
-    let refs: i64 =
-        sqlx::query_scalar("SELECT count(*)::bigint FROM finance_charts WHERE company_id='company'")
-            .fetch_one(p.pool.raw())
-            .await
-            .unwrap();
+    let refs: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM finance_charts WHERE company_id='company'",
+    )
+    .fetch_one(p.pool.raw())
+    .await
+    .unwrap();
     assert_eq!(refs, 0, "people fixture must not seed finance references");
     let seeded: i64 = sqlx::query_scalar(
         "SELECT count(*)::bigint FROM assignments WHERE id IN ('people-fixture-a','people-fixture-b')",
@@ -244,7 +379,11 @@ async fn setup_core(
     } else {
         sqlx::raw_sql("INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status)VALUES('company','company','acme','Synthetic Acme',NULL,'company',NULL,'active');INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','custom_finance_review','Current finance reviewer',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','custom_finance_review',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\"]','[]','[\"holding\",\"branch\",\"department\"]','synthetic-fixture',0)").execute(pool.raw()).await.unwrap();
     }
-    let conflict = if isolated { " ON CONFLICT DO NOTHING" } else { "" };
+    let conflict = if isolated {
+        " ON CONFLICT DO NOTHING"
+    } else {
+        ""
+    };
     for (user, session) in [
         ("fixture-a", &maker.result.session_id),
         ("fixture-b", &reviewer.result.session_id),
@@ -262,6 +401,51 @@ async fn setup_core(
     }
     if finance {
         grant_until(&pool, now, expires).await;
+    }
+    #[cfg(feature = "existing-business")]
+    if prefix == "finance" {
+        let company = CompanyId::new("company").unwrap();
+        let (trust, manifest) = signed_workflow(&company);
+        let pool = pool.clone();
+        let installed = tokio::task::spawn_blocking(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            runtime.block_on(async move {
+                use sqlx::Connection as _;
+                let mut connection = pool.raw().acquire().await.unwrap();
+                let mut transaction = connection.begin().await.unwrap();
+                match install_signed_product_default_workflow(
+                    &mut transaction,
+                    &trust,
+                    &manifest,
+                    &company,
+                )
+                .await
+                {
+                    Ok(_) => {
+                        transaction.commit().await.unwrap();
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let _ = transaction.rollback().await;
+                        Err(error)
+                    }
+                }
+            })
+        })
+        .await
+        .expect("verified default workflow install task failed");
+        installed.unwrap_or_else(|error| {
+            panic!(
+                "ARCH-05 verified default workflow install rejected: {}",
+                match &error {
+                    PgTransactionError::Business(error) => error.code,
+                    PgTransactionError::Persistence(_) => "WORKFLOW_INSTALL_PERSISTENCE",
+                }
+            )
+        });
     }
     let authorizer = Arc::new(
         HoldingWorkAuthorizer::new(

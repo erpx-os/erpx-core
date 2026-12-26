@@ -30,6 +30,7 @@ use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -115,18 +116,55 @@ fn attachments_readable() -> bool {
 #[derive(Clone)]
 pub struct BrandingConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl BrandingConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            companies: Arc::new(BTreeSet::from([company])),
+        }
+    }
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+        }
     }
     pub fn holding(&self) -> &HoldingId {
         &self.holding
     }
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+    fn resolve_read(
+        &self,
+        headers: &HeaderMap,
+        branch: Option<String>,
+        department: Option<String>,
+    ) -> Result<HoldingWorkspaceRequest, BusinessError> {
+        let captured =
+            CapturedHoldingMutation::capture(headers, branch.clone(), department.clone());
+        if let Ok(request) = captured.resolve_rendered_read() {
+            return if self.companies.contains(&request.company_id) {
+                Ok(request)
+            } else {
+                Err(scope_required())
+            };
+        }
+        let Some(company) = self.company() else {
+            return Err(scope_required());
+        };
+        CapturedHoldingMutation::capture(headers, branch, department).resolve_read(company.clone())
     }
 }
 
@@ -185,8 +223,7 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
         proof: DeviceProof,
         input: impl FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     ) -> Result<Value, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -196,13 +233,13 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
                 Self::access(false),
                 BrandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope_required().into());
                         }
                         let actor = brand_actor(current)?;
@@ -235,8 +272,7 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
             record_kind,
             record_id,
         } = read;
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         let mut access = Self::access(false);
         if kind == BrandingPresentationReadKind::Workspace {
@@ -251,8 +287,7 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
                 access,
                 BrandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let holding_slug = holding_slug.clone();
                     let holding_name = holding_name.clone();
@@ -261,9 +296,10 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
                     let record_kind = record_kind.clone();
                     let record_id = record_id.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope_required().into());
                         }
                         let actor = brand_actor(current)?;
@@ -350,8 +386,7 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
         + Sync
         + 'static,
     ) -> Result<Value, Error> {
-        let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let configuration = self.configuration.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -361,14 +396,14 @@ impl<C: Clock + Send + Sync + 'static> BrandingService<C> {
                 Self::access(true),
                 BrandSources,
                 move |connection, current| {
-                    let holding = holding.clone();
-                    let company = company.clone();
+                    let configuration = configuration.clone();
                     let clock = clock.clone();
                     let command = command.clone();
                     Box::pin(async move {
-                        if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
-                        {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
                             return Err(scope_required().into());
                         }
                         let (key, body) = command(current.holding_id())?;
@@ -432,13 +467,9 @@ impl<C: Clock + Send + Sync + 'static> BrandingBackend<C> {
         let (branch, department) = self.scopes.slugs(headers)?;
         Ok((
             inbound.into_proof(),
-            HoldingWorkspaceRequest {
-                company_id: self.service.configuration.company.clone(),
-                branch_slug: branch,
-                department_slug: department,
-                expected: None,
-                mutation: false,
-            },
+            self.service
+                .configuration
+                .resolve_read(headers, branch, department)?,
         ))
     }
     fn command_context(
@@ -473,25 +504,31 @@ impl<C: Clock + Send + Sync + 'static> BrandingHttpBackend for BrandingBackend<C
                 ));
             }
             let (branch, department) = self.scopes.slugs(request.headers)?;
-            let input = CapturedHoldingMutation::capture(request.headers, branch, department);
             let proof = inbound.into_proof();
-            let company = self.service.configuration.company.clone();
             match request.patch {
-                Some(patch) => self
-                    .service
-                    .command_selected(
-                        request.host,
-                        proof,
-                        move || input.resolve(),
-                        move |holding| patch.command(holding.as_str()),
-                    )
-                    .await
-                    .map_err(browser_failure),
-                None => self
-                    .service
-                    .read_selected(request.host, proof, move || input.resolve_read(company))
-                    .await
-                    .map_err(browser_failure),
+                Some(patch) => {
+                    let input =
+                        CapturedHoldingMutation::capture(request.headers, branch, department);
+                    self.service
+                        .command_selected(
+                            request.host,
+                            proof,
+                            move || input.resolve(),
+                            move |holding| patch.command(holding.as_str()),
+                        )
+                        .await
+                        .map_err(browser_failure)
+                }
+                None => {
+                    let configuration = self.service.configuration.clone();
+                    let headers = request.headers.clone();
+                    self.service
+                        .read_selected(request.host, proof, move || {
+                            configuration.resolve_read(&headers, branch, department)
+                        })
+                        .await
+                        .map_err(browser_failure)
+                }
             }
         })
     }
@@ -579,4 +616,286 @@ fn browser_failure(error: Error) -> BusinessError {
 #[allow(dead_code)]
 fn _router(targets: Vec<BrandingHttpTarget>) -> Result<axum::Router, BusinessError> {
     branding_http_router(targets)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn company(value: &str) -> CompanyId {
+        CompanyId::new(value).unwrap()
+    }
+
+    fn many(count: usize) -> BTreeSet<CompanyId> {
+        (0..count)
+            .map(|i| company(&format!("local-co-{i}")))
+            .collect()
+    }
+
+    fn err<T>(result: Result<T, BusinessError>) -> BusinessError {
+        match result {
+            Ok(_) => panic!("expected Err"),
+            Err(error) => error,
+        }
+    }
+
+    fn selected_headers(company: &str) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("x-erpx-context-company", company),
+            ("x-erpx-context-revision", "1"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "1"),
+        ] {
+            headers.insert(
+                name.parse::<HeaderName>().unwrap(),
+                value.parse::<HeaderValue>().unwrap(),
+            );
+        }
+        headers
+    }
+
+    use crate::business_http::BusinessScopeSlugs;
+    use erpx_identity_access_server::public::{
+        HoldingOrigin, SystemAccountClock,
+        account_holding_bindings::{ConfiguredAccountHolding, ConfiguredHoldingRegistry},
+    };
+    use erpx_platform_runtime_server::public::postgres::{
+        DatabaseConfig, DatabasePool, PoolLimits, connect_pool_lazy,
+    };
+
+    struct NoScopes;
+
+    impl BusinessScopeSlugs for NoScopes {
+        fn slugs(
+            &self,
+            _headers: &HeaderMap,
+        ) -> Result<(Option<String>, Option<String>), BusinessError> {
+            Ok((None, None))
+        }
+    }
+
+    fn policy() -> AccountPolicy {
+        AccountPolicy {
+            account_origin: "https://account.example.test".into(),
+            account_host: "account.example.test".into(),
+            environment: "development".into(),
+            require_email_verification: false,
+            holdings: vec![HoldingOrigin {
+                origin: "https://acme.example.test".into(),
+                host: "acme.example.test".into(),
+                audience: "holding:development:h001:acme.example.test".into(),
+            }],
+            products: Vec::new(),
+        }
+    }
+
+    fn lazy_pool() -> DatabasePool {
+        connect_pool_lazy(
+            &DatabaseConfig::from_url("postgres://erpx_test_admin@127.0.0.1:5432/postgres")
+                .unwrap(),
+            PoolLimits::default(),
+        )
+        .unwrap()
+    }
+
+    fn backend(companies: BTreeSet<CompanyId>) -> BrandingBackend<SystemAccountClock> {
+        let policy = policy();
+        let registry = Arc::new(
+            ConfiguredHoldingRegistry::new(
+                &policy,
+                vec![ConfiguredAccountHolding {
+                    holding_id: HoldingId::new("h001").unwrap(),
+                    slug: "acme".to_owned(),
+                    write_binding: "HOLDING_H001_DB".to_owned(),
+                    read_binding: "HOLDING_H001_READ_DB".to_owned(),
+                    files_binding: "HOLDING_H001_FILES".to_owned(),
+                }],
+            )
+            .unwrap(),
+        );
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                lazy_pool(),
+                lazy_pool(),
+                HoldingId::new("h001").unwrap(),
+                policy.clone(),
+                Arc::new(SystemAccountClock),
+                registry,
+            )
+            .unwrap(),
+        );
+        BrandingBackend::new(
+            Arc::new(policy),
+            Arc::new(NoScopes),
+            Arc::new(BrandingService::new(
+                authorizer,
+                BrandingConfiguration::with_companies(HoldingId::new("h001").unwrap(), companies),
+                Arc::new(SystemAccountClock),
+            )),
+        )
+    }
+
+    fn inbound_headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = company.map(selected_headers).unwrap_or_default();
+        headers.insert(
+            "host".parse::<HeaderName>().unwrap(),
+            "acme.example.test".parse::<HeaderValue>().unwrap(),
+        );
+        headers
+    }
+
+    #[test]
+    fn allows_selected_company_in_same_holding_only() {
+        let holding = HoldingId::new("h001").unwrap();
+        let other = HoldingId::new("h002").unwrap();
+        let configuration = BrandingConfiguration::with_companies(holding.clone(), many(257));
+        assert!(configuration.allows(&holding, &company("local-co-0")));
+        assert!(configuration.allows(&holding, &company("local-co-256")));
+        assert!(!configuration.allows(&holding, &company("local-co-257")));
+        assert!(!configuration.allows(&other, &company("local-co-0")));
+        let empty = BrandingConfiguration::with_companies(holding.clone(), BTreeSet::new());
+        assert!(!empty.allows(&holding, &company("local-co-0")));
+        assert_eq!(configuration.company(), None);
+        let sole = BrandingConfiguration::new(holding.clone(), company("local-co-0"));
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn resolve_read_uses_selected_actor_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = BrandingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-256");
+        let request = configuration.resolve_read(&headers, None, None).unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-256");
+        assert!(request.expected.is_some());
+        assert!(!request.mutation);
+    }
+
+    #[test]
+    fn resolve_read_rejects_nonmember_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = BrandingConfiguration::with_companies(holding, many(257));
+        let headers = selected_headers("local-co-999");
+        let error = configuration
+            .resolve_read(&headers, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "BRANDING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_fails_closed_on_multiple_companies() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = BrandingConfiguration::with_companies(holding, many(2));
+        let error = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "BRANDING_SCOPE_REQUIRED");
+    }
+
+    #[test]
+    fn resolve_read_without_selection_uses_sole_company() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = BrandingConfiguration::new(holding, company("local-co-0"));
+        let request = configuration
+            .resolve_read(&HeaderMap::new(), None, None)
+            .unwrap();
+        assert_eq!(request.company_id.as_str(), "local-co-0");
+        assert!(request.expected.is_none());
+    }
+
+    #[test]
+    fn resolve_read_rejects_partial_selection() {
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration = BrandingConfiguration::new(holding, company("local-co-0"));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company".parse::<HeaderName>().unwrap(),
+            "local-co-0".parse::<HeaderValue>().unwrap(),
+        );
+        let error = configuration
+            .resolve_read(&headers, None, None)
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[tokio::test]
+    async fn backend_member_read_context_resolves_selected_company() {
+        let backend = backend(many(2));
+        let headers = inbound_headers(Some("local-co-1"));
+        let (_, selection) = backend.read_context(&headers).unwrap();
+        assert_eq!(selection.company_id.as_str(), "local-co-1");
+        assert!(!selection.mutation);
+        assert!(selection.expected.is_some());
+    }
+
+    #[tokio::test]
+    async fn backend_member_command_context_resolves_patch_mutation() {
+        let backend = backend(many(2));
+        let headers = inbound_headers(Some("local-co-1"));
+        let (_, selection) = backend.command_context(&headers).unwrap();
+        assert_eq!(selection.company_id.as_str(), "local-co-1");
+        assert!(selection.mutation);
+        assert!(selection.expected.is_some());
+    }
+
+    #[tokio::test]
+    async fn backend_nonmember_read_context_requires_scope() {
+        let backend = backend(many(2));
+        let headers = inbound_headers(Some("local-co-999"));
+        let error = err(backend.read_context(&headers));
+        assert_eq!(error.code, "BRANDING_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn backend_multi_company_read_context_without_selection_requires_scope() {
+        let backend = backend(many(2));
+        let headers = inbound_headers(None);
+        let error = err(backend.read_context(&headers));
+        assert_eq!(error.code, "BRANDING_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn backend_trait_read_rejects_nonmember_and_unselected_multi() {
+        let backend = backend(many(2));
+        for headers in [inbound_headers(Some("local-co-999")), inbound_headers(None)] {
+            let error = backend
+                .read(BrandingHttpReadRequest {
+                    host: "acme.example.test",
+                    holding_slug: "acme",
+                    headers: &headers,
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, "BRANDING_SCOPE_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+    }
+
+    #[tokio::test]
+    async fn backend_nonmember_command_context_resolves_selection_only() {
+        let backend = backend(many(2));
+        let headers = inbound_headers(Some("local-co-999"));
+        let (_, selection) = backend.command_context(&headers).unwrap();
+        assert_eq!(selection.company_id.as_str(), "local-co-999");
+        assert!(selection.mutation);
+        assert!(selection.expected.is_some());
+        assert!(
+            !backend
+                .service
+                .configuration
+                .allows(&HoldingId::new("h001").unwrap(), &selection.company_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn backend_unselected_command_context_requires_full_selection() {
+        let backend = backend(many(2));
+        let error = err(backend.command_context(&inbound_headers(None)));
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
 }

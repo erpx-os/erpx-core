@@ -19,6 +19,279 @@ async fn document(system: &account::System) -> serde_json::Value {
 use std::sync::Arc;
 use tower::ServiceExt;
 
+#[cfg(feature = "existing-business")]
+pub const FINANCE_WORKFLOW_MANIFEST_ENV: &str = "ERPX_FINANCE_WORKFLOW_MANIFEST";
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub fn finance_workflow_manifest() -> String {
+    anchor().0.clone()
+}
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub fn finance_workflow_trust() -> String {
+    anchor().1.clone()
+}
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub const FINANCE_REEXEC_ENV: &str = "ERPX_PRIVATE_SESSION_FINANCE_REEXEC";
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+pub fn ensure_finance_reexec(test: &str) -> bool {
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    let trust = std::env::var(trust_env).unwrap_or_default();
+    let manifest = std::env::var(FINANCE_WORKFLOW_MANIFEST_ENV).unwrap_or_default();
+    if std::env::var(FINANCE_REEXEC_ENV).as_deref() == Ok(test) {
+        assert!(
+            !trust.is_empty() && !manifest.is_empty(),
+            "finance re-exec child missing verified trust pair"
+        );
+        assert_eq!(finance_workflow_manifest(), manifest);
+        assert_eq!(finance_workflow_trust(), trust);
+        return false;
+    }
+    if !trust.is_empty() || !manifest.is_empty() {
+        assert_eq!(finance_workflow_manifest(), manifest);
+        assert_eq!(finance_workflow_trust(), trust);
+        return false;
+    }
+    let manifest = finance_workflow_manifest();
+    let trust = finance_workflow_trust();
+    assert!(
+        !manifest.is_empty() && !trust.is_empty(),
+        "finance re-exec verified trust pair unavailable"
+    );
+    let mut child = std::process::Command::new(
+        std::env::current_exe().expect("finance re-exec test binary path"),
+    );
+    child.env_clear();
+    for name in ["PATH", "HOME", "TMPDIR", "ERPX_TEST_ADMIN_URL", "ERPX_TEST_PG_BIN"] {
+        if let Some(value) = std::env::var_os(name) {
+            child.env(name, value);
+        }
+    }
+    let output = child
+        .env(trust_env, &trust)
+        .env(FINANCE_WORKFLOW_MANIFEST_ENV, &manifest)
+        .env(FINANCE_REEXEC_ENV, test)
+        .args([test, "--exact"])
+        .output()
+        .expect("finance re-exec child run");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "finance re-exec child {test} failed ({}):\n{stdout}\n{stderr}",
+        output.status
+    );
+    assert!(
+        stdout.contains(&format!("test {test} ... ok")),
+        "finance re-exec child {test} did not execute:\n{stdout}\n{stderr}"
+    );
+    assert!(
+        stdout.contains("1 passed"),
+        "finance re-exec child {test} did not execute:\n{stdout}\n{stderr}"
+    );
+    true
+}
+#[cfg(feature = "existing-business")]
+fn anchor() -> &'static (String, String) {
+    use std::sync::OnceLock;
+    static ANCHOR: OnceLock<(String, String)> = OnceLock::new();
+    ANCHOR.get_or_init(|| {
+    use erpx_catalog::{
+        Ed25519Trust, Manifest, Migration, ProductId, RingSeal, SealPort, Surface, TrustSnapshot,
+        TrustedEntry, Version, WorkflowRef, sign,
+    };
+    use erpx_platform_composition::workflow_install::{
+        MandatoryWorkflowAdmission, SignedManifestTrust, load_trust,
+    };
+    use erpx_platform_shared_server::public::CompanyId;
+    let company = CompanyId::new("company").unwrap();
+    let trust_env = erpx_platform_composition::catalog_verify::TRUST_ENV;
+    let trust_path = std::env::var(trust_env).unwrap_or_default();
+    let manifest_env = std::env::var(FINANCE_WORKFLOW_MANIFEST_ENV).unwrap_or_default();
+    if trust_path.is_empty() != manifest_env.is_empty() {
+        panic!(
+            "ARCH-05 canonical signer absent: ERPX_CATALOG_TRUST_CONFIG and ERPX_FINANCE_WORKFLOW_MANIFEST must be set together or both unset; partial trust configuration refused"
+        );
+    }
+    if !trust_path.is_empty() {
+        let trust = load_trust(std::path::Path::new(&trust_path)).unwrap_or_else(|error| {
+            panic!(
+                "ARCH-05 canonical signer absent: ERPX_CATALOG_TRUST_CONFIG snapshot rejected: {}",
+                error.code
+            )
+        });
+        let raw = std::fs::read_to_string(&manifest_env).unwrap_or_else(|_| {
+            panic!("ARCH-05 canonical signer absent: signed finance manifest unreadable at ERPX_FINANCE_WORKFLOW_MANIFEST")
+        });
+        let manifest = Manifest::from_json(&raw).unwrap_or_else(|_| {
+            panic!("ARCH-05 canonical signer absent: signed finance manifest invalid at ERPX_FINANCE_WORKFLOW_MANIFEST")
+        });
+        MandatoryWorkflowAdmission::from_verified_manifest(&trust, &manifest, &company)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "ARCH-05 canonical signer absent: signed finance manifest rejected for company company: {}",
+                    error.code
+                )
+            });
+        return (manifest_env, trust_path);
+    }
+    let key = RingSeal.generate().unwrap();
+    let mut manifest = Manifest {
+        schema: 1,
+        product_id: ProductId::new("finance").unwrap(),
+        owner: "finance-team".into(),
+        publisher: "ERPX".into(),
+        version: Version::new(1, 0, 0),
+        digest: "a".repeat(64),
+        signature: None,
+        provides_api_major: 3,
+        requires_api_major_min: 2,
+        surfaces: vec![Surface::Standalone],
+        permissions: Vec::new(),
+        routes: vec!["/finance".into()],
+        entrypoint: "/finance".into(),
+        depends_on: Vec::new(),
+        companies: vec![company.as_str().to_owned()],
+        migration: Migration {
+            id: "m1".into(),
+            reversible: true,
+        },
+        default_workflow: Some(WorkflowRef::new("approve", 3).unwrap()),
+    };
+    manifest.signature = Some(sign(key.pkcs8(), &manifest).unwrap());
+    let entry = TrustedEntry::new(
+        manifest.publisher.clone(),
+        manifest.owner.clone(),
+        manifest.product_id.clone(),
+        &hex::encode(key.public_key()),
+    )
+    .unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let snapshot = TrustSnapshot::new(vec![entry], now, 86_400);
+    let trust =
+        SignedManifestTrust::new(Ed25519Trust::from_snapshot(snapshot.clone(), now).unwrap());
+    MandatoryWorkflowAdmission::from_verified_manifest(&trust, &manifest, &company).unwrap_or_else(
+        |error| {
+            panic!(
+                "ARCH-05 signed finance workflow admission rejected for company company: {}",
+                error.code
+            )
+        },
+    );
+    let dir = anchor_dir();
+    let manifest_file = dir.join("finance-workflow-manifest.json");
+    let trust_file = dir.join("finance-workflow-trust.json");
+    write_anchor_file(
+        &manifest_file,
+        &serde_json::to_string(&manifest).unwrap(),
+        "ARCH-05 signed finance workflow manifest unwritable",
+    );
+    let trust_json = serde_json::json!({
+        "issued_at_unix": snapshot.issued_at_unix,
+        "max_age_secs": snapshot.max_age_secs,
+        "entries": snapshot.entries.iter().map(|entry| serde_json::json!({
+            "publisher": entry.publisher,
+            "owner": entry.owner,
+            "product_id": entry.product_id.as_str(),
+            "public_key_hex": hex::encode(entry.public_key),
+        })).collect::<Vec<_>>(),
+    });
+    write_anchor_file(
+        &trust_file,
+        &serde_json::to_string(&trust_json).unwrap(),
+        "ARCH-05 signed finance workflow trust unwritable",
+    );
+    let file_trust = load_trust(&trust_file).unwrap_or_else(|error| {
+        panic!(
+            "ARCH-05 signed finance workflow trust unwritable: {}",
+            error.code
+        )
+    });
+    let raw = std::fs::read_to_string(&manifest_file)
+        .unwrap_or_else(|_| panic!("ARCH-05 signed finance workflow manifest unwritable"));
+    let verified = Manifest::from_json(&raw)
+        .unwrap_or_else(|_| panic!("ARCH-05 signed finance workflow manifest unwritable"));
+    MandatoryWorkflowAdmission::from_verified_manifest(&file_trust, &verified, &company)
+        .unwrap_or_else(|error| {
+            panic!(
+                "ARCH-05 signed finance workflow admission rejected for company company: {}",
+                error.code
+            )
+        });
+    (
+        manifest_file.display().to_string(),
+        trust_file.display().to_string(),
+    )
+    })
+}
+#[cfg(feature = "existing-business")]
+fn anchor_token() -> String {
+    use std::io::Read as _;
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        if file.read_exact(&mut bytes).is_ok() {
+            return hex::encode(bytes);
+        }
+    }
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos() as u64)
+        .unwrap_or(0);
+    let mixed = now
+        ^ (u64::from(std::process::id()) << 32)
+        ^ COUNTER
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    hex::encode(mixed.to_be_bytes())
+}
+#[cfg(feature = "existing-business")]
+fn anchor_dir() -> std::path::PathBuf {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    for _ in 0..64 {
+        let candidate =
+            std::env::temp_dir().join(format!("erpx-finance-workflow-anchor-{}", anchor_token()));
+        match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
+            Ok(()) => {
+                let meta = std::fs::symlink_metadata(&candidate).unwrap_or_else(|_| {
+                    panic!("ARCH-05 signed finance workflow anchor directory unavailable")
+                });
+                assert!(
+                    meta.is_dir()
+                        && !meta.file_type().is_symlink()
+                        && meta.permissions().mode() & 0o077 == 0,
+                    "ARCH-05 signed finance workflow anchor directory unavailable"
+                );
+                return candidate.canonicalize().unwrap_or_else(|_| {
+                    panic!("ARCH-05 signed finance workflow anchor directory unavailable")
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => panic!("ARCH-05 signed finance workflow anchor directory unavailable"),
+        }
+    }
+    panic!("ARCH-05 signed finance workflow anchor directory unavailable")
+}
+#[cfg(feature = "existing-business")]
+fn write_anchor_file(path: &std::path::Path, contents: &str, message: &'static str) {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .unwrap_or_else(|_| panic!("{}", message));
+    file.write_all(contents.as_bytes())
+        .unwrap_or_else(|_| panic!("{}", message));
+}
+
 async fn check_and_close(runtime: DevelopmentApiRuntime, checks: impl Future<Output = ()>) {
     let result = {
         let mut checks = std::pin::pin!(checks);
@@ -499,6 +772,7 @@ async fn opt_in_account_bootstrap_performs_real_http_sign_in_and_sso_with_closed
 
 #[tokio::test]
 async fn opt_in_journal_post_enforces_current_workflow_and_replays_once() {
+    if ensure_finance_reexec("opt_in_journal_post_enforces_current_workflow_and_replays_once") { return; }
     finance_facts::account::with_system(|system| async move {
         let wall = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
         system.scenario.clock.0.store(wall, std::sync::atomic::Ordering::SeqCst);
@@ -511,6 +785,7 @@ async fn opt_in_journal_post_enforces_current_workflow_and_replays_once() {
         let mut doc=fixture::document(&system.control,&system.holdings).await;
         doc["financeJournalReads"]=serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);
         doc["financeJournalPosts"]=serde_json::json!(["h001"]);
+        doc["financeWorkflowManifest"]=finance_workflow_manifest().into();
         let runtime=assemble_development_api(DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap(), system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
         let path="/api/v1/holdings/acme/finance/journals/journal-private-post/post";
         for (host, path) in [("northstar.example.test",path),("acme.example.test","/api/v1/holdings/acme/finance/journals/journal-private-post/reverse")] {
@@ -572,6 +847,7 @@ async fn opt_in_journal_post_enforces_current_workflow_and_replays_once() {
 
 #[tokio::test]
 async fn manual_root_reversal_is_explicit_current_and_replays_without_flow_effects() {
+    if ensure_finance_reexec("manual_root_reversal_is_explicit_current_and_replays_without_flow_effects") { return; }
     finance_facts::account::with_system(|system| async move {
         let p = finance_facts::setup(system).await;
         p.create("reverse-private", false).await.unwrap();
@@ -585,6 +861,7 @@ async fn manual_root_reversal_is_explicit_current_and_replays_without_flow_effec
             .bind(&maker.result.session_id).bind(now+3_600_000).bind(now).execute(db.raw()).await.unwrap();
         let mut doc = fixture::document(&system.control, &system.holdings).await;
         doc["financeJournalReads"] = serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);
+        doc["financeWorkflowManifest"] = finance_workflow_manifest().into();
         let reverse_path = "/api/v1/holdings/acme/finance/journals/journal-reverse-private/reverse";
         let build = |key: &str, revision: &str, date: &str| Request::builder().method("POST").uri(reverse_path).header("host","acme.example.test").header("origin","https://acme.example.test")
             .header("cookie",format!("__Host-erpx-product={}",maker.token.expose()))
@@ -644,6 +921,7 @@ async fn manual_root_reversal_is_explicit_current_and_replays_without_flow_effec
 
 #[tokio::test]
 async fn manual_journal_create_is_opt_in_retained_and_postable() {
+    if ensure_finance_reexec("manual_journal_create_is_opt_in_retained_and_postable") { return; }
     finance_facts::account::with_system(|system| async move {
         let wall=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
         system.scenario.clock.0.store(wall,std::sync::atomic::Ordering::SeqCst);
@@ -651,13 +929,18 @@ async fn manual_journal_create_is_opt_in_retained_and_postable() {
         sqlx::raw_sql("INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)VALUES('*','journal_create_reviewer','Journal workflow reviewer',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)VALUES('*','journal_create_reviewer',1,'[\"finance.read\",\"finance.write\",\"finance.approve\",\"module.finance.read\",\"workflow.finance_approver\"]','[]','[\"holding\"]','fixture',0);UPDATE assignments SET role='journal_create_reviewer' WHERE id='finance-fixture-b';INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)VALUES('create-reviewer','fixture-b','company','Reviewer','TH','active','fixture',0,0);INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,job_title,currency,created_by,created_at,updated_at)VALUES('create-engagement','create-reviewer','company','employee','salaried','active','2020-01-01','Reviewer','THB','fixture',0,0)").execute(db.raw()).await.unwrap();
         let maker=finance_facts::account::login(system,"a@example.test",None).await;let maker=finance_facts::account::child(system,&maker,finance_facts::account::ACME).await;
         sqlx::query("INSERT INTO active_work_contexts(session_id,user_id,company_id,assignment_id,assignment_version,revision,expires_at,updated_at)VALUES($1,'fixture-a','company','finance-fixture-a',3,7,$2,$3)").bind(&maker.result.session_id).bind(wall+3_600_000).bind(wall).execute(db.raw()).await.unwrap();
-        let mut doc=fixture::document(&system.control,&system.holdings).await;doc["financeJournalReads"]=serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);
+        let mut doc=fixture::document(&system.control,&system.holdings).await;doc["financeJournalReads"]=serde_json::json!([{ "holdingId":"h001", "companyId":"company" }]);doc["financeJournalCreates"]=serde_json::json!([]);
         let path="/api/v1/holdings/acme/finance/journals";
         let payload=serde_json::json!({"chartId":"chart","periodId":"period","entryDate":"2026-01-05","currency":"thb","memo":"Actual create","sourceType":"other","sourceId":"ignored","isOpening":true,"lines":[{"accountId":"cash","debit":"100.00","credit":"0","dimensions":{"z":"one","a":"two"}},{"accountId":"sales","debit":"0","credit":"100.00"}]}).to_string();
         let request=|key:&str,body:&str,revision:&str|Request::builder().method("POST").uri(path).header("host","acme.example.test").header("origin","https://acme.example.test").header("cookie",format!("__Host-erpx-product={}",maker.token.expose())).header("x-erpx-context-company","company").header("x-erpx-context-assignment","finance-fixture-a").header("x-erpx-context-revision",revision).header("x-erpx-context-assignment-version","3").header("idempotency-key",key).body(Body::from(body.to_owned())).unwrap();
         let config=DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();let runtime=assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
-        assert_eq!(runtime.router().oneshot(request("create-off",&payload,"7")).await.unwrap().status(),StatusCode::NOT_FOUND);
-        let edit_off=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/journals/journal-native-create/edit").header("host","acme.example.test").body(Body::empty()).unwrap();assert_eq!(runtime.router().oneshot(edit_off).await.unwrap().status(),StatusCode::NOT_FOUND);runtime.close().await;
+        let create_off=runtime.router().oneshot(request("create-off",&payload,"7")).await.unwrap().status();assert_eq!(create_off,StatusCode::NOT_FOUND,"create-off status={create_off}");
+        let edit_off=Request::builder().method("POST").uri("/api/v1/holdings/acme/finance/journals/journal-native-create/edit").header("host","acme.example.test").body(Body::empty()).unwrap();let edit_off_status=runtime.router().oneshot(edit_off).await.unwrap().status();assert_eq!(edit_off_status,StatusCode::NOT_FOUND,"edit-off status={edit_off_status}");runtime.close().await;
+        doc["financeJournalCreates"]=serde_json::json!(["h001"]);
+        let config=DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();let runtime=assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
+        let absent=runtime.router().oneshot(request("absent-create",&payload,"7")).await.unwrap();assert_eq!(absent.status(),StatusCode::SERVICE_UNAVAILABLE);let absent_body=to_bytes(absent.into_body(),65536).await.unwrap();assert!(String::from_utf8_lossy(&absent_body).contains("DEFAULT_WORKFLOW_ABSENT"),"{}",String::from_utf8_lossy(&absent_body));
+        let absent_counts:(i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM finance_journals WHERE id='journal-absent-create'),(SELECT count(*) FROM command_receipts WHERE command_id='absent-create'),(SELECT count(*) FROM audit_events WHERE command_id='absent-create')").fetch_one(db.raw()).await.unwrap();assert_eq!(absent_counts,(0,0,0));runtime.close().await;
+        doc["financeWorkflowManifest"]=finance_workflow_manifest().into();
         doc["financeJournalCreates"]=serde_json::json!(["h001"]);doc["financeJournalPosts"]=serde_json::json!(["h001"]);doc["financeJournalEdits"]=serde_json::json!(["h001"]);doc["financeJournalReversals"]=serde_json::json!(["h001"]);
         let config=DevelopmentApiConfiguration::parse(&doc.to_string()).unwrap();let runtime=assemble_development_api(config,system.scenario.clock.clone(),Arc::new(SystemAuthenticationSecrets)).await.unwrap();
         let anon=Request::builder().method("POST").uri(path).header("host","acme.example.test").body(Body::empty()).unwrap();assert_eq!(runtime.router().oneshot(anon).await.unwrap().status(),StatusCode::UNAUTHORIZED);

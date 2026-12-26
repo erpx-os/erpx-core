@@ -172,7 +172,7 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
         }
     }
 
-    pub(crate) fn with_admission(
+    pub fn with_admission(
         mut self,
         admission: Option<MandatoryWorkflowAdmission>,
     ) -> Self {
@@ -288,10 +288,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalReviewAdministration<C> {
                                     },
                                 )
                                 .await,
-                            None => {
-                                review_journal_body(c, current, &configuration, &clock, &prepare)
-                                    .await
-                            }
+                            None => Err(BusinessError::new(
+                                FailureKind::Unavailable,
+                                "DEFAULT_WORKFLOW_ABSENT",
+                                "No default workflow admission is installed for this Finance review.",
+                            )
+                            .into()),
                         }
                     })
                 },

@@ -5,6 +5,8 @@ use erpx_commercial_server::public::purchases::current_package_catalogue;
 use erpx_platform_composition::{
     finance_journal_create::{FinanceJournalCreateConfiguration, FinanceJournalCreateService},
     finance_journal_create_http::{FinanceJournalCreateTarget, finance_journal_create_router},
+    finance_journal_edit::FinanceJournalEditService,
+    finance_journal_edit_http::{FinanceJournalEditTarget, finance_journal_edit_router},
     finance_journal_detail::{FinanceJournalDetailService, FinanceJournalReadConfiguration},
     finance_journal_detail_http::{
         FinanceJournalReadScopeHeaders, FinanceJournalReadTarget, finance_journal_read_router,
@@ -106,9 +108,48 @@ async fn serve(app: axum::Router) -> std::net::SocketAddr {
 }
 
 fn router(p: &review::Prepared) -> axum::Router {
+    router_admission(p, true)
+}
+
+fn router_admission(p: &review::Prepared, admitted: bool) -> axum::Router {
     let holding = HoldingId::new("h001").unwrap();
     let company = CompanyId::new("company").unwrap();
     let catalogue = Arc::new(current_package_catalogue().unwrap());
+    let service = FinanceJournalCreateService::new(
+        p.authorizer.clone(),
+        FinanceJournalCreateConfiguration::new(
+            FinanceJournalEnvironment::Development,
+            holding.clone(),
+            company.clone(),
+            catalogue.clone(),
+        )
+        .unwrap(),
+        p.system.scenario.clock.clone(),
+    );
+    #[cfg(feature = "existing-business")]
+    let service = if admitted {
+        service.with_admission(Some(p.admission()))
+    } else {
+        service
+    };
+    let edit_service = FinanceJournalEditService::new(
+        p.authorizer.clone(),
+        FinanceJournalCreateConfiguration::new(
+            FinanceJournalEnvironment::Development,
+            holding.clone(),
+            company.clone(),
+            catalogue.clone(),
+        )
+        .unwrap(),
+        p.system.scenario.clock.clone(),
+    );
+    #[cfg(feature = "existing-business")]
+    let edit_service = if admitted {
+        edit_service.with_admission(Some(p.admission()))
+    } else {
+        edit_service
+    };
+    let _ = admitted;
     let create = finance_journal_create_router(
         Arc::new(review::account::fixture::account::policy()),
         review::account::fixture::account::holding_registry(),
@@ -116,17 +157,7 @@ fn router(p: &review::Prepared) -> axum::Router {
         vec![FinanceJournalCreateTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
-            service: Arc::new(FinanceJournalCreateService::new(
-                p.authorizer.clone(),
-                FinanceJournalCreateConfiguration::new(
-                    FinanceJournalEnvironment::Development,
-                    holding.clone(),
-                    company.clone(),
-                    catalogue.clone(),
-                )
-                .unwrap(),
-                p.system.scenario.clock.clone(),
-            )),
+            service: Arc::new(service),
         }],
     )
     .unwrap();
@@ -151,7 +182,18 @@ fn router(p: &review::Prepared) -> axum::Router {
         }],
     )
     .unwrap();
-    create.merge(read)
+    let edit = finance_journal_edit_router(
+        Arc::new(review::account::fixture::account::policy()),
+        review::account::fixture::account::holding_registry(),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        vec![FinanceJournalEditTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            service: Arc::new(edit_service),
+        }],
+    )
+    .unwrap();
+    create.merge(read).merge(edit)
 }
 
 async fn seed(p: &review::Prepared) {
@@ -188,6 +230,23 @@ fn body() -> String {
             {"accountId": "cash", "debit": "100.00", "credit": "0"},
             {"accountId": "sales", "debit": "0", "credit": "100.00"}
         ]
+    })
+    .to_string()
+}
+
+fn edit_body() -> String {
+    serde_json::json!({
+        "chartId": "chart",
+        "periodId": "period",
+        "entryDate": "2026-01-01",
+        "currency": "THB",
+        "memo": "Live round trip edited journal",
+        "lines": [
+            {"accountId": "cash", "debit": "80.00", "credit": "0"},
+            {"accountId": "sales", "debit": "0", "credit": "80.00"}
+        ],
+        "expectedVersion": 1,
+        "reason": "Correct this draft memo and amount"
     })
     .to_string()
 }
@@ -386,6 +445,286 @@ async fn finance_live_journal_create_re_read_replay_and_denied_role() {
         assert_eq!(status, 200, "{detail}");
         assert_eq!(detail["data"]["journal"]["id"], id, "{detail}");
         assert_eq!(detail["data"]["journal"]["version"], 1, "{detail}");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn missing_workflow_admission_denies_create_without_writes_then_valid_selection_creates() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        seed(&p).await;
+        let pool = p.system.holdings[0].raw();
+        let maker = p.maker_token.expose().to_owned();
+        let mut headers = hdrs(&maker, "finance-fixture-a", Some("finance-live-admission-1"));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+
+        let absent = serve(router_admission(&p, false)).await;
+        let (status, denied) = call(
+            absent,
+            "POST",
+            "/api/v1/holdings/acme/finance/journals",
+            headers.clone(),
+            Some(body()),
+        )
+        .await;
+        assert_eq!(status, 503, "{denied}");
+        assert_eq!(denied["error"]["code"], "DEFAULT_WORKFLOW_ABSENT", "{denied}");
+
+        sqlx::query(
+            "DELETE FROM default_workflow_selections WHERE company_id='company' AND product='finance'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let invalid = serve(router(&p)).await;
+        let (status, denied) = call(
+            invalid,
+            "POST",
+            "/api/v1/holdings/acme/finance/journals",
+            headers.clone(),
+            Some(body()),
+        )
+        .await;
+        assert_eq!(status, 503, "{denied}");
+        assert_eq!(
+            denied["error"]["code"], "DEFAULT_WORKFLOW_SELECTION_MISSING",
+            "{denied}"
+        );
+
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='finance-live-admission-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='finance-live-admission-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='finance-live-admission-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 0));
+
+        sqlx::query("INSERT INTO default_workflow_selections(company_id,product,workflow,version,origin,created_at,updated_at)VALUES('company','finance','approve',3,'default',1,1)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (status, created) = call(
+            invalid,
+            "POST",
+            "/api/v1/holdings/acme/finance/journals",
+            headers.clone(),
+            Some(body()),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        assert_eq!(
+            created["data"]["id"], "journal-finance-live-admission-1",
+            "{created}"
+        );
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let (status, replayed) = call(
+            invalid,
+            "POST",
+            "/api/v1/holdings/acme/finance/journals",
+            headers,
+            Some(body()),
+        )
+        .await;
+        assert_eq!(status, 201, "{replayed}");
+        assert_eq!(replayed["data"]["id"], created["data"]["id"], "{replayed}");
+        assert_eq!(replayed["data"]["version"], 1, "{replayed}");
+
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='finance-live-admission-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='finance-live-admission-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='finance-live-admission-1')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (1, 1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn missing_workflow_admission_denies_edit_without_writes_then_valid_selection_edits() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        seed(&p).await;
+        let pool = p.system.holdings[0].raw();
+        let maker = p.maker_token.expose().to_owned();
+        let reviewer = p.reviewer_token.expose().to_owned();
+
+        let mut create_headers = hdrs(&maker, "finance-fixture-a", Some("finance-live-edit-create-1"));
+        create_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let created_addr = serve(router(&p)).await;
+        let (status, created) = call(
+            created_addr,
+            "POST",
+            "/api/v1/holdings/acme/finance/journals",
+            create_headers,
+            Some(body()),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        let id = created["data"]["id"].as_str().expect("journal id").to_owned();
+        assert_eq!(id, "journal-finance-live-edit-create-1", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let mut headers = hdrs(&maker, "finance-fixture-a", Some("finance-live-edit-1"));
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let path = format!("/api/v1/holdings/acme/finance/journals/{id}/edit");
+
+        let before: (String, String, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT memo FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT status FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT version::bigint FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT count(*)::bigint FROM finance_manual_draft_editions WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM finance_manual_draft_receipt_links WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='finance-live-edit-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='finance-live-edit-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='finance-live-edit-1')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(before.0, "Live round trip journal");
+        assert_eq!(before.1, "draft");
+        assert_eq!(before.2, 1);
+        assert_eq!((before.5, before.6, before.7), (0, 0, 0));
+
+        let absent = serve(router_admission(&p, false)).await;
+        let (status, denied) = call(absent, "POST", &path, headers.clone(), Some(edit_body())).await;
+        assert_eq!(status, 503, "{denied}");
+        assert_eq!(denied["error"]["code"], "DEFAULT_WORKFLOW_ABSENT", "{denied}");
+
+        sqlx::query(
+            "DELETE FROM default_workflow_selections WHERE company_id='company' AND product='finance'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let invalid = serve(router(&p)).await;
+        let (status, denied) = call(invalid, "POST", &path, headers.clone(), Some(edit_body())).await;
+        assert_eq!(status, 503, "{denied}");
+        assert_eq!(
+            denied["error"]["code"], "DEFAULT_WORKFLOW_SELECTION_MISSING",
+            "{denied}"
+        );
+
+        let unchanged: (String, String, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT memo FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT status FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT version::bigint FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT count(*)::bigint FROM finance_manual_draft_editions WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM finance_manual_draft_receipt_links WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='finance-live-edit-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='finance-live-edit-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='finance-live-edit-1')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            unchanged,
+            (
+                before.0.clone(),
+                before.1.clone(),
+                before.2,
+                before.3,
+                before.4,
+                0,
+                0,
+                0
+            )
+        );
+        let lines_before: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=$1 ORDER BY ordinal",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            lines_before,
+            vec![("cash".into(), 100_00, 0), ("sales".into(), 0, 100_00)]
+        );
+
+        sqlx::query("INSERT INTO default_workflow_selections(company_id,product,workflow,version,origin,created_at,updated_at)VALUES('company','finance','approve',3,'default',1,1)")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (status, edited) = call(invalid, "POST", &path, headers.clone(), Some(edit_body())).await;
+        assert_eq!(status, 200, "{edited}");
+        assert_eq!(edited["data"]["id"], id, "{edited}");
+        assert_eq!(edited["data"]["status"], "draft", "{edited}");
+        assert_eq!(edited["data"]["version"], 2, "{edited}");
+
+        let (status, replayed) = call(invalid, "POST", &path, headers, Some(edit_body())).await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(replayed["data"]["id"], id, "{replayed}");
+        assert_eq!(replayed["data"]["version"], 2, "{replayed}");
+
+        let after: (String, String, i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT memo FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT status FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT version::bigint FROM finance_journals WHERE id=$1 AND company_id='company'),\
+             (SELECT count(*)::bigint FROM finance_manual_draft_editions WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM finance_manual_draft_receipt_links WHERE journal_id=$1),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id='finance-live-edit-1'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='finance-live-edit-1'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='finance-live-edit-1')",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after,
+            (
+                "Live round trip edited journal".into(),
+                "draft".into(),
+                2,
+                before.3 + 1,
+                before.4 + 1,
+                1,
+                1,
+                1
+            )
+        );
+        let lines_after: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=$1 ORDER BY ordinal",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            lines_after,
+            vec![("cash".into(), 80_00, 0), ("sales".into(), 0, 80_00)]
+        );
+
+        let (status, detail) = call(
+            invalid,
+            "GET",
+            &format!("/api/v1/holdings/acme/finance/journals/{id}"),
+            hdrs(&reviewer, "finance-fixture-b", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["journal"]["id"], id, "{detail}");
+        assert_eq!(detail["data"]["journal"]["version"], 2, "{detail}");
     })
     .await;
 }

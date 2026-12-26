@@ -13772,6 +13772,11 @@ mod preregistered_tests {
     }
 }
 
+#[cfg(feature = "existing-business")]
+fn branding_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<CompanyId>> {
+    (!companies.is_empty()).then_some(companies)
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -15012,38 +15017,39 @@ async fn assemble_checked(
             else {
                 continue;
             };
-            for company in companies {
-                let authorizer = Arc::new(
-                    HoldingWorkAuthorizer::new(
-                        pools[0].clone(),
-                        pools[index + 1].clone(),
-                        holding.registration.holding_id.clone(),
-                        (*config.policy).clone(),
-                        clock.clone(),
-                        config.holdings_registry.clone(),
-                    )
-                    .map_err(|_| "PRIVATE_API_BRANDING_CONFIGURATION_INVALID")?,
-                );
-                branding_targets.push(
-                    erpx_brand_server::public::branding_http::BrandingHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::branding::BrandingBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(crate::branding::BrandingService::new(
-                                authorizer,
-                                crate::branding::BrandingConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
+            let Some(companies) = branding_companies(companies) else {
+                continue;
+            };
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[index + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.policy).clone(),
+                    clock.clone(),
+                    config.holdings_registry.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_BRANDING_CONFIGURATION_INVALID")?,
+            );
+            branding_targets.push(
+                erpx_brand_server::public::branding_http::BrandingHttpTarget {
+                    host: holding.host.clone(),
+                    holding_slug: holding.registration.slug.clone(),
+                    origin: format!("https://{}", holding.host),
+                    backend: Arc::new(crate::branding::BrandingBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(crate::branding::BrandingService::new(
+                            authorizer,
+                            crate::branding::BrandingConfiguration::with_companies(
+                                holding.registration.holding_id.clone(),
+                                companies.clone(),
+                            ),
+                            Arc::new(SharedClock(clock.clone())),
                         )),
-                    },
-                );
-            }
+                    )),
+                },
+            );
         }
         router = router.merge(
             erpx_brand_server::public::branding_http::branding_http_router(branding_targets)
@@ -21884,13 +21890,16 @@ async fn assemble_checked(
                             batch_targets.push(FinanceJournalBatchTarget {
                                 host: holding.host.clone(),
                                 holding_slug: holding.registration.slug.clone(),
-                                service: Arc::new(FinanceJournalBatchService::new(
-                                    authorizer.clone(),
-                                    action_config.clone(),
-                                    catalogue.clone(),
-                                    company.clone(),
-                                    Arc::new(SharedClock(clock.clone())),
-                                )),
+                                service: Arc::new(
+                                    FinanceJournalBatchService::new(
+                                        authorizer.clone(),
+                                        action_config.clone(),
+                                        catalogue.clone(),
+                                        company.clone(),
+                                        Arc::new(SharedClock(clock.clone())),
+                                    )
+                                    .with_admission(finance_review_admission(config, &company)?),
+                                ),
                             });
                         }
                         post_targets.push(BusinessHttpTarget {
@@ -21924,11 +21933,14 @@ async fn assemble_checked(
                         create_targets.push(FinanceJournalCreateTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
-                            service: Arc::new(FinanceJournalCreateService::new(
-                                authorizer.clone(),
-                                create_config,
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
+                            service: Arc::new(
+                                FinanceJournalCreateService::new(
+                                    authorizer.clone(),
+                                    create_config,
+                                    Arc::new(SharedClock(clock.clone())),
+                                )
+                                .with_admission(finance_review_admission(config, &company)?),
+                            ),
                         });
                     }
                     if config
@@ -21947,11 +21959,14 @@ async fn assemble_checked(
                         edit_targets.push(FinanceJournalEditTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
-                            service: Arc::new(FinanceJournalEditService::new(
-                                authorizer.clone(),
-                                edit_config,
-                                Arc::new(SharedClock(clock.clone())),
-                            )),
+                            service: Arc::new(
+                                FinanceJournalEditService::new(
+                                    authorizer.clone(),
+                                    edit_config,
+                                    Arc::new(SharedClock(clock.clone())),
+                                )
+                                .with_admission(finance_review_admission(config, &company)?),
+                            ),
                         });
                     }
                 }
@@ -49264,5 +49279,33 @@ mod front_logo_mount_tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+}
+#[cfg(all(test, feature = "existing-business"))]
+mod branding_companies_tests {
+    use super::*;
+
+    #[test]
+    fn branding_companies_accepts_every_authorized_company_per_holding() {
+        let many: BTreeSet<CompanyId> = (0..257)
+            .map(|i| CompanyId::new(format!("local-co-{i}")).unwrap())
+            .collect();
+        let accepted = branding_companies(&many).unwrap();
+        assert_eq!(accepted.len(), 257);
+        assert!(accepted.contains(&CompanyId::new("local-co-0").unwrap()));
+        assert!(accepted.contains(&CompanyId::new("local-co-256").unwrap()));
+        let one = BTreeSet::from([CompanyId::new("local-co").unwrap()]);
+        assert_eq!(
+            branding_companies(&one)
+                .unwrap()
+                .first()
+                .map(CompanyId::as_str),
+            Some("local-co")
+        );
+    }
+
+    #[test]
+    fn branding_companies_rejects_empty_set() {
+        assert_eq!(branding_companies(&BTreeSet::new()), None);
     }
 }

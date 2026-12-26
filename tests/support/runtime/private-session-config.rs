@@ -42,9 +42,9 @@ async fn leased(pool: &DatabasePool, slot: Option<&str>) -> serde_json::Value {
         None => {
             let prefix = format!("{plain}:");
             lease.as_deref() == Some(plain.as_str())
-                || lease
-                    .as_deref()
-                    .is_some_and(|value| value.strip_prefix(prefix.as_str()).is_some_and(valid_slot))
+                || lease.as_deref().is_some_and(|value| {
+                    value.strip_prefix(prefix.as_str()).is_some_and(valid_slot)
+                })
         }
     };
     assert!(valid, "leased database comment mismatch");
