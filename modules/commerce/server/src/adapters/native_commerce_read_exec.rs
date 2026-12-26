@@ -1,7 +1,10 @@
 
 use crate::adapters::native_commerce_read_sql::{
+    RD_ATTACHMENT_WITNESS_FULFILLMENT, RD_ATTACHMENT_WITNESS_ORDER, RD_ATTACHMENT_WITNESS_RETURN,
     RD_EXPENSE_RECEIPT_SOURCE_IMAGE, RD_FLOW_DEFINITIONS_READY, RD_FLOW_DEFINITIONS_STOCK_GL,
-    RD_FLOW_FULFILLMENT_PENDING, RD_FULFILLMENT, RD_FULFILLMENT_ORDER_ID, RD_ORDER_BY_SOURCE_ID,
+    RD_FLOW_FULFILLMENT_PENDING, RD_FULFILLMENT, RD_FULFILLMENT_ORDER_ID,
+    RD_ORDER_ATTACHMENT_PURCHASE, RD_ORDER_BY_SOURCE_ID, RD_POLICY_PURCHASE_ORDER,
+    RD_POLICY_PURCHASE_ORDER_DESCRIPTOR, RD_POLICY_PURCHASE_RECEIPT,
     RD_POS_WAREHOUSE_BY_ID_ACTIVE, RD_POSTING_SETUP_PRODUCT_ENTRY_BUILT,
     RD_POSTING_SETUP_PRODUCT_ENTRY_ENG, RD_SERVICE_PARTS_POSTING_ENTRY_BUILT,
     RD_SERVICE_PARTS_POSTING_ENTRY_ENG, plan_commerce_built, plan_commerce_dynamic,
@@ -162,6 +165,13 @@ pub fn scoped_by_id(kind: &str) -> bool {
             | RD_FLOW_DEFINITIONS_READY
             | RD_FLOW_DEFINITIONS_STOCK_GL
             | RD_FULFILLMENT_ORDER_ID
+            | RD_ATTACHMENT_WITNESS_ORDER
+            | RD_ATTACHMENT_WITNESS_FULFILLMENT
+            | RD_ATTACHMENT_WITNESS_RETURN
+            | RD_ORDER_ATTACHMENT_PURCHASE
+            | RD_POLICY_PURCHASE_ORDER
+            | RD_POLICY_PURCHASE_ORDER_DESCRIPTOR
+            | RD_POLICY_PURCHASE_RECEIPT
     )
 }
 
@@ -759,7 +769,9 @@ pub fn router_with_session(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapters::native_commerce_read_sql::read_statement;
+    use crate::adapters::native_commerce_read_sql::{
+        RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION, read_statement,
+    };
 
     #[test]
     fn dollar_binds_renumber_outside_literals_only() {
@@ -1085,6 +1097,192 @@ mod tests {
         )
         .expect("scoped plan");
         assert_eq!(binds, vec![Value::String("company-actor".into())]);
+    }
+
+    #[test]
+    fn scoped_by_id_attachment_purchase_kinds_append_actor_company() {
+        for kind in [
+            RD_ORDER_ATTACHMENT_PURCHASE,
+            RD_POLICY_PURCHASE_ORDER,
+            RD_POLICY_PURCHASE_ORDER_DESCRIPTOR,
+            RD_POLICY_PURCHASE_RECEIPT,
+        ] {
+            assert!(scoped_by_id(kind), "{kind}");
+            let statement = read_statement(kind).expect("read kind");
+            assert_eq!(statement.bind_count, 2, "{kind}");
+            assert!(statement.sql.contains("company_id=?"), "{kind}");
+            assert!(statement.sql.contains("'purchase'"), "{kind}");
+            let wire = vec![Value::String("target-1".into())];
+            let (sql, binds) =
+                resolve_read_scoped(kind, &wire, "user-actor", "company-actor")
+                    .expect("scoped plan");
+            assert_eq!(sql, statement.sql, "{kind}");
+            assert_eq!(
+                binds,
+                vec![
+                    Value::String("target-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+                "{kind}"
+            );
+            assert!(
+                resolve_read_scoped(kind, &[], "user-actor", "company-actor").is_none(),
+                "{kind} short binds"
+            );
+            assert!(
+                resolve_read_scoped(
+                    kind,
+                    &[
+                        Value::String("target-1".into()),
+                        Value::String("company-caller".into()),
+                    ],
+                    "user-actor",
+                    "company-actor",
+                )
+                .is_none(),
+                "{kind} caller company bind must fail closed"
+            );
+            let (full_sql, full_binds) = resolve_read_scoped(
+                kind,
+                &[
+                    Value::String("target-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+                "user-actor",
+                "company-actor",
+            )
+            .expect("matching caller company bind");
+            assert_eq!(full_sql, sql, "{kind}");
+            assert_eq!(full_binds, binds, "{kind}");
+            assert!(resolve_read(kind, &wire).is_none(), "{kind} unscoped wire binds");
+            let (raw_sql, raw_binds) = resolve_read(
+                kind,
+                &[
+                    Value::String("target-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+            )
+            .expect("full plan");
+            assert_eq!(sql, raw_sql, "{kind}");
+            assert_eq!(binds, raw_binds, "{kind}");
+        }
+        for (kind, predicate) in [
+            (
+                RD_ATTACHMENT_WITNESS_ORDER,
+                "FROM commerce_orders commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?",
+            ),
+            (
+                RD_ATTACHMENT_WITNESS_FULFILLMENT,
+                "FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=? AND EXISTS(SELECT 1 FROM commerce_orders parent WHERE parent.id=commerce_file_target.order_id AND parent.company_id=?)",
+            ),
+            (
+                RD_ATTACHMENT_WITNESS_RETURN,
+                "FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?",
+            ),
+        ] {
+            assert!(scoped_by_id(kind), "{kind}");
+            let statement = read_statement(kind).expect("read kind");
+            assert_eq!(statement.bind_count, 2, "{kind}");
+            assert!(
+                statement.sql.contains(predicate),
+                "{kind}: {}",
+                statement.sql
+            );
+            if kind == RD_ATTACHMENT_WITNESS_FULFILLMENT {
+                assert!(
+                    !statement.sql.contains("commerce_file_target.company_id=?"),
+                    "{kind}: {}",
+                    statement.sql
+                );
+            }
+            let wire = vec![Value::String("target-1".into())];
+            let (sql, binds) =
+                resolve_read_scoped(kind, &wire, "user-actor", "company-actor")
+                    .expect("scoped plan");
+            assert_eq!(sql, statement.sql, "{kind}");
+            assert_eq!(
+                binds,
+                vec![
+                    Value::String("target-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+                "{kind}"
+            );
+            assert!(
+                resolve_read_scoped(kind, &[], "user-actor", "company-actor").is_none(),
+                "{kind} short binds"
+            );
+            assert!(
+                resolve_read_scoped(
+                    kind,
+                    &[
+                        Value::String("target-1".into()),
+                        Value::String("company-caller".into()),
+                    ],
+                    "user-actor",
+                    "company-actor",
+                )
+                .is_none(),
+                "{kind} caller company bind must fail closed"
+            );
+            let (full_sql, full_binds) = resolve_read_scoped(
+                kind,
+                &[
+                    Value::String("target-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+                "user-actor",
+                "company-actor",
+            )
+            .expect("matching caller company bind");
+            assert_eq!(full_sql, sql, "{kind}");
+            assert_eq!(full_binds, binds, "{kind}");
+            assert!(resolve_read(kind, &wire).is_none(), "{kind} unscoped wire binds");
+            let (raw_sql, raw_binds) = resolve_read(
+                kind,
+                &[
+                    Value::String("target-1".into()),
+                    Value::String("company-actor".into()),
+                ],
+            )
+            .expect("full plan");
+            assert_eq!(sql, raw_sql, "{kind}");
+            assert_eq!(binds, raw_binds, "{kind}");
+        }
+        assert!(
+            !scoped_by_id(RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION),
+            "guard"
+        );
+        let guard =
+            read_statement(RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION).expect("read kind");
+        assert_eq!(guard.bind_count, 3);
+        assert_eq!(
+            guard.sql,
+            "EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND version=? AND kind='purchase')"
+        );
+        assert!(
+            resolve_read_scoped(
+                RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION,
+                &[Value::String("target-1".into())],
+                "user-actor",
+                "company-actor",
+            )
+            .is_none(),
+            "guard must not append company"
+        );
+        assert!(
+            resolve_read_scoped(
+                RD_GUARD_ATTACHMENT_PURCHASE_ORDER_VERSION,
+                &[
+                    Value::String("target-1".into()),
+                    Value::String("3".into()),
+                ],
+                "user-actor",
+                "company-actor",
+            )
+            .is_none(),
+            "guard company bind is not last and must not append"
+        );
     }
 
     #[test]

@@ -3200,3 +3200,56 @@ mod composed_goods_receipt {
         .await;
     }
 }
+
+#[tokio::test]
+async fn rd_attachment_witness_reads_are_company_scoped() {
+    use erpx_commerce_server::public::native_commerce_read_exec::run_on_pool_scoped;
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        eprintln!("skipping commerce order postgres: ERPX_TEST_ADMIN_URL absent");
+        return;
+    }
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql("INSERT INTO commerce_fulfillments(id,order_id,number,fulfillment_date,created_by,created_at,version) VALUES('witness-fulfillment','sales-confirmed','WF-1','2026-11-01','creator',0,1),('witness-foreign-fulfillment','foreign-quote','WF-F','2026-11-01','foreign-user',0,1); INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES('witness-chart','company','Witness chart','THB','creator',0,0),('witness-foreign-chart','foreign','Foreign witness chart','THB','foreign-user',0,0); INSERT INTO finance_accounts(id,chart_id,company_id,code,name,category,created_at,updated_at) VALUES('witness-debit','witness-chart','company','100','Debit','asset',0,0),('witness-credit','witness-chart','company','400','Credit','revenue',0,0),('witness-foreign-debit','witness-foreign-chart','foreign','100','Debit','asset',0,0),('witness-foreign-credit','witness-foreign-chart','foreign','400','Credit','revenue',0,0); INSERT INTO finance_invoices(id,company_id,party_id,kind,invoice_number,invoice_date,due_date,currency,subtotal_minor,tax_minor,total_minor,outstanding_minor,debit_account_id,credit_account_id,created_by,created_at,updated_at) VALUES('witness-invoice','company','party-1','receivable','WI-1','2026-11-01','2026-11-02','THB',1000,0,1000,1000,'witness-debit','witness-credit','creator',0,0),('witness-foreign-invoice','foreign','party-f','receivable','WI-F','2026-11-01','2026-11-02','THB',1000,0,1000,1000,'witness-foreign-debit','witness-foreign-credit','foreign-user',0,0); INSERT INTO commerce_returns(id,company_id,branch_id,order_id,fulfillment_id,invoice_id,kind,number,return_date,reason,status,subtotal_minor,tax_minor,total_minor,version,requested_by,approved_by,created_at,updated_at) VALUES('witness-return','company','branch','sales-confirmed','witness-fulfillment','witness-invoice','customer_return','WRET-1','2026-11-01','reason','approved',1000,0,1000,2,'creator','reviewer',0,0),('witness-foreign-return','foreign','foreign-branch','foreign-quote','witness-foreign-fulfillment','witness-foreign-invoice','customer_return','WRET-F','2026-11-01','reason','approved',1000,0,1000,2,'foreign-user','foreign-user',0,0)").execute(pool.raw()).await.unwrap();
+        for (kind, target, company, present) in [
+            ("commerce_rd_attachment_witness_order", "sales-confirmed", "company", true),
+            ("commerce_rd_attachment_witness_order", "foreign-quote", "company", false),
+            ("commerce_rd_attachment_witness_order", "foreign-quote", "foreign", true),
+            ("commerce_rd_attachment_witness_order", "sales-confirmed", "foreign", false),
+            ("commerce_rd_attachment_witness_fulfillment", "witness-fulfillment", "company", true),
+            ("commerce_rd_attachment_witness_fulfillment", "witness-foreign-fulfillment", "company", false),
+            ("commerce_rd_attachment_witness_fulfillment", "witness-foreign-fulfillment", "foreign", true),
+            ("commerce_rd_attachment_witness_fulfillment", "witness-fulfillment", "foreign", false),
+            ("commerce_rd_attachment_witness_return", "witness-return", "company", true),
+            ("commerce_rd_attachment_witness_return", "witness-foreign-return", "company", false),
+            ("commerce_rd_attachment_witness_return", "witness-foreign-return", "foreign", true),
+            ("commerce_rd_attachment_witness_return", "witness-return", "foreign", false),
+        ] {
+            let actor = if company == "company" { "creator" } else { "foreign-user" };
+            let rows = run_on_pool_scoped(pool.raw(), kind, &[json!(target)], actor, company).await.unwrap();
+            assert_eq!(rows.len(), 1, "{kind} {target} {company}");
+            let witness = &rows[0]["witness"];
+            if present {
+                let parsed: serde_json::Value = serde_json::from_str(witness.as_str().unwrap()).unwrap();
+                assert_eq!(parsed["id"], json!(target), "{kind} {target} {company}");
+                assert!(parsed.get("version").is_none(), "{kind} {target} {company}");
+                assert!(parsed.get("updated_at").is_none(), "{kind} {target} {company}");
+                match (kind, target) {
+                    ("commerce_rd_attachment_witness_fulfillment", "witness-fulfillment") => {
+                        assert_eq!(parsed["order_id"], json!("sales-confirmed"))
+                    }
+                    ("commerce_rd_attachment_witness_fulfillment", _) => {
+                        assert_eq!(parsed["order_id"], json!("foreign-quote"))
+                    }
+                    ("commerce_rd_attachment_witness_order" | "commerce_rd_attachment_witness_return", _) => {
+                        assert_eq!(parsed["company_id"], json!(company))
+                    }
+                    _ => unreachable!(),
+                }
+            } else {
+                assert!(witness.is_null(), "{kind} {target} {company}");
+            }
+        }
+    })
+    .await;
+}

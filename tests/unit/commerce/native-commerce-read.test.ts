@@ -228,6 +228,28 @@ describe('native Commerce read transport', () => {
     expect(text).toContain('await witness(database,target,actor)');
   });
 
+  it('scopes the attachment witness reads to the actor company on the owning table', () => {
+    const plans = readFileSync(adapters('native_commerce_read_sql.rs'), 'utf8');
+    const exec = readFileSync(adapters('native_commerce_read_exec.rs'), 'utf8');
+    const purchases = readFileSync(adapters('attachment-purchases.ts'), 'utf8');
+    const serviceFacts = readFileSync(adapters('attachments-service-facts.ts'), 'utf8');
+    expect(plans).toContain("FROM commerce_orders commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?");
+    expect(plans).toContain("FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?");
+    expect(plans).toContain("FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=? AND EXISTS(SELECT 1 FROM commerce_orders parent WHERE parent.id=commerce_file_target.order_id AND parent.company_id=?)");
+    expect(plans).not.toContain('FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=?)::text witness');
+    for (const kind of ['RD_ATTACHMENT_WITNESS_ORDER', 'RD_ATTACHMENT_WITNESS_FULFILLMENT', 'RD_ATTACHMENT_WITNESS_RETURN']) {
+      expect(plans, kind).toContain(`kind: ${kind},`);
+      expect(exec, kind).toContain(kind);
+    }
+    expect(exec).toContain('fn scoped_by_id_attachment_purchase_kinds_append_actor_company()');
+    expect(purchases).toContain('[target.id]');
+    expect(serviceFacts).toContain("'commerce_rd_guard_attachment_purchase_order_version'");
+    expect(serviceFacts).toContain('[targetId,companyId,version]');
+    expect(plans).toContain("EXISTS(SELECT 1 FROM commerce_orders WHERE id=? AND company_id=? AND version=? AND kind='purchase')");
+    expect(exec).toContain('"PERMISSION_REQUIRED"');
+    expect(exec).toContain('actor.validate()?');
+  });
+
   it('returns null when the natively executed read yields no rows', async () => {
     const base = await listen(() => ({ status: 200, value: { data: { results: [] } } }));
     process.env.ERPX_NATIVE_COMMERCE_OWNER_WRITE_CONFIG = config(base);

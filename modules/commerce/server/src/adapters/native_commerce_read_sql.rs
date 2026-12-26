@@ -3039,32 +3039,32 @@ const READ_POLICY_PURCHASE_ORDER_DESCRIPTOR: NativeCommerceReadStatement =
         bind_count: 2,
     };
 
-/// Caller binds 1 positional values.
+/// Caller binds 2 positional values.
 pub const RD_ATTACHMENT_WITNESS_ORDER: &str = "commerce_rd_attachment_witness_order";
-const SQL_ATTACHMENT_WITNESS_ORDER: &str = r#"SELECT (SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_orders commerce_file_target WHERE commerce_file_target.id=?)::text witness"#;
+const SQL_ATTACHMENT_WITNESS_ORDER: &str = r#"SELECT (SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_orders commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?)::text witness"#;
 const READ_ATTACHMENT_WITNESS_ORDER: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_ATTACHMENT_WITNESS_ORDER,
     sql: SQL_ATTACHMENT_WITNESS_ORDER,
-    bind_count: 1,
+    bind_count: 2,
 };
 
-/// Caller binds 1 positional values.
+/// Caller binds 2 positional values.
 pub const RD_ATTACHMENT_WITNESS_FULFILLMENT: &str = "commerce_rd_attachment_witness_fulfillment";
-const SQL_ATTACHMENT_WITNESS_FULFILLMENT: &str = r#"SELECT (SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=?)::text witness"#;
+const SQL_ATTACHMENT_WITNESS_FULFILLMENT: &str = r#"SELECT (SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_fulfillments commerce_file_target WHERE commerce_file_target.id=? AND EXISTS(SELECT 1 FROM commerce_orders parent WHERE parent.id=commerce_file_target.order_id AND parent.company_id=?))::text witness"#;
 const READ_ATTACHMENT_WITNESS_FULFILLMENT: NativeCommerceReadStatement =
     NativeCommerceReadStatement {
         kind: RD_ATTACHMENT_WITNESS_FULFILLMENT,
         sql: SQL_ATTACHMENT_WITNESS_FULFILLMENT,
-        bind_count: 1,
+        bind_count: 2,
     };
 
-/// Caller binds 1 positional values.
+/// Caller binds 2 positional values.
 pub const RD_ATTACHMENT_WITNESS_RETURN: &str = "commerce_rd_attachment_witness_return";
-const SQL_ATTACHMENT_WITNESS_RETURN: &str = r#"SELECT (SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=?)::text witness"#;
+const SQL_ATTACHMENT_WITNESS_RETURN: &str = r#"SELECT (SELECT to_jsonb(commerce_file_target)-'version'-'updated_at' FROM commerce_returns commerce_file_target WHERE commerce_file_target.id=? AND commerce_file_target.company_id=?)::text witness"#;
 const READ_ATTACHMENT_WITNESS_RETURN: NativeCommerceReadStatement = NativeCommerceReadStatement {
     kind: RD_ATTACHMENT_WITNESS_RETURN,
     sql: SQL_ATTACHMENT_WITNESS_RETURN,
-    bind_count: 1,
+    bind_count: 2,
 };
 
 /// Caller binds 7 positional values.
@@ -6108,17 +6108,17 @@ mod tests {
             (
                 RD_ATTACHMENT_WITNESS_ORDER,
                 SQL_ATTACHMENT_WITNESS_ORDER,
-                1usize,
+                2usize,
             ),
             (
                 RD_ATTACHMENT_WITNESS_FULFILLMENT,
                 SQL_ATTACHMENT_WITNESS_FULFILLMENT,
-                1usize,
+                2usize,
             ),
             (
                 RD_ATTACHMENT_WITNESS_RETURN,
                 SQL_ATTACHMENT_WITNESS_RETURN,
-                1usize,
+                2usize,
             ),
             (
                 RD_GUARD_ATTACHMENT_SOURCE_ORDER,
