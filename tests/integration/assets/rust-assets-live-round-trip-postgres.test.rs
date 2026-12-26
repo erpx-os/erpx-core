@@ -2563,7 +2563,11 @@ async fn deny_grant(
 
 async fn deny_seed_purchase(p: &review::Prepared, run: &str) {
     let now = p.system.scenario.clock.now().get();
-    let starts = now - 1000;
+    deny_seed_purchase_from(p, run, now - 1000).await;
+}
+
+async fn deny_seed_purchase_from(p: &review::Prepared, run: &str, starts: i64) {
+    let now = p.system.scenario.clock.now().get();
     let ends = now + 315576000000;
     let mut tx = p.system.holdings[0].raw().begin().await.unwrap();
     for package in ["assets", "assets-preventive"] {
@@ -3795,6 +3799,64 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
         .await;
         assert_eq!(status, 200, "{value}");
         assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let boundary_now = p.system.scenario.clock.now().get();
+        deny_seed_purchase_from(&p, &run, boundary_now).await;
+        assert_eq!(p.system.scenario.clock.now().get(), boundary_now);
+        for package in ["assets", "assets-preventive"] {
+            let starts_at: i64 = sqlx::query_scalar(
+                "SELECT starts_at FROM company_package_grants WHERE company_id='company' AND package_id=$1",
+            )
+            .bind(package)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(starts_at, boundary_now, "ASSETS_STARTS_AT_BOUNDARY_SEED:{package}");
+        }
+        let (status, value) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["asset"]["code"], code.as_str(), "{value}");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], true, "{value}");
+        eprintln!("ASSETS_STARTS_AT_INCLUSIVE_BOUNDARY_OBSERVED");
+        deny_seed_purchase_from(&p, &run, boundary_now + 1).await;
+        let future_starts_at: i64 = sqlx::query_scalar(
+            "SELECT starts_at FROM company_package_grants WHERE company_id='company' AND package_id='assets'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(future_starts_at, boundary_now + 1, "ASSETS_STARTS_AT_FUTURE_SEED");
+        let (status, value) = call(
+            fin_addr,
+            "GET",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            hdrs(&p, "8", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"]["workspace"]["available"], false, "{value}");
+        assert_eq!(
+            value["data"]["workspace"]["unavailableReason"], "purchase-required",
+            "{value}"
+        );
+        eprintln!("ASSETS_STARTS_AT_FUTURE_EXCLUDED_OBSERVED");
+        deny_seed_purchase(&p, &run).await;
 
         deny_clear_purchase(&p, &run).await;
         let (status, value) = call(
