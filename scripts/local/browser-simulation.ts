@@ -133,6 +133,9 @@ const safeEnv=(secret:string)=>({
   ERPX_HEIF_CONVERT:process.env.ERPX_HEIF_CONVERT??'/opt/homebrew/opt/libheif/bin/heif-convert',
   ERPX_HEIF_ENC:process.env.ERPX_HEIF_ENC??'/opt/homebrew/opt/libheif/bin/heif-enc',
   ERPX_PDFTOPPM_BIN:process.env.ERPX_PDFTOPPM_BIN??'/opt/homebrew/bin/pdftoppm',
+  ERPX_FILES_PREVIEW_BIN:process.env.ERPX_FILES_PREVIEW_BIN??join(root,'target/debug/erpx-render-preview'),
+  ...(process.env.ERPX_NATIVE_FILES_CONFIG?{ERPX_NATIVE_FILES_CONFIG:process.env.ERPX_NATIVE_FILES_CONFIG}:{}),
+  ...(process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG?{ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG:process.env.ERPX_NATIVE_PLATFORM_ENGINEERING_CONFIG}:{}),
  }:{}),
 });
 async function assertAdmin(admin:Pool){const role=(await admin.query('SELECT current_user name,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user')).rows[0];if(role.name!=='erpx_test_admin'||role.rolsuper||!role.rolcreatedb||role.rolcreaterole)throw new Error('UNSAFE_TEST_DATABASE_ROLE');const forbidden=await admin.query("SELECT datname FROM pg_database WHERE (datname LIKE 'epsx\\_%' ESCAPE '\\' OR datname IN ('n8n','plf_webapp_dev')) AND has_database_privilege(current_user,datname,'CONNECT')");if(forbidden.rowCount)throw new Error('TEST_ADMIN_CAN_CONNECT_TO_OTHER_PROJECT');}

@@ -1,6 +1,6 @@
-import { cp,mkdir,readFile,writeFile,symlink,rm,readdir,realpath,chmod } from 'node:fs/promises';
+import { cp,mkdir,readFile,writeFile,symlink,rm,readdir,realpath,chmod,readlink } from 'node:fs/promises';
 import { constants, existsSync } from 'node:fs';
-import { join,resolve,relative } from 'node:path';
+import { join,resolve,relative,dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runtimeSourceFingerprint } from './source-fingerprint';
 import { relocateStandaloneLinks } from './standalone-links';
@@ -20,6 +20,7 @@ if(await hospitalityCheck.exited!==0)throw new Error('HOSPITALITY_EVIDENCE_SNAPS
 await mkdir(work,{recursive:true});await mkdir(release,{recursive:true});
 for(const name of ['src','apps','packages','modules','products','platform','public','scripts','fixtures','tests/support','tests/catalogue','tests/config','migrations/postgres','docs','.github','ops/macos/clamav','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','package.json','bun.lock','next.config.ts','tsconfig.json','tsconfig.base.json','next-env.d.ts','postcss.config.mjs','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','NOTICE','LICENSING.md','CONTRIBUTING.md','SECURITY.md','CODE_OF_CONDUCT.md','GOVERNANCE.md'])if(existsSync(join(root,name)))await copyWorkspaceSnapshot(join(root,name),join(work,name),path=>workspaceCopyInput(root,path));
 await cp(await realpath(join(root,'node_modules')),join(work,'node_modules'),{recursive:true,mode:constants.COPYFILE_FICLONE});
+for(const entry of await readdir(join(work,'node_modules/@erpx'),{withFileTypes:true})){if(!entry.isSymbolicLink())continue;const link=join(work,'node_modules/@erpx',entry.name),target=resolve(dirname(link),await readlink(link));if(target.startsWith(root+'/')){await rm(link);await symlink(join(work,relative(root,target)),link);}}
 // Identify the actual compiled source, including uncommitted changes. Never use
 // a branch label or package version as evidence that two releases are identical.
 if(await runtimeSourceFingerprint(work)!==sourceFingerprint||await runtimeSourceFingerprint(root)!==sourceFingerprint)
@@ -116,7 +117,7 @@ const bundle=await Bun.build({entrypoints:tools.map(name=>join(work,'scripts/loc
   // Bun defaults NODE_ENV to development without minification. Deployed tools
   // must compile the same production gates as Next's standalone web runtime.
   // Mirror Next's server-layer resolution for permission helpers used by jobs.
-  plugins:[{name:'next-server-navigation',setup(build){build.onResolve({filter:/^next\/navigation$/},()=>({path:join(work,'node_modules/next/dist/client/components/navigation.react-server.js')}));}}],
+  plugins:[{name:'next-server-navigation',setup(build){build.onResolve({filter:/^next\/navigation$/},()=>({path:join(work,'node_modules/next/dist/client/components/navigation.react-server.js')}));}},{name:'release-artifact-snapshot',setup(build){build.onResolve({filter:/^@erpx\/platform-catalogue\/release-artifact\.json$/},()=>({path:join(work,'platform/catalogue/src/release-artifact.json')}));}}],
 });
 if(!bundle.success)throw new Error(bundle.logs.map(log=>log.message).join('\n'));
 const schemaHash=createHash('sha256');

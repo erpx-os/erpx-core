@@ -56,13 +56,13 @@ fn business(error: Error) -> BusinessError {
 }
 
 pub struct EngineeringEnrollmentBackend<C> {
-    control: DatabasePool,
+    pools: Vec<DatabasePool>,
     clock: Arc<C>,
 }
 
 impl<C: Clock + Send + Sync + 'static> EngineeringEnrollmentBackend<C> {
-    pub fn new(control: DatabasePool, clock: Arc<C>) -> Self {
-        Self { control, clock }
+    pub fn new(pools: Vec<DatabasePool>, clock: Arc<C>) -> Self {
+        Self { pools, clock }
     }
 }
 
@@ -76,18 +76,40 @@ impl<C: Clock + Send + Sync + 'static> EngineeringEnrollmentHttpBackend
         Box::pin(async move {
             let EngineeringEnrollmentHttpKind::Enroll(input) = request.kind;
             let now = self.clock.now().get();
-            let control = self.control.clone();
-            let data = PgUnitOfWork::new(control)
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let input = input.clone();
-                    Box::pin(async move {
-                        let mut repository = PgEngineeringEnrollment::new(&mut *connection);
-                        enroll_engineering_verification(&mut repository, &input, now).await
+            let mut data = None;
+            let mut failure = None;
+            for pool in &self.pools {
+                let input = input.clone();
+                match PgUnitOfWork::new(pool.clone())
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let input = input.clone();
+                        Box::pin(async move {
+                            let mut repository = PgEngineeringEnrollment::new(&mut *connection);
+                            enroll_engineering_verification(&mut repository, &input, now).await
+                        })
                     })
-                })
-                .await
-                .map_err(business)?;
-            Ok(EngineeringEnrollmentHttpResponse { data })
+                    .await
+                {
+                    Ok(value) => {
+                        if data.is_none() {
+                            data = Some(value);
+                        }
+                    }
+                    Err(error) => {
+                        failure = Some(business(error));
+                    }
+                }
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            let data = match data {
+                Some(value) => value,
+                None => return Err(unavailable()),
+            };
+            Ok(EngineeringEnrollmentHttpResponse {
+                data: erpx_platform_runtime_server::public::http_support::serde_json::json!({"data": data}),
+            })
         })
     }
 }
@@ -199,12 +221,12 @@ pub fn platform_administration_owner_write_router(
 /// Execute the native engineering verification `prior` read on one Control
 /// transaction per request. No SQL or authority decision lives here.
 pub struct EngineeringVerificationReadBackend {
-    control: DatabasePool,
+    pools: Vec<DatabasePool>,
 }
 
 impl EngineeringVerificationReadBackend {
-    pub fn new(control: DatabasePool) -> Self {
-        Self { control }
+    pub fn new(pools: Vec<DatabasePool>) -> Self {
+        Self { pools }
     }
 }
 
@@ -214,30 +236,50 @@ impl EngineeringVerificationReadHttpBackend for EngineeringVerificationReadBacke
         request: EngineeringVerificationReadHttpRequest<'a>,
     ) -> EngineeringVerificationReadHttpFuture<'a, EngineeringVerificationReadHttpResponse> {
         Box::pin(async move {
-            let control = self.control.clone();
             let company_id = request.prior.company_id.clone();
             let run = request.prior.run.clone();
-            let data = PgUnitOfWork::new(control)
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let company_id = company_id.clone();
-                    let run = run.clone();
-                    Box::pin(async move {
-                        let mut repository = PgEngineeringVerificationRead::new(&mut *connection);
-                        let prior = read_prior(&mut repository, &company_id, &run)
-                            .await
-                            .map_err(business)?;
-                        Ok(match prior {
-                            None => erpx_platform_runtime_server::public::http_support::serde_json::Value::Null,
-                            Some(prior) => erpx_platform_runtime_server::public::http_support::serde_json::json!({
-                                "source_fingerprint": prior.source_fingerprint,
-                                "software_version": prior.software_version,
-                                "release_manifest_sha256": prior.release_manifest_sha256,
-                            }),
+            let mut found = None;
+            let mut failure = None;
+            let mut answered = false;
+            for pool in &self.pools {
+                let company_id = company_id.clone();
+                let run = run.clone();
+                match PgUnitOfWork::new(pool.clone())
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let company_id = company_id.clone();
+                        let run = run.clone();
+                        Box::pin(async move {
+                            let mut repository = PgEngineeringVerificationRead::new(&mut *connection);
+                            Ok(read_prior(&mut repository, &company_id, &run).await.map_err(business)?)
                         })
                     })
-                })
-                .await
-                .map_err(business)?;
+                    .await
+                {
+                    Ok(Some(prior)) => {
+                        found = Some(prior);
+                        break;
+                    }
+                    Ok(None) => {
+                        answered = true;
+                    }
+                    Err(error) => {
+                        failure = Some(business(error));
+                    }
+                }
+            }
+            if found.is_none() && !answered {
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+            }
+            let data = match found {
+                Some(prior) => erpx_platform_runtime_server::public::http_support::serde_json::json!({"data": {
+                    "source_fingerprint": prior.source_fingerprint,
+                    "software_version": prior.software_version,
+                    "release_manifest_sha256": prior.release_manifest_sha256,
+                }}),
+                None => erpx_platform_runtime_server::public::http_support::serde_json::json!({"data": erpx_platform_runtime_server::public::http_support::serde_json::Value::Null}),
+            };
             Ok(EngineeringVerificationReadHttpResponse { data })
         })
     }
@@ -247,36 +289,60 @@ impl EngineeringVerificationReadHttpBackend for EngineeringVerificationReadBacke
         request: EngineeringVerificationActiveHttpRequest<'a>,
     ) -> EngineeringVerificationReadHttpFuture<'a, EngineeringVerificationReadHttpResponse> {
         Box::pin(async move {
-            let control = self.control.clone();
             let company_id = request.active.company_id.clone();
             let run = request.active.run.clone();
             let source_fingerprint = request.active.source_fingerprint.clone();
             let software_version = request.active.software_version.clone();
             let file_manifest_sha256 = request.active.file_manifest_sha256.clone();
-            let active = PgUnitOfWork::new(control)
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let company_id = company_id.clone();
-                    let run = run.clone();
-                    let source_fingerprint = source_fingerprint.clone();
-                    let software_version = software_version.clone();
-                    let file_manifest_sha256 = file_manifest_sha256.clone();
-                    Box::pin(async move {
-                        let mut repository = PgEngineeringVerificationRead::new(&mut *connection);
-                        let query = ActiveVerificationQuery {
-                            company_id: &company_id,
-                            run: &run,
-                            source_fingerprint: &source_fingerprint,
-                            software_version: &software_version,
-                            file_manifest_sha256: &file_manifest_sha256,
-                        };
-                        let active = read_active(&mut repository, &query).await.map_err(business)?;
-                        Ok(active)
+            let mut active = false;
+            let mut failure = None;
+            let mut answered = false;
+            for pool in &self.pools {
+                let company_id = company_id.clone();
+                let run = run.clone();
+                let source_fingerprint = source_fingerprint.clone();
+                let software_version = software_version.clone();
+                let file_manifest_sha256 = file_manifest_sha256.clone();
+                match PgUnitOfWork::new(pool.clone())
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let company_id = company_id.clone();
+                        let run = run.clone();
+                        let source_fingerprint = source_fingerprint.clone();
+                        let software_version = software_version.clone();
+                        let file_manifest_sha256 = file_manifest_sha256.clone();
+                        Box::pin(async move {
+                            let mut repository = PgEngineeringVerificationRead::new(&mut *connection);
+                            let query = ActiveVerificationQuery {
+                                company_id: &company_id,
+                                run: &run,
+                                source_fingerprint: &source_fingerprint,
+                                software_version: &software_version,
+                                file_manifest_sha256: &file_manifest_sha256,
+                            };
+                            Ok(read_active(&mut repository, &query).await.map_err(business)?)
+                        })
                     })
-                })
-                .await
-                .map_err(business)?;
+                    .await
+                {
+                    Ok(true) => {
+                        active = true;
+                        break;
+                    }
+                    Ok(false) => {
+                        answered = true;
+                    }
+                    Err(error) => {
+                        failure = Some(business(error));
+                    }
+                }
+            }
+            if !active && !answered {
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+            }
             Ok(EngineeringVerificationReadHttpResponse {
-                data: erpx_platform_runtime_server::public::http_support::serde_json::Value::Bool(active),
+                data: erpx_platform_runtime_server::public::http_support::serde_json::json!({"data": active}),
             })
         })
     }
@@ -286,21 +352,39 @@ impl EngineeringVerificationReadHttpBackend for EngineeringVerificationReadBacke
         request: EngineeringVerificationReplyGuardHttpRequest<'a>,
     ) -> EngineeringVerificationReadHttpFuture<'a, EngineeringVerificationReadHttpResponse> {
         Box::pin(async move {
-            let control = self.control.clone();
             let company_id = request.reply_guard.company_id.clone();
-            let rows = PgUnitOfWork::new(control)
-                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let company_id = company_id.clone();
-                    Box::pin(async move {
-                        let mut repository = PgEngineeringVerificationRead::new(&mut *connection);
-                        let rows = read_reply_rollout_guard(&mut repository, &company_id)
-                            .await
-                            .map_err(business)?;
-                        Ok(rows)
+            let mut rows: Vec<String> = Vec::new();
+            let mut failure = None;
+            let mut answered = false;
+            for pool in &self.pools {
+                let company_id = company_id.clone();
+                match PgUnitOfWork::new(pool.clone())
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let company_id = company_id.clone();
+                        Box::pin(async move {
+                            let mut repository = PgEngineeringVerificationRead::new(&mut *connection);
+                            Ok(read_reply_rollout_guard(&mut repository, &company_id).await.map_err(business)?)
+                        })
                     })
-                })
-                .await
-                .map_err(business)?;
+                    .await
+                {
+                    Ok(found) => {
+                        answered = true;
+                        if !found.is_empty() {
+                            rows = found;
+                            break;
+                        }
+                    }
+                    Err(error) => {
+                        failure = Some(business(error));
+                    }
+                }
+            }
+            if rows.is_empty() && !answered {
+                if let Some(error) = failure {
+                    return Err(error);
+                }
+            }
             Ok(EngineeringVerificationReadHttpResponse {
                 data: erpx_platform_runtime_server::public::http_support::serde_json::json!(rows),
             })
@@ -308,17 +392,16 @@ impl EngineeringVerificationReadHttpBackend for EngineeringVerificationReadBacke
     }
 }
 
-/// Build one Holding's engineering verification read router on the Control pool.
 pub fn engineering_verification_read_router(
     host: impl Into<String>,
     holding_slug: impl Into<String>,
     origin: impl Into<String>,
-    control: DatabasePool,
+    pools: Vec<DatabasePool>,
 ) -> Result<Router, BusinessError> {
     engineering_verification_read_http_router(vec![EngineeringVerificationReadHttpTarget {
         host: host.into(),
         holding_slug: holding_slug.into(),
         origin: origin.into(),
-        backend: Arc::new(EngineeringVerificationReadBackend::new(control)),
+        backend: Arc::new(EngineeringVerificationReadBackend::new(pools)),
     }])
 }

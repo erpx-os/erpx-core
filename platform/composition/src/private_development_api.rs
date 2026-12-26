@@ -17605,7 +17605,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::platform_administration_wave2::EngineeringEnrollmentBackend::new(pools[0].clone(), Arc::new(SharedClock(clock.clone())))),
+                        backend: Arc::new(crate::platform_administration_wave2::EngineeringEnrollmentBackend::new(pools.iter().skip(1).cloned().collect(), Arc::new(SharedClock(clock.clone())))),
                     },
                 );
                 engineering_verification_targets.push(
@@ -17613,7 +17613,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::platform_administration_wave2::EngineeringVerificationReadBackend::new(pools[0].clone())),
+                        backend: Arc::new(crate::platform_administration_wave2::EngineeringVerificationReadBackend::new(pools.iter().skip(1).cloned().collect())),
                     },
                 );
                 email_delivery_targets.push(
