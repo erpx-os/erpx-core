@@ -2406,4 +2406,256 @@ mod tests {
         document.pages.push(second);
         document.validate(&menu(), &approved()).unwrap();
     }
+
+    fn reviewed() -> (MenuDefinition, ApprovedFields) {
+        let mut definition = menu();
+        definition.fields.push(MenuField {
+            name: "reviewed".to_owned(),
+            label: "Reviewed".to_owned(),
+            kind: MenuFieldKind::Boolean,
+            required: false,
+            validation: None,
+            default: None,
+            audience: Vec::new(),
+            read_audience: Vec::new(),
+            export_audience: Vec::new(),
+            extension_field: "shift.reviewed".to_owned(),
+        });
+        let fields = ApprovedFields::new(
+            ["shift.note", "shift.hours", "shift.reviewed"]
+                .into_iter()
+                .map(|field| field.to_owned()),
+        );
+        (definition, fields)
+    }
+
+    fn full() -> WorkspaceDocument {
+        let mut value_node = node("node-value", "menu_field_value");
+        value_node.field = Some("note".to_owned());
+        value_node.label = Some("Note".to_owned());
+        value_node
+            .props
+            .insert("show_empty".to_owned(), NodePropValue::Boolean(true));
+        let mut list_node = node("node-list", "menu_field_list");
+        list_node.field = Some("hours".to_owned());
+        list_node.label = Some("Hours".to_owned());
+        list_node
+            .props
+            .insert("max_items".to_owned(), NodePropValue::Number(5));
+        let mut link_node = node("node-link", "menu_link");
+        link_node.label = Some("Open".to_owned());
+        link_node.props.insert(
+            "url".to_owned(),
+            NodePropValue::Text("https://example.com/shift".to_owned()),
+        );
+        link_node
+            .props
+            .insert("target".to_owned(), NodePropValue::Text("_self".to_owned()));
+        let mut status_node = node("node-status", "menu_status");
+        status_node.field = Some("reviewed".to_owned());
+        status_node.props.insert(
+            "true_label".to_owned(),
+            NodePropValue::Text("Yes".to_owned()),
+        );
+        status_node.props.insert(
+            "false_label".to_owned(),
+            NodePropValue::Text("No".to_owned()),
+        );
+        let mut text_node = node("node-text", "text");
+        text_node.text = Some("Plain text".to_owned());
+        let mut form_node = node("node-form", "menu_form");
+        form_node.label = Some("Shift form".to_owned());
+        form_node.children = vec![form_leaf("node-form-note", "note")];
+        let mut section = node("node-main", "section");
+        section.label = Some("Main".to_owned());
+        section.children = vec![
+            value_node,
+            list_node,
+            link_node,
+            status_node,
+            text_node,
+            form_node,
+        ];
+        WorkspaceDocument {
+            id: "workspace-shift".to_owned(),
+            company_id: "company".to_owned(),
+            title: "Shift workspace".to_owned(),
+            version: 1,
+            state: MenuDefinitionState::Draft,
+            menu_id: "menu-shift-record".to_owned(),
+            pages: vec![PageDocument {
+                id: "page-main".to_owned(),
+                title: "Main".to_owned(),
+                route: "ext/shift-record".to_owned(),
+                children: vec![section],
+            }],
+        }
+    }
+
+    #[test]
+    fn valid_document_typed_roundtrip_equality() {
+        let document = valid();
+        let value = serde_json::to_value(&document).unwrap();
+        let parsed = WorkspaceDocument::parse(&value).unwrap();
+        assert_eq!(document, parsed);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+        let text = serde_json::to_string(&document).unwrap();
+        assert_eq!(
+            serde_json::from_str::<WorkspaceDocument>(&text).unwrap(),
+            document
+        );
+        parsed.validate(&menu(), &approved()).unwrap();
+        assert_eq!(parsed.content_hash(), document.content_hash());
+    }
+
+    #[test]
+    fn full_registry_document_validates_and_roundtrips() {
+        let (definition, fields) = reviewed();
+        let document = full();
+        document.validate(&definition, &fields).unwrap();
+        let value = serde_json::to_value(&document).unwrap();
+        let parsed = WorkspaceDocument::parse(&value).unwrap();
+        assert_eq!(document, parsed);
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), value);
+        parsed.validate(&definition, &fields).unwrap();
+        assert_eq!(parsed.content_hash(), document.content_hash());
+    }
+
+    #[test]
+    fn rejects_uncovered_bounds_and_bindings() {
+        assert_eq!(
+            valid()
+                .validate_for_version(&menu(), &approved(), 0)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_VERSION_MISMATCH"
+        );
+        let mut document = valid();
+        for index in 1..=MAX_PAGES {
+            let mut page = document.pages[0].clone();
+            page.id = format!("page-extra-{index}");
+            page.route = format!("ext/extra-{index}");
+            page.children[0].id = format!("node-extra-{index}");
+            page.children[0].children[0].id = format!("node-note-{index}");
+            document.pages.push(page);
+        }
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            WorkspaceDocument::parse(&serde_json::to_value(&document).unwrap())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        let mut roots = Vec::new();
+        for section_index in 0..20 {
+            let mut section = node(&format!("node-wide-{section_index}"), "section");
+            section.children = (0..11)
+                .map(|leaf_index| {
+                    node(
+                        &format!("node-wide-{section_index}-{leaf_index}"),
+                        "text",
+                    )
+                })
+                .collect();
+            roots.push(section);
+        }
+        document.pages[0].children = roots;
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            WorkspaceDocument::parse(&serde_json::to_value(&document).unwrap())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        {
+            let leaf = &mut document.pages[0].children[0].children[0];
+            leaf.props.clear();
+            for index in 0..=MAX_PROPS {
+                leaf.props
+                    .insert(format!("prop_{index}"), NodePropValue::Boolean(true));
+            }
+        }
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        assert_eq!(
+            WorkspaceDocument::parse(&serde_json::to_value(&document).unwrap())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children[0].children[0].field = Some("Note".to_owned());
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        {
+            let leaf = &mut document.pages[0].children[0].children[0];
+            leaf.field = None;
+            leaf.props.insert(
+                "field".to_owned(),
+                NodePropValue::Text("core_note".to_owned()),
+            );
+        }
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_CORE_REFERENCE"
+        );
+        let (definition, fields) = reviewed();
+        let mut document = full();
+        document.pages[0].children[0].children[1]
+            .props
+            .insert("max_items".to_owned(), NodePropValue::Number(0));
+        assert_eq!(
+            document.validate(&definition, &fields).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = full();
+        document.pages[0].children[0].children[1]
+            .props
+            .insert("max_items".to_owned(), NodePropValue::Text("5".to_owned()));
+        assert_eq!(
+            document.validate(&definition, &fields).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_PROP_TYPE_MISMATCH"
+        );
+        let mut document = full();
+        document.pages[0].children[0].children[2]
+            .props
+            .insert("target".to_owned(), NodePropValue::Text("_parent".to_owned()));
+        assert_eq!(
+            document.validate(&definition, &fields).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.title = "x".repeat(201);
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        document.pages[0].children[0].label = Some("x".repeat(121));
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+        let mut document = valid();
+        let mut text_node = node("node-text", "text");
+        text_node.text = Some("x".repeat(4001));
+        document.pages[0].children = vec![text_node];
+        assert_eq!(
+            document.validate(&menu(), &approved()).unwrap_err().code,
+            "WORKSPACE_DOCUMENT_INVALID"
+        );
+    }
 }
