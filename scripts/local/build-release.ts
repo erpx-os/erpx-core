@@ -1,9 +1,10 @@
 import { cp,mkdir,readFile,writeFile,symlink,rm,readdir,realpath,chmod } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, existsSync } from 'node:fs';
 import { join,resolve,relative } from 'node:path';
 import { createHash } from 'node:crypto';
 import { runtimeSourceFingerprint } from './source-fingerprint';
 import { relocateStandaloneLinks } from './standalone-links';
+import { copyWorkspaceSnapshot, workspaceCopyInput } from './workspace-copy-input';
 
 const root=process.cwd(), id=new Date().toISOString().replace(/[:.]/g,'-');
 const sourceFingerprint=await runtimeSourceFingerprint(root);
@@ -15,13 +16,7 @@ if(await acceptanceCheck.exited!==0)throw new Error('BUSINESS_ACCEPTANCE_SNAPSHO
 const hospitalityCheck=Bun.spawn([process.execPath,join(root,'scripts/docs/generate-hospitality-evidence.ts'),'--check'],{cwd:root,stdout:'inherit',stderr:'inherit'});
 if(await hospitalityCheck.exited!==0)throw new Error('HOSPITALITY_EVIDENCE_SNAPSHOT_STALE');
 await mkdir(work,{recursive:true});await mkdir(release,{recursive:true});
-for(const name of ['src','public','scripts','fixtures','tests/support','tests/catalogue','tests/config','migrations/postgres','package.json','bun.lock','next.config.ts','tsconfig.json','next-env.d.ts','postcss.config.mjs'])
-  await cp(join(root,name),join(work,name),{recursive:true,mode:constants.COPYFILE_FICLONE});
-await mkdir(join(work,'ops/macos'),{recursive:true});
-await cp(join(root,'ops/macos/clamav'),join(work,'ops/macos/clamav'),{recursive:true,mode:constants.COPYFILE_FICLONE});
-await cp(join(root,'ops/macos/install-attachment-runtime.py'),join(work,'ops/macos/install-attachment-runtime.py'),{mode:constants.COPYFILE_FICLONE});
-await cp(join(root,'ops/macos/attachment-rollout.md'),join(work,'ops/macos/attachment-rollout.md'),{mode:constants.COPYFILE_FICLONE});
-for(const name of ['erpxctl.py','offsite.py','recovery_status.py'])await cp(join(root,'ops/macos',name),join(work,'ops/macos',name),{mode:constants.COPYFILE_FICLONE});
+for(const name of ['src','apps','packages','modules','products','platform','public','scripts','fixtures','tests/support','tests/catalogue','tests/config','migrations/postgres','docs','.github','ops/macos/clamav','ops/macos/install-attachment-runtime.py','ops/macos/attachment-rollout.md','ops/macos/erpxctl.py','ops/macos/offsite.py','ops/macos/recovery_status.py','package.json','bun.lock','next.config.ts','tsconfig.json','tsconfig.base.json','next-env.d.ts','postcss.config.mjs','Cargo.toml','Cargo.lock','rust-toolchain.toml','LICENSE','NOTICE','LICENSING.md','CONTRIBUTING.md','SECURITY.md','CODE_OF_CONDUCT.md','GOVERNANCE.md'])if(existsSync(join(root,name)))await copyWorkspaceSnapshot(join(root,name),join(work,name),path=>workspaceCopyInput(root,path));
 await cp(await realpath(join(root,'node_modules')),join(work,'node_modules'),{recursive:true,mode:constants.COPYFILE_FICLONE});
 // Identify the actual compiled source, including uncommitted changes. Never use
 // a branch label or package version as evidence that two releases are identical.

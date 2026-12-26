@@ -7,6 +7,7 @@ import {existsSync, readFileSync} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { runtimeSourceFingerprint } from '../../../scripts/local/source-fingerprint';
+import { copyWorkspaceSnapshot, workspaceCopyInput } from '../../../scripts/local/workspace-copy-input';
 import { describe, expect, it, vi } from 'vitest';
 import { createWorkspaceGraph, loadWorkspaceGraph, loadRevisionWorkspaceGraph, changedWorkspaceFiles, selectWorkspaceSuites, selectCandidateSuites, appRuntimeFingerprint, workspaceFingerprint, brokenBaseFallback } from '../../../scripts/testing/workspace-graph';
 import type { Suite } from '../../../scripts/testing/catalogue';
@@ -375,6 +376,52 @@ it('copies every fingerprinted configuration file into the prepared browser app'
  expect(copied.has('GOVERNANCE.md')).toBe(true);
  const uncovered=[...mandatory,...candidates].filter(name=>existsSync(join(root,name))&&!copied.has(name)&&![...copied].some(entry=>name.startsWith(`${entry}/`)));
  expect(uncovered).toEqual([]);
+});
+
+it('copies every fingerprinted input into both release snapshots',()=>{
+ const root=join(import.meta.dirname,'../../..');
+ const fingerprint=readFileSync(join(root,'scripts/local/source-fingerprint.ts'),'utf8');
+ const runtime=fingerprint.slice(fingerprint.indexOf('runtimeSourceFingerprint'),fingerprint.indexOf('runtimeSourceManifest'));
+ const names=(text:string)=>[...text.matchAll(/'([^']+)'|"([^"]+)"/g)].map(match=>match[1]??match[2]);
+ const scanned=names(runtime.match(/for \(const directory of \[([^\]]+)\]/)![1]);
+ const mandatory=names(runtime.match(/const configuration = \[([^\]]+)\]/)![1]);
+ const candidates=names(runtime.match(/for \(const name of \[([^\]]+)\]\)/)![1]);
+ const opsStart=runtime.indexOf('const ops = [');
+ const ops=names(runtime.slice(opsStart,runtime.indexOf('...(await',opsStart)));
+ const required=[...scanned,...mandatory,...candidates,...ops,'ops/macos/clamav'];
+ const uncoveredFor=(file:string,end:string)=>{
+  const text=readFileSync(join(root,file),'utf8');
+  const start=text.indexOf("for(const name of ['src'");
+  const copied=new Set(names(text.slice(start,text.indexOf(end,start))));
+  for(const name of ['SECURITY.md','CODE_OF_CONDUCT.md','LICENSING.md','GOVERNANCE.md','packages','tsconfig.base.json'])expect(copied.has(name),name).toBe(true);
+  return required.filter(name=>existsSync(join(root,name))&&!copied.has(name)&&![...copied].some(entry=>name.startsWith(`${entry}/`)));
+ };
+ expect(uncoveredFor('scripts/local/prepare-workspace-release.ts','RELEASE_SOURCE_CHANGED_DURING_SNAPSHOT')).toEqual([]);
+ expect(uncoveredFor('scripts/local/build-release.ts','RELEASE_SOURCE_CHANGED_DURING_COPY')).toEqual([]);
+});
+
+it('preserves the runtime fingerprint across release snapshot copies',async()=>{
+ const root=join(import.meta.dirname,'../../..');
+ const fingerprint=readFileSync(join(root,'scripts/local/source-fingerprint.ts'),'utf8');
+ const runtime=fingerprint.slice(fingerprint.indexOf('runtimeSourceFingerprint'),fingerprint.indexOf('runtimeSourceManifest'));
+ const names=(text:string)=>[...text.matchAll(/'([^']+)'|"([^"]+)"/g)].map(match=>match[1]??match[2]);
+ const scanned=names(runtime.match(/for \(const directory of \[([^\]]+)\]/)![1]);
+ const mandatory=names(runtime.match(/const configuration = \[([^\]]+)\]/)![1]);
+ const candidates=names(runtime.match(/for \(const name of \[([^\]]+)\]\)/)![1]);
+ const opsStart=runtime.indexOf('const ops = [');
+ const ops=names(runtime.slice(opsStart,runtime.indexOf('...(await',opsStart)));
+ const copyNames=(file:string)=>names(readFileSync(join(root,file),'utf8').match(/for\(const name of \[([^\]]+)\]\)if\(existsSync/)![1]);
+ for(const present of [true,false])for(const file of ['scripts/local/prepare-workspace-release.ts','scripts/local/build-release.ts']){
+  const source=await mkdtemp(join(tmpdir(),'erpx-release-source-')),snapshot=await mkdtemp(join(tmpdir(),'erpx-release-snapshot-'));
+  try{
+   const files=[...mandatory,...ops,'ops/macos/clamav/runtime-versions.json',
+    ...candidates.filter(name=>present||(name!=='LICENSING.md'&&name!=='GOVERNANCE.md')),
+    ...scanned.filter(name=>present||(name!=='src'&&name!=='packages')).map(name=>`${name}/input.txt`)];
+   for(const name of files){await mkdir(dirname(join(source,name)),{recursive:true});await writeFile(join(source,name),'initial');}
+   for(const name of copyNames(file))if(existsSync(join(source,name)))await copyWorkspaceSnapshot(join(source,name),join(snapshot,name),path=>workspaceCopyInput(source,path));
+   expect(await runtimeSourceFingerprint(snapshot,{NODE_ENV:'test'}),file).toBe(await runtimeSourceFingerprint(source,{NODE_ENV:'test'}));
+  } finally { await rm(source,{recursive:true,force:true});await rm(snapshot,{recursive:true,force:true}); }
+ }
 });
 
 import { recoverGatewayApps, inspectProcessIdentity, assertRetiredLeasePortsAvailable, linuxInitStartTime, type GatewayProcessLease, type ProcessIdentity } from '../../../scripts/local/app-process-leases';
