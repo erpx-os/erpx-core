@@ -25,7 +25,8 @@ use erpx_projects_product_ui::port::{
     CostSourcePage, Fut, GraphActual, GraphPackage, GraphTask, GraphTotals, HandoffPage,
     HandoffView, MemberPage, Milestone, MilestonePage, Project, ProjectAccess, ProjectGraph,
     ProjectMember, ProjectPage, ProjectTask, ProjectTaskPage, ProjectsError, ProjectsPort,
-    SaveProject, SaveReceipt, Wbs, WorkLog, WorkLogPage, WorkerSelection, WorkerStartupView,
+    SaveProject, SaveReceipt, TaskCreationOptions, TaskCreationWorkspace, Wbs, WorkLog,
+    WorkLogPage, WorkerSelection, WorkerStartupView,
 };
 use erpx_projects_product_ui::screens::{
     MilestoneList, ProjectActuals, ProjectAttachments, ProjectGraphRecord, ProjectHandoffs,
@@ -927,6 +928,49 @@ impl ProjectsPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(page),
+            }
+        })
+    }
+
+    fn get_project_task_creation_workspace<'a>(
+        &'a self,
+        project_id: &'a str,
+    ) -> Fut<'a, TaskCreationWorkspace> {
+        let found = self
+            .projects
+            .iter()
+            .find(|pro| pro.id == project_id)
+            .cloned();
+        let fail = self.fail.clone();
+        let can_write = self.access.can_write;
+        let empty = project_id.is_empty();
+        Box::pin(async move {
+            if empty {
+                return Err(ProjectsError::Invalid("project id is required".into()));
+            }
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            let Some(project) = found else {
+                return Err(ProjectsError::NotFound);
+            };
+            if can_write {
+                Ok(TaskCreationWorkspace {
+                    project,
+                    can_create: true,
+                    reason: None,
+                    options: TaskCreationOptions::default(),
+                })
+            } else {
+                Ok(TaskCreationWorkspace {
+                    project,
+                    can_create: false,
+                    reason: Some(
+                        "New tasks are unavailable for this Project under your current role and purchase."
+                            .to_owned(),
+                    ),
+                    options: TaskCreationOptions::default(),
+                })
             }
         })
     }

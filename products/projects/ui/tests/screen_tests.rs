@@ -13,16 +13,20 @@ use erpx_projects_product_ui::port::{
     ProjectTask, ProjectTaskDetail, ProjectPage, ProjectsError, ProjectsPort,
     ReserveAttachmentFile, ReserveReceipt,
     ReviseMilestone, ReviseProjectTask, SaveProject, SaveWorkLog, StructureReceipt,
-    TransitionMilestone, TransitionProjectTask, UnassignTask, UploadStatus, Wbs, WorkLog,
+    TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
+    TaskCreationPersonOption, TransitionMilestone, TransitionProjectTask, UnassignTask,
+    UploadStatus, Wbs, WorkLog,
     WorkLogPage, WorkerAccount, WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption,
     WorkerPersonRef, WorkerStartupView, filter_projects, handoff_next_state, save_command_key,
 };
 use erpx_projects_product_ui::screens::{
-    ActualOption, Opened, Pick, ProjectRecordLink, UploadFile, actual_label, actual_options,
+    ActualOption, EDIT_ASSIGNEE_PLACEHOLDER, Opened, Pick, ProjectRecordLink, UploadFile,
+    actual_label, actual_options, assignee_allowed, assignee_ids, assignee_options,
     assign_task_draft, assign_task_key, attachment_set_rows, bind_attachment_draft,
     bind_attachment_key, complete_upload_draft, cost_source_rows, create_cost_draft,
     create_cost_key, create_set_draft, create_set_key, day_text, decide_handoff_draft,
-    decide_handoff_key, default_record_section, error_line, find_actual, find_attachment_set,
+    decide_handoff_key, default_record_section, edit_assignee_chosen, edit_assignee_seed,
+    error_line, find_actual, find_attachment_set,
     find_cost_source, find_handoff, find_milestone, find_project, find_graph_package,
     find_worker_account, find_worker_person, first_project_id, graph_actual_row, graph_cost_line,
     graph_edge_label, graph_edge_rows, graph_package_rows, graph_task_row, graph_totals_line,
@@ -35,7 +39,8 @@ use erpx_projects_product_ui::screens::{
     project_rows, record_denied, record_href, record_link_href, record_link_of,
     record_section_href, record_sections, reserve_file_draft, reserve_file_key, retryable,
     revise_cost_draft, revise_cost_key, set_bindable, transition_task_draft_with_evidence,
-    transition_task_key, unassign_task_draft, unassign_task_key,
+    transition_task_key, unassign_task_draft, unassign_task_key, update_task_draft,
+    update_task_key,
     upload_file_ok, upload_media_type, upload_status_row, wbs_milestone_sub, worker_denied,
     worker_searches_visible, worker_view_matches,
 };
@@ -5993,6 +5998,8 @@ fn http_revise_and_transition_reject_duplicate_receipt_keys() {
 }
 
 fn task_detail_w(permitted: &[&str]) -> ProjectTaskDetail {
+    let can_edit = permitted.iter().any(|seen| *seen == "edit")
+        || permitted.iter().any(|seen| *seen == "revise");
     ProjectTaskDetail {
         task: ProjectTask {
             id: "task-1".to_owned(),
@@ -6015,6 +6022,44 @@ fn task_detail_w(permitted: &[&str]) -> ProjectTaskDetail {
         start_approvers: Vec::new(),
         completion_approvers: Vec::new(),
         active_delegation: None,
+        options: if can_edit {
+            TaskCreationOptions {
+                people: vec![
+                    TaskCreationPersonOption {
+                        user_id: "user-1".to_owned(),
+                        legal_name: "Ada Lovelace".to_owned(),
+                        department_id: Some("dept-eng".to_owned()),
+                        level_id: Some("level-senior".to_owned()),
+                        level_name: None,
+                    },
+                    TaskCreationPersonOption {
+                        user_id: "user-2".to_owned(),
+                        legal_name: "Grace Hopper".to_owned(),
+                        department_id: None,
+                        level_id: None,
+                        level_name: Some("Lead".to_owned()),
+                    },
+                    TaskCreationPersonOption {
+                        user_id: "user-3".to_owned(),
+                        legal_name: "Outside Staff".to_owned(),
+                        department_id: Some("dept-eng".to_owned()),
+                        level_id: None,
+                        level_name: None,
+                    },
+                ],
+                levels: vec![TaskCreationLevelOption {
+                    id: "level-senior".to_owned(),
+                    name: "Senior".to_owned(),
+                    rank: 3,
+                }],
+                departments: vec![TaskCreationDepartmentOption {
+                    id: "dept-eng".to_owned(),
+                    display_name: "Engineering".to_owned(),
+                }],
+            }
+        } else {
+            TaskCreationOptions::default()
+        },
     }
 }
 
@@ -6059,6 +6104,70 @@ fn http_task_transition_result_unknown_retries_with_same_key() {
         header(&retry_calls[0].2, "idempotency-key"),
         Some(key.as_str())
     );
+}
+
+#[test]
+fn task_detail_options_scope_edit_revise_and_nonmember_staff() {
+    let edit = task_detail_w(&["edit"]);
+    assert!(!edit.options.is_empty());
+    let roster = assignee_options(&edit.options);
+    assert_eq!(assignee_ids(&roster), vec!["user-1", "user-2", "user-3"]);
+    assert_eq!(roster[0].label, "Ada Lovelace · Engineering · Senior");
+    assert_eq!(roster[1].label, "Grace Hopper · Lead");
+    assert_eq!(roster[2].label, "Outside Staff · Engineering");
+    assert!(assignee_allowed(&roster, "user-3"));
+    assert!(!assignee_allowed(&roster, "user-9"));
+    let ids = assignee_ids(&roster);
+    assert_eq!(edit_assignee_seed(&ids, "user-2"), "user-2");
+    assert_eq!(edit_assignee_seed(&ids, "user-9"), "");
+    assert!(edit_assignee_chosen(&ids, "user-3"));
+    assert!(!edit_assignee_chosen(&ids, ""));
+    let draft = update_task_draft(
+        &edit,
+        "Pour slab level two",
+        "Site build",
+        "user-3",
+        "",
+        "",
+        "",
+        &update_task_key("nonce1234", 3),
+    )
+    .expect("nonmember active staff assignee draft");
+    assert_eq!(draft.assignee_user_id, "user-3");
+    assert_eq!(draft.task_id, "task-1");
+    assert_eq!(draft.project_id, "project-1");
+    assert_eq!(draft.expected_version, 3);
+    let err = update_task_draft(
+        &edit,
+        "Pour slab level two",
+        "Site build",
+        "",
+        "",
+        "",
+        "",
+        &update_task_key("nonce1234", 3),
+    )
+    .expect_err("edit without a chosen assignee must fail");
+    assert_eq!(err, EDIT_ASSIGNEE_PLACEHOLDER);
+    let revise = task_detail_w(&["revise"]);
+    assert_eq!(revise.options, edit.options);
+    let denied = task_detail_w(&["complete", "cancel"]);
+    assert!(denied.options.is_empty());
+    assert!(assignee_options(&denied.options).is_empty());
+    assert_eq!(edit_assignee_seed(&[], "user-2"), "");
+    assert!(!edit_assignee_chosen(&[], "user-2"));
+    let err = update_task_draft(
+        &denied,
+        "Pour slab level two",
+        "Site build",
+        "user-3",
+        "",
+        "",
+        "",
+        &update_task_key("nonce1234", 3),
+    )
+    .expect_err("unauthorized edit must fail");
+    assert_eq!(err, "This task cannot be edited from here.".to_owned());
 }
 
 fn graph_body() -> String {

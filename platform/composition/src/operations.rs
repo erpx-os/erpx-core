@@ -49,11 +49,11 @@ use erpx_operations_server::public::queue_read::{
     OperationsPeopleDirectory, OperationsReadActor, PersonOption, operations_detail, operations_workspace,
 };
 use erpx_operations_server::public::staff_tasks::{
-    ApprovalView, AttachmentRow, DecisionFact, PgStaffTaskSources, PgStaffTasks, PostFact,
-    ProjectFact, RouteFact, StaffFact, StaffTaskActor, StaffTaskFactDelegates, StaffTaskFuture,
-    NotifyStaffTaskApproval, TaskRow, TaskScope, delegate_task, list_tasks,
-    lock_staff_task_sources,
-    notify_staff_task_approval, revoke_task_delegation, save_task, task_detail, transition_task,
+    ApprovalView, AttachmentRow, DecisionFact, NotifyStaffTaskApproval, PgStaffTaskSources,
+    PgStaffTasks, PostFact, ProjectFact, RouteFact, StaffFact, StaffTaskActor,
+    StaffTaskFactDelegates, StaffTaskFuture, StaffTaskRepository, TaskDetail, TaskRow,
+    TaskScope, delegate_task, list_tasks, lock_staff_task_sources, notify_staff_task_approval,
+    revoke_task_delegation, save_task, task_detail, transition_task,
 };
 use erpx_operations_server::public::staff_work_http::{
     StaffWorkHttpBackend, StaffWorkHttpCommand, StaffWorkHttpCommandRequest, StaffWorkHttpFuture,
@@ -65,7 +65,9 @@ use erpx_organization_server::public::staff_department_route::{
 };
 use erpx_people_payroll_server::public::staff_facts as people_staff_facts;
 use erpx_pos_server::public::record_source as pos_source;
-use erpx_projects_server::public::staff_facts::staff_project;
+use erpx_projects_server::public::staff_facts::{
+    SocialProjectAccess, social_project_reference, staff_project,
+};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::record_source_contract::{
@@ -277,18 +279,18 @@ pub(crate) struct OperationsPurchaseHistoryAdapter {
 }
 
 impl OperationsPurchaseHistoryAdapter {
-    async fn history(
+    async fn axes(
         connection: &mut PgConnection,
         holding: &HoldingId,
         company_id: &str,
         capability: &str,
         env_key: &str,
         now: i64,
-    ) -> Result<bool, BusinessError> {
+    ) -> Result<Option<(bool, bool, bool)>, BusinessError> {
         use erpx_commercial_server::public::purchases::CompanyPurchaseReadPort as _;
         let mode = crate::work_probe::package_mode(env_key)?;
         if mode == erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled {
-            return Ok(true);
+            return Ok(None);
         }
         let catalogue = erpx_commercial_server::public::purchases::current_package_catalogue()?;
         let company = CompanyId::new(company_id.to_owned()).map_err(|_| {
@@ -315,10 +317,45 @@ impl OperationsPurchaseHistoryAdapter {
             mode,
             TimestampMillis::new(now),
         )?;
-        Ok(accesses
-            .get(capability)
-            .map(|access| access.history)
-            .unwrap_or(false))
+        Ok(Some(
+            accesses
+                .get(capability)
+                .map(|access| (access.history, access.new_work, access.settle_existing))
+                .unwrap_or((false, false, false)),
+        ))
+    }
+
+    async fn history(
+        connection: &mut PgConnection,
+        holding: &HoldingId,
+        company_id: &str,
+        capability: &str,
+        env_key: &str,
+        now: i64,
+    ) -> Result<bool, BusinessError> {
+        Ok(
+            match Self::axes(connection, holding, company_id, capability, env_key, now).await? {
+                None => true,
+                Some((history, _, _)) => history,
+            },
+        )
+    }
+
+    pub(crate) async fn project_task_axes(
+        connection: &mut PgConnection,
+        holding: &HoldingId,
+        company_id: &str,
+        now: i64,
+    ) -> Result<Option<(bool, bool, bool)>, BusinessError> {
+        Self::axes(
+            connection,
+            holding,
+            company_id,
+            erpx_operations_server::public::queue_read::PROJECT_TASK_CAPABILITY,
+            "ERPX_PROJECTS_PACKAGE_ENFORCEMENT",
+            now,
+        )
+        .await
     }
 }
 
@@ -2535,6 +2572,91 @@ pub(crate) fn current_staff_actor(current: &AuthorizedWorkContext) -> StaffTaskA
     )
 }
 
+fn apply_project_task_detail(
+    detail: &mut TaskDetail,
+    axes: Option<(bool, bool, bool)>,
+) -> Result<(), BusinessError> {
+    if detail.task.project_id.is_none() {
+        return Ok(());
+    }
+    let Some((history, new_work, settle_existing)) = axes else {
+        return Ok(());
+    };
+    if !history {
+        return Err(crate::project_read::package_required());
+    }
+    let before = detail.permitted_actions.len();
+    detail.permitted_actions.retain(|action| {
+        if matches!(action.as_str(), "edit" | "revise" | "submit") {
+            new_work
+        } else {
+            settle_existing
+        }
+    });
+    if detail.blocked_reason.is_none() && detail.permitted_actions.is_empty() && before > 0 {
+        detail.blocked_reason =
+            Some("This retained Project task is available for history.".to_owned());
+    }
+    Ok(())
+}
+
+async fn detail_options(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    actor: &StaffTaskActor,
+    detail: &TaskDetail,
+    now: i64,
+) -> Result<Value, BusinessError> {
+    let empty = crate::project_task_creation::empty_options_value;
+    let Some(project_id) = detail.task.project_id.as_deref() else {
+        return Ok(empty());
+    };
+    let can_manage = actor.has("records.write");
+    if !can_manage
+        || !detail
+            .permitted_actions
+            .iter()
+            .any(|action| action == "edit" || action == "revise")
+    {
+        return Ok(empty());
+    }
+    let visible = social_project_reference(
+        connection,
+        &actor.company_id,
+        &actor.user_id,
+        project_id,
+        SocialProjectAccess::Handover,
+    )
+    .await?
+    .is_some();
+    let linked = crate::project_task_creation::linked_active_staff(
+        connection,
+        &actor.company_id,
+        &actor.user_id,
+        now,
+    )
+    .await?;
+    let current_context = require_selected_actor_current(connection, current, now)
+        .await
+        .is_ok();
+    if !crate::project_task_creation::detail_options_eligible(
+        visible,
+        &detail.permitted_actions,
+        linked,
+        can_manage,
+        current_context,
+    ) {
+        return Ok(empty());
+    }
+    let options = crate::project_task_creation::picker_result_or_empty(
+        crate::project_task_creation::picker_options(connection, &actor.company_id).await,
+    );
+    Ok(
+        crate::project_task_creation::options_value(&options)
+            .unwrap_or_else(|_| empty()),
+    )
+}
+
 #[derive(Clone)]
 pub struct StaffWorkConfiguration {
     holding: HoldingId,
@@ -2774,11 +2896,34 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 )
                                 .map_err(|_| unavailable())?
                             }
-                            StaffWorkHttpReadKind::Detail(id) => serde_json::to_value(
-                                task_detail(&actor, &mut repository, &mut sources, &id, now)
-                                    .await?,
-                            )
-                            .map_err(|_| unavailable())?,
+                            StaffWorkHttpReadKind::Detail(id) => {
+                                let mut detail =
+                                    task_detail(&actor, &mut repository, &mut sources, &id, now)
+                                        .await?;
+                                let connection =
+                                    repository.connection().ok_or_else(unavailable)?;
+                                let axes = if detail.task.project_id.is_some() {
+                                    OperationsPurchaseHistoryAdapter::project_task_axes(
+                                        connection,
+                                        current.holding_id(),
+                                        &actor.company_id,
+                                        now,
+                                    )
+                                    .await?
+                                } else {
+                                    None
+                                };
+                                apply_project_task_detail(&mut detail, axes)?;
+                                let mut data =
+                                    serde_json::to_value(&detail).map_err(|_| unavailable())?;
+                                let options =
+                                    detail_options(connection, current, &actor, &detail, now)
+                                        .await?;
+                                if let Some(object) = data.as_object_mut() {
+                                    object.insert("options".to_owned(), options);
+                                }
+                                data
+                            }
                         };
                         Ok(StaffWorkHttpResponse {
                             data,
@@ -3054,6 +3199,134 @@ mod staff_work_tests {
             valid_until: 9_999_999_999_999,
             revoked: false,
         }
+    }
+
+    fn detail_row(
+        project_id: Option<&str>,
+        actions: &[&str],
+        blocked: Option<&str>,
+    ) -> TaskDetail {
+        TaskDetail {
+            task: TaskRow {
+                id: "task-1".into(),
+                company_id: "company".into(),
+                branch_id: None,
+                department_id: None,
+                title: "Task".into(),
+                description: String::new(),
+                creator_user_id: "creator".into(),
+                assignee_user_id: "assignee".into(),
+                due_at: None,
+                project_id: project_id.map(|value| value.to_owned()),
+                source_post_id: None,
+                start_approvers_json: "[]".into(),
+                completion_approvers_json: "[]".into(),
+                state: "in_progress".into(),
+                blocked_reason: None,
+                revision: 1,
+                version: 1,
+                template_id: None,
+                template_version: None,
+                schedule_id: None,
+                occurrence_at: None,
+                completion_note: String::new(),
+                active_delegation_id: None,
+                active_delegate_user_id: None,
+                active_delegate_name: None,
+                active_delegate_expires_at: None,
+                active_delegate_reason: None,
+                active_delegate_version: None,
+                created_at: 0,
+                updated_at: 0,
+            },
+            approval: ApprovalView {
+                state: "in_progress".into(),
+                phase: None,
+                can_decide: false,
+                blocked_reason: None,
+                steps: Value::Null,
+            },
+            permitted_actions: actions.iter().map(|action| action.to_string()).collect(),
+            blocked_reason: blocked.map(|value| value.to_owned()),
+            delegation: None,
+            delegation_history: Vec::new(),
+            attachments: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn project_detail_preserves_non_project_and_disabled() {
+        let mut plain = detail_row(None, &["edit", "start"], None);
+        apply_project_task_detail(&mut plain, Some((false, false, false)))
+            .expect("non-project preserved");
+        assert_eq!(plain.permitted_actions, ["edit", "start"]);
+        assert_eq!(plain.blocked_reason, None);
+
+        let mut disabled = detail_row(Some("project-1"), &["edit", "start"], None);
+        apply_project_task_detail(&mut disabled, None).expect("disabled preserved");
+        assert_eq!(disabled.permitted_actions, ["edit", "start"]);
+        assert_eq!(disabled.blocked_reason, None);
+    }
+
+    #[test]
+    fn project_detail_requires_history() {
+        let mut detail = detail_row(Some("project-1"), &["edit"], None);
+        let error = apply_project_task_detail(&mut detail, Some((false, true, true)))
+            .expect_err("history denied must refuse");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        assert_eq!(error.code, "PACKAGE_REQUIRED");
+    }
+
+    #[test]
+    fn project_detail_filters_actions_by_purchase_axes() {
+        let mut detail = detail_row(
+            Some("project-1"),
+            &["edit", "revise", "submit", "start", "complete"],
+            None,
+        );
+        apply_project_task_detail(&mut detail, Some((true, false, true)))
+            .expect("history granted");
+        assert_eq!(detail.permitted_actions, ["start", "complete"]);
+        assert_eq!(detail.blocked_reason, None);
+
+        let mut detail = detail_row(
+            Some("project-1"),
+            &["edit", "revise", "submit", "start", "complete"],
+            None,
+        );
+        apply_project_task_detail(&mut detail, Some((true, true, false)))
+            .expect("history granted");
+        assert_eq!(detail.permitted_actions, ["edit", "revise", "submit"]);
+
+        let mut detail = detail_row(Some("project-1"), &["edit", "start"], None);
+        apply_project_task_detail(&mut detail, Some((true, true, true)))
+            .expect("shadow axes preserve");
+        assert_eq!(detail.permitted_actions, ["edit", "start"]);
+        assert_eq!(detail.blocked_reason, None);
+    }
+
+    #[test]
+    fn project_detail_blocked_reason_follows_legacy_shape() {
+        let mut emptied = detail_row(Some("project-1"), &["edit", "start"], None);
+        apply_project_task_detail(&mut emptied, Some((true, false, false)))
+            .expect("history granted");
+        assert!(emptied.permitted_actions.is_empty());
+        assert_eq!(
+            emptied.blocked_reason.as_deref(),
+            Some("This retained Project task is available for history.")
+        );
+
+        let mut blocked =
+            detail_row(Some("project-1"), &["edit", "start"], Some("Route blocked"));
+        apply_project_task_detail(&mut blocked, Some((true, false, false)))
+            .expect("history granted");
+        assert!(blocked.permitted_actions.is_empty());
+        assert_eq!(blocked.blocked_reason.as_deref(), Some("Route blocked"));
+
+        let mut already_empty = detail_row(Some("project-1"), &[], None);
+        apply_project_task_detail(&mut already_empty, Some((true, false, false)))
+            .expect("history granted");
+        assert_eq!(already_empty.blocked_reason, None);
     }
 
     #[test]

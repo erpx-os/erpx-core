@@ -8,6 +8,7 @@ use erpx_platform_composition::business_http::BusinessScopeSlugs;
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
 use erpx_platform_composition::project_members::ProjectMemberBackend;
 use erpx_platform_composition::project_read::ProjectReadBackend;
+use erpx_platform_composition::project_task_creation::ProjectTaskCreationBackend;
 use erpx_platform_composition::projects::{
     ProjectsBackend, ProjectsConfiguration, ProjectsService,
 };
@@ -26,6 +27,9 @@ use erpx_projects_server::public::project_commands_http::{
     ProjectCommandHttpTarget, project_milestone_commands_router,
 };
 use erpx_projects_server::public::project_save_http::{ProjectSaveHttpTarget, project_save_router};
+use erpx_projects_server::public::project_task_creation_http::{
+    ProjectTaskCreationHttpTarget, project_task_creation_router,
+};
 use erpx_identity_access_server::public::account_inbound_http::{CapturedHoldingMutation, parse_inbound_account_request};
 use erpx_identity_access_server::public::command_metadata::project_command_iam;
 use erpx_identity_access_server::public::effective_authority::{HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest, WorkPermissionRequirement};
@@ -190,6 +194,17 @@ fn router(p: &review::Prepared) -> axum::Router {
         p.authorizer.clone(),
         CompanyId::new("company").unwrap(),
     ));
+    let creation_backend = Arc::new(ProjectTaskCreationBackend::new(
+        p.system.holdings[0].clone(),
+        p.system.scenario.clock.clone(),
+        HoldingId::new("h001").unwrap(),
+        Arc::new(current_package_catalogue().unwrap()),
+        PackageEnforcementMode::Enforced,
+        policy.clone(),
+        scopes.clone(),
+        p.authorizer.clone(),
+        CompanyId::new("company").unwrap(),
+    ));
     let member_backend = Arc::new(
         ProjectMemberBackend::new(
             p.system.holdings[0].clone(),
@@ -245,6 +260,15 @@ fn router(p: &review::Prepared) -> axum::Router {
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
             backend: actuals_backend.clone(),
+        }])
+        .unwrap(),
+    )
+    .merge(
+        project_task_creation_router(vec![ProjectTaskCreationHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: creation_backend,
         }])
         .unwrap(),
     )
@@ -2224,6 +2248,263 @@ async fn projects_live_close_parent_open_child_and_parent_cycle_no_partial_write
         .await
         .unwrap();
         assert_eq!(untouched, (0, 0, 0, 1, 0, 2), "{untouched:?}");
+    })
+    .await;
+}
+
+async fn creation_snapshot(
+    pool: &sqlx::PgPool,
+    project_id: &str,
+) -> (i64, String, i64, i64, i64, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT version::bigint FROM staff_projects WHERE id=$1),\
+         (SELECT title FROM staff_projects WHERE id=$1),\
+         (SELECT count(*)::bigint FROM staff_project_members WHERE project_id=$1),\
+         (SELECT count(*)::bigint FROM staff_project_milestones WHERE project_id=$1),\
+         (SELECT count(*)::bigint FROM command_receipts),\
+         (SELECT count(*)::bigint FROM audit_events),\
+         (SELECT count(*)::bigint FROM outbox_events)",
+    )
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn projects_live_task_creation_workspace_authorized_and_denied_gates() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &["records.read", "records.write", "module.projects.read"],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let pool = p.system.holdings[0].raw();
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('dept-creation','department','creation','Creation Department',NULL,'company',NULL,'active');\
+             INSERT INTO staff_levels(id,company_id,code,name,rank,level_number,active,created_at,updated_at) VALUES('level-creation','company','creation','Creation Lead',4,4,1,0,0);\
+             UPDATE hr_engagements SET department_id='dept-creation',level_id='level-creation' WHERE company_id='company';\
+             UPDATE assignments SET valid_from=0,valid_until=4102444800000 WHERE id IN ('finance-fixture-a','finance-fixture-b')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(router(&p)).await;
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/projects",
+            json_headers(hdrs(&p, "4", Some("projects-live-creation-project-1"))),
+            Some(
+                r#"{"title":"Creation workspace delivery","description":"Task creation workspace","memberUserIds":["fixture-b"],"expectedVersion":1}"#
+                    .to_owned(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("project id").to_owned();
+        let path = format!("/api/v1/holdings/acme/projects/{id}/task-creation");
+        let before = creation_snapshot(pool, &id).await;
+        let (status, allowed) = call(addr, "GET", &path, hdrs(&p, "4", None), None).await;
+        assert_eq!(status, 200, "{allowed}");
+        assert_eq!(allowed["context"]["userId"], "fixture-a", "{allowed}");
+        assert_eq!(allowed["context"]["companyId"], "company", "{allowed}");
+        assert_eq!(allowed["data"]["project"]["id"], id, "{allowed}");
+        assert_eq!(allowed["data"]["project"]["company_id"], "company", "{allowed}");
+        assert_eq!(
+            allowed["data"]["project"]["lifecycle_status"], "active",
+            "{allowed}"
+        );
+        assert_eq!(allowed["data"]["can_create"], true, "{allowed}");
+        assert_eq!(allowed["data"]["reason"], serde_json::Value::Null, "{allowed}");
+        let people = allowed["data"]["options"]["people"]
+            .as_array()
+            .expect("people options");
+        let owner = people
+            .iter()
+            .find(|row| row["user_id"] == "fixture-a")
+            .expect("owner option");
+        assert_eq!(owner["legal_name"], "Fixture A", "{allowed}");
+        assert_eq!(owner["department_id"], "dept-creation", "{allowed}");
+        assert_eq!(owner["level_id"], "level-creation", "{allowed}");
+        assert_eq!(owner["level_name"], "Creation Lead", "{allowed}");
+        let member_option = people
+            .iter()
+            .find(|row| row["user_id"] == "fixture-b")
+            .expect("member option");
+        assert_eq!(member_option["legal_name"], "Fixture B", "{allowed}");
+        assert_eq!(member_option["department_id"], "dept-creation", "{allowed}");
+        assert_eq!(member_option["level_id"], "level-creation", "{allowed}");
+        assert_eq!(member_option["level_name"], "Creation Lead", "{allowed}");
+        let levels = allowed["data"]["options"]["levels"]
+            .as_array()
+            .expect("level options");
+        let level = levels
+            .iter()
+            .find(|row| row["id"] == "level-creation")
+            .expect("level option");
+        assert_eq!(level["name"], "Creation Lead", "{allowed}");
+        assert_eq!(level["rank"], 4, "{allowed}");
+        assert!(level["rank"].is_number(), "{allowed}");
+        let departments = allowed["data"]["options"]["departments"]
+            .as_array()
+            .expect("department options");
+        let department = departments
+            .iter()
+            .find(|row| row["id"] == "dept-creation")
+            .expect("department option");
+        assert_eq!(department["display_name"], "Creation Department", "{allowed}");
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        let (status, member_allowed) = call(addr, "GET", &path, hdrs_member(&p), None).await;
+        assert_eq!(status, 200, "{member_allowed}");
+        assert_eq!(member_allowed["context"]["userId"], "fixture-b", "{member_allowed}");
+        assert_eq!(member_allowed["data"]["project"]["id"], id, "{member_allowed}");
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        let (status, queried) = call(
+            addr,
+            "GET",
+            &format!("{path}?view=all"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 422, "{queried}");
+        assert_eq!(queried["error"]["code"], "PROJECTS_REQUEST_INVALID", "{queried}");
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        let (status, missing) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/projects/project-projects-live-creation-missing/task-creation",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{missing}");
+        assert_eq!(missing["error"]["code"], "PROJECT_NOT_FOUND", "{missing}");
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        let foreign_id = "project-projects-live-creation-foreign";
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,branch_id,department_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status) VALUES \
+             ('project-projects-live-creation-foreign','other-company',NULL,NULL,'Foreign creation','Foreign company project','fixture-a',1,0,0,'active');\
+             INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) VALUES \
+             ('project-projects-live-creation-foreign','fixture-a','fixture-a',0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let foreign_before = creation_snapshot(pool, foreign_id).await;
+        let (status, foreign) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{foreign_id}/task-creation"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 404, "{foreign}");
+        assert_eq!(foreign["error"]["code"], "PROJECT_NOT_FOUND", "{foreign}");
+        assert_eq!(creation_snapshot(pool, foreign_id).await, foreign_before);
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        let completed_id = "project-projects-live-creation-completed";
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,branch_id,department_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status) VALUES \
+             ('project-projects-live-creation-completed','company',NULL,NULL,'Completed creation','Completed project','fixture-a',1,0,0,'completed')",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let completed_before = creation_snapshot(pool, completed_id).await;
+        let (status, completed) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{completed_id}/task-creation"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{completed}");
+        assert_eq!(completed["data"]["project"]["id"], completed_id, "{completed}");
+        assert_eq!(
+            completed["data"]["project"]["lifecycle_status"], "completed",
+            "{completed}"
+        );
+        assert_eq!(completed["data"]["can_create"], false, "{completed}");
+        assert_eq!(
+            completed["data"]["reason"],
+            "New tasks are unavailable for this Project under your current role and purchase.",
+            "{completed}"
+        );
+        assert_eq!(
+            completed["data"]["options"],
+            serde_json::json!({"people": [], "levels": [], "departments": []}),
+            "{completed}"
+        );
+        assert_eq!(creation_snapshot(pool, completed_id).await, completed_before);
+
+        sqlx::query("UPDATE hr_engagements SET end_date='2020-01-02' WHERE person_id='person-fixture-b'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (status, unlinked) = call(addr, "GET", &path, hdrs_member(&p), None).await;
+        assert_eq!(status, 200, "{unlinked}");
+        assert_eq!(unlinked["context"]["userId"], "fixture-b", "{unlinked}");
+        assert_eq!(unlinked["data"]["project"]["id"], id, "{unlinked}");
+        assert_eq!(unlinked["data"]["can_create"], false, "{unlinked}");
+        assert_eq!(
+            unlinked["data"]["reason"],
+            "An active staff profile is required to own this Project task.",
+            "{unlinked}"
+        );
+        assert_eq!(
+            unlinked["data"]["options"],
+            serde_json::json!({"people": [], "levels": [], "departments": []}),
+            "{unlinked}"
+        );
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        grant(&p, 3, &["records.read", "module.projects.read"], 5).await;
+        let (status, read_only) = call(addr, "GET", &path, hdrs(&p, "5", None), None).await;
+        assert_eq!(status, 200, "{read_only}");
+        assert_eq!(read_only["data"]["project"]["id"], id, "{read_only}");
+        assert_eq!(read_only["data"]["can_create"], false, "{read_only}");
+        assert_eq!(
+            read_only["data"]["reason"],
+            "New tasks are unavailable for this Project under your current role and purchase.",
+            "{read_only}"
+        );
+        assert_eq!(
+            read_only["data"]["options"],
+            serde_json::json!({"people": [], "levels": [], "departments": []}),
+            "{read_only}"
+        );
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+
+        grant(
+            &p,
+            4,
+            &["records.read", "records.write", "module.projects.read"],
+            6,
+        )
+        .await;
+        sqlx::query("DELETE FROM company_package_grants WHERE company_id='company' AND package_id='projects'")
+            .execute(pool)
+            .await
+            .unwrap();
+        let (status, unpurchased) = call(addr, "GET", &path, hdrs(&p, "6", None), None).await;
+        assert_eq!(status, 403, "{unpurchased}");
+        assert_eq!(unpurchased["error"]["code"], "PACKAGE_REQUIRED", "{unpurchased}");
+        assert_eq!(creation_snapshot(pool, &id).await, before);
+        assert_eq!(creation_snapshot(pool, foreign_id).await, foreign_before);
+        assert_eq!(creation_snapshot(pool, completed_id).await, completed_before);
     })
     .await;
 }

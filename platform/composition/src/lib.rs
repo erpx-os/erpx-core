@@ -447,6 +447,7 @@ mod procurement_rfq_notice;
 pub mod project_catchall_tasks;
 pub mod project_members;
 pub mod project_read;
+pub mod project_task_creation;
 pub mod projects;
 pub mod quality;
 pub mod quality_commands;

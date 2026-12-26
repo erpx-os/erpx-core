@@ -1,12 +1,13 @@
 use erpx_platform_runtime_server::public::http_support::{serde_json, serve};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use erpx_projects_server::public::project_task_creation::{
-    TaskCreationFacts, task_creation_data, task_creation_decision,
+    TaskCreationDepartmentOption, TaskCreationFacts, TaskCreationLevelOption, TaskCreationOptions,
+    TaskCreationPersonOption, task_creation_data, task_creation_data_with_options,
+    task_creation_decision,
 };
 use erpx_projects_server::public::project_task_creation_http::{
-    ProjectTaskCreationHttpBackend, ProjectTaskCreationHttpFuture,
-    ProjectTaskCreationHttpRequest, ProjectTaskCreationHttpResponse,
-    ProjectTaskCreationHttpTarget, project_task_creation_router,
+    ProjectTaskCreationHttpBackend, ProjectTaskCreationHttpFuture, ProjectTaskCreationHttpRequest,
+    ProjectTaskCreationHttpResponse, ProjectTaskCreationHttpTarget, project_task_creation_router,
 };
 use std::sync::{Arc, Mutex};
 
@@ -93,6 +94,101 @@ fn decision_staff_gate_wins_and_default_facts_fail_closed() {
     assert_eq!(defaulted.reason.as_deref(), Some(STAFF_REASON));
 }
 
+fn sample_options() -> TaskCreationOptions {
+    TaskCreationOptions {
+        people: vec![TaskCreationPersonOption {
+            user_id: "user-1".into(),
+            legal_name: "Ada Lovelace".into(),
+            department_id: Some("dept-1".into()),
+            level_id: None,
+            level_name: None,
+        }],
+        levels: vec![TaskCreationLevelOption {
+            id: "level-1".into(),
+            name: "Engineer".into(),
+            rank: 4,
+        }],
+        departments: vec![TaskCreationDepartmentOption {
+            id: "dept-1".into(),
+            display_name: "Engineering".into(),
+        }],
+    }
+}
+
+fn empty_options() -> serde_json::Value {
+    serde_json::json!({"people": [], "levels": [], "departments": []})
+}
+
+#[test]
+fn options_are_typed_and_only_present_when_can_create() {
+    let project = serde_json::json!({"id": "project-1", "lifecycle_status": "active"});
+    let allowed_data =
+        task_creation_data_with_options(project.clone(), "active", &allowed(), sample_options());
+    assert_eq!(
+        allowed_data["options"],
+        serde_json::json!({
+            "people": [{
+                "user_id": "user-1",
+                "legal_name": "Ada Lovelace",
+                "department_id": "dept-1",
+                "level_id": null,
+                "level_name": null,
+            }],
+            "levels": [{"id": "level-1", "name": "Engineer", "rank": 4}],
+            "departments": [{"id": "dept-1", "display_name": "Engineering"}],
+        })
+    );
+    for (lifecycle, facts, reason) in [
+        (
+            "active",
+            TaskCreationFacts {
+                beta: true,
+                ..allowed()
+            },
+            GENERIC_REASON,
+        ),
+        (
+            "active",
+            TaskCreationFacts {
+                linked: false,
+                ..allowed()
+            },
+            STAFF_REASON,
+        ),
+        (
+            "active",
+            TaskCreationFacts {
+                tasks_new_work: false,
+                ..allowed()
+            },
+            GENERIC_REASON,
+        ),
+        (
+            "active",
+            TaskCreationFacts {
+                wbs_new_work: false,
+                ..allowed()
+            },
+            GENERIC_REASON,
+        ),
+        (
+            "active",
+            TaskCreationFacts {
+                records_write: false,
+                ..allowed()
+            },
+            GENERIC_REASON,
+        ),
+        ("completed", allowed(), GENERIC_REASON),
+    ] {
+        let denied =
+            task_creation_data_with_options(project.clone(), lifecycle, &facts, sample_options());
+        assert_eq!(denied["can_create"], serde_json::json!(false), "{facts:?}");
+        assert_eq!(denied["reason"], serde_json::json!(reason), "{facts:?}");
+        assert_eq!(denied["options"], empty_options(), "{facts:?}");
+    }
+}
+
 #[test]
 fn data_shape_pins_project_can_create_and_reason() {
     let project = serde_json::json!({"id": "project-1", "lifecycle_status": "active"});
@@ -102,6 +198,7 @@ fn data_shape_pins_project_can_create_and_reason() {
             "project": {"id": "project-1", "lifecycle_status": "active"},
             "can_create": true,
             "reason": null,
+            "options": {"people": [], "levels": [], "departments": []},
         })
     );
     assert_eq!(
@@ -117,6 +214,7 @@ fn data_shape_pins_project_can_create_and_reason() {
             "project": {"id": "project-1", "lifecycle_status": "active"},
             "can_create": false,
             "reason": GENERIC_REASON,
+            "options": {"people": [], "levels": [], "departments": []},
         })
     );
 }
@@ -161,13 +259,14 @@ impl ProjectTaskCreationHttpBackend for Probe {
                 ));
             }
             Ok(ProjectTaskCreationHttpResponse {
-                data: task_creation_data(
+                data: task_creation_data_with_options(
                     serde_json::json!({
                         "id": request.project_id,
                         "lifecycle_status": "active",
                     }),
                     "active",
                     &allowed(),
+                    sample_options(),
                 ),
                 context: serde_json::json!({"userId": "user"}),
             })
@@ -265,6 +364,15 @@ async fn actual_router_retains_target_project_and_error_mapping() {
     assert_eq!(body["data"]["project"]["id"], "project");
     assert_eq!(body["data"]["can_create"], serde_json::json!(true));
     assert_eq!(body["data"]["reason"], serde_json::Value::Null);
+    assert_eq!(body["data"]["options"]["people"][0]["user_id"], "user-1");
+    assert_eq!(
+        body["data"]["options"]["levels"][0]["rank"],
+        serde_json::json!(4)
+    );
+    assert_eq!(
+        body["data"]["options"]["departments"][0]["display_name"],
+        "Engineering"
+    );
     assert_eq!(body["context"]["userId"], "user");
 
     let oversized = "a".repeat(201);

@@ -16570,6 +16570,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut project_read_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut project_task_creation_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut project_graph_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_command_targets = Vec::new();
@@ -19363,6 +19365,28 @@ async fn assemble_checked(
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
                             backend: project_read_backend.clone(),
+                        },
+                    );
+                    let project_task_creation_backend: Arc<
+                        dyn erpx_projects_server::public::project_task_creation_http::ProjectTaskCreationHttpBackend,
+                    > = Arc::new(crate::project_task_creation::ProjectTaskCreationBackend::new(
+                        pools[i + 1].clone(),
+                        Arc::new(SharedClock(clock.clone())),
+                        holding.registration.holding_id.clone(),
+                        catalogue.clone(),
+                        crate::projects::project_actuals_purchase_mode()
+                            .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        project_read_authorizer.clone(),
+                        company.clone(),
+                    ));
+                    project_task_creation_targets.push(
+                        erpx_projects_server::public::project_task_creation_http::ProjectTaskCreationHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: project_task_creation_backend,
                         },
                     );
                     let catchall_authorizer = Arc::new(
@@ -29309,6 +29333,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_projects_server::public::project_read_http::projects_read_router(
                     project_read_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !project_task_creation_targets.is_empty() {
+            router = router.merge(
+                erpx_projects_server::public::project_task_creation_http::project_task_creation_router(
+                    project_task_creation_targets,
                 )
                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
             );

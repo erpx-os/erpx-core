@@ -397,10 +397,46 @@ pub struct CreateProjectTaskReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskCreationPersonOption {
+    pub user_id: String,
+    pub legal_name: String,
+    pub department_id: Option<String>,
+    pub level_id: Option<String>,
+    pub level_name: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskCreationLevelOption {
+    pub id: String,
+    pub name: String,
+    pub rank: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskCreationDepartmentOption {
+    pub id: String,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TaskCreationOptions {
+    pub people: Vec<TaskCreationPersonOption>,
+    pub levels: Vec<TaskCreationLevelOption>,
+    pub departments: Vec<TaskCreationDepartmentOption>,
+}
+
+impl TaskCreationOptions {
+    pub fn is_empty(&self) -> bool {
+        self.people.is_empty() && self.levels.is_empty() && self.departments.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TaskCreationWorkspace {
     pub project: Project,
     pub can_create: bool,
     pub reason: Option<String>,
+    pub options: TaskCreationOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -422,6 +458,7 @@ pub struct ProjectTaskDetail {
     pub start_approvers: Vec<String>,
     pub completion_approvers: Vec<String>,
     pub active_delegation: Option<ProjectTaskDelegation>,
+    pub options: TaskCreationOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1922,6 +1959,138 @@ fn member_of(row: &Value) -> Result<ProjectMember, ProjectsError> {
         return Err(malformed("member"));
     }
     Ok(ProjectMember { user_id })
+}
+
+fn opt_some_text(row: &Value, key: &str, kind: &str) -> Result<Option<String>, ProjectsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(found)) if !found.is_empty() => Ok(Some(found.clone())),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn task_creation_person_of(
+    row: &Value,
+    kind: &str,
+) -> Result<TaskCreationPersonOption, ProjectsError> {
+    let user_id = req_nonempty(row, "user_id", kind)?;
+    if user_id.encode_utf16().count() > 200 || user_id.chars().any(char::is_control) {
+        return Err(malformed(kind));
+    }
+    Ok(TaskCreationPersonOption {
+        user_id,
+        legal_name: req_nonempty(row, "legal_name", kind)?,
+        department_id: opt_some_text(row, "department_id", kind)?,
+        level_id: opt_some_text(row, "level_id", kind)?,
+        level_name: opt_some_text(row, "level_name", kind)?,
+    })
+}
+
+fn task_creation_level_of(
+    row: &Value,
+    kind: &str,
+) -> Result<TaskCreationLevelOption, ProjectsError> {
+    Ok(TaskCreationLevelOption {
+        id: req_nonempty(row, "id", kind)?,
+        name: req_nonempty(row, "name", kind)?,
+        rank: req_num(row, "rank", kind)?,
+    })
+}
+
+fn task_creation_department_of(
+    row: &Value,
+    kind: &str,
+) -> Result<TaskCreationDepartmentOption, ProjectsError> {
+    Ok(TaskCreationDepartmentOption {
+        id: req_nonempty(row, "id", kind)?,
+        display_name: req_nonempty(row, "display_name", kind)?,
+    })
+}
+
+fn task_options_rows_of(
+    options: &Value,
+    container_kind: &str,
+    row_kind: &str,
+) -> Result<TaskCreationOptions, ProjectsError> {
+    let people_rows = options
+        .get("people")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(container_kind))?;
+    let levels_rows = options
+        .get("levels")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(container_kind))?;
+    let departments_rows = options
+        .get("departments")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(container_kind))?;
+    let people = people_rows
+        .iter()
+        .map(|row| task_creation_person_of(row, row_kind))
+        .collect::<Result<Vec<TaskCreationPersonOption>, ProjectsError>>()?;
+    let levels = levels_rows
+        .iter()
+        .map(|row| task_creation_level_of(row, row_kind))
+        .collect::<Result<Vec<TaskCreationLevelOption>, ProjectsError>>()?;
+    let departments = departments_rows
+        .iter()
+        .map(|row| task_creation_department_of(row, row_kind))
+        .collect::<Result<Vec<TaskCreationDepartmentOption>, ProjectsError>>()?;
+    let mut seen_people = BTreeSet::new();
+    if people
+        .iter()
+        .any(|found| !seen_people.insert(found.user_id.clone()))
+    {
+        return Err(malformed(row_kind));
+    }
+    let mut seen_levels = BTreeSet::new();
+    if levels.iter().any(|found| !seen_levels.insert(found.id.clone())) {
+        return Err(malformed(row_kind));
+    }
+    let mut seen_departments = BTreeSet::new();
+    if departments
+        .iter()
+        .any(|found| !seen_departments.insert(found.id.clone()))
+    {
+        return Err(malformed(row_kind));
+    }
+    Ok(TaskCreationOptions {
+        people,
+        levels,
+        departments,
+    })
+}
+
+fn task_creation_options_of(
+    data: &Value,
+    can_create: bool,
+) -> Result<TaskCreationOptions, ProjectsError> {
+    let options = data
+        .get("options")
+        .ok_or_else(|| malformed("task creation workspace"))?;
+    let parsed =
+        task_options_rows_of(options, "task creation workspace", "task creation option")?;
+    if !can_create && !parsed.is_empty() {
+        return Err(malformed("task creation workspace"));
+    }
+    Ok(parsed)
+}
+
+fn project_task_detail_options_of(
+    data: &Value,
+    permitted_actions: &[String],
+    state: &str,
+) -> Result<TaskCreationOptions, ProjectsError> {
+    let Some(options) = data.get("options") else {
+        return Ok(TaskCreationOptions::default());
+    };
+    let parsed = task_options_rows_of(options, "project task", "project task")?;
+    let can_edit = permitted_actions.iter().any(|seen| seen == "edit")
+        || (permitted_actions.iter().any(|seen| seen == "revise") && state != "draft");
+    if !can_edit && !parsed.is_empty() {
+        return Err(malformed("project task"));
+    }
+    Ok(parsed)
 }
 
 fn owner_name_of(row: &Value) -> Result<String, ProjectsError> {
@@ -4166,6 +4335,7 @@ fn project_task_detail_of(
         }
         None => return Err(malformed("project task")),
     };
+    let options = project_task_detail_options_of(data, &permitted_actions, &task.state)?;
     Ok(ProjectTaskDetail {
         task,
         permitted_actions,
@@ -4176,6 +4346,7 @@ fn project_task_detail_of(
         start_approvers,
         completion_approvers,
         active_delegation,
+        options,
     })
 }
 
@@ -6370,10 +6541,12 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             if can_create != reason.is_none() {
                 return Err(malformed("task creation workspace"));
             }
+            let options = task_creation_options_of(&data, can_create)?;
             Ok(TaskCreationWorkspace {
                 project,
                 can_create,
                 reason,
+                options,
             })
         })
     }
@@ -10555,9 +10728,24 @@ mod tests {
         }
     }
 
+    fn empty_creation_options() -> TaskCreationOptions {
+        TaskCreationOptions {
+            people: Vec::new(),
+            levels: Vec::new(),
+            departments: Vec::new(),
+        }
+    }
+
     fn task_creation_body(can_create: bool, reason: &str) -> String {
         format!(
-            r#"{{"data":{{"project":{},"can_create":{can_create},"reason":{reason}}}}}"#,
+            r#"{{"data":{{"project":{},"can_create":{can_create},"reason":{reason},"options":{{"people":[],"levels":[],"departments":[]}}}}}}"#,
+            project_detail_json()
+        )
+    }
+
+    fn task_creation_options_body(can_create: bool, reason: &str, options: &str) -> String {
+        format!(
+            r#"{{"data":{{"project":{},"can_create":{can_create},"reason":{reason},"options":{options}}}}}"#,
             project_detail_json()
         )
     }
@@ -10586,6 +10774,7 @@ mod tests {
                 project: task_creation_project(),
                 can_create: true,
                 reason: None,
+                options: empty_creation_options(),
             }
         );
         assert_eq!(
@@ -10610,6 +10799,7 @@ mod tests {
                     "New tasks are unavailable for this Project under your current role and purchase."
                         .to_owned(),
                 ),
+                options: empty_creation_options(),
             }
         );
         let staff_denied = run(http(mk_rec(
@@ -10629,6 +10819,7 @@ mod tests {
                 reason: Some(
                     "An active staff profile is required to own this Project task.".to_owned(),
                 ),
+                options: empty_creation_options(),
             }
         );
     }
@@ -10684,6 +10875,15 @@ mod tests {
             ),
             task_creation_body(false, "null"),
             task_creation_body(false, r#""""#),
+            format!(
+                r#"{{"data":{{"project":{},"can_create":true,"reason":null}}}}"#,
+                project_detail_json()
+            ),
+            task_creation_options_body(
+                false,
+                r#""New tasks are unavailable for this Project under your current role and purchase.""#,
+                r#"{"people":[{"user_id":"user-1","legal_name":"Ada Lovelace","department_id":null,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            ),
         ] {
             let err = run(http(mk_rec(200, &body)).get_project_task_creation_workspace("project-1"))
                 .expect_err("malformed workspace must fail");
@@ -10719,6 +10919,85 @@ mod tests {
             ProjectsError::Invalid("project id is required".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    #[test]
+    fn task_creation_workspace_options_are_typed_and_validated() {
+        let options = r#"{"people":[{"user_id":"user-1","legal_name":"Ada Lovelace","department_id":"dept-1","level_id":null,"level_name":null},{"user_id":"user-2","legal_name":"Grace Hopper","department_id":null,"level_id":"level-1","level_name":"Engineer"}],"levels":[{"id":"level-1","name":"Engineer","rank":4}],"departments":[{"id":"dept-1","display_name":"Engineering"}]}"#;
+        let got = run(http(mk_rec(
+            200,
+            &task_creation_options_body(true, "null", options),
+        ))
+        .get_project_task_creation_workspace("project-1"))
+        .expect("task creation workspace with options");
+        assert_eq!(
+            got.options,
+            TaskCreationOptions {
+                people: vec![
+                    TaskCreationPersonOption {
+                        user_id: "user-1".to_owned(),
+                        legal_name: "Ada Lovelace".to_owned(),
+                        department_id: Some("dept-1".to_owned()),
+                        level_id: None,
+                        level_name: None,
+                    },
+                    TaskCreationPersonOption {
+                        user_id: "user-2".to_owned(),
+                        legal_name: "Grace Hopper".to_owned(),
+                        department_id: None,
+                        level_id: Some("level-1".to_owned()),
+                        level_name: Some("Engineer".to_owned()),
+                    },
+                ],
+                levels: vec![TaskCreationLevelOption {
+                    id: "level-1".to_owned(),
+                    name: "Engineer".to_owned(),
+                    rank: 4,
+                }],
+                departments: vec![TaskCreationDepartmentOption {
+                    id: "dept-1".to_owned(),
+                    display_name: "Engineering".to_owned(),
+                }],
+            }
+        );
+        let option_bad = ProjectsError::Unavailable(
+            "malformed task creation option row in projects response".to_owned(),
+        );
+        for bad in [
+            r#"{"people":[{"user_id":"user-1","department_id":null,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            r#"{"people":[{"user_id":"","legal_name":"Ada Lovelace","department_id":null,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            r#"{"people":[{"user_id":"user-1","legal_name":"Ada Lovelace","department_id":"","level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            r#"{"people":[{"user_id":"user-1","legal_name":"Ada Lovelace","department_id":7,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            r#"{"people":[{"user_id":"user-1","legal_name":"Ada Lovelace","department_id":null,"level_id":null,"level_name":null},{"user_id":"user-1","legal_name":"Ada Again","department_id":null,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            r#"{"people":[],"levels":[{"id":"level-1","name":"Engineer","rank":"4"}],"departments":[]}"#,
+            r#"{"people":[],"levels":[{"id":"level-1","rank":4}],"departments":[]}"#,
+            r#"{"people":[],"levels":[{"id":"level-1","name":"Engineer","rank":4},{"id":"level-1","name":"Other","rank":5}],"departments":[]}"#,
+            r#"{"people":[],"levels":[],"departments":[{"id":"dept-1","display_name":""}]}"#,
+            r#"{"people":[],"levels":[],"departments":[{"id":"dept-1","display_name":"Engineering"},{"id":"dept-1","display_name":"Other"}]}"#,
+        ] {
+            let err = run(http(mk_rec(
+                200,
+                &task_creation_options_body(true, "null", bad),
+            ))
+            .get_project_task_creation_workspace("project-1"))
+            .expect_err("malformed options must fail");
+            assert_eq!(err, option_bad, "{bad}");
+        }
+        let workspace_bad = ProjectsError::Unavailable(
+            "malformed task creation workspace row in projects response".to_owned(),
+        );
+        for bad in [
+            r#"{"people":{},"levels":[],"departments":[]}"#,
+            r#"{"people":[],"levels":[]}"#,
+        ] {
+            let err = run(http(mk_rec(
+                200,
+                &task_creation_options_body(true, "null", bad),
+            ))
+            .get_project_task_creation_workspace("project-1"))
+            .expect_err("malformed options container must fail");
+            assert_eq!(err, workspace_bad, "{bad}");
+        }
     }
 
     fn task_detail_body(permitted: &str, delegation: &str) -> String {
@@ -10811,6 +11090,90 @@ mod tests {
         assert!(got.completion_approvers.is_empty());
         assert!(got.can_decide);
         assert_eq!(got.blocked_reason.as_deref(), Some("Waiting"));
+        assert_eq!(got.options, empty_creation_options());
+    }
+
+    fn task_detail_options_body(permitted: &str, options: &str) -> String {
+        let task = project_task_json("task-1", "in_progress", "null", "\"project-1\"");
+        format!(
+            r#"{{"data":{{"task":{task},"approval":{{"can_decide":false}},"permitted_actions":{permitted},"blocked_reason":null,"delegation":null,"options":{options}}}}}"#
+        )
+    }
+
+    #[test]
+    fn get_project_task_detail_options_are_scoped_to_edit_or_revise() {
+        let options = r#"{"people":[{"user_id":"user-2","legal_name":"Grace Hopper","department_id":"dept-1","level_id":null,"level_name":null},{"user_id":"user-9","legal_name":"Outside Staff","department_id":null,"level_id":"level-1","level_name":"Engineer"}],"levels":[{"id":"level-1","name":"Engineer","rank":4}],"departments":[{"id":"dept-1","display_name":"Engineering"}]}"#;
+        let expected = TaskCreationOptions {
+            people: vec![
+                TaskCreationPersonOption {
+                    user_id: "user-2".to_owned(),
+                    legal_name: "Grace Hopper".to_owned(),
+                    department_id: Some("dept-1".to_owned()),
+                    level_id: None,
+                    level_name: None,
+                },
+                TaskCreationPersonOption {
+                    user_id: "user-9".to_owned(),
+                    legal_name: "Outside Staff".to_owned(),
+                    department_id: None,
+                    level_id: Some("level-1".to_owned()),
+                    level_name: Some("Engineer".to_owned()),
+                },
+            ],
+            levels: vec![TaskCreationLevelOption {
+                id: "level-1".to_owned(),
+                name: "Engineer".to_owned(),
+                rank: 4,
+            }],
+            departments: vec![TaskCreationDepartmentOption {
+                id: "dept-1".to_owned(),
+                display_name: "Engineering".to_owned(),
+            }],
+        };
+        for permitted in [r#"["edit"]"#, r#"["revise"]"#] {
+            let got = run(http(mk_rec(
+                200,
+                &task_detail_options_body(permitted, options),
+            ))
+            .get_project_task("task-1"))
+            .expect("scoped detail")
+            .expect("some detail");
+            assert_eq!(got.options, expected, "{permitted}");
+        }
+        let task_bad =
+            ProjectsError::Unavailable("malformed project task row in projects response".to_owned());
+        for (permitted, options) in [
+            (r#"["complete"]"#, options),
+            (
+                r#"["edit"]"#,
+                r#"{"people":[{"user_id":"user-2","department_id":null,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            ),
+            (
+                r#"["edit"]"#,
+                r#"{"people":[{"user_id":"user-2","legal_name":"Grace Hopper","department_id":null,"level_id":null,"level_name":null},{"user_id":"user-2","legal_name":"Again","department_id":null,"level_id":null,"level_name":null}],"levels":[],"departments":[]}"#,
+            ),
+            (r#"["edit"]"#, "null"),
+            (r#"["edit"]"#, r#"{"people":[],"levels":[]}"#),
+        ] {
+            let err = run(http(mk_rec(
+                200,
+                &task_detail_options_body(permitted, options),
+            ))
+            .get_project_task("task-1"))
+            .expect_err("malformed or unscoped options must fail");
+            assert_eq!(err, task_bad, "{permitted} {options}");
+        }
+        let got = run(http(mk_rec(
+            200,
+            &task_detail_options_body(
+                r#"["complete"]"#,
+                r#"{"people":[],"levels":[],"departments":[]}"#,
+            ),
+        ))
+        .get_project_task("task-1"))
+        .expect("empty options stay in scope")
+        .expect("some detail");
+        assert_eq!(got.options, empty_creation_options());
     }
 
     #[test]

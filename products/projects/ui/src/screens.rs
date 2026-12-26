@@ -11,6 +11,8 @@ use crate::port::{
     MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
     ProjectGraph,
     ProjectMember, ProjectPage, ProjectTask, ProjectTaskDetail, ProjectTaskPage, ProjectsError,
+    TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
+    TaskCreationPersonOption, TaskCreationWorkspace,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
     RevokeProjectTaskDelegation, SaveProject, SaveReceipt, SaveWorkLog, TransitionMilestone,
     TransitionProjectTask, UnassignTask, UpdateProjectTask, UploadStatus, Wbs, WorkLog,
@@ -141,25 +143,23 @@ pub fn tasks_visible(
 }
 
 pub fn task_create_allowed(
-    project_id: &str,
-    record: Option<&Result<Option<Project>, ProjectsError>>,
-    members: Option<&Result<MemberPage, ProjectsError>>,
-    list: Option<&Result<ProjectTaskPage, ProjectsError>>,
+    workspace: Option<&Result<TaskCreationWorkspace, ProjectsError>>,
 ) -> bool {
-    matches!(members, Some(Ok(_))) && tasks_visible(project_id, record, list)
+    matches!(workspace, Some(Ok(found)) if found.can_create)
 }
 
-pub fn task_create_locked_visible(
-    project_id: &str,
-    record: Option<&Result<Option<Project>, ProjectsError>>,
-    members: Option<&Result<MemberPage, ProjectsError>>,
-    list: Option<&Result<ProjectTaskPage, ProjectsError>>,
-) -> bool {
-    record.is_some()
-        && members.is_some()
-        && list.is_some()
-        && !task_create_allowed(project_id, record, members, list)
-        && (list_denied(record) || list_denied(members) || list_denied(list))
+pub fn task_create_denied_reason(
+    workspace: Option<&Result<TaskCreationWorkspace, ProjectsError>>,
+) -> Option<String> {
+    match workspace {
+        Some(Ok(found)) if !found.can_create => Some(
+            found
+                .reason
+                .clone()
+                .unwrap_or_else(|| TASK_LOCKED_TEXT.to_owned()),
+        ),
+        _ => None,
+    }
 }
 
 pub fn task_new_due_seed(initial: Option<&str>) -> String {
@@ -167,6 +167,100 @@ pub fn task_new_due_seed(initial: Option<&str>) -> String {
         Some(value) if due_iso(js_trim(value)).is_some() => js_trim(value).to_owned(),
         _ => String::new(),
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssigneeOption {
+    pub user_id: String,
+    pub label: String,
+}
+
+pub fn assignee_label(
+    person: &TaskCreationPersonOption,
+    departments: &[TaskCreationDepartmentOption],
+    levels: &[TaskCreationLevelOption],
+) -> String {
+    let name = js_trim(&person.legal_name);
+    let name = if name.is_empty() {
+        person.user_id.as_str()
+    } else {
+        name
+    };
+    let department = person
+        .department_id
+        .as_deref()
+        .map(|id| {
+            departments
+                .iter()
+                .find(|found| found.id == id)
+                .map(|found| found.display_name.as_str())
+                .unwrap_or(id)
+        })
+        .unwrap_or("");
+    let level = match person.level_name.as_deref().map(js_trim) {
+        Some(found) if !found.is_empty() => found,
+        _ => person
+            .level_id
+            .as_deref()
+            .map(|id| {
+                levels
+                    .iter()
+                    .find(|found| found.id == id)
+                    .map(|found| found.name.as_str())
+                    .unwrap_or(id)
+            })
+            .unwrap_or(""),
+    };
+    join_bits(&[name, department, level])
+}
+
+pub fn assignee_options(options: &TaskCreationOptions) -> Vec<AssigneeOption> {
+    let mut out: Vec<AssigneeOption> = Vec::new();
+    for person in &options.people {
+        if person.user_id.is_empty() || out.iter().any(|seen| seen.user_id == person.user_id) {
+            continue;
+        }
+        out.push(AssigneeOption {
+            user_id: person.user_id.clone(),
+            label: assignee_label(person, &options.departments, &options.levels),
+        });
+    }
+    out
+}
+
+pub fn assignee_ids(options: &[AssigneeOption]) -> Vec<String> {
+    options
+        .iter()
+        .map(|option| option.user_id.clone())
+        .collect()
+}
+
+pub fn assignee_allowed(options: &[AssigneeOption], user_id: &str) -> bool {
+    options.iter().any(|option| option.user_id == user_id)
+}
+
+pub fn assignee_seed(options: &[AssigneeOption], preferred: Option<&str>) -> String {
+    match preferred {
+        Some(found) if assignee_allowed(options, found) => found.to_owned(),
+        _ => options
+            .first()
+            .map(|option| option.user_id.clone())
+            .unwrap_or_default(),
+    }
+}
+
+pub const EDIT_ASSIGNEE_PLACEHOLDER: &str = "Choose an assignee from the available staff.";
+
+pub fn edit_assignee_seed(options: &[String], current: &str) -> String {
+    if !current.is_empty() && options.iter().any(|seen| seen == current) {
+        current.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+pub fn edit_assignee_chosen(options: &[String], selected: &str) -> bool {
+    !selected.is_empty() && options.iter().any(|seen| seen == selected)
 }
 
 pub fn project_record_visible(
@@ -1774,7 +1868,7 @@ fn task_save_fields(
         || assignee_user_id.encode_utf16().count() > 200
         || assignee_user_id.chars().any(char::is_control)
     {
-        return Err("Choose an assignee from the project members.".to_owned());
+        return Err(EDIT_ASSIGNEE_PLACEHOLDER.to_owned());
     }
     let due_at = if js_trim(due_date).is_empty() {
         None
@@ -6219,24 +6313,20 @@ fn WorkLogRevise(
 fn ProjectTaskCreatePanel(
     port: EditorPort,
     allowed: bool,
-    locked_visible: bool,
+    denied_reason: Option<String>,
     project_id: String,
     project_state: Option<String>,
-    owner_id: Option<String>,
-    members: Vec<String>,
-    members_ready: bool,
+    assignees: Vec<AssigneeOption>,
     initial_due_date: Option<String>,
     on_saved: Callback<()>,
 ) -> Element {
     ProjectTaskCreate(
         port.0,
         allowed,
-        locked_visible,
+        denied_reason,
         project_id,
         project_state,
-        owner_id,
-        members,
-        members_ready,
+        assignees,
         initial_due_date,
         on_saved,
     )
@@ -6246,17 +6336,15 @@ fn ProjectTaskCreatePanel(
 fn ProjectTaskCreate(
     port: Arc<dyn ProjectsPort>,
     allowed: bool,
-    locked_visible: bool,
+    denied_reason: Option<String>,
     project_id: String,
     project_state: Option<String>,
-    owner_id: Option<String>,
-    members: Vec<String>,
-    members_ready: bool,
+    assignees: Vec<AssigneeOption>,
     initial_due_date: Option<String>,
     on_saved: Callback<()>,
 ) -> Element {
-    let options = owner_options(owner_id.as_deref(), &members);
-    let seed_assignee = options.first().cloned().unwrap_or_default();
+    let options = assignees;
+    let seed_assignee = assignee_seed(&options, None);
     let seed_due = initial_due_date.clone().unwrap_or_default();
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
@@ -6300,7 +6388,6 @@ fn ProjectTaskCreate(
         || held
         || receipt.is_some()
         || !allowed
-        || !members_ready
         || options.is_empty()
         || frozen;
     let retry_same = Callback::new(move |_: ()| {
@@ -6316,21 +6403,19 @@ fn ProjectTaskCreate(
     });
     let draft_project = project_id.clone();
     let draft_options = options.clone();
+    let submit_reason = denied_reason.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Create a task",
             h3 { class: "proj-h3", "Create a task" }
             p { class: "proj-muted", "Assign work within this Project. The task keeps this Project as its source. The server re-checks sign-in, write permission, active staff for you and the assignee, and the project." }
-            if locked_visible {
-                p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
-            }
-            if !members_ready {
-                p { class: "proj-muted", role: "status", "Creating a task is available once the member list has loaded." }
+            if let Some(reason) = &denied_reason {
+                p { class: "proj-muted", role: "status", "{reason}" }
             }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. New tasks are unavailable for this Project." }
             }
-            if members_ready && options.is_empty() {
-                p { class: "proj-muted", role: "status", "No member can own this task yet. Add project members first." }
+            if options.is_empty() {
+                p { class: "proj-muted", role: "status", "No active staff can own this task yet." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -6404,12 +6489,12 @@ fn ProjectTaskCreate(
                 div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
                     for opt in options.clone() {
                         button {
-                            key: "{opt}",
-                            class: if assignee_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
-                            aria_pressed: if assignee_now == opt { "true" } else { "false" },
+                            key: "{opt.user_id}",
+                            class: if assignee_now == opt.user_id { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if assignee_now == opt.user_id { "true" } else { "false" },
                             disabled: fields_blocked,
-                            onclick: move |_| assignee.set(opt.to_owned()),
-                            "{opt}"
+                            onclick: move |_| assignee.set(opt.user_id.clone()),
+                            "{opt.label}"
                         }
                     }
                 }
@@ -6419,7 +6504,11 @@ fn ProjectTaskCreate(
                     disabled: fields_blocked,
                     onclick: move |_| {
                         if !allowed {
-                            validation.set(Some(TASK_LOCKED_TEXT.to_owned()));
+                            validation.set(Some(
+                                submit_reason
+                                    .clone()
+                                    .unwrap_or_else(|| TASK_LOCKED_TEXT.to_owned()),
+                            ));
                             return;
                         }
                         if intent.read().is_some() {
@@ -6427,8 +6516,8 @@ fn ProjectTaskCreate(
                             s.restart();
                             return;
                         }
-                        if !draft_options.iter().any(|seen| seen == &assignee.read().clone()) {
-                            validation.set(Some("Choose an assignee from the project members.".to_owned()));
+                        if !assignee_allowed(&draft_options, &assignee.read().clone()) {
+                            validation.set(Some("Choose an assignee from active staff.".to_owned()));
                             return;
                         }
                         match transition_nonce() {
@@ -6681,30 +6770,20 @@ enum TaskSave {
 fn TaskEditPanel(
     port: EditorPort,
     detail: ProjectTaskDetail,
-    owner_id: Option<String>,
-    members: Vec<String>,
-    members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    TaskEdit(port.0, detail, owner_id, members, members_ready, on_saved)
+    TaskEdit(port.0, detail, on_saved)
 }
 
 #[allow(non_snake_case)]
 fn TaskEdit(
     port: Arc<dyn ProjectsPort>,
     detail: ProjectTaskDetail,
-    owner_id: Option<String>,
-    members: Vec<String>,
-    members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    let options = owner_options(owner_id.as_deref(), &members);
-    let seed_assignee = options
-        .iter()
-        .find(|seen| **seen == detail.task.assignee_user_id)
-        .cloned()
-        .or_else(|| options.first().cloned())
-        .unwrap_or_default();
+    let options = assignee_options(&detail.options);
+    let option_ids = assignee_ids(&options);
+    let seed_assignee = edit_assignee_seed(&option_ids, &detail.task.assignee_user_id);
     let seed_due = detail
         .task
         .due_at
@@ -6714,11 +6793,6 @@ fn TaskEdit(
     let revise = task_can_revise(&detail);
     let heading = if revise { "Revise task" } else { "Edit task" };
     let saved_word = if revise { "revised" } else { "saved" };
-    let waiting_text = if revise {
-        "Revising a task is available once the member list has loaded."
-    } else {
-        "Editing a task is available once the member list has loaded."
-    };
     let seed_start = detail.start_approvers.join(", ");
     let seed_completion = detail.completion_approvers.join(", ");
     let mut title = use_signal(|| detail.task.title.clone());
@@ -6758,8 +6832,7 @@ fn TaskEdit(
     let reason_now = reason.read().clone();
     let assignee_now = assignee.read().clone();
     let validation_now = validation.read().clone();
-    let fields_blocked =
-        submitting || held || receipt.is_some() || !members_ready || options.is_empty();
+    let fields_blocked = submitting || held || receipt.is_some() || options.is_empty();
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -6772,16 +6845,13 @@ fn TaskEdit(
         on_saved.call(());
     });
     let draft_detail = base.clone();
-    let draft_options = options.clone();
+    let draft_option_ids = option_ids.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "{heading}",
             h3 { class: "proj-h3", "{heading}" }
             p { class: "proj-muted", "Change the task title, details, assignee, due date or approvers. The server re-checks that you manage this task configuration." }
-            if !members_ready {
-                p { class: "proj-muted", role: "status", "{waiting_text}" }
-            }
-            if members_ready && options.is_empty() {
-                p { class: "proj-muted", role: "status", "No member can own this task yet. Add project members first." }
+            if options.is_empty() {
+                p { class: "proj-muted", role: "status", "No active staff member can own this task yet." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -6862,15 +6932,18 @@ fn TaskEdit(
                     p { class: "proj-muted", "A reviewed revision returns the task to draft. Submit it again to restart approvals." }
                 }
                 span { class: "proj-label", "Assignee" }
+                if !options.is_empty() && !edit_assignee_chosen(&option_ids, &assignee_now) {
+                    p { class: "proj-muted", role: "status", "{EDIT_ASSIGNEE_PLACEHOLDER}" }
+                }
                 div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
                     for opt in options.clone() {
                         button {
-                            key: "{opt}",
-                            class: if assignee_now == opt { "proj-tab proj-tab-active" } else { "proj-tab" },
-                            aria_pressed: if assignee_now == opt { "true" } else { "false" },
+                            key: "{opt.user_id}",
+                            class: if assignee_now == opt.user_id { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if assignee_now == opt.user_id { "true" } else { "false" },
                             disabled: fields_blocked,
-                            onclick: move |_| assignee.set(opt.to_owned()),
-                            "{opt}"
+                            onclick: move |_| assignee.set(opt.user_id.to_owned()),
+                            "{opt.label}"
                         }
                     }
                 }
@@ -6882,8 +6955,9 @@ fn TaskEdit(
                         if submit_held(intent.read().is_some()) {
                             return;
                         }
-                        if !draft_options.iter().any(|seen| seen == &assignee.read().clone()) {
-                            validation.set(Some("Choose an assignee from the project members.".to_owned()));
+                        let picked = assignee.read().clone();
+                        if !edit_assignee_chosen(&draft_option_ids, &picked) {
+                            validation.set(Some(EDIT_ASSIGNEE_PLACEHOLDER.to_owned()));
                             return;
                         }
                         match transition_nonce() {
@@ -7155,12 +7229,11 @@ fn TaskRecordPanel(
     port: EditorPort,
     project_id: String,
     task: ProjectTask,
-    owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    TaskRecord(port.0, project_id, task, owner_id, members, members_ready, on_saved)
+    TaskRecord(port.0, project_id, task, members, members_ready, on_saved)
 }
 
 #[allow(non_snake_case)]
@@ -7168,7 +7241,6 @@ fn TaskRecord(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
     task: ProjectTask,
-    owner_id: Option<String>,
     members: Vec<String>,
     members_ready: bool,
     on_saved: Callback<()>,
@@ -7267,9 +7339,6 @@ fn TaskRecord(
                             key: "task-edit-{found.task.id}-v{found.task.version}",
                             port: EditorPort(port.clone()),
                             detail: found.clone(),
-                            owner_id: owner_id.clone(),
-                            members: members.clone(),
-                            members_ready,
                             on_saved,
                         }
                     }
@@ -12259,6 +12328,20 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
         }
     });
+    let want_workspace = project_id.clone();
+    let workspace = use_resource(move || {
+        let p = bound.read().clone();
+        let want_workspace = want_workspace.clone();
+        async move {
+            if want_workspace.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project_task_creation_workspace(&want_workspace).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -12283,6 +12366,8 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         m.restart();
         let mut p = record;
         p.restart();
+        let mut w = workspace;
+        w.restart();
     });
     let got_members = members.read();
     let got_record = record.read();
@@ -12297,7 +12382,7 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         _ => (Vec::new(), false),
     };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
-    let (owner_id, project_state, project_version) = match (*got_record).as_ref() {
+    let (_owner_id, project_state, project_version) = match (*got_record).as_ref() {
         Some(Ok(Some(project))) => (
             Some(project.owner.clone()),
             Some(project.state.clone()),
@@ -12321,20 +12406,23 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         let mut r = record;
         r.restart();
     });
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
     let show_tasks = tasks_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
-    let create_allowed = task_create_allowed(
-        &project_id,
-        (*got_record).as_ref(),
-        (*got_members).as_ref(),
-        (*got).as_ref(),
+    let got_workspace = workspace.read();
+    let create_allowed = task_create_allowed((*got_workspace).as_ref());
+    let denied_reason = task_create_denied_reason((*got_workspace).as_ref());
+    let workspace_denied_visible = matches!(
+        (*got_workspace).as_ref(),
+        Some(Err(ProjectsError::Forbidden(_))) | Some(Err(ProjectsError::NotFound))
     );
-    let create_denied = !create_allowed;
-    let create_locked_visible = task_create_locked_visible(
-        &project_id,
-        (*got_record).as_ref(),
-        (*got_members).as_ref(),
-        (*got).as_ref(),
-    );
+    let workspace_error = match (*got_workspace).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let workspace_fail_visible = section_fail_visible((*got_workspace).as_ref());
     let members_fail_visible = section_fail_visible((*got_members).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
     let rows = if show_tasks { rows } else { Vec::new() };
@@ -12344,6 +12432,11 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         None
     };
     let want = if show_tasks { want } else { None };
+    let assignees = match (*got_workspace).as_ref() {
+        Some(Ok(found)) => assignee_options(&found.options),
+        _ => Vec::new(),
+    };
+    let assignee_key = assignee_ids(&assignees).join(",");
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Project tasks",
@@ -12387,20 +12480,26 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                         {fail_block(error, retry_record)}
                     }
                 }
-                if create_locked_visible {
+                if workspace_fail_visible {
+                    if let Some(error) = &workspace_error {
+                        {fail_block(error, retry_workspace)}
+                    }
+                }
+                if let Some(reason) = &denied_reason {
+                    p { class: "proj-muted", role: "status", "{reason}" }
+                }
+                if denied_reason.is_none() && workspace_denied_visible {
                     p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
                 }
-                if !create_denied {
+                if create_allowed {
                 ProjectTaskCreatePanel {
-                    key: "task-new-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
+                    key: "task-new-{project_id}-{roster_key}-{assignee_key}-v{project_version}-{project_state.clone().unwrap_or_default()}",
                     port: EditorPort(port.clone()),
                     allowed: create_allowed,
-                    locked_visible: create_locked_visible,
+                    denied_reason: denied_reason.clone(),
                     project_id: project_id.clone(),
                     project_state: project_state.clone(),
-                    owner_id: owner_id.clone(),
-                    members: roster_ids.clone(),
-                    members_ready: roster_ready,
+                    assignees: assignees.clone(),
                     initial_due_date: None,
                     on_saved: reload_tasks,
                 }
@@ -12416,7 +12515,6 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                 port: EditorPort(port.clone()),
                                 project_id: project_id.clone(),
                                 task: task.clone(),
-                                owner_id: owner_id.clone(),
                                 members: roster_ids.clone(),
                                 members_ready: roster_ready,
                                 on_saved: reload_tasks,
@@ -12473,16 +12571,16 @@ fn TaskNew(
     if bound.read().scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
     }
-    let want_list = project_id.clone();
-    let list = use_resource(move || {
+    let want_workspace = project_id.clone();
+    let workspace = use_resource(move || {
         let p = bound.read().clone();
-        let want_list = want_list.clone();
+        let want_workspace = want_workspace.clone();
         async move {
-            if want_list.is_empty() {
+            if want_workspace.is_empty() {
                 Err(ProjectsError::Invalid("project id is required".into()))
             } else {
                 let stamp = p.scope_stamp();
-                let outcome = p.list_project_tasks(&want_list).await;
+                let outcome = p.get_project_task_creation_workspace(&want_workspace).await;
                 stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
             }
         }
@@ -12501,44 +12599,22 @@ fn TaskNew(
             }
         }
     });
-    let want_record = project_id.clone();
-    let record = use_resource(move || {
-        let p = bound.read().clone();
-        let want_record = want_record.clone();
-        async move {
-            if want_record.is_empty() {
-                Err(ProjectsError::Invalid("project id is required".into()))
-            } else {
-                let stamp = p.scope_stamp();
-                let outcome = p.get_project(&want_record).await;
-                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
-            }
-        }
-    });
-    let got = list.read();
     let got_members = members.read();
-    let got_record = record.read();
-    let retry_list = Callback::new(move |_: ()| {
-        let mut r = list;
-        r.restart();
+    let got_workspace = workspace.read();
+    let retry_workspace = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
     });
     let retry_members = Callback::new(move |_: ()| {
         let mut r = members;
         r.restart();
     });
-    let retry_record = Callback::new(move |_: ()| {
-        let mut r = record;
-        r.restart();
-    });
     let reload_new = Callback::new(move |_: ()| {
-        let mut l = list;
-        l.restart();
+        let mut w = workspace;
+        w.restart();
         let mut m = members;
         m.restart();
-        let mut p = record;
-        p.restart();
     });
-    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
             page.items
@@ -12550,15 +12626,14 @@ fn TaskNew(
         _ => (Vec::new(), false),
     };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
-    let (owner_id, project_state, project_version, project_title) =
-        match (*got_record).as_ref() {
-            Some(Ok(Some(project))) if record_ok => (
-                Some(project.owner.clone()),
-                Some(project.state.clone()),
-                project.version,
-                Some(project.title.clone()),
+    let (project_state, project_version, project_title) =
+        match (*got_workspace).as_ref() {
+            Some(Ok(found)) => (
+                Some(found.project.state.clone()),
+                found.project.version,
+                Some(found.project.title.clone()),
             ),
-            _ => (None, None, 0, None),
+            _ => (None, 0, None),
         };
     let intro = match &project_title {
         Some(title) => {
@@ -12567,41 +12642,41 @@ fn TaskNew(
         None => "Assign work within this Project. The task keeps this Project as its source."
             .to_owned(),
     };
-    let list_error = match (*got).as_ref() {
-        Some(Err(error)) => Some(error.clone()),
-        _ => None,
-    };
     let members_error = match (*got_members).as_ref() {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let record_error = match (*got_record).as_ref() {
+    let workspace_error = match (*got_workspace).as_ref() {
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let create_allowed = task_create_allowed(
-        &project_id,
-        (*got_record).as_ref(),
-        (*got_members).as_ref(),
-        (*got).as_ref(),
+    let create_allowed = task_create_allowed((*got_workspace).as_ref());
+    let denied_reason = task_create_denied_reason((*got_workspace).as_ref());
+    let workspace_denied_visible = matches!(
+        (*got_workspace).as_ref(),
+        Some(Err(ProjectsError::Forbidden(_)))
     );
-    let create_locked_visible = task_create_locked_visible(
-        &project_id,
-        (*got_record).as_ref(),
-        (*got_members).as_ref(),
-        (*got).as_ref(),
-    );
-    let list_fail_visible = section_fail_visible((*got).as_ref());
+    let workspace_missing_visible =
+        matches!((*got_workspace).as_ref(), Some(Err(ProjectsError::NotFound)));
     let members_fail_visible = section_fail_visible((*got_members).as_ref());
-    let record_fail_visible = section_fail_visible((*got_record).as_ref());
-    let waiting = (*got).is_none() || (*got_members).is_none() || (*got_record).is_none();
-    let record_unavailable_visible =
-        (*got_record).is_some() && !record_ok && !record_fail_visible;
-    let back_href = task_new_back_href(&holding_slug, &project_id, (*got_record).as_ref());
+    let workspace_fail_visible = section_fail_visible((*got_workspace).as_ref());
+    let waiting = (*got_workspace).is_none() || (*got_members).is_none();
+    let record_like: Option<Result<Option<Project>, ProjectsError>> =
+        match (*got_workspace).as_ref() {
+            Some(Ok(found)) => Some(Ok(Some(found.project.clone()))),
+            Some(Err(error)) => Some(Err(error.clone())),
+            None => None,
+        };
+    let back_href = task_new_back_href(&holding_slug, &project_id, record_like.as_ref());
     let back_label = project_title
         .clone()
         .unwrap_or_else(|| "All projects".to_owned());
     let due_seed = task_new_due_seed(initial_due_date.as_deref());
+    let assignees = match (*got_workspace).as_ref() {
+        Some(Ok(found)) => assignee_options(&found.options),
+        _ => Vec::new(),
+    };
+    let assignee_key = assignee_ids(&assignees).join(",");
     rsx! {
         section { class: "proj-card", aria_label: "Create a Project task",
             if let Some(href) = &back_href {
@@ -12611,12 +12686,12 @@ fn TaskNew(
             if waiting {
                 p { class: "proj-muted", "Loading…" }
             }
-            if record_unavailable_visible {
+            if workspace_missing_visible {
                 {record_unavailable()}
             }
-            if record_fail_visible {
-                if let Some(error) = &record_error {
-                    {fail_block(error, retry_record)}
+            if workspace_fail_visible {
+                if let Some(error) = &workspace_error {
+                    {fail_block(error, retry_workspace)}
                 }
             }
             if members_fail_visible {
@@ -12624,25 +12699,21 @@ fn TaskNew(
                     {fail_block(error, retry_members)}
                 }
             }
-            if list_fail_visible {
-                if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
-                }
+            if let Some(reason) = &denied_reason {
+                p { class: "proj-muted", role: "status", "{reason}" }
             }
-            if create_locked_visible {
+            if denied_reason.is_none() && workspace_denied_visible {
                 p { class: "proj-muted", role: "status", "{TASK_LOCKED_TEXT}" }
             }
             if create_allowed {
                 ProjectTaskCreatePanel {
-                    key: "task-new-page-{project_id}-{roster_key}-v{project_version}-{project_state.clone().unwrap_or_default()}-{due_seed}",
+                    key: "task-new-page-{project_id}-{roster_key}-{assignee_key}-v{project_version}-{project_state.clone().unwrap_or_default()}-{due_seed}",
                     port: EditorPort(port.clone()),
                     allowed: create_allowed,
-                    locked_visible: create_locked_visible,
+                    denied_reason: denied_reason.clone(),
                     project_id: project_id.clone(),
                     project_state: project_state.clone(),
-                    owner_id: owner_id.clone(),
-                    members: roster_ids.clone(),
-                    members_ready: roster_ready,
+                    assignees: assignees.clone(),
                     initial_due_date: Some(due_seed.clone()),
                     on_saved: reload_new,
                 }
@@ -13981,241 +14052,215 @@ mod tests {
         assert!(!tasks_visible("", Some(&ok_record), Some(&ok_list)));
     }
 
-    #[test]
-    fn task_create_allowed_requires_visible_tasks_and_member_grant() {
-        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
-        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
-        let failed_record: Result<Option<Project>, ProjectsError> =
-            Err(ProjectsError::Unavailable("down".to_owned()));
-        let denied_record: Result<Option<Project>, ProjectsError> =
-            Err(ProjectsError::Forbidden("no".to_owned()));
-        let ok_members: Result<MemberPage, ProjectsError> = Ok(member_page());
-        let denied_members: Result<MemberPage, ProjectsError> =
-            Err(ProjectsError::Forbidden("no".to_owned()));
-        let failed_members: Result<MemberPage, ProjectsError> =
-            Err(ProjectsError::Unavailable("down".to_owned()));
-        let ok_list: Result<ProjectTaskPage, ProjectsError> =
-            Ok(ProjectTaskPage { items: Vec::new() });
-        let local_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
-            items: vec![project_task("task-1", "ready", None)],
-        });
-        let mut foreign_task = project_task("task-2", "ready", None);
-        foreign_task.project_id = Some("project-2".to_owned());
-        let foreign_list: Result<ProjectTaskPage, ProjectsError> = Ok(ProjectTaskPage {
-            items: vec![foreign_task],
-        });
-        let failed_list: Result<ProjectTaskPage, ProjectsError> =
-            Err(ProjectsError::Unavailable("down".to_owned()));
-        assert!(task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&local_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&foreign_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&failed_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            None
-        ));
-        assert!(!task_create_allowed(
-            "project-2",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&missing_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&failed_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&denied_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&denied_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&failed_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            None,
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            None,
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            None,
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            None,
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            None
-        ));
-        assert!(!task_create_locked_visible("project-1", None, None, None));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&failed_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&failed_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&failed_list)
-        ));
-        assert!(task_create_locked_visible(
-            "project-1",
-            Some(&denied_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&denied_members),
-            Some(&ok_list)
-        ));
+    fn creation_workspace(
+        can_create: bool,
+        reason: Option<&str>,
+    ) -> Result<TaskCreationWorkspace, ProjectsError> {
+        Ok(TaskCreationWorkspace {
+            project: proj("active", 1),
+            can_create,
+            reason: reason.map(str::to_owned),
+            options: crate::port::TaskCreationOptions {
+                people: Vec::new(),
+                levels: Vec::new(),
+                departments: Vec::new(),
+            },
+        })
     }
 
     #[test]
-    fn task_create_locked_visible_requires_settled_inputs_and_explicit_refusal() {
-        let ok_record: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
-        let missing_record: Result<Option<Project>, ProjectsError> = Ok(None);
-        let denied_record: Result<Option<Project>, ProjectsError> =
+    fn task_create_allowed_comes_from_server_workspace() {
+        let allowed = creation_workspace(true, None);
+        let denied = creation_workspace(false, Some("Server reason."));
+        let forbidden: Result<TaskCreationWorkspace, ProjectsError> =
             Err(ProjectsError::Forbidden("no".to_owned()));
-        let ok_members: Result<MemberPage, ProjectsError> = Ok(member_page());
-        let denied_members: Result<MemberPage, ProjectsError> =
+        let missing: Result<TaskCreationWorkspace, ProjectsError> =
+            Err(ProjectsError::NotFound);
+        let down: Result<TaskCreationWorkspace, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert!(task_create_allowed(Some(&allowed)));
+        assert!(!task_create_allowed(Some(&denied)));
+        assert!(!task_create_allowed(Some(&forbidden)));
+        assert!(!task_create_allowed(Some(&missing)));
+        assert!(!task_create_allowed(Some(&down)));
+        assert!(!task_create_allowed(None));
+    }
+
+    #[test]
+    fn task_create_denied_reason_comes_from_server_workspace() {
+        let denied = creation_workspace(false, Some("Server reason."));
+        let denied_without_reason = creation_workspace(false, None);
+        let allowed = creation_workspace(true, None);
+        let forbidden: Result<TaskCreationWorkspace, ProjectsError> =
             Err(ProjectsError::Forbidden("no".to_owned()));
-        let missing_members: Result<MemberPage, ProjectsError> = Err(ProjectsError::NotFound);
-        let ok_list: Result<ProjectTaskPage, ProjectsError> =
-            Ok(ProjectTaskPage { items: Vec::new() });
-        let denied_list: Result<ProjectTaskPage, ProjectsError> =
-            Err(ProjectsError::Forbidden("no".to_owned()));
-        let missing_list: Result<ProjectTaskPage, ProjectsError> = Err(ProjectsError::NotFound);
-        assert!(!task_create_locked_visible(
+        assert_eq!(
+            task_create_denied_reason(Some(&denied)).as_deref(),
+            Some("Server reason.")
+        );
+        assert_eq!(
+            task_create_denied_reason(Some(&denied_without_reason)).as_deref(),
+            Some(TASK_LOCKED_TEXT)
+        );
+        assert_eq!(task_create_denied_reason(Some(&allowed)), None);
+        assert_eq!(task_create_denied_reason(Some(&forbidden)), None);
+        assert_eq!(task_create_denied_reason(None), None);
+    }
+
+    fn assignee_fixture() -> TaskCreationOptions {
+        TaskCreationOptions {
+            people: vec![
+                TaskCreationPersonOption {
+                    user_id: "user-1".to_owned(),
+                    legal_name: "Ada Lovelace".to_owned(),
+                    department_id: Some("dept-eng".to_owned()),
+                    level_id: Some("level-senior".to_owned()),
+                    level_name: None,
+                },
+                TaskCreationPersonOption {
+                    user_id: "user-2".to_owned(),
+                    legal_name: "Grace Hopper".to_owned(),
+                    department_id: None,
+                    level_id: None,
+                    level_name: Some("Lead".to_owned()),
+                },
+                TaskCreationPersonOption {
+                    user_id: "user-3".to_owned(),
+                    legal_name: "Outsider".to_owned(),
+                    department_id: Some("dept-eng".to_owned()),
+                    level_id: None,
+                    level_name: None,
+                },
+                TaskCreationPersonOption {
+                    user_id: "user-1".to_owned(),
+                    legal_name: "Duplicate ".to_owned(),
+                    department_id: None,
+                    level_id: None,
+                    level_name: None,
+                },
+                TaskCreationPersonOption {
+                    user_id: "owner-1".to_owned(),
+                    legal_name: "  ".to_owned(),
+                    department_id: Some("dept-unknown".to_owned()),
+                    level_id: Some("level-unknown".to_owned()),
+                    level_name: None,
+                },
+            ],
+            levels: vec![TaskCreationLevelOption {
+                id: "level-senior".to_owned(),
+                name: "Senior".to_owned(),
+                rank: 3,
+            }],
+            departments: vec![TaskCreationDepartmentOption {
+                id: "dept-eng".to_owned(),
+                display_name: "Engineering".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn assignee_options_include_all_staff_and_deny_stale_ids() {
+        let options = assignee_fixture();
+        let got = assignee_options(&options);
+        assert_eq!(
+            assignee_ids(&got),
+            vec!["user-1", "user-2", "user-3", "owner-1"]
+        );
+        assert_eq!(got[0].label, "Ada Lovelace · Engineering · Senior");
+        assert_eq!(got[1].label, "Grace Hopper · Lead");
+        assert_eq!(got[2].label, "Outsider · Engineering");
+        assert_eq!(got[3].label, "owner-1 · dept-unknown · level-unknown");
+        assert!(assignee_allowed(&got, "user-1"));
+        assert!(assignee_allowed(&got, "user-3"));
+        assert!(assignee_allowed(&got, "owner-1"));
+        assert!(!assignee_allowed(&got, ""));
+        assert!(!assignee_allowed(&got, "user-9"));
+        assert_eq!(assignee_seed(&got, Some("user-3")), "user-3");
+        assert_eq!(assignee_seed(&got, Some("user-9")), "user-1");
+        assert_eq!(assignee_seed(&got, None), "user-1");
+        let draft = create_project_task_draft(
             "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&missing_members),
-            Some(&ok_list)
-        ));
-        assert!(task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&denied_list)
-        ));
-        assert!(task_create_locked_visible(
-            "project-1",
-            Some(&ok_record),
-            Some(&ok_members),
-            Some(&missing_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&denied_record),
-            None,
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&denied_record),
-            Some(&ok_members),
-            None
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            None,
-            Some(&denied_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_locked_visible(
-            "project-1",
-            Some(&missing_record),
-            Some(&ok_members),
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&denied_record),
-            None,
-            Some(&ok_list)
-        ));
-        assert!(!task_create_allowed(
-            "project-1",
-            Some(&ok_record),
-            Some(&denied_members),
-            None
-        ));
+            "Pour slab",
+            "",
+            "user-3",
+            "",
+            "",
+            "",
+            &create_project_task_key("nonce1234"),
+        )
+        .expect("nonmember assignee draft");
+        assert_eq!(draft.assignee_user_id, "user-3");
+        let empty = TaskCreationOptions {
+            people: Vec::new(),
+            levels: Vec::new(),
+            departments: Vec::new(),
+        };
+        let none = assignee_options(&empty);
+        assert!(none.is_empty());
+        assert!(!assignee_allowed(&none, "user-1"));
+        assert_eq!(assignee_seed(&none, Some("user-1")), "");
+    }
+
+    #[test]
+    fn edit_assignee_seed_never_reassigns_when_current_missing_from_roster() {
+        let detail = task_detail(&["edit"]);
+        let roster = assignee_ids(&assignee_options(&detail.options));
+        assert_eq!(
+            roster,
+            vec![
+                "user-1".to_owned(),
+                "user-2".to_owned(),
+                "user-3".to_owned()
+            ]
+        );
+        assert_eq!(edit_assignee_seed(&roster, "user-2"), "user-2");
+        assert!(edit_assignee_chosen(&roster, "user-2"));
+        assert!(edit_assignee_chosen(&roster, "user-3"));
+        let seed = edit_assignee_seed(&roster, "user-9");
+        assert_eq!(seed, "");
+        assert!(!edit_assignee_chosen(&roster, &seed));
+        assert!(!edit_assignee_chosen(&roster, ""));
+        assert!(!edit_assignee_chosen(&roster, "user-9"));
+        assert_eq!(edit_assignee_seed(&roster, ""), "");
+        assert_eq!(edit_assignee_seed(&[], "user-2"), "");
+        let detail = task_detail(&["edit"]);
+        assert_eq!(
+            update_task_draft(
+                &detail,
+                "Pour slab level two",
+                "Site build",
+                &seed,
+                "",
+                "",
+                "",
+                &update_task_key("nonce1234", 3),
+            )
+            .expect_err("title-only edit without a chosen assignee"),
+            EDIT_ASSIGNEE_PLACEHOLDER
+        );
+        let kept = update_task_draft(
+            &detail,
+            "Pour slab level two",
+            "Site build",
+            &edit_assignee_seed(&roster, &detail.task.assignee_user_id),
+            "",
+            "",
+            "",
+            &update_task_key("nonce1234", 3),
+        )
+        .expect("current assignee kept when present in roster");
+        assert_eq!(kept.assignee_user_id, "user-2");
+        let chosen = update_task_draft(
+            &detail,
+            "Pour slab level two",
+            "Site build",
+            "user-1",
+            "",
+            "",
+            "",
+            &update_task_key("nonce1234", 3),
+        )
+        .expect("explicit assignee choice");
+        assert_eq!(chosen.assignee_user_id, "user-1");
     }
 
     #[test]
@@ -17370,6 +17415,33 @@ mod tests {
             start_approvers: Vec::new(),
             completion_approvers: Vec::new(),
             active_delegation: None,
+            options: TaskCreationOptions {
+                people: vec![
+                    TaskCreationPersonOption {
+                        user_id: "user-1".to_owned(),
+                        legal_name: "Ada Lovelace".to_owned(),
+                        department_id: None,
+                        level_id: None,
+                        level_name: None,
+                    },
+                    TaskCreationPersonOption {
+                        user_id: "user-2".to_owned(),
+                        legal_name: "Grace Hopper".to_owned(),
+                        department_id: None,
+                        level_id: None,
+                        level_name: None,
+                    },
+                    TaskCreationPersonOption {
+                        user_id: "user-3".to_owned(),
+                        legal_name: "Outside Staff".to_owned(),
+                        department_id: None,
+                        level_id: None,
+                        level_name: None,
+                    },
+                ],
+                levels: Vec::new(),
+                departments: Vec::new(),
+            },
         }
     }
 

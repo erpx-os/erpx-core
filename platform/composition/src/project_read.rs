@@ -62,7 +62,7 @@ fn not_found_error() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
-fn unavailable_error() -> BusinessError {
+pub(crate) fn unavailable_error() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "PROJECTS_UNAVAILABLE",
