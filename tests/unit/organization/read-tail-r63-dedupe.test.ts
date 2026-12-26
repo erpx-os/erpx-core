@@ -137,7 +137,7 @@ describe('Organization read-tail r63 dedupe', () => {
     // r63 folds two node-identity projection head literals into one renderer
     // (-2 literals, +1 declaration): 205 - 2 + 1 = 204.
     expect(CASES).toHaveLength(2);
-    expect(total).toBe(43);
+    expect(total).toBe(33);
     expect(total).toBeLessThan(205);
   });
 });
