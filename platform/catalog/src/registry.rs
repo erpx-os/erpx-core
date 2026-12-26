@@ -69,6 +69,8 @@ pub struct Registry {
     products: BTreeMap<ProductId, Record>,
     commands: BTreeMap<String, (Manifest, Receipt)>,
     #[serde(default)]
+    rollbacks: BTreeMap<String, (Manifest, Receipt)>,
+    #[serde(default)]
     generation: u64,
 }
 
@@ -91,6 +93,7 @@ impl Registry {
             permissions: BTreeSet::new(),
             products: BTreeMap::new(),
             commands: BTreeMap::new(),
+            rollbacks: BTreeMap::new(),
             generation: 0,
         }
     }
@@ -170,6 +173,26 @@ impl Registry {
                 )));
             }
         }
+        for command_id in self.commands.keys() {
+            if self.rollbacks.contains_key(command_id) {
+                return Err(Error::InvalidManifest(format!(
+                    "snapshot command {command_id} recorded for both install and rollback"
+                )));
+            }
+        }
+        for (command_id, (manifest, receipt)) in &self.rollbacks {
+            check_command_id(command_id)?;
+            manifest.validate()?;
+            if receipt.command_id != *command_id
+                || receipt.product_id != manifest.product_id
+                || receipt.version != manifest.version
+                || receipt.digest != manifest.digest
+            {
+                return Err(Error::InvalidManifest(format!(
+                    "snapshot receipt does not match command {command_id}"
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -194,6 +217,9 @@ impl Registry {
         manifest: Manifest,
     ) -> Result<Receipt, Error> {
         check_command_id(command_id)?;
+        if self.rollbacks.contains_key(command_id) {
+            return Err(Error::CommandConflict(command_id.to_string()));
+        }
         if let Some((original, receipt)) = self.commands.get(command_id) {
             if original == &manifest {
                 let signer = trust.verify(&manifest).map_err(Error::Trust)?;
@@ -376,7 +402,73 @@ impl Registry {
         self.open(product_id, surface, granted, company)
     }
 
+    pub fn rollback_target(&self, product_id: &ProductId) -> Option<Manifest> {
+        self.products.get(product_id)?.history.last().cloned()
+    }
+
+    pub fn recorded_rollback(&self, command_id: &str) -> Option<(Manifest, Receipt)> {
+        self.rollbacks.get(command_id).cloned()
+    }
+
+    pub(crate) fn has_rollbacks(&self) -> bool {
+        !self.rollbacks.is_empty()
+    }
+
+    pub fn rollback_to(
+        &mut self,
+        trust: &dyn TrustPort,
+        command_id: &str,
+        product_id: &ProductId,
+        expected: &Manifest,
+    ) -> Result<Receipt, Error> {
+        check_command_id(command_id)?;
+        if self.commands.contains_key(command_id) {
+            return Err(Error::CommandConflict(command_id.to_string()));
+        }
+        if let Some((target, receipt)) = self.rollbacks.get(command_id) {
+            if target != expected || target.product_id != *product_id {
+                return Err(Error::CommandConflict(command_id.to_string()));
+            }
+            let signer = trust.verify(target).map_err(Error::Trust)?;
+            let seal = seal_for(target, signer);
+            let receipt = receipt.clone();
+            if let Some(record) = self.products.get_mut(product_id) {
+                if record.staged == *target {
+                    record.staged_seal = Some(seal.clone());
+                }
+                if record.active.as_ref() == Some(target) {
+                    record.active_seal = Some(seal.clone());
+                }
+                if record.last_active.as_ref() == Some(target) {
+                    record.last_active_seal = Some(seal);
+                }
+            }
+            return Ok(receipt);
+        }
+        if matches!(self.rollback_target(product_id), Some(current) if current != *expected) {
+            return Err(Error::CommandConflict(command_id.to_string()));
+        }
+        let previous = self.rollback_step(trust, product_id)?;
+        let receipt = Receipt {
+            command_id: command_id.to_string(),
+            product_id: previous.product_id.clone(),
+            version: previous.version,
+            digest: previous.digest.clone(),
+        };
+        self.rollbacks
+            .insert(command_id.to_string(), (previous, receipt.clone()));
+        Ok(receipt)
+    }
+
     pub fn rollback(
+        &mut self,
+        trust: &dyn TrustPort,
+        product_id: &ProductId,
+    ) -> Result<Manifest, Error> {
+        self.rollback_step(trust, product_id)
+    }
+
+    fn rollback_step(
         &mut self,
         trust: &dyn TrustPort,
         product_id: &ProductId,
@@ -425,6 +517,8 @@ impl Registry {
             .remove(product_id)
             .ok_or_else(|| Error::NotFound(product_id.clone()))?;
         self.commands
+            .retain(|_, (_, receipt)| receipt.product_id != *product_id);
+        self.rollbacks
             .retain(|_, (_, receipt)| receipt.product_id != *product_id);
         Ok(UninstallReceipt {
             product_id: product_id.clone(),
@@ -1397,6 +1491,784 @@ mod tests {
         assert_eq!(
             registry.active_version(&product()),
             Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn rollback_target_peeks_without_mutating() {
+        let mut registry = Registry::new(3);
+        assert_eq!(registry.rollback_target(&product()), None);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        assert_eq!(registry.rollback_target(&product()), None);
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        assert_eq!(target.version, Version::new(1, 4, 0));
+        assert_eq!(registry.rollback_target(&product()), Some(target));
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()).unwrap().version,
+            Version::new(1, 4, 0)
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_retry_does_not_pop_twice() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        assert_eq!(
+            receipt,
+            Receipt {
+                command_id: "rollback-1".to_string(),
+                product_id: product(),
+                version: Version::new(1, 4, 0),
+                digest: "b".repeat(64),
+            }
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Ok(receipt)
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        let deeper = registry.rollback_target(&product()).unwrap();
+        assert_eq!(deeper.version, Version::new(1, 3, 0));
+        assert!(
+            registry
+                .rollback_to(&AnyTrust, "rollback-2", &product(), &deeper)
+                .is_ok()
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 3, 0))
+        );
+        assert!(
+            registry
+                .rollback_to(&AnyTrust, "rollback-2", &product(), &deeper)
+                .is_ok()
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 3, 0))
+        );
+        assert_eq!(registry.rollback_target(&product()), None);
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()),
+            Err(Error::NothingToRollBack(product()))
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_survives_restart_without_double_pop() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        let saved = serde_json::to_string(&registry).unwrap();
+        let mut loaded: Registry = serde_json::from_str(&saved).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!(
+            loaded.recorded_rollback("rollback-1"),
+            Some((target.clone(), receipt.clone()))
+        );
+        assert_eq!(loaded.recorded_rollback("rollback-unknown"), None);
+        let (recorded_target, recorded_receipt) =
+            loaded.recorded_rollback("rollback-1").unwrap();
+        struct Revoke14;
+        impl TrustPort for Revoke14 {
+            fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+                if manifest.version == Version::new(1, 4, 0) {
+                    return Err(TrustError::Revoked);
+                }
+                AnyTrust.verify(manifest)
+            }
+        }
+        assert_eq!(
+            loaded.rollback_to(&Revoke14, "rollback-1", &product(), &recorded_target),
+            Err(Error::Trust(TrustError::Revoked))
+        );
+        assert_eq!(
+            loaded.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            loaded.rollback_target(&product()).unwrap().version,
+            Version::new(1, 3, 0)
+        );
+        assert_eq!(
+            loaded.rollback_to(&AnyTrust, "rollback-1", &product(), &recorded_target),
+            Ok(recorded_receipt)
+        );
+        assert_eq!(
+            loaded.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        let deeper = loaded.rollback_target(&product()).unwrap();
+        assert_eq!(deeper.version, Version::new(1, 3, 0));
+        assert_eq!(
+            loaded.rollback_to(&AnyTrust, "rollback-1", &product(), &deeper),
+            Err(Error::CommandConflict("rollback-1".to_string()))
+        );
+        assert_eq!(
+            loaded.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn rollback_command_conflicts_fail_closed() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "install-2", &product(), &target),
+            Err(Error::CommandConflict("install-2".to_string()))
+        );
+        let stale = manifest(Version::new(1, 3, 0), 3, true, 'c');
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &stale),
+            Err(Error::CommandConflict("rollback-1".to_string()))
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Ok(Receipt {
+                command_id: "rollback-1".to_string(),
+                product_id: product(),
+                version: Version::new(1, 4, 0),
+                digest: "a".repeat(64),
+            })
+        );
+        let other = ProductId::new("external.example.other").unwrap();
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &other, &target),
+            Err(Error::CommandConflict("rollback-1".to_string()))
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "bad id", &product(), &target),
+            Err(Error::InvalidManifest(
+                "invalid command id: bad id".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn install_reusing_rollback_command_fails_closed() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        assert_eq!(
+            registry.install(&AnyTrust, "rollback-1", target),
+            Err(Error::CommandConflict("rollback-1".to_string()))
+        );
+        assert_eq!(
+            registry.install(
+                &AnyTrust,
+                "rollback-1",
+                manifest(Version::new(1, 6, 0), 3, true, 'c'),
+            ),
+            Err(Error::CommandConflict("rollback-1".to_string()))
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_while_disabled_stays_disabled() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        registry.disable(&product()).unwrap();
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        assert_eq!(registry.active_version(&product()), None);
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Ok(receipt)
+        );
+        assert_eq!(registry.active_version(&product()), None);
+        assert_eq!(
+            registry.rollback_target(&product()).unwrap().version,
+            Version::new(1, 3, 0)
+        );
+        registry.enable(&AnyTrust, &product()).unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback(&AnyTrust, &product()).unwrap().version,
+            Version::new(1, 3, 0)
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_discards_staged_upgrade() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        registry
+            .install(
+                &AnyTrust,
+                "install-3",
+                manifest(Version::new(1, 6, 0), 3, true, 'c'),
+            )
+            .unwrap();
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 6, 0))
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Ok(receipt)
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_denied_when_trust_fails() {
+        struct Revoke14;
+        impl TrustPort for Revoke14 {
+            fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+                if manifest.version == Version::new(1, 4, 0) {
+                    return Err(TrustError::Revoked);
+                }
+                AnyTrust.verify(manifest)
+            }
+        }
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        assert_eq!(
+            registry.rollback_to(&Revoke14, "rollback-1", &product(), &target),
+            Err(Error::Trust(TrustError::Revoked))
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(registry.rollback_target(&product()), Some(target.clone()));
+        assert!(
+            registry
+                .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+                .is_ok()
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_replay_denied_when_revoked_without_pop_or_reseal() {
+        struct Revoke14;
+        impl TrustPort for Revoke14 {
+            fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+                if manifest.version == Version::new(1, 4, 0) {
+                    return Err(TrustError::Revoked);
+                }
+                AnyTrust.verify(manifest)
+            }
+        }
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        let sentinel = seal_for(&target, "sentinel".to_string());
+        {
+            let record = registry.products.get_mut(&product()).unwrap();
+            record.staged_seal = Some(sentinel.clone());
+            record.active_seal = Some(sentinel.clone());
+        }
+        let seals = {
+            let record = registry.products.get(&product()).unwrap();
+            (record.staged_seal.clone(), record.active_seal.clone())
+        };
+        assert_eq!(
+            registry.rollback_to(&Revoke14, "rollback-1", &product(), &target),
+            Err(Error::Trust(TrustError::Revoked))
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.rollback_target(&product()),
+            Some(manifest(Version::new(1, 3, 0), 3, true, 'a'))
+        );
+        assert_eq!(
+            {
+                let record = registry.products.get(&product()).unwrap();
+                (record.staged_seal.clone(), record.active_seal.clone())
+            },
+            seals
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Ok(receipt)
+        );
+        assert_eq!(
+            registry.rollback_target(&product()),
+            Some(manifest(Version::new(1, 3, 0), 3, true, 'a'))
+        );
+        let record = registry.products.get(&product()).unwrap();
+        assert_eq!(record.staged_seal.as_ref().unwrap().signer, "test");
+        assert_eq!(record.active_seal.as_ref().unwrap().signer, "test");
+    }
+
+    #[test]
+    fn recorded_install_replay_denied_when_revoked_without_reseal() {
+        struct Revoke14;
+        impl TrustPort for Revoke14 {
+            fn verify(&self, manifest: &Manifest) -> Result<String, TrustError> {
+                if manifest.version == Version::new(1, 4, 0) {
+                    return Err(TrustError::Revoked);
+                }
+                AnyTrust.verify(manifest)
+            }
+        }
+        let mut registry = Registry::new(3);
+        let first = manifest(Version::new(1, 4, 0), 3, true, 'a');
+        let receipt = registry
+            .install(&AnyTrust, "install-1", first.clone())
+            .unwrap();
+        registry.enable(&AnyTrust, &product()).unwrap();
+        let sentinel = seal_for(&first, "sentinel".to_string());
+        {
+            let record = registry.products.get_mut(&product()).unwrap();
+            record.staged_seal = Some(sentinel.clone());
+            record.active_seal = Some(sentinel.clone());
+        }
+        let seals = {
+            let record = registry.products.get(&product()).unwrap();
+            (record.staged_seal.clone(), record.active_seal.clone())
+        };
+        assert_eq!(
+            registry.install(&Revoke14, "install-1", first.clone()),
+            Err(Error::Trust(TrustError::Revoked))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            {
+                let record = registry.products.get(&product()).unwrap();
+                (record.staged_seal.clone(), record.active_seal.clone())
+            },
+            seals
+        );
+        assert_eq!(registry.install(&AnyTrust, "install-1", first), Ok(receipt));
+        let record = registry.products.get(&product()).unwrap();
+        assert_eq!(record.staged_seal.as_ref().unwrap().signer, "test");
+        assert_eq!(record.active_seal.as_ref().unwrap().signer, "test");
+    }
+
+    #[test]
+    fn recorded_rollback_irreversible_is_denied_and_not_recorded() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, false, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let denied = Err(Error::ChangeDenied(
+            ChangeRejection::IrreversibleDowngrade {
+                installed: Version::new(1, 5, 0),
+                candidate: Version::new(1, 4, 0),
+            },
+        ));
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            denied
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            denied
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(registry.rollback_target(&product()), Some(target));
+    }
+
+    #[test]
+    fn recorded_rollback_without_history_is_not_recorded() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        let only = manifest(Version::new(1, 4, 0), 3, true, 'a');
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &only),
+            Err(Error::NothingToRollBack(product()))
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        assert!(registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .is_ok());
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn stale_recorded_replay_preserves_newer_state() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        enabled(
+            &mut registry,
+            "install-4",
+            manifest(Version::new(1, 6, 0), 3, true, 'd'),
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 6, 0))
+        );
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Ok(receipt)
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 6, 0))
+        );
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 6, 0))
+        );
+        assert_eq!(registry.rollback_target(&product()), Some(target));
+    }
+
+    #[test]
+    fn uninstall_purges_recorded_rollback() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        let removed = registry.uninstall(&product(), true).unwrap();
+        assert_eq!(removed.version, Version::new(1, 4, 0));
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Err(Error::NotFound(product()))
+        );
+        assert!(registry
+            .install(
+                &AnyTrust,
+                "rollback-1",
+                manifest(Version::new(1, 4, 0), 3, true, 'a'),
+            )
+            .is_ok());
+        assert_eq!(
+            registry.staged_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+    }
+
+    #[test]
+    fn recorded_rollback_denies_downgrade_across_api_major() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 4, 0), 2, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 5, 0), 3, true, 'b'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        assert_eq!(
+            registry.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Err(Error::ChangeDenied(
+                ChangeRejection::DowngradeAcrossApiMajor {
+                    installed: 3,
+                    candidate: 2,
+                }
+            ))
+        );
+        assert_eq!(
+            registry.active_version(&product()),
+            Some(Version::new(1, 5, 0))
+        );
+        assert_eq!(registry.rollback_target(&product()), Some(target));
+    }
+
+    #[test]
+    fn snapshot_without_rollbacks_loads_and_shared_command_is_corrupt() {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            "install-1",
+            manifest(Version::new(1, 3, 0), 3, true, 'a'),
+        );
+        enabled(
+            &mut registry,
+            "install-2",
+            manifest(Version::new(1, 4, 0), 3, true, 'b'),
+        );
+        enabled(
+            &mut registry,
+            "install-3",
+            manifest(Version::new(1, 5, 0), 3, true, 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        registry
+            .rollback_to(&AnyTrust, "rollback-1", &product(), &target)
+            .unwrap();
+        let saved = serde_json::to_string(&registry).unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        legacy.as_object_mut().unwrap().remove("rollbacks");
+        let mut loaded: Registry = serde_json::from_value(legacy).unwrap();
+        loaded.validate().unwrap();
+        assert_eq!(loaded.recorded_rollback("rollback-1"), None);
+        assert_eq!(
+            loaded.rollback_to(&AnyTrust, "rollback-1", &product(), &target),
+            Err(Error::CommandConflict("rollback-1".to_string()))
+        );
+        assert_eq!(
+            loaded.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            loaded.rollback_target(&product()),
+            Some(manifest(Version::new(1, 3, 0), 3, true, 'a'))
+        );
+        assert_eq!(
+            loaded.rollback(&AnyTrust, &product()).unwrap().version,
+            Version::new(1, 3, 0)
+        );
+        let mut corrupt: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        let recorded = corrupt["rollbacks"].clone();
+        let commands = corrupt["commands"].as_object_mut().unwrap();
+        for (command_id, entry) in recorded.as_object().unwrap() {
+            commands.insert(command_id.clone(), entry.clone());
+        }
+        let corrupt: Registry = serde_json::from_value(corrupt).unwrap();
+        assert_eq!(
+            corrupt.validate(),
+            Err(Error::InvalidManifest(
+                "snapshot command rollback-1 recorded for both install and rollback"
+                    .to_string()
+            ))
+        );
+        let mut bad_receipt: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        bad_receipt["rollbacks"]["rollback-1"][1]["digest"] =
+            serde_json::Value::String("f".repeat(64));
+        let bad_receipt: Registry = serde_json::from_value(bad_receipt).unwrap();
+        assert_eq!(
+            bad_receipt.validate(),
+            Err(Error::InvalidManifest(
+                "snapshot receipt does not match command rollback-1".to_string()
+            ))
         );
     }
 }

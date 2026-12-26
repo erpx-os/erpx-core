@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(not(target_arch = "wasm32"))]
 const FORMAT: u32 = 1;
+#[cfg(not(target_arch = "wasm32"))]
+const FORMAT_V2: u32 = 2;
 
 #[derive(Debug)]
 pub enum StoreError {
@@ -89,6 +91,12 @@ struct Snapshot<T> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+struct Loaded {
+    registry: Registry,
+    format: u32,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub struct FileStore {
     path: PathBuf,
 }
@@ -107,22 +115,24 @@ impl FileStore {
 #[cfg(not(target_arch = "wasm32"))]
 impl RegistryStore for FileStore {
     fn load(&self) -> Result<Option<Registry>, StoreError> {
-        read_snapshot(&self.path)
+        Ok(read_snapshot(&self.path)?.map(|loaded| loaded.registry))
     }
 
     fn load_revalidated(&self, trust: &dyn TrustPort) -> Result<Option<Registry>, StoreError> {
         let _lock = acquire_lock(&self.path)?;
-        let mut registry = match read_snapshot(&self.path)? {
-            Some(registry) => registry,
+        let loaded = match read_snapshot(&self.path)? {
+            Some(loaded) => loaded,
             None => return Ok(None),
         };
+        let format = loaded.format;
+        let mut registry = loaded.registry;
         if registry.revalidate_all(trust).is_empty() {
             return Ok(Some(registry));
         }
         let next = registry.generation() + 1;
         let mut updated = registry.clone();
         updated.set_generation(next);
-        write_snapshot(&self.path, &updated)?;
+        write_snapshot(&self.path, &updated, format)?;
         registry.set_generation(next);
         Ok(Some(registry))
     }
@@ -130,18 +140,19 @@ impl RegistryStore for FileStore {
     fn save(&self, registry: &Registry) -> Result<(), StoreError> {
         registry.validate()?;
         let _lock = acquire_lock(&self.path)?;
-        let current = read_snapshot(&self.path)?.map(|current| current.generation());
+        let current = read_snapshot(&self.path)?;
         let expected = registry.generation();
-        let stale = match current {
-            Some(generation) => generation != expected,
+        let stale = match current.as_ref() {
+            Some(loaded) => loaded.registry.generation() != expected,
             None => expected != 0,
         };
         if stale {
             return Err(StoreError::StaleWrite);
         }
+        let floor = current.map_or(FORMAT, |loaded| loaded.format);
         let mut updated = registry.clone();
         updated.set_generation(expected + 1);
-        write_snapshot(&self.path, &updated)
+        write_snapshot(&self.path, &updated, floor)
     }
 }
 
@@ -188,25 +199,38 @@ fn acquire_lock(path: &Path) -> Result<std::fs::File, StoreError> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_snapshot(path: &Path) -> Result<Option<Registry>, StoreError> {
+fn read_snapshot(path: &Path) -> Result<Option<Loaded>, StoreError> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(StoreError::Io(error)),
     };
     let snapshot: Snapshot<Registry> = serde_json::from_slice(&bytes)?;
-    if snapshot.format != FORMAT {
+    if snapshot.format != FORMAT && snapshot.format != FORMAT_V2 {
         return Err(StoreError::Format(snapshot.format));
     }
+    if snapshot.format == FORMAT && snapshot.registry.has_rollbacks() {
+        return Err(StoreError::Corrupt(
+            "snapshot format 1 contains rollback records".to_string(),
+        ));
+    }
     snapshot.registry.validate()?;
-    Ok(Some(snapshot.registry))
+    Ok(Some(Loaded {
+        registry: snapshot.registry,
+        format: snapshot.format,
+    }))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_snapshot(path: &Path, registry: &Registry) -> Result<(), StoreError> {
+fn write_snapshot(path: &Path, registry: &Registry, floor: u32) -> Result<(), StoreError> {
     registry.validate()?;
+    let required = if registry.has_rollbacks() {
+        FORMAT_V2
+    } else {
+        FORMAT
+    };
     let snapshot = Snapshot {
-        format: FORMAT,
+        format: floor.max(required),
         registry,
     };
     let bytes = serde_json::to_vec(&snapshot)?;
@@ -369,6 +393,46 @@ mod tests {
         }
     }
 
+    fn manifest_at(version: Version, fill: char) -> Manifest {
+        let mut manifest = manifest();
+        manifest.version = version;
+        manifest.digest = fill.to_string().repeat(64);
+        manifest
+    }
+
+    fn enabled(registry: &mut Registry, trust: &FakeTrust, command_id: &str, manifest: Manifest) {
+        let id = manifest.product_id.clone();
+        registry.install(trust, command_id, manifest).unwrap();
+        registry.enable(trust, &id).unwrap();
+    }
+
+    fn rolled_back(trust: &FakeTrust) -> Registry {
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            trust,
+            "install-1",
+            manifest_at(Version::new(1, 3, 0), 'a'),
+        );
+        enabled(
+            &mut registry,
+            trust,
+            "install-2",
+            manifest_at(Version::new(1, 4, 0), 'b'),
+        );
+        enabled(
+            &mut registry,
+            trust,
+            "install-3",
+            manifest_at(Version::new(1, 5, 0), 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        registry
+            .rollback_to(trust, "rollback-1", &product(), &target)
+            .unwrap();
+        registry
+    }
+
     #[test]
     fn stale_writer_cannot_resurrect_revoked_entry() {
         let tmp = TempDir::new();
@@ -455,5 +519,247 @@ mod tests {
             store.load().unwrap().unwrap().active_version(&product()),
             Some(Version::new(1, 4, 0))
         );
+    }
+
+    #[test]
+    fn save_without_rollbacks_writes_format_1_and_load_preserves_v1_bytes() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            &trust,
+            "install-1",
+            manifest_at(Version::new(1, 4, 0), 'a'),
+        );
+        store.save(&registry).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(value["format"], serde_json::json!(1));
+        assert_eq!(
+            store.load().unwrap().unwrap().active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), saved);
+
+        let mut legacy = value;
+        legacy["registry"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rollbacks");
+        let legacy = legacy.to_string();
+        std::fs::write(&path, &legacy).unwrap();
+        assert_eq!(
+            store.load().unwrap().unwrap().active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), legacy);
+    }
+
+    #[test]
+    fn save_with_rollbacks_writes_format_2_and_preserves_receipt() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            &trust,
+            "install-1",
+            manifest_at(Version::new(1, 3, 0), 'a'),
+        );
+        enabled(
+            &mut registry,
+            &trust,
+            "install-2",
+            manifest_at(Version::new(1, 4, 0), 'b'),
+        );
+        enabled(
+            &mut registry,
+            &trust,
+            "install-3",
+            manifest_at(Version::new(1, 5, 0), 'c'),
+        );
+        let target = registry.rollback_target(&product()).unwrap();
+        let receipt = registry
+            .rollback_to(&trust, "rollback-1", &product(), &target)
+            .unwrap();
+        store.save(&registry).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], serde_json::json!(2));
+
+        let mut loaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            loaded.recorded_rollback("rollback-1"),
+            Some((target.clone(), receipt.clone()))
+        );
+        assert_eq!(
+            loaded.rollback_to(&trust, "rollback-1", &product(), &target),
+            Ok(receipt)
+        );
+        assert_eq!(
+            loaded.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert_eq!(
+            loaded.rollback_target(&product()).unwrap().version,
+            Version::new(1, 3, 0)
+        );
+    }
+
+    #[test]
+    fn unsupported_format_is_rejected_and_format_2_without_rollbacks_loads() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            &trust,
+            "install-1",
+            manifest_at(Version::new(1, 4, 0), 'a'),
+        );
+        store.save(&registry).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+
+        let mut future: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        future["format"] = serde_json::json!(2);
+        std::fs::write(&path, future.to_string()).unwrap();
+        assert_eq!(
+            store.load().unwrap().unwrap().active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+
+        let mut unsupported: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        unsupported["format"] = serde_json::json!(3);
+        let unsupported = unsupported.to_string();
+        std::fs::write(&path, &unsupported).unwrap();
+        assert!(matches!(store.load(), Err(StoreError::Format(3))));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), unsupported);
+    }
+
+    #[test]
+    fn genuine_v1_loads_and_stays_format_1() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        let mut registry = Registry::new(3);
+        enabled(
+            &mut registry,
+            &trust,
+            "install-1",
+            manifest_at(Version::new(1, 4, 0), 'a'),
+        );
+        store.save(&registry).unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["format"], serde_json::json!(1));
+        value["registry"]
+            .as_object_mut()
+            .unwrap()
+            .remove("rollbacks");
+        std::fs::write(&path, value.to_string()).unwrap();
+
+        let mut loaded = store.load().unwrap().unwrap();
+        assert_eq!(
+            loaded.active_version(&product()),
+            Some(Version::new(1, 4, 0))
+        );
+        assert!(loaded.recorded_rollback("rollback-1").is_none());
+        loaded.allow_permission("kitchen.read").unwrap();
+        store.save(&loaded).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn format_1_with_rollbacks_is_rejected() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        store.save(&rolled_back(&trust)).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let mut tampered: serde_json::Value = serde_json::from_str(&saved).unwrap();
+        assert_eq!(tampered["format"], serde_json::json!(2));
+        tampered["format"] = serde_json::json!(1);
+        let tampered = tampered.to_string();
+        std::fs::write(&path, &tampered).unwrap();
+
+        assert!(matches!(store.load(), Err(StoreError::Corrupt(_))));
+        assert!(matches!(
+            store.save(&Registry::new(3)),
+            Err(StoreError::Corrupt(_))
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), tampered);
+
+        std::fs::write(&path, &saved).unwrap();
+        let restored = store.load().unwrap().unwrap();
+        assert!(restored.recorded_rollback("rollback-1").is_some());
+    }
+
+    #[test]
+    fn format_stays_2_after_rollback_purge() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        store.save(&rolled_back(&trust)).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], serde_json::json!(2));
+
+        let mut loaded = store.load().unwrap().unwrap();
+        loaded.uninstall(&product(), true).unwrap();
+        assert!(loaded.recorded_rollback("rollback-1").is_none());
+        store.save(&loaded).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], serde_json::json!(2));
+        assert_eq!(saved["registry"]["rollbacks"], serde_json::json!({}));
+
+        let mut loaded = store.load().unwrap().unwrap();
+        loaded.allow_permission("kitchen.read").unwrap();
+        store.save(&loaded).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn revalidated_write_keeps_format_2() {
+        let tmp = TempDir::new();
+        let path = tmp.path().join("registry.json");
+        let store = FileStore::new(path.clone());
+        let trust = FakeTrust { revoked: false };
+        store.save(&rolled_back(&trust)).unwrap();
+
+        let mut loaded = store.load().unwrap().unwrap();
+        loaded.uninstall(&product(), true).unwrap();
+        enabled(
+            &mut loaded,
+            &trust,
+            "install-4",
+            manifest_at(Version::new(1, 4, 0), 'a'),
+        );
+        store.save(&loaded).unwrap();
+
+        let pruned = store
+            .load_revalidated(&FakeTrust { revoked: true })
+            .unwrap()
+            .unwrap();
+        assert_eq!(pruned.active_version(&product()), None);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], serde_json::json!(2));
+        let reloaded = store.load().unwrap().unwrap();
+        assert!(reloaded.recorded_rollback("rollback-1").is_none());
     }
 }
