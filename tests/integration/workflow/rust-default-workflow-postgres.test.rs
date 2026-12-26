@@ -384,6 +384,75 @@ async fn initialize_replaces_retired_default_version_via_cas() {
 }
 
 #[tokio::test]
+async fn install_rollback_restores_retired_default_then_retry_installs_once() {
+    fixture::with_database(2, |pool| async move {
+        migrate(&pool).await;
+        insert_selection(&pool, "company-1", "approve", 2, "default").await;
+        {
+            let mut connection = pool.raw().acquire().await.unwrap();
+            let mut tx = connection.begin().await.unwrap();
+            let mut store = PgDefaultWorkflowSelectionStore::new();
+            let outcome = initialize(&mut *tx, &mut store, &company(), "finance", &catalogue())
+                .await
+                .unwrap();
+            assert!(
+                matches!(outcome, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+                "{outcome:?}"
+            );
+            assert_eq!(
+                tx_row(&mut *tx, "company-1").await,
+                Some(("approve".to_owned(), 3, "default".to_owned()))
+            );
+            tx.rollback().await.unwrap();
+        }
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 2, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let error = business(
+            require_committed(&pool, &company(), &catalogue())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(error.code, "DEFAULT_WORKFLOW_SELECTION_STALE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 2, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let retry = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(retry, Outcome::Installed(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{retry:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let repeated = initialize_committed(&pool, &company()).await;
+        assert!(
+            matches!(repeated, Outcome::AlreadyDefault(ref taken) if taken.workflow == "approve" && taken.version == 3 && taken.origin == Origin::Default),
+            "{repeated:?}"
+        );
+        assert_eq!(
+            stored_row(&pool).await,
+            ("approve".to_owned(), 3, "default".to_owned())
+        );
+        assert_eq!(selection_count(&pool).await, 1);
+        let selection = require_committed(&pool, &company(), &catalogue())
+            .await
+            .unwrap();
+        assert_eq!(selection.workflow, "approve");
+        assert_eq!(selection.version, 3);
+        assert_eq!(selection.origin, Origin::Default);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn initialize_replaces_retired_default_workflow_via_cas() {
     fixture::with_database(2, |pool| async move {
         migrate(&pool).await;
