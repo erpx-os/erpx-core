@@ -1132,6 +1132,10 @@ impl GraphPublicationGateway {
 }
 
 #[cfg(test)]
+#[path = "../../../tests/integration/workflow/rust-graph-publication-postgres.test.rs"]
+mod publication_postgres;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use erpx_workflow_server::public::graph::{EdgeKind, GraphEdge, GraphNode};
