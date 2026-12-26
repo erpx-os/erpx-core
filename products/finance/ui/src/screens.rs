@@ -14,7 +14,8 @@ use crate::port::{
     CalcLabel, CalcRun, DecidedAssetPolicy, DecidedAssetPolicyRun, DecidedCalc, EngineWorkspace,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
     BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef, CreatedAccrual,
-    CreatedDimension, CreatedExpense, CreatedJournal, CreatedPayment, CreatedPeriod, DecidedAccrual,
+    CreatedDimension, CreatedExpense, CreatedJournal, CreatedPayment, CreatedPeriod,
+    CreatedStarter, DecidedAccrual,
     ExpenseCreateInput, ExpensePage, ExpenseRow,
     DecidedBookAdjustment,
     DecidedBookRule, DecidedDueDraft, DecidedFixedAsset, DecidedFixedDisposal, DecidedPayment,
@@ -55,7 +56,7 @@ use crate::port::{
     FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail,
     JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodCloseResult, PeriodCloseWorkspace,
-    PeriodCreateInput,
+    PeriodCreateInput, StarterCreateInput,
     PeriodPage, PeriodRef, PostedAccrualRun, PostedJournal, PreparedAccrualRun, PreparedAssetPolicy,
     PreparedAssetPolicyRun,
     ConfirmedRefund, ExceptedRefund,
@@ -74,7 +75,7 @@ use crate::port::{
     dimension_key, draft_totals,
     due_decision_key, due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor,
     payment_create_amount_minor, payment_create_key, payment_decision_key, period_action,
-    period_create_key, period_decision_key, profile_action,
+    period_create_key, period_decision_key, profile_action, starter_create_key,
     profile_decision_key, profile_prepare_key,
     post_command_key, reconcile_key, refund_confirm_key, refund_exception_key, refund_export_key,
     refund_instruction_key, reverse_key, valid_date,
@@ -83,7 +84,7 @@ use crate::port::{
     validate_calc_decision,
     group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
-    validate_expense_create, validate_payment_create,
+    validate_expense_create, validate_payment_create, validate_starter_create,
     collection_decision_key,
     collection_prepare_key, collection_revise_key,
     validate_collection_decision, validate_collection_prepare, validate_collection_revise,
@@ -8669,6 +8670,54 @@ pub fn confirm_period_create(
         || created.end_date != draft.input.end_date.trim()
     {
         return Err("Confirmation mismatch: the period differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StarterCreateDraft {
+    pub input: StarterCreateInput,
+}
+
+pub fn build_starter_create(
+    access: &Access,
+    name: &str,
+    first_month: &str,
+    organization_dimensions: bool,
+    reason: &str,
+) -> Result<StarterCreateDraft, String> {
+    if !access.read || !access.can_write() {
+        return Err("Your role cannot create a starter ledger.".to_owned());
+    }
+    let input = StarterCreateInput {
+        name: name.trim().to_owned(),
+        first_month: first_month.trim().to_owned(),
+        organization_dimensions,
+        reason: reason.trim().to_owned(),
+    };
+    validate_starter_create(&input)?;
+    Ok(StarterCreateDraft { input })
+}
+
+pub fn starter_create_notice(created: &CreatedStarter, draft: &StarterCreateDraft) -> String {
+    format!(
+        "Starter ledger {} created with {} accounts — server confirms currency {} and a policy review is required.",
+        draft.input.name.trim(),
+        created.account_count,
+        created.currency
+    )
+}
+
+pub fn confirm_starter_create(
+    created: &CreatedStarter,
+    draft: &StarterCreateDraft,
+    found: &[ChartRef],
+) -> Result<(), String> {
+    let Some(item) = found.iter().find(|item| item.id == created.id) else {
+        return Err("Confirmation mismatch: the starter chart was not found on re-read.".into());
+    };
+    if item.name != draft.input.name.trim() || item.base_currency != created.currency {
+        return Err("Confirmation mismatch: the starter chart differs.".into());
     }
     Ok(())
 }
@@ -42433,9 +42482,6 @@ pub fn setup_ready(checks: &[SetupCheck]) -> (String, String) {
     (format!("{complete}/{}", checks.len()), headline.to_owned())
 }
 
-pub const SETUP_STARTER_UNAVAILABLE: &str =
-    "Starter ledger creation is not available on this connection yet.";
-
 pub fn setup_denied_note(access: &Access) -> Option<String> {
     if access.read {
         None
@@ -42448,21 +42494,329 @@ pub fn setup_visible(access: Option<&Access>) -> bool {
     matches!(access, Some(access) if access.read)
 }
 
-pub fn setup_starter_note(
+pub fn setup_starter_visible(
     charts: Option<&[ChartRef]>,
     access: &Access,
     holding_scope: bool,
-) -> Option<String> {
-    match charts {
-        Some(list) if holding_scope && list.is_empty() && access.read && access.can_write() => {
-            Some(SETUP_STARTER_UNAVAILABLE.to_owned())
-        }
-        _ => None,
-    }
+) -> bool {
+    matches!(charts, Some(list) if holding_scope && list.is_empty())
+        && access.read
+        && access.can_write()
 }
 
 pub fn setup_holding_scope(holding_slug: &str) -> bool {
     !holding_slug.trim().is_empty()
+}
+
+fn held_starter_create_uncertain(
+    held: Option<&PreparedStarterCreate>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_starter_create_line(held: &PreparedStarterCreate) -> String {
+    format!(
+        "Result unknown: this starter ledger ({}) may already have been created. Try again resends exactly this configuration under the same reference, so it cannot create twice. Terms are locked until this resolves — check the charts list, or reload, to see whether it landed before changing anything.",
+        held.input.input.name
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedStarterCreate {
+    input: StarterCreateDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StarterCreateAttempt {
+    key: String,
+    input: StarterCreateDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StarterCreateReceipt {
+    created: CreatedStarter,
+    input: StarterCreateDraft,
+}
+
+#[allow(non_snake_case)]
+fn StarterLedgerView(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    if access.read && access.can_write() {
+        StarterLedgerForm(port, access, done)
+    } else {
+        rsx! {}
+    }
+}
+
+#[allow(non_snake_case)]
+fn StarterLedgerForm(port: Arc<dyn FinancePort>, access: Access, done: Callback<()>) -> Element {
+    let mut name_in = use_signal(|| "Company THB ledger".to_owned());
+    let mut month_in = use_signal(String::new);
+    let mut dims_in = use_signal(|| true);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedStarterCreate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<StarterCreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<StarterCreateReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_starter(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(StarterCreateReceipt {
+                    created,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_charts().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_starter_create_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_starter_create_line(held_item)));
+            }
+            return;
+        }
+        match build_starter_create(
+            &access_prepare,
+            &name_in.read().clone(),
+            &month_in.read().clone(),
+            *dims_in.read(),
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| starter_create_key(&nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedStarterCreate { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(StarterCreateAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let name_now = name_in.read().clone();
+    let month_now = month_in.read().clone();
+    let dims_now = *dims_in.read();
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_starter_create_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-muted", "Creating the starter ledger needs finance.write — the server re-checks the name, first month and reason and refuses when a chart already exists." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This starter ledger was created below. It appears in the charts list above." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-starter-name", "Ledger name" }
+                input { id: "fin-starter-name", class: "fin-input", value: "{name_now}", disabled: busy || locked,
+                    oninput: move |event| { name_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-starter-month", "First accounting month" }
+                input { id: "fin-starter-month", class: "fin-input", value: "{month_now}", placeholder: "YYYY-MM", disabled: busy || locked,
+                    oninput: move |event| { month_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-check",
+                    input { r#type: "checkbox", checked: dims_now, disabled: busy || locked,
+                        onchange: move |event| { dims_in.set(event.value() == "true"); reset_prepared.call(()); } }
+                    " Include optional Branch and Department report dimensions from the current organization"
+                }
+                label { class: "fin-label", r#for: "fin-starter-reason", "Setup reason" }
+                textarea { id: "fin-starter-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare starter ledger" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending starter ledger…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared starter ledger" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Ledger name" } dd { "{current.input.input.name}" } }
+                            div { class: "fin-field", dt { "First accounting month" } dd { "{current.input.input.first_month}" } }
+                            div { class: "fin-field", dt { "Organization dimensions" } dd { "{current.input.input.organization_dimensions}" } }
+                        }
+                        p { class: "fin-muted", "Creating uses the secure reference held for this ledger. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Creating…" } else { "Create starter ledger" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh charts" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_starter_create_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this starter ledger, so none was created. Try again resends exactly this configuration under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh charts" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Starter ledger created" }
+                    p { class: "fin-balance-ok", role: "status", "{starter_create_notice(&current_receipt.created, &current_receipt.input)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Ledger name" } dd { "{current_receipt.input.input.name}" } }
+                        div { class: "fin-field", dt { "Accounts" } dd { "{current_receipt.created.account_count}" } }
+                        div { class: "fin-field", dt { "Currency" } dd { "{current_receipt.created.currency}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the charts list…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The starter ledger was confirmed, but the charts could not be re-read ({error_line(error)}). Reopen the charts list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(found))) => match confirm_starter_create(&current_receipt.created, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the new starter chart appears in the charts list with these terms." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the charts list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[allow(non_snake_case)]
@@ -42604,9 +42958,9 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let denied_note = setup_access.as_ref().and_then(setup_denied_note);
     let setup_allowed = setup_visible(setup_access.as_ref());
     let holding_scope = setup_holding_scope(&holding_slug);
-    let starter_note = setup_access
+    let starter_visible = setup_access
         .as_ref()
-        .and_then(|access| setup_starter_note(charts_list.as_deref(), access, holding_scope));
+        .is_some_and(|access| setup_starter_visible(charts_list.as_deref(), access, holding_scope));
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -42680,11 +43034,13 @@ fn SetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     }
                 }
             }
-            if let Some(note) = &starter_note {
-                section { class: "fin-card", aria_label: "Starter ledger",
-                    h2 { class: "fin-h2", "Start with a Thai service ledger" }
-                    p { class: "fin-muted", "THB accounts for customer billing, bank receipts, VAT, assets, leases and loans. Then review your Company accounting policy and opening balances." }
-                    p { class: "fin-error", role: "alert", "{note}" }
+            if starter_visible {
+                if let Some(access) = &setup_access {
+                    section { class: "fin-card", aria_label: "Starter ledger",
+                        h2 { class: "fin-h2", "Start with a Thai service ledger" }
+                        p { class: "fin-muted", "THB accounts for customer billing, bank receipts, VAT, assets, leases and loans. Then review your Company accounting policy and opening balances." }
+                        {StarterLedgerView(port.clone(), access.clone(), retry_charts)}
+                    }
                 }
             }
             section { class: "fin-card", aria_label: "Charts of accounts",
@@ -47756,6 +48112,54 @@ mod review_tests {
         drifted[0].state = "closed".to_owned();
         assert!(confirm_period_create(&created, &draft, &drifted).is_err());
 
+        let starter = build_starter_create(
+            &full_access(),
+            "  Company THB ledger  ",
+            "2026-01",
+            true,
+            "Opening the Company books",
+        )
+        .expect("starter draft");
+        assert_eq!(starter.input.name, "Company THB ledger");
+        assert!(starter.input.organization_dimensions);
+        assert!(build_starter_create(
+            &viewer_access(),
+            "Company THB ledger",
+            "2026-01",
+            true,
+            "Opening the Company books",
+        )
+        .is_err());
+        assert!(build_starter_create(
+            &full_access(),
+            "Company THB ledger",
+            "2026-01",
+            true,
+            "short",
+        )
+        .is_err());
+        let created_starter = CreatedStarter {
+            id: "starter-chart-1".to_owned(),
+            period_id: "starter-period-1".to_owned(),
+            currency: "THB".to_owned(),
+            preset: "thai_services_v1".to_owned(),
+            version: 1,
+            account_count: 23,
+            policy_review_required: true,
+        };
+        assert!(starter_create_notice(&created_starter, &starter).contains("Company THB ledger"));
+        let charts = vec![ChartRef {
+            id: "starter-chart-1".to_owned(),
+            name: "Company THB ledger".to_owned(),
+            base_currency: "THB".to_owned(),
+            status: "active".to_owned(),
+        }];
+        assert!(confirm_starter_create(&created_starter, &starter, &charts).is_ok());
+        assert!(confirm_starter_create(&created_starter, &starter, &[]).is_err());
+        let mut drifted_charts = charts.clone();
+        drifted_charts[0].name = "Other ledger".to_owned();
+        assert!(confirm_starter_create(&created_starter, &starter, &drifted_charts).is_err());
+
         let approver = period_workspace(
             "closing",
             full_access(),
@@ -50295,7 +50699,7 @@ mod review_tests {
         };
         assert_eq!(setup_denied_note(&reader), None);
         assert!(setup_visible(Some(&reader)));
-        assert_eq!(setup_starter_note(Some(&[]), &reader, true), None);
+        assert!(!setup_starter_visible(Some(&[]), &reader, true));
         let writer = Access {
             read: true,
             write: true,
@@ -50305,22 +50709,21 @@ mod review_tests {
         };
         assert_eq!(setup_denied_note(&writer), None);
         assert!(setup_visible(Some(&writer)));
-        assert_eq!(
-            setup_starter_note(Some(&[]), &writer, true).as_deref(),
-            Some(SETUP_STARTER_UNAVAILABLE)
-        );
-        assert_eq!(setup_starter_note(Some(&[]), &writer, false), None);
+        assert!(setup_starter_visible(Some(&[]), &writer, true));
+        assert!(!setup_starter_visible(Some(&[]), &writer, false));
         assert!(setup_holding_scope("acme"));
         assert!(!setup_holding_scope(""));
         assert!(!setup_holding_scope("  "));
-        assert_eq!(
-            setup_starter_note(Some(&[]), &writer, setup_holding_scope(" acme ")).as_deref(),
-            Some(SETUP_STARTER_UNAVAILABLE)
-        );
-        assert_eq!(
-            setup_starter_note(Some(&[]), &writer, setup_holding_scope("  ")),
-            None
-        );
+        assert!(setup_starter_visible(
+            Some(&[]),
+            &writer,
+            setup_holding_scope(" acme ")
+        ));
+        assert!(!setup_starter_visible(
+            Some(&[]),
+            &writer,
+            setup_holding_scope("  ")
+        ));
         let write_only = Access {
             read: false,
             write: true,
@@ -50330,15 +50733,15 @@ mod review_tests {
         };
         assert!(setup_denied_note(&write_only).is_some());
         assert!(!setup_visible(Some(&write_only)));
-        assert_eq!(setup_starter_note(Some(&[]), &write_only, true), None);
+        assert!(!setup_starter_visible(Some(&[]), &write_only, true));
         let charts = vec![ChartRef {
             id: "chart-1".to_owned(),
             name: "Main chart".to_owned(),
             base_currency: "THB".to_owned(),
             status: "active".to_owned(),
         }];
-        assert_eq!(setup_starter_note(Some(&charts), &writer, true), None);
-        assert_eq!(setup_starter_note(None, &writer, true), None);
+        assert!(!setup_starter_visible(Some(&charts), &writer, true));
+        assert!(!setup_starter_visible(None, &writer, true));
     }
 
     #[test]

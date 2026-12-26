@@ -12,7 +12,7 @@ use erpx_finance_product_ui::port::{
     BookMapping, BookPeriod, BookRecord, BookRule, BookRuleMappingInput, BookRulePrepareInput,
     BookWorkspace,
     CashForecast, CashForecastMonth, ChartRef,
-    CreatedExpense, CreatedJournal, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft,
+    CreatedExpense, CreatedJournal, CreatedStarter, DecidedBookAdjustment, DecidedBookRule, DecidedDueDraft,
     DecidedPayment,
     DimensionDefinition, DimensionValue, DueDraft, DueDraftPage, DueDraftScheduleInput,
     EditedJournal, ExpenseCreateInput, FinanceError, FinancePort, Fut,
@@ -22,7 +22,7 @@ use erpx_finance_product_ui::port::{
     JournalPage, Payment, PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedJournal,
     PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund, RefundDetail, RefundPage,
     SalesDefaultsWorkspaceData, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
-    SalesMoneyRow, StatementPackage,
+    SalesMoneyRow, StarterCreateInput, StatementPackage,
     ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, TodayAttention, Voided,
 };
 use erpx_finance_product_ui::screens::{
@@ -67,7 +67,8 @@ use erpx_finance_product_ui::screens::{
     period_date_block, post_basis, post_note, post_notice, post_period_block, reconcile_notice,
     reconcile_perm_note, record_section,
     refund_row, refund_rows, retryable, reverse_basis, reverse_note, reverse_notice, review_line, sales_defaults_edition_line, usable_sales_default,
-    setup_checks, setup_context_line, setup_denied_note, setup_ready, setup_starter_note, setup_visible, SETUP_STARTER_UNAVAILABLE,
+    setup_checks, setup_context_line, setup_denied_note, setup_ready, setup_starter_visible, setup_visible,
+    build_starter_create, confirm_starter_create, starter_create_notice,
     TaxPackageRecord, TaxCorrectionRecordPane, TaxCorrectionRecordPaneSection, ThaiDocumentRecordSection, TodayFilter, TodayOpen, today_open, today_tab, txn_note, view,
     void_note, void_notice,
 };
@@ -10380,7 +10381,7 @@ fn setup_opening_gates_checks_context_and_starter() {
     assert!(setup_visible(Some(&reader)));
     assert!(setup_denied_note(&write_only).is_some());
     assert!(!setup_visible(Some(&write_only)));
-    assert_eq!(setup_starter_note(Some(&[]), &write_only, true), None);
+    assert!(!setup_starter_visible(Some(&[]), &write_only, true));
     let empty = setup_checks(Some(&[]), None, Some(0), None, Some(0), None, Some(0), None);
     assert_eq!(empty.len(), 4);
     assert!(empty.iter().all(|check| !check.complete));
@@ -10426,14 +10427,91 @@ fn setup_opening_gates_checks_context_and_starter() {
     );
     assert!(!failed[0].complete);
     assert_eq!(failed[0].detail, "No setup access.");
+    assert!(setup_starter_visible(Some(&[]), &writer, true));
+    assert!(!setup_starter_visible(Some(&[]), &reader, true));
+    assert!(!setup_starter_visible(Some(&[]), &writer, false));
+    assert!(!setup_starter_visible(Some(&[chart]), &writer, true));
+    assert!(!setup_starter_visible(None, &writer, true));
+}
+
+#[test]
+fn starter_create_build_notice_and_confirm() {
+    let writer = Access {
+        read: true,
+        write: true,
+        approve: false,
+        pay: false,
+        role: Some("accountant".to_owned()),
+    };
+    let reader = Access {
+        read: true,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("accountant".to_owned()),
+    };
+    let draft = build_starter_create(
+        &writer,
+        "  Company THB ledger  ",
+        "2026-01",
+        true,
+        "Opening the Company books",
+    )
+    .expect("starter draft");
     assert_eq!(
-        setup_starter_note(Some(&[]), &writer, true).as_deref(),
-        Some(SETUP_STARTER_UNAVAILABLE)
+        draft.input,
+        StarterCreateInput {
+            name: "Company THB ledger".to_owned(),
+            first_month: "2026-01".to_owned(),
+            organization_dimensions: true,
+            reason: "Opening the Company books".to_owned(),
+        }
     );
-    assert_eq!(setup_starter_note(Some(&[]), &reader, true), None);
-    assert_eq!(setup_starter_note(Some(&[]), &writer, false), None);
-    assert_eq!(setup_starter_note(Some(&[chart]), &writer, true), None);
-    assert_eq!(setup_starter_note(None, &writer, true), None);
+    assert!(build_starter_create(
+        &reader,
+        "Company THB ledger",
+        "2026-01",
+        true,
+        "Opening the Company books",
+    )
+    .is_err());
+    assert!(build_starter_create(
+        &writer,
+        "Company THB ledger",
+        "2026-13",
+        true,
+        "Opening the Company books",
+    )
+    .is_err());
+    assert!(build_starter_create(
+        &writer,
+        "Company THB ledger",
+        "2026-01",
+        true,
+        "short",
+    )
+    .is_err());
+    let created = CreatedStarter {
+        id: "starter-chart-1".to_owned(),
+        period_id: "starter-period-1".to_owned(),
+        currency: "THB".to_owned(),
+        preset: "thai_services_v1".to_owned(),
+        version: 1,
+        account_count: 23,
+        policy_review_required: true,
+    };
+    assert!(starter_create_notice(&created, &draft).contains("Company THB ledger"));
+    let found = vec![ChartRef {
+        id: "starter-chart-1".to_owned(),
+        name: "Company THB ledger".to_owned(),
+        base_currency: "THB".to_owned(),
+        status: "active".to_owned(),
+    }];
+    assert!(confirm_starter_create(&created, &draft, &found).is_ok());
+    assert!(confirm_starter_create(&created, &draft, &[]).is_err());
+    let mut drifted = found.clone();
+    drifted[0].base_currency = "USD".to_owned();
+    assert!(confirm_starter_create(&created, &draft, &drifted).is_err());
 }
 
 #[test]

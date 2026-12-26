@@ -1876,6 +1876,25 @@ pub struct CreatedPeriod {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StarterCreateInput {
+    pub name: String,
+    pub first_month: String,
+    pub organization_dimensions: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedStarter {
+    pub id: String,
+    pub period_id: String,
+    pub currency: String,
+    pub preset: String,
+    pub version: i64,
+    pub account_count: i64,
+    pub policy_review_required: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CalcRun {
     pub id: String,
     pub kind: String,
@@ -5873,6 +5892,18 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn create_starter<'a>(
+        &'a self,
+        input: &'a StarterCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedStarter> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "starter ledger create is not available on this connection".into(),
+            ))
+        })
+    }
     fn begin_period_close<'a>(
         &'a self,
         id: &'a str,
@@ -9456,6 +9487,23 @@ impl<T: Transport> HttpFinancePort<T> {
         ];
         let reply = self.post("/periods", &body, &extra)?;
         created_period_of(&data_of(&reply.body)?, input)
+    }
+
+    fn starter_create_call(
+        &self,
+        input: &StarterCreateInput,
+        key: &str,
+    ) -> Result<CreatedStarter, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = starter_create_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/setup/starter", &body, &extra)?;
+        created_starter_of(&data_of(&reply.body)?)
     }
 
     fn period_begin_call(
@@ -19837,6 +19885,78 @@ pub fn period_create_key(nonce: &str) -> Option<String> {
     Some(wire_command_key("finance-period-create", &[nonce]))
 }
 
+fn created_starter_of(data: &Value) -> Result<CreatedStarter, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created starter ledger".into());
+    let created = CreatedStarter {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        period_id: req_text(data, "periodId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        currency: req_text(data, "currency").ok_or_else(malformed)?,
+        preset: req_text(data, "preset").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 0)
+            .ok_or_else(malformed)?,
+        account_count: req_minor(data, "accountCount")
+            .filter(|value| *value >= 0)
+            .ok_or_else(malformed)?,
+        policy_review_required: data
+            .get("policyReviewRequired")
+            .and_then(Value::as_bool)
+            .ok_or_else(malformed)?,
+    };
+    if created.currency != "THB" || created.preset != "thai_services_v1" {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+fn starter_month_ok(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 7
+        && bytes[4] == b'-'
+        && value[..4].bytes().all(|byte| byte.is_ascii_digit())
+        && value[5..].bytes().all(|byte| byte.is_ascii_digit())
+        && (1..=12).contains(&value[5..].parse::<i64>().unwrap_or(0))
+}
+
+pub fn validate_starter_create(input: &StarterCreateInput) -> Result<(), String> {
+    let name_len = input.name.trim().encode_utf16().count();
+    if !(2..=120).contains(&name_len) {
+        return Err("Use a ledger name of 2 to 120 characters.".into());
+    }
+    if !starter_month_ok(input.first_month.trim()) {
+        return Err("Use a valid first accounting month (YYYY-MM).".into());
+    }
+    let reason_len = input.reason.trim().encode_utf16().count();
+    if !(10..=2000).contains(&reason_len) {
+        return Err("Give a setup reason of at least 10 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn starter_create_body(input: &StarterCreateInput) -> Result<String, String> {
+    validate_starter_create(input)?;
+    Ok(serde_json::json!({
+        "preset": "thai_services_v1",
+        "expectedVersion": 0,
+        "name": input.name.trim(),
+        "firstMonth": input.first_month.trim(),
+        "organizationDimensions": input.organization_dimensions,
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn starter_create_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-starter-create", &[nonce]))
+}
+
 pub fn validate_period_cancel(expected_version: i64, reason: &str) -> Result<(), String> {
     if !(1..=9_007_199_254_740_990).contains(&expected_version) {
         return Err("Refresh the period close, then cancel it again.".into());
@@ -22607,6 +22727,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, CreatedPeriod> {
         Box::pin(async move { self.period_create_call(input, key) })
+    }
+
+    fn create_starter<'a>(
+        &'a self,
+        input: &'a StarterCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedStarter> {
+        Box::pin(async move { self.starter_create_call(input, key) })
     }
 
     fn begin_period_close<'a>(
@@ -34548,6 +34676,161 @@ mod detail_tests {
         assert!(period_create_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_none());
         assert_eq!(period_action(" close "), Some("close"));
         assert_eq!(period_action("bogus"), None);
+    }
+
+    fn starter_input() -> StarterCreateInput {
+        StarterCreateInput {
+            name: "  Company THB ledger  ".to_owned(),
+            first_month: "2026-01".to_owned(),
+            organization_dimensions: true,
+            reason: "  Opening the Company books  ".to_owned(),
+        }
+    }
+
+    #[test]
+    fn starter_body_validation_and_key_mirror_server() {
+        assert_eq!(
+            starter_create_body(&starter_input()).expect("starter body"),
+            r#"{"expectedVersion":0,"firstMonth":"2026-01","name":"Company THB ledger","organizationDimensions":true,"preset":"thai_services_v1","reason":"Opening the Company books"}"#
+        );
+        let key = starter_create_key("0123456789abcdef0123456789abcdef").expect("starter key");
+        assert!(valid_command_key(&key), "{key}");
+        assert!(starter_create_key("short").is_none());
+        assert!(starter_create_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_none());
+        let mut short_name = starter_input();
+        short_name.name = " A ".to_owned();
+        assert!(validate_starter_create(&short_name).is_err());
+        let mut long_name = starter_input();
+        long_name.name = "x".repeat(121);
+        assert!(validate_starter_create(&long_name).is_err());
+        let mut short_reason = starter_input();
+        short_reason.reason = "too short".to_owned();
+        assert!(validate_starter_create(&short_reason).is_err());
+        let mut long_reason = starter_input();
+        long_reason.reason = "x".repeat(2001);
+        assert!(validate_starter_create(&long_reason).is_err());
+        let mut emoji_reason = starter_input();
+        emoji_reason.reason = "\u{1F600}\u{1F600}\u{1F600}\u{1F600}\u{1F600}".to_owned();
+        assert!(validate_starter_create(&emoji_reason).is_ok());
+        for bad_month in ["2026-13", "2026-00", "2026/01", "26-01", "2026-1", "abcd-01"] {
+            let mut bad = starter_input();
+            bad.first_month = bad_month.to_owned();
+            assert!(validate_starter_create(&bad).is_err(), "{bad_month}");
+        }
+    }
+
+    #[test]
+    fn starter_http_create_shape_and_result() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"starter-chart-1","periodId":"starter-period-1","currency":"THB","preset":"thai_services_v1","version":1,"accountCount":23,"policyReviewRequired":true},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = starter_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(port.create_starter(&starter_input(), &key)).expect("created");
+        assert_eq!(created.id, "starter-chart-1");
+        assert_eq!(created.period_id, "starter-period-1");
+        assert_eq!(created.currency, "THB");
+        assert_eq!(created.account_count, 23);
+        assert!(created.policy_review_required);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/setup/starter"), "{}", calls[0].0);
+        assert_eq!(calls[0].2, key);
+        assert_eq!(
+            calls[0].1,
+            r#"{"expectedVersion":0,"firstMonth":"2026-01","name":"Company THB ledger","organizationDimensions":true,"preset":"thai_services_v1","reason":"Opening the Company books"}"#
+        );
+    }
+
+    #[test]
+    fn starter_http_invalid_and_bad_key_make_zero_calls() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{}}"#.to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = starter_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let mut bad = starter_input();
+        bad.reason = "short".to_owned();
+        assert!(matches!(
+            run(port.create_starter(&bad, &key)).expect_err("invalid starter"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(matches!(
+            run(port.create_starter(&starter_input(), "short")).expect_err("bad key"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn starter_http_forbidden_and_conflict_map() {
+        for (status, check) in [
+            (403, "forbidden"),
+            (409, "conflict"),
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status,
+                    body: r#"{"error":{"code":"X","message":"Server said no."}}"#.to_owned(),
+                    seen,
+                },
+            );
+            let key = starter_create_key("0123456789abcdef0123456789abcdef").expect("key");
+            let err = run(port.create_starter(&starter_input(), &key)).expect_err("denied");
+            match (check, err) {
+                ("forbidden", FinanceError::Forbidden(message)) => {
+                    assert_eq!(message, "Server said no.");
+                }
+                ("conflict", FinanceError::Conflict(message)) => {
+                    assert_eq!(message, "Server said no.");
+                }
+                (want, got) => panic!("starter {want} mapped to {got:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn starter_result_rejects_malformed_payloads() {
+        let data = serde_json::json!({
+            "id": "starter-chart-1",
+            "periodId": "starter-period-1",
+            "currency": "THB",
+            "preset": "thai_services_v1",
+            "version": 1,
+            "accountCount": 23,
+            "policyReviewRequired": true
+        });
+        assert!(created_starter_of(&data).is_ok());
+        for field in ["id", "periodId", "currency", "preset", "version", "accountCount", "policyReviewRequired"] {
+            let mut broken = data.clone();
+            broken.as_object_mut().expect("object").remove(field);
+            assert!(created_starter_of(&broken).is_err(), "{field}");
+        }
+        let mut wrong_currency = data.clone();
+        wrong_currency["currency"] = Value::from("USD");
+        assert!(created_starter_of(&wrong_currency).is_err());
+        let mut wrong_preset = data.clone();
+        wrong_preset["preset"] = Value::from("other_preset");
+        assert!(created_starter_of(&wrong_preset).is_err());
     }
 
     #[test]

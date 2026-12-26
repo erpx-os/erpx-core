@@ -4881,6 +4881,39 @@ fn setup_denied_access_hides_readiness_and_checklist() {
 }
 
 #[test]
+fn setup_starter_form_writer_sees_reader_does_not() {
+    let mut writer = Fake::sample();
+    writer.charts.clear();
+    let rendered = render(setup_root, props(writer, ""));
+    assert_has(&rendered, "Start with a Thai service ledger");
+    assert_has(&rendered, "Ledger name");
+    assert_has(&rendered, "First accounting month");
+    assert_has(&rendered, "Setup reason");
+    assert_has(&rendered, "Prepare starter ledger");
+    assert_lacks(
+        &rendered,
+        "Starter ledger creation is not available on this connection yet.",
+    );
+    let mut reader = Fake::sample();
+    reader.charts.clear();
+    reader.access = Access {
+        read: true,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let rendered = render(setup_root, props(reader, ""));
+    assert_lacks(&rendered, "Start with a Thai service ledger");
+    assert_lacks(&rendered, "Ledger name");
+    assert_lacks(&rendered, "Prepare starter ledger");
+    let holder = Fake::sample();
+    let rendered = render(setup_root, props(holder, ""));
+    assert_lacks(&rendered, "Start with a Thai service ledger");
+    assert_lacks(&rendered, "Ledger name");
+}
+
+#[test]
 fn sales_new_renders_create_form() {
     let rendered = render(sales_new_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Invoice completed services");

@@ -8,7 +8,8 @@ use std::time::Duration;
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_finance_product_ui::port::{
     AccrualScheduleDetailOutcome, FinanceError, FinancePort, HttpFinancePort, JournalDraftInput,
-    JournalLineDraft, SalesListFilters, book_record_section, minor_text, parse_minor,
+    JournalLineDraft, SalesListFilters, StarterCreateInput, book_record_section, minor_text,
+    parse_minor, starter_create_key,
 };
 
 fn run<T>(future: impl Future<Output = T>) -> T {
@@ -1931,4 +1932,132 @@ fn live_book_record_selection_foreign_denial_and_section() {
         book_record_section(Some("history")).expect_err("unknown section"),
         FinanceError::NotFound
     );
+}
+
+fn serve_starter(
+    status: u16,
+    body: &str,
+    count: usize,
+) -> (std::net::SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind starter");
+    let addr = listener.local_addr().expect("starter addr");
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_thread = seen.clone();
+    let reply = body.to_owned();
+    std::thread::spawn(move || {
+        for _ in 0..count {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("starter timeout");
+            let mut raw = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                match stream.read(&mut chunk) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(&chunk[..n]);
+                        let text = String::from_utf8_lossy(&raw);
+                        let Some((head, _)) = text.split_once("\r\n\r\n") else {
+                            continue;
+                        };
+                        let want = head
+                            .lines()
+                            .find_map(|line| {
+                                let (name, value) = line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(|| value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            })
+                            .unwrap_or(0);
+                        if raw.len() >= text.find("\r\n\r\n").expect("head end") + 4 + want {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            seen_thread
+                .lock()
+                .expect("seen lock")
+                .push(String::from_utf8_lossy(&raw).into_owned());
+            let response = format!(
+                "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                reply.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (addr, seen)
+}
+
+fn starter_live_input() -> StarterCreateInput {
+    StarterCreateInput {
+        name: "Company THB ledger".to_owned(),
+        first_month: "2026-01".to_owned(),
+        organization_dimensions: true,
+        reason: "Opening the Company books".to_owned(),
+    }
+}
+
+#[test]
+fn live_starter_create_replay_same_key_same_body() {
+    let (addr, seen) = serve_starter(
+        201,
+        r#"{"data":{"id":"starter-chart-1","periodId":"starter-period-1","currency":"THB","preset":"thai_services_v1","version":1,"accountCount":23,"policyReviewRequired":true}}"#,
+        2,
+    );
+    let port = HttpFinancePort::new(
+        format!("http://{addr}"),
+        "acme",
+        Vec::new(),
+        Sock,
+    );
+    let key = starter_create_key("0123456789abcdef0123456789abcdef").expect("key");
+    let first = run(port.create_starter(&starter_live_input(), &key)).expect("create");
+    let replay = run(port.create_starter(&starter_live_input(), &key)).expect("replay");
+    assert_eq!(first, replay);
+    assert_eq!(first.id, "starter-chart-1");
+    assert_eq!(first.account_count, 23);
+    let requests = seen.lock().expect("seen lock");
+    assert_eq!(requests.len(), 2);
+    let expected_body = r#"{"expectedVersion":0,"firstMonth":"2026-01","name":"Company THB ledger","organizationDimensions":true,"preset":"thai_services_v1","reason":"Opening the Company books"}"#;
+    for request in requests.iter() {
+        assert!(
+            request.contains("POST /api/v1/holdings/acme/finance/setup/starter "),
+            "{request}"
+        );
+        assert!(
+            request
+                .to_lowercase()
+                .contains(&format!("idempotency-key: {key}").to_lowercase()),
+            "{request}"
+        );
+        assert!(request.to_lowercase().contains("content-type: application/json"), "{request}");
+        assert!(request.contains(expected_body), "{request}");
+    }
+}
+
+#[test]
+fn live_starter_create_forbidden_maps_to_forbidden() {
+    let (addr, seen) = serve_starter(
+        403,
+        r#"{"error":{"code":"FORBIDDEN","message":"Finance write is required."}}"#,
+        1,
+    );
+    let port = HttpFinancePort::new(
+        format!("http://{addr}"),
+        "acme",
+        Vec::new(),
+        Sock,
+    );
+    let key = starter_create_key("0123456789abcdef0123456789abcdef").expect("key");
+    let err = run(port.create_starter(&starter_live_input(), &key)).expect_err("forbidden");
+    assert_eq!(
+        err,
+        FinanceError::Forbidden("Finance write is required.".to_owned())
+    );
+    assert_eq!(seen.lock().expect("seen lock").len(), 1);
 }
