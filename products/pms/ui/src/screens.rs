@@ -1337,6 +1337,272 @@ pub fn pace_line(point: &PacePoint) -> String {
     )
 }
 
+pub fn report_csv(report: &RangeReport) -> String {
+    let currency = report.currency.trim();
+    let note = if currency.is_empty() {
+        "Amounts in minor units".to_owned()
+    } else {
+        format!("Amounts in {currency} minor units")
+    };
+    let mut lines = vec![
+        note,
+        "date,capacity,sold,roomRevenue,netRevenue,tax,refunds,cancellations,noShows".to_owned(),
+    ];
+    for day in &report.days {
+        lines.push(format!(
+            "{},{},{},{},{},{},{},{},{}",
+            day.date,
+            day.capacity,
+            day.sold,
+            day.room_revenue,
+            day.net_revenue,
+            day.tax,
+            day.refunds,
+            day.cancellations,
+            day.no_shows
+        ));
+    }
+    lines.join("\r\n")
+}
+
+pub fn pace_csv(report: &RangeReport) -> String {
+    let mut lines =
+        vec!["Observation,Covered,Reservations,Room nights,Quoted total (minor units)".to_owned()];
+    for point in [&report.pace.previous, &report.pace.current]
+        .into_iter()
+        .flatten()
+    {
+        if point.covered {
+            lines.push(format!(
+                "{},{},{},{},{}",
+                point.as_of,
+                point.covered,
+                point.reservations,
+                point.room_nights,
+                point.quoted_total
+            ));
+        } else {
+            lines.push(format!("{},{},,,", point.as_of, point.covered));
+        }
+    }
+    lines.join("\r\n")
+}
+
+pub fn report_csv_href(report: &RangeReport) -> String {
+    format!(
+        "data:text/csv;charset=utf-8,{}",
+        erpx_client::wire::escape(&format!("\u{feff}{}", report_csv(report)))
+    )
+}
+
+pub fn pace_csv_href(report: &RangeReport) -> String {
+    format!(
+        "data:text/csv;charset=utf-8,{}",
+        erpx_client::wire::escape(&format!("\u{feff}{}", pace_csv(report)))
+    )
+}
+
+fn csv_part(value: &str) -> String {
+    let part: String = value
+        .chars()
+        .map(|ch| {
+            if ch == '/' || ch == '\\' || ch.is_control() {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect();
+    let part = part.trim().trim_matches('.');
+    if part.is_empty() {
+        "range".to_owned()
+    } else {
+        part.to_owned()
+    }
+}
+
+pub fn report_csv_filename(report: &RangeReport) -> String {
+    format!(
+        "pms-{}-{}.csv",
+        csv_part(&report.from),
+        csv_part(&report.to)
+    )
+}
+
+pub fn pace_csv_filename(report: &RangeReport) -> String {
+    format!(
+        "pms-pace-{}-{}.csv",
+        csv_part(&report.from),
+        csv_part(&report.to)
+    )
+}
+
+#[cfg(test)]
+mod report_csv_tests {
+    use super::*;
+    use crate::port::{
+        FinanceBalances, NightSummary, PacePickup, ReportBalances, ReportFlow, ReportPace,
+        ReportTotals,
+    };
+
+    fn sample() -> RangeReport {
+        RangeReport {
+            property_id: "prop1".to_owned(),
+            property_name: "Hotel One".to_owned(),
+            branch_id: "br1".to_owned(),
+            property_state: "open".to_owned(),
+            business_date: "2026-01-02".to_owned(),
+            property_business_date: "2026-01-02".to_owned(),
+            currency: "THB".to_owned(),
+            from: "2026-01-01".to_owned(),
+            to: "2026-01-02".to_owned(),
+            days: vec![
+                crate::port::ReportDay {
+                    date: "2026-01-01".to_owned(),
+                    capacity: 10,
+                    sold: 5,
+                    room_revenue: 500_000,
+                    net_revenue: 540_000,
+                    tax: 37_800,
+                    refunds: 0,
+                    cancellations: 1,
+                    no_shows: 0,
+                },
+                crate::port::ReportDay {
+                    date: "2026-01-02".to_owned(),
+                    capacity: 10,
+                    sold: 8,
+                    room_revenue: 800_000,
+                    net_revenue: 860_000,
+                    tax: 60_200,
+                    refunds: 12_000,
+                    cancellations: 0,
+                    no_shows: 1,
+                },
+            ],
+            totals: ReportTotals {
+                capacity: 20,
+                sold: 13,
+                room_revenue: 1_300_000,
+                net_revenue: 1_400_000,
+                tax: 98_000,
+                refunds: 12_000,
+                cancellations: 1,
+                no_shows: 1,
+                occupancy: 0.65,
+                adr: 100_000,
+                revpar: 65_000,
+            },
+            flow: ReportFlow {
+                arrivals: 3,
+                departures: 2,
+                in_house: 7,
+            },
+            balances: ReportBalances {
+                source: "pms_guest_accounts".to_owned(),
+                due: 250_000,
+                advance: 40_000,
+                deposit: 30_000,
+                total_accounts: 9,
+                open_accounts: 4,
+                credit_accounts: 1,
+                accounts_with_due: 2,
+            },
+            finance_balances: FinanceBalances {
+                receivable: 250_000,
+                advance: -40_000,
+                deposit: -30_000,
+                refund_payable: -12_000,
+                unallocated: 0,
+            },
+            night_audit: NightSummary {
+                business_date: "2026-01-02".to_owned(),
+                night_state: None,
+                job_state: Some("completed".to_owned()),
+                ready: true,
+                blockers: Vec::new(),
+            },
+            as_of: "2026-01-03T00:00:00Z".to_owned(),
+            pace: ReportPace {
+                current: Some(PacePoint {
+                    as_of: "2026-01-03T00:00:00Z".to_owned(),
+                    coverage_since: None,
+                    covered: true,
+                    reservations: 12,
+                    room_nights: 30,
+                    quoted_total: 3_000_000,
+                }),
+                previous: Some(PacePoint {
+                    as_of: "2025-12-27T00:00:00Z".to_owned(),
+                    coverage_since: Some("2025-12-01T00:00:00Z".to_owned()),
+                    covered: false,
+                    reservations: 10,
+                    room_nights: 25,
+                    quoted_total: 2_400_000,
+                }),
+                net_pickup: Some(PacePickup {
+                    reservations: 2,
+                    room_nights: 5,
+                    quoted_total: 600_000,
+                }),
+            },
+            channels: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn daily_csv_matches_next_text() {
+        assert_eq!(
+            report_csv(&sample()),
+            "Amounts in THB minor units\r\ndate,capacity,sold,roomRevenue,netRevenue,tax,refunds,cancellations,noShows\r\n2026-01-01,10,5,500000,540000,37800,0,1,0\r\n2026-01-02,10,8,800000,860000,60200,12000,0,1"
+        );
+    }
+
+    #[test]
+    fn pace_csv_keeps_uncovered_row_empty() {
+        assert_eq!(
+            pace_csv(&sample()),
+            "Observation,Covered,Reservations,Room nights,Quoted total (minor units)\r\n2025-12-27T00:00:00Z,false,,,\r\n2026-01-03T00:00:00Z,true,12,30,3000000"
+        );
+        let mut empty = sample();
+        empty.pace = ReportPace {
+            current: None,
+            previous: None,
+            net_pickup: None,
+        };
+        assert_eq!(
+            pace_csv(&empty),
+            "Observation,Covered,Reservations,Room nights,Quoted total (minor units)"
+        );
+    }
+
+    #[test]
+    fn csv_href_and_filename_match_next_download() {
+        let report = sample();
+        let href = report_csv_href(&report);
+        assert!(
+            href.starts_with("data:text/csv;charset=utf-8,%EF%BB%BFAmounts%20in%20THB"),
+            "{href}"
+        );
+        assert!(href.contains("%0D%0A"), "{href}");
+        assert!(href.contains("2026-01-01%2C10%2C5%2C500000"), "{href}");
+        assert!(!href.contains('\r'), "{href}");
+        let pace_href = pace_csv_href(&report);
+        assert!(
+            pace_href.contains("2025-12-27T00%3A00%3A00Z%2Cfalse%2C%2C%2C"),
+            "{pace_href}"
+        );
+        assert_eq!(
+            report_csv_filename(&report),
+            "pms-2026-01-01-2026-01-02.csv"
+        );
+        assert_eq!(
+            pace_csv_filename(&report),
+            "pms-pace-2026-01-01-2026-01-02.csv"
+        );
+    }
+}
+
 pub fn open_requests(guest: &Guest) -> Vec<ServiceRequest> {
     guest
         .requests
@@ -14687,6 +14953,10 @@ fn ReportsBody(port: Arc<dyn PmsPort>, holding_slug: String) -> Element {
                             dt { "Tax, refunds, cancellations" }
                             dd { "{money(report.totals.tax, &report.currency)} tax · {money(report.totals.refunds, &report.currency)} refunds · {report.totals.cancellations} cancelled · {report.totals.no_shows} no-shows" }
                         }
+                    }
+                    div { class: "pms-form-actions",
+                        a { class: "pms-btn", href: "{report_csv_href(report)}", download: "{report_csv_filename(report)}", "Export CSV" }
+                        a { class: "pms-btn", href: "{pace_csv_href(report)}", download: "{pace_csv_filename(report)}", "Export pace CSV" }
                     }
                 }
                 section { class: "pms-card", aria_label: "Channels",

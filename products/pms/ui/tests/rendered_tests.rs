@@ -3020,6 +3020,86 @@ fn rendered_reports_wrong_holding_switch_suppresses_prior_report() {
     );
 }
 
+fn export_anchors(tree: &Tree, label: &str) -> Vec<Vec<(String, String)>> {
+    live_els(tree)
+        .into_iter()
+        .filter(|idx| tree.els[*idx].tag == "a" && tree.text_of(*idx).contains(label))
+        .map(|idx| tree.els[idx].attrs.clone())
+        .collect()
+}
+
+fn anchor_attr<'a>(attrs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    attrs
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn rendered_reports_exports_csv_only_after_load() {
+    let rec = Rec::new(200, &acme_report_body());
+    let port = http("acme", "acme.jesadakorn.com", rec.clone());
+    let cell = Arc::new(Mutex::new(Cell {
+        port,
+        slug: "acme".to_owned(),
+        id: String::new(),
+    }));
+    let (mut dom, mut tree, initial) = switched_dom(cell.clone(), reports_root);
+    let ready0 = settle(&mut dom, &mut tree);
+    let form = format!("{initial}{ready0}");
+    assert!(!form.contains("Export CSV"), "export before load:\n{form}");
+    assert!(
+        !form.contains("Export pace CSV"),
+        "pace export before load:\n{form}"
+    );
+    assert!(export_anchors(&tree, "Export CSV").is_empty());
+    assert!(export_anchors(&tree, "Export pace CSV").is_empty());
+    let ready = load_report(&mut dom, &mut tree, "prop1");
+    assert!(
+        ready.contains("Export CSV"),
+        "daily export missing:\n{ready}"
+    );
+    assert!(
+        ready.contains("Export pace CSV"),
+        "pace export missing:\n{ready}"
+    );
+    let daily = export_anchors(&tree, "Export CSV");
+    assert_eq!(daily.len(), 1, "{daily:?}");
+    assert_eq!(
+        anchor_attr(&daily[0], "download"),
+        Some("pms-2026-01-01-2026-01-02.csv")
+    );
+    let href = anchor_attr(&daily[0], "href").expect("daily href");
+    assert!(
+        href.starts_with("data:text/csv;charset=utf-8,%EF%BB%BF"),
+        "{href}"
+    );
+    assert!(href.contains("2026-01-01%2C10%2C5%2C500000"), "{href}");
+    assert!(
+        href.contains("2026-01-02%2C10%2C8%2C800000%2C860000"),
+        "{href}"
+    );
+    let pace = export_anchors(&tree, "Export pace CSV");
+    assert_eq!(pace.len(), 1, "{pace:?}");
+    assert_eq!(
+        anchor_attr(&pace[0], "download"),
+        Some("pms-pace-2026-01-01-2026-01-02.csv")
+    );
+    let pace_href = anchor_attr(&pace[0], "href").expect("pace href");
+    assert!(
+        pace_href.starts_with("data:text/csv;charset=utf-8,%EF%BB%BF"),
+        "{pace_href}"
+    );
+    assert!(
+        pace_href.contains("2025-12-27T00%3A00%3A00Z%2Ctrue%2C10%2C25%2C2400000"),
+        "{pace_href}"
+    );
+    assert!(
+        pace_href.contains("2026-01-03T00%3A00%3A00Z%2Ctrue%2C12%2C30%2C3000000"),
+        "{pace_href}"
+    );
+}
+
 fn acme_reservations_body() -> String {
     r#"{"data":{"properties":[],"snapshot":{"property":{"id":"prop1","companyId":"co1","branchId":"b1","name":"Hotel","businessDate":"2026-01-01","state":"open","version":1,"config":{"currency":"THB"}},"records":[{"id":"res1","kind":"reservation","version":3,"updatedAt":100,"data":{"number":"R-ACME-1","guestId":"g1","source":"direct","state":"confirmed"}},{"id":"g1","kind":"guest","version":1,"updatedAt":100,"data":{"name":"Ada"}}],"listMeta":{"section":"reservations","kind":"reservation","ids":["res1"],"from":"2025-12-02","to":"2026-03-02","page":1,"q":"","status":"","hasNext":false}},"defaultDate":"2026-01-01","permissions":["pms.reservations"],"userId":"u1"},"context":{}}"#.to_owned()
 }
