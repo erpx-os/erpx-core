@@ -2552,6 +2552,66 @@
       "path": "agent/supplementary-menus/{id}/published"
     },
     {
+      "method": "POST",
+      "path": "agent/supplementary-menus/publish-initial"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/publish"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/generate"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/published/workspace"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/pending-review"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/{id}/pending-review/decisions"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/assessments"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/{id}/permission-impact"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/{id}/disable"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/{id}/uninstall"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/submissions"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/{id}/submissions"
+    },
+    {
+      "method": "GET",
+      "path": "agent/supplementary-menus/{id}/submissions/export"
+    },
+    {
+      "method": "POST",
+      "path": "agent/supplementary-menus/{id}/submissions/{submissionId}"
+    },
+    {
+      "method": "POST",
+      "path": "workspaces/{id}/publications"
+    },
+    {
       "method": "GET",
       "path": "calendar"
     },

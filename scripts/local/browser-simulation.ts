@@ -35,6 +35,7 @@ async function assertPreparationSource(root:string,app:string,sourceFingerprint:
 import {copyReleaseArtifact} from './copy-release-artifact';
 import {workspaceCopyInput,copyWorkspaceSnapshot} from './workspace-copy-input';
 import {developmentHostOrigin,workspaceBrowserApps,workspaceBrowserBundler} from '../testing/development-host-profile';
+import {expandNativeApiPaths,loadNativeApiPaths} from './native-api-paths';
 import {linkBrowserWorkspaceModules} from '../testing/browser-workspace-modules';
 import {clonedFixtureMetadata,isolatedAiCredentialEnvironment,isClonedFixtureDocument,isCaseExecutionEvidence,moduleBrowserReleaseVerificationCompanyIds} from '../testing/browser-fixture-metadata';
 import {browserChildEnvironment} from '../testing/runner-environment';
@@ -814,7 +815,10 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
    readDatabase:{url:databases[`H00${i+1}_READ_DB`],browser:true}}));
   template.control={url:databases.CONTROL_DB,browser:true};
   if(domNative)template.webBundleDir=await assertDomBundle();
-  template.financeJournalReads=[{holdingId:'h001',companyId:'acme-co'}];template.posCompanies=[];template.crmCompanies=[];template.operationsCompanies=[];template.commerceCompanies=[];template.assetsCompanies=[];template.platformAdministrationCompanies=[];template.maintenanceCompanies=[];
+  const domFixtureCompany=domNative?String(state.fixture?.companyId??''):'';if(domNative&&!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(domFixtureCompany))throw new Error('DOM_FIXTURE_COMPANY_REQUIRED');
+  const domExtensionField=process.env.ERPX_DOM_EXTENSION_FIELD??'shift.note';if(domNative&&!/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(domExtensionField))throw new Error('DOM_EXTENSION_FIELD_INVALID');
+  template.financeJournalReads=[{holdingId:'h001',companyId:domNative?domFixtureCompany:'acme-co'}];template.posCompanies=[];template.crmCompanies=[];template.operationsCompanies=domNative?[{holdingId:'h001',companyId:domFixtureCompany}]:[];template.commerceCompanies=[];template.assetsCompanies=[];template.platformAdministrationCompanies=[];template.maintenanceCompanies=[];
+  if(domNative)template.supplementaryMenuExtensionFields=[{holdingId:'h001',companyId:domFixtureCompany,extensionFields:[domExtensionField]}];
   template.fieldServiceReads=[{holdingId:'h001',companyId:'acme-co'}];
   // The native browser runtime requires exactly three declared Holdings. The
   // module profiles seed h001/h002; add the internal Executable realm binding
@@ -825,7 +829,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
   const account=domNative?{privateBaseUrl:`http://127.0.0.1:${servicePort}`,accountOrigin:'https://account-dev-erpx.jesadakorn.com',holdingOrigins:[...new Set(['https://acme.jesadakorn.com',...workspaceApps!.map(developmentHostOrigin)])],timeoutMs:5000}:{privateBaseUrl:`http://127.0.0.1:${servicePort}`,accountOrigin:'http://account.erpxbrowser.test:3102',holdingOrigins:['http://holding.erpxbrowser.test:3102'],timeoutMs:5000};
   const work=domNative?{privateBaseUrl:`http://127.0.0.1:${servicePort}`,timeoutMs:5000,holdings:[{origin:'https://acme.jesadakorn.com',holdingSlug:'acme',holdingId:'h001'}]}:{privateBaseUrl:`http://127.0.0.1:${servicePort}`,timeoutMs:5000,holdings:[{origin:'http://holding.erpxbrowser.test:3102',holdingSlug:'acme',holdingId:'h001'}]};
   Object.assign(environment,{NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE:'loopback',ERPX_NATIVE_ORIGIN_PROFILE:'loopback',ERPX_NATIVE_ACCOUNT_SESSION_CONFIG:JSON.stringify(account),ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG:JSON.stringify(work)});
-  if(domNative)Object.assign(environment,{ERPX_DEV_NATIVE_API:`http://127.0.0.1:${servicePort}/`,ERPX_HOLDING_ROUTING:'enabled',ERPX_NATIVE_ORIGIN_PROFILE:'public',NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE:'public'});
+  if(domNative){const expandedNativePaths=expandNativeApiPaths(loadNativeApiPaths(join(root,'scripts/local/native-api-paths.json')),[{hostname:'acme.jesadakorn.com',holdingSlug:'acme'}]);if(!expandedNativePaths.paths.includes('|POST|/api/v1/holdings/acme/agent/supplementary-menus/publish-initial')||!expandedNativePaths.paths.includes('|POST|/api/v1/holdings/acme/workspaces/'))throw new Error('DOM_NATIVE_PATHS_REQUIRED');Object.assign(environment,{ERPX_DEV_NATIVE_API:`http://127.0.0.1:${servicePort}/`,ERPX_HOLDING_ROUTING:'enabled',ERPX_NATIVE_ORIGIN_PROFILE:'public',NEXT_PUBLIC_ERPX_DEV_ORIGIN_PROFILE:'public',ERPX_DEV_NATIVE_PATHS:expandedNativePaths.paths,...(expandedNativePaths.rewrites?{ERPX_DEV_NATIVE_REWRITES:expandedNativePaths.rewrites}:{})});}
   const configPath=join(directory,'browser-native-account.json');await writePrivate(configPath,template);
   const controlDb=new PostgresDatabase({connectionString:databases.CONTROL_DB,max:1});
   try{

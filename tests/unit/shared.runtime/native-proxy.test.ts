@@ -1,5 +1,6 @@
 import { afterEach,beforeEach,it,expect,vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { gwCount, gwExpand, gwIsNative, gwPlatform, gwPrefixes, gwTemplateMatches, gwTemplates, type GwFamily } from "@erpx/platform-runtime-server/public/gateway-native-templates";
 import { r3Direct, r3DirectIsNative, r3Pin, r3PinExpand, r3PinIsNative, r3Transport, r3TransportIsNative } from "@erpx/platform-runtime-server/public/r3-templates";
 import { proxy as accountProxy } from "../../../apps/account/src/proxy";
@@ -12,6 +13,7 @@ import { applicationUrl, applicationOrigin, adminCompanyHandoff, accountRecovery
 import { parseHoldingRoute } from "@erpx/platform-contracts/holding-hosts";
 import { holdingGatewayApp } from "../../../scripts/local/holding-gateway";
 import { marketingPublicRoute, nativeApiPath, proxyNativeMarketingPublic } from "../../../scripts/local/native-api-proxy";
+import { expandNativeApiPaths, loadNativeApiPaths } from "../../../scripts/local/native-api-paths";
 import type { IncomingMessage, ServerResponse } from 'node:http';
 afterEach(()=>vi.unstubAllEnvs());
 beforeEach(()=>{
@@ -543,4 +545,90 @@ it('admits only the exact native GET supplier-promise history and landed-cost re
   '/api/v1/holdings/acme/landed-costs/for-orders/order-1',
   '/api/v1/holdings/northstar/landed-costs/options/receipt-1',
  ])expect(nativeApiPath(env,url,'acme.jesadakorn.com','GET'),url).toBe(false);
+});
+it('admits only the exact author46 supplementary-menu and workspace-publication routes on the local acme browser host',()=>{
+ const pin=JSON.parse(readFileSync(new URL('../../../scripts/local/native-api-paths.json',import.meta.url),'utf8')) as {holdingPaths:{method:string;path:string}[];holdingPrefixes:string[]};
+ const expected=[
+  ['GET','agent/supplementary-menus/published'],
+  ['GET','agent/supplementary-menus/{id}/published'],
+  ['POST','agent/supplementary-menus/publish-initial'],
+  ['POST','agent/supplementary-menus/publish'],
+  ['POST','agent/supplementary-menus/generate'],
+  ['GET','agent/supplementary-menus/{id}/published/workspace'],
+  ['GET','agent/supplementary-menus/{id}/pending-review'],
+  ['POST','agent/supplementary-menus/{id}/pending-review/decisions'],
+  ['GET','agent/supplementary-menus/{id}/assessments'],
+  ['POST','agent/supplementary-menus/{id}/permission-impact'],
+  ['POST','agent/supplementary-menus/{id}/disable'],
+  ['POST','agent/supplementary-menus/{id}/uninstall'],
+  ['GET','agent/supplementary-menus/{id}/submissions'],
+  ['POST','agent/supplementary-menus/{id}/submissions'],
+  ['GET','agent/supplementary-menus/{id}/submissions/export'],
+  ['POST','agent/supplementary-menus/{id}/submissions/{submissionId}'],
+  ['POST','workspaces/{id}/publications'],
+ ] as const;
+ const key=(x:{method:string;path:string})=>`${x.method} ${x.path}`;
+ const actual=pin.holdingPaths.filter(r=>r.path.startsWith('agent/supplementary-menus')||r.path==='workspaces/{id}/publications');
+ expect(actual.map(key).sort(),actual.map(key).join(',')).toEqual(expected.map(([m,p])=>`${m} ${p}`).sort());
+ for(const [method,path] of expected)expect(pin.holdingPrefixes.some(p=>path===p||path.startsWith(p+'/')),`${method} ${path}`).toBe(false);
+ const expanded=expandNativeApiPaths(loadNativeApiPaths(fileURLToPath(new URL('../../../scripts/local/native-api-paths.json',import.meta.url))),[{hostname:'acme.jesadakorn.com',holdingSlug:'acme'}]);
+ expect(expanded.paths).toContain('acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/supplementary-menus/publish-initial');
+ expect(expanded.paths).toContain('|POST|/api/v1/holdings/acme/workspaces/');
+ expect(expanded.paths).not.toContain('/holdings/northstar/agent/supplementary-menus/publish-initial');
+ const env={ERPX_DEV_NATIVE_PATHS:expanded.paths},host='acme.jesadakorn.com',base='/api/v1/holdings/acme';
+ const valid:[string,string][]=[
+  ['POST',`${base}/agent/supplementary-menus/publish-initial`],
+  ['POST',`${base}/agent/supplementary-menus/publish`],
+  ['POST',`${base}/agent/supplementary-menus/generate`],
+  ['GET',`${base}/agent/supplementary-menus/published`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/published`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/published/workspace`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/pending-review`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/pending-review/decisions`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/assessments`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/permission-impact`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/disable`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/uninstall`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/submissions`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/submissions`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/submissions/export`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/submissions/7`],
+  ['POST',`${base}/workspaces/ws-1/publications`],
+ ];
+ const admitted=new Set(valid.map(([m,u])=>`${m} ${u}`));
+ for(const [method,url] of valid){
+  expect(nativeApiPath(env,url,host,method),`${method} ${url}`).toBe(true);
+  expect(nativeApiPath(env,url+'?view=all',host,method),`${method} ${url}?view=all`).toBe(true);
+  expect(nativeApiPath(env,url,'northstar.jesadakorn.com',method),`wrong host ${method} ${url}`).toBe(false);
+  expect(nativeApiPath(env,url,undefined,method),`no host ${method} ${url}`).toBe(false);
+  expect(nativeApiPath(env,url.replace('/holdings/acme/','/holdings/northstar/'),host,method),`wrong slug ${method} ${url}`).toBe(false);
+  for(const other of ['GET','POST','PUT','PATCH','DELETE']){
+   if(admitted.has(`${other} ${url}`))continue;
+   if(other==='POST'&&url.endsWith('/submissions/export'))continue;
+   expect(nativeApiPath(env,url,host,other),`${other} ${url}`).toBe(false);
+  }
+ }
+ for(const [method,url] of [
+  ['GET',`${base}/agent/supplementary-menus`],
+  ['POST',`${base}/agent/supplementary-menus`],
+  ['POST',`${base}/agent/supplementary-menus/publish-initial/extra`],
+  ['GET',`${base}/agent/supplementary-menus/publish`],
+  ['POST',`${base}/agent/supplementary-menus/published`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/published/extra`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/published/workspace`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/unknown`],
+  ['GET',`${base}/agent/supplementary-menus//published`],
+  ['POST',`${base}/agent/supplementary-menus/menu-1/submissions/7/extra`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/submissions/`],
+  ['GET',`${base}/agent/supplementary-menus/menu-1/submissions/7`],
+  ['GET',`${base}/agent/supplementary-menus/%2e%2e/published`],
+  ['GET',`${base}/agent/supplementary-menus/%zz/published`],
+  ['GET',`${base}/agent/supplementary-menus/menu%2F1/published`],
+  ['GET',`${base}/agent/supplementary-menu/menu-1/published`],
+  ['GET',`${base}/agent/supplementary-menus-extra/menu-1/published`],
+  ['POST',`${base}/workspaces/ws-1`],
+  ['GET',`${base}/workspaces/ws-1/publications`],
+  ['POST',`${base}/workspaces/ws-1/publications/extra`],
+  ['POST',`${base}/workspaces//publications`],
+ ] as [string,string][])expect(nativeApiPath(env,url,host,method),`${method} ${url}`).toBe(false);
 });
