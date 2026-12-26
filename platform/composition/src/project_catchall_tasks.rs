@@ -2,7 +2,10 @@
 //! assembly: Operations staff-tasks read behind the work authorizer.
 
 use crate::business_http::BusinessScopeSlugs;
-use crate::operations::{StaffWorkFactDelegates, current_staff_actor};
+use crate::operations::{
+    OperationsPurchaseHistoryAdapter, StaffWorkFactDelegates, current_staff_actor,
+    project_list_include,
+};
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
     account_inbound_http::parse_inbound_account_request,
@@ -10,7 +13,7 @@ use erpx_identity_access_server::public::{
     work_context::HoldingWorkspaceRequest,
 };
 use erpx_operations_server::public::staff_tasks::{
-    PgStaffTaskSources, PgStaffTasks, list_tasks,
+    PgStaffTaskSources, PgStaffTasks, StaffTaskRepository, list_tasks,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -108,6 +111,18 @@ impl ProjectTasksPort for ProjectCatchallTasks {
                                 actor_assignment_id: actor.assignment_id.clone(),
                                 actor_role: current.selection().assignment().role.clone(),
                             });
+                            let axes = {
+                                let connection =
+                                    repository.connection().ok_or_else(unavailable)?;
+                                OperationsPurchaseHistoryAdapter::project_task_axes(
+                                    connection,
+                                    current.holding_id(),
+                                    &actor.company_id,
+                                    now,
+                                )
+                                .await?
+                            };
+                            repository.set_project_history(project_list_include(axes));
                             let rows = list_tasks(
                                 &actor,
                                 &mut repository,

@@ -8781,6 +8781,170 @@ async fn mounted_staff_work_requires_signed_holding_session_and_serves_workspace
 }
 
 #[tokio::test]
+async fn mounted_admin_private_project_task_approval_reroute_replays_and_public_stays_hidden() {
+    use serde_json::{Value, json};
+
+    account::with_system(|system| async move {
+        let prepared = finance_facts::setup_without_finance_references(system).await;
+        let pool = &prepared.system.holdings[0];
+        sqlx::raw_sql(
+            r#"INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status)
+               VALUES ('*','custom_reroute_admin','Reroute admin',false,1,'active'),
+                      ('*','custom_reroute_writer','Reroute writer',false,1,'active');
+               INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at)
+               VALUES ('*','custom_reroute_admin',1,'["organization.manage","module.operations.read","records.read","records.write"]','[]','["holding"]','fixture',0),
+                      ('*','custom_reroute_writer',1,'["module.operations.read","records.read","records.write"]','[]','["holding"]','fixture',0);
+               UPDATE assignments SET role='custom_reroute_admin', modules_json='["operations"]', valid_from=0, valid_until=4102444800000
+               WHERE id='finance-fixture-a';
+               UPDATE assignments SET role='custom_reroute_writer', modules_json='["operations"]', valid_from=0, valid_until=4102444800000
+               WHERE id='finance-fixture-b';
+               INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,created_by,created_at,updated_at)
+               VALUES ('reroute-approver-person','reroute-approver','company','Reroute approver','TH','active','fixture-a',0,0);
+               INSERT INTO hr_engagements(id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,created_by,created_at,updated_at)
+               VALUES ('reroute-approver-engagement','reroute-approver-person','company','employee','salaried','active','2020-01-01','2999-12-31','Staff','THB','fixture-a',0,0);
+               INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind)
+               VALUES ('reroute-approver-a','reroute-approver','custom_reroute_writer','[]','company',0,9000000000000,1,'holding');
+               INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,version,reason,evidence,updated_at)
+               VALUES ('company','projects',1,'active',0,1,'Project reroute fixture','synthetic evidence',0);
+               INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)
+               SELECT 'reroute-project-grant',company_id,package_id,'fixture-a','fixture',NULL,
+                 jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0
+               FROM company_package_grants WHERE company_id='company' AND package_id='projects';
+               INSERT INTO staff_projects(id,company_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status)
+               VALUES ('reroute-project','company','Project reroute project','Fixture project','fixture-a',1,0,0,'active');
+               INSERT INTO staff_tasks(id,company_id,project_id,title,creator_user_id,assignee_user_id,due_at,state,version,created_at,updated_at)
+               VALUES ('reroute-task','company','reroute-project','Project reroute task','fixture-b','fixture-b',4102444800000,'start_approval',3,1,1);
+               INSERT INTO approval_instances(id,company_id,record_type,record_id,phase,cycle,requester_user_id,assignee_user_id,state,current_step,version,created_at,updated_at)
+               VALUES ('reroute-approval','company','task','reroute-task','start',1,'fixture-b','fixture-b','pending',0,2,1,1);
+               INSERT INTO approval_steps(id,instance_id,ordinal,approver_user_id,authority,state)
+               VALUES ('reroute-step','reroute-approval',0,'fixture-b','named','pending');
+               INSERT INTO flow_routes(company_id,kind,record_id,version,defaults_revision,steps_json,created_at)
+               VALUES ('company','staff_task','reroute-task',1,1,'{"start_0":{"primaryUserId":"fixture-b"}}',1);"#,
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let mut config = document(&prepared.system).await;
+        config["operationsCompanies"] = json!([{"holdingId":"h001","companyId":"company"}]);
+        let runtime = assemble_development_api(
+            DevelopmentApiConfiguration::parse(&config.to_string()).unwrap(),
+            prepared.system.scenario.clock.clone(),
+            Arc::new(SystemAuthenticationSecrets),
+        )
+        .await
+        .unwrap();
+        let router = runtime.router();
+        check_and_close(runtime, async {
+            let route = "/api/v1/holdings/acme/staff-tasks/approval/reroute-approval/reroute";
+            let body = r#"{"approverUserId":"reroute-approver","reason":"Current approver is unavailable","expectedVersion":3,"instanceVersion":2}"#;
+            let call = |cookie: Option<String>, assignment: &str, revision: &str, public: bool| {
+                let mut request = Request::builder()
+                    .method("POST")
+                    .uri(route)
+                    .header("host", "acme.example.test")
+                    .header("origin", "https://acme.example.test")
+                    .header("content-type", "application/json")
+                    .header("idempotency-key", "reroute-admin-private-key")
+                    .header("x-erpx-context-company", "company")
+                    .header("x-erpx-context-assignment", assignment)
+                    .header("x-erpx-context-assignment-version", "3")
+                    .header("x-erpx-context-revision", revision);
+                if let Some(cookie) = cookie {
+                    request = request.header("cookie", cookie);
+                }
+                if public {
+                    request = request.header("x-erpx-api-transport", "public");
+                }
+                let request = request.body(Body::from(body)).unwrap();
+                let router = router.clone();
+                async move {
+                    let response = router.oneshot(request).await.unwrap();
+                    let status = response.status();
+                    let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
+                    (status, serde_json::from_slice::<Value>(&bytes).unwrap())
+                }
+            };
+            let counts = || {
+                sqlx::query_as::<_, (i64, i64, i64, i64)>(
+                    "SELECT (SELECT count(*) FROM command_receipts WHERE command_id='reroute-admin-private-key'),
+                            (SELECT count(*) FROM approval_decisions WHERE command_id='reroute-admin-private-key'),
+                            (SELECT count(*) FROM audit_events WHERE command_id='reroute-admin-private-key'),
+                            (SELECT count(*) FROM outbox_events WHERE command_id='reroute-admin-private-key')",
+                )
+                .fetch_one(pool.raw())
+            };
+            let state = || {
+                sqlx::query_as::<_, (String, i64, i64)>(
+                    "SELECT (SELECT approver_user_id FROM approval_steps WHERE id='reroute-step'),
+                            (SELECT version FROM staff_tasks WHERE id='reroute-task'),
+                            (SELECT version FROM approval_instances WHERE id='reroute-approval')",
+                )
+                .fetch_one(pool.raw())
+            };
+            let admin = Some(format!("__Host-erpx-product={}", prepared.maker_token.expose()));
+            let writer = Some(format!("__Host-erpx-product={}", prepared.reviewer_token.expose()));
+            assert_eq!(state().await.unwrap(), ("fixture-b".to_owned(), 3, 2));
+            let (status, denied) = call(admin.clone(), "finance-fixture-a", "7", true).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{denied}");
+            let (status, denied) = call(None, "finance-fixture-a", "7", false).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{denied}");
+            let (status, denied) = call(writer, "finance-fixture-b", "7", false).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+            assert_eq!(denied["error"]["code"], "TASK_REROUTE_FORBIDDEN");
+            let (status, denied) = call(admin.clone(), "finance-fixture-a", "6", false).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+            assert_eq!(counts().await.unwrap(), (0, 0, 0, 0));
+            assert_eq!(state().await.unwrap(), ("fixture-b".to_owned(), 3, 2));
+            let (status, first) = call(admin.clone(), "finance-fixture-a", "7", false).await;
+            assert_eq!(status, StatusCode::OK, "{first}");
+            assert_eq!(
+                first["data"],
+                json!({"id":"reroute-task","instanceId":"reroute-approval","version":4})
+            );
+            assert_eq!(first["context"]["companyId"], "company");
+            assert_eq!(first["context"]["assignmentId"], "finance-fixture-a");
+            assert_eq!(
+                call(admin, "finance-fixture-a", "7", false).await,
+                (StatusCode::OK, first)
+            );
+            assert_eq!(state().await.unwrap(), ("reroute-approver".to_owned(), 4, 3));
+            assert_eq!(counts().await.unwrap(), (1, 1, 1, 1));
+            let decision: (String, String, String, String) = sqlx::query_as(
+                "SELECT action,previous_approver_user_id,approver_user_id,reason FROM approval_decisions WHERE command_id='reroute-admin-private-key'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(
+                decision,
+                (
+                    "reroute".into(),
+                    "fixture-b".into(),
+                    "reroute-approver".into(),
+                    "Current approver is unavailable".into()
+                )
+            );
+            let steps: String = sqlx::query_scalar(
+                "SELECT steps_json FROM flow_routes WHERE company_id='company' AND kind='staff_task' AND record_id='reroute-task'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert!(steps.contains("reroute-approver"), "{steps}");
+            let notification: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM staff_notifications WHERE record_type='task' AND record_id='reroute-task' AND user_id='reroute-approver' AND message='Approval rerouted to you'",
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(notification, 1);
+        })
+        .await;
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn shared_files_bind_witness_rechecks_scoped_compatibility_event() {
     use erpx_platform_composition::field_attachment_link_routing::{
         BindSetRoute, NativeGenericBindOwner, inspect_bind_set_routing,

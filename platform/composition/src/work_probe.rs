@@ -4674,8 +4674,17 @@ impl DomainWorkProbe for WorkSnapshotProbe {
     ) -> PgWorkFuture<'a, Vec<StaffTaskWorkRow>, BusinessError> {
         Box::pin(async move {
             let actor = crate::operations::current_staff_actor(current);
+            let axes = crate::operations::OperationsPurchaseHistoryAdapter::project_task_axes(
+                &mut *connection,
+                current.holding_id(),
+                &actor.company_id,
+                now.get(),
+            )
+            .await?;
             let mut repository =
                 erpx_operations_server::public::staff_tasks::PgStaffTasks::new(connection);
+            repository
+                .set_project_history(crate::operations::project_list_include(axes));
             let mut sources = erpx_operations_server::public::staff_tasks::PgStaffTaskSources::new(
                 crate::operations::StaffWorkFactDelegates {
                     now: now.get(),
@@ -4694,19 +4703,44 @@ impl DomainWorkProbe for WorkSnapshotProbe {
             .await?;
             Ok(rows
                 .into_iter()
-                .map(|row| StaffTaskWorkRow {
-                    id: row.id,
-                    title: row.title,
-                    state: row.state,
-                    assignee_name: row.assignee_name,
-                    assignee_user_id: row.assignee_user_id,
-                    creator_user_id: row.creator_user_id,
-                    project_title: row.project_title,
-                    due_at: row.due_at,
-                    updated_at: row.updated_at,
-                    permitted_actions: row.permitted_actions,
-                    blocked_reason: row.blocked_reason,
-                    current_approver_name: row.current_approver_name,
+                .map(|row| {
+                    let mut permitted_actions = row.permitted_actions;
+                    let mut blocked_reason = row.blocked_reason;
+                    if row.project_id.is_some() {
+                        if let Some((_, new_work, settle_existing)) = axes {
+                            let before = permitted_actions.len();
+                            permitted_actions.retain(|action| {
+                                crate::operations::project_action_qualifies(
+                                    action,
+                                    new_work,
+                                    settle_existing,
+                                )
+                            });
+                            if blocked_reason.is_none()
+                                && permitted_actions.is_empty()
+                                && before > 0
+                            {
+                                blocked_reason = Some(
+                                    "This retained Project task is available for history."
+                                        .to_owned(),
+                                );
+                            }
+                        }
+                    }
+                    StaffTaskWorkRow {
+                        id: row.id,
+                        title: row.title,
+                        state: row.state,
+                        assignee_name: row.assignee_name,
+                        assignee_user_id: row.assignee_user_id,
+                        creator_user_id: row.creator_user_id,
+                        project_title: row.project_title,
+                        due_at: row.due_at,
+                        updated_at: row.updated_at,
+                        permitted_actions,
+                        blocked_reason,
+                        current_approver_name: row.current_approver_name,
+                    }
                 })
                 .collect())
         })

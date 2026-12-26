@@ -9,6 +9,12 @@ use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadSc
 use erpx_platform_composition::project_members::ProjectMemberBackend;
 use erpx_platform_composition::project_read::ProjectReadBackend;
 use erpx_platform_composition::project_task_creation::ProjectTaskCreationBackend;
+use erpx_platform_composition::project_catchall_tasks::ProjectCatchallTasks;
+use erpx_projects_server::public::project_catchall_backend::DelegatingProjectsCatchallBackend;
+use erpx_projects_server::public::project_catchall_http::{
+    ProjectsCatchallTarget, projects_catchall_router,
+};
+use erpx_projects_server::public::project_catchall_receipt::ReceiptVerifyingProjectsCatchallBackend;
 use erpx_platform_composition::projects::{
     ProjectsBackend, ProjectsConfiguration, ProjectsService,
 };
@@ -272,6 +278,107 @@ fn router(p: &review::Prepared) -> axum::Router {
         }])
         .unwrap(),
     )
+}
+
+fn catchall_router(p: &review::Prepared) -> axum::Router {
+    let service = Arc::new(ProjectsService::new(
+        p.authorizer.clone(),
+        ProjectsConfiguration::new(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+        Arc::new(current_package_catalogue().unwrap()),
+        p.system.holdings[0].clone(),
+    ));
+    let policy = Arc::new(review::account::fixture::account::policy());
+    let scopes: Arc<dyn BusinessScopeSlugs> = Arc::new(FinanceJournalReadScopeHeaders);
+    let backend = Arc::new(ProjectsBackend::new(
+        policy.clone(),
+        scopes.clone(),
+        service,
+    ));
+    let read_backend = Arc::new(ProjectReadBackend::new(
+        p.system.holdings[0].clone(),
+        p.system.scenario.clock.clone(),
+        HoldingId::new("h001").unwrap(),
+        Arc::new(current_package_catalogue().unwrap()),
+        PackageEnforcementMode::Enforced,
+        policy.clone(),
+        scopes.clone(),
+        p.authorizer.clone(),
+        CompanyId::new("company").unwrap(),
+    ));
+    let member_backend = Arc::new(ProjectMemberBackend::new(
+        p.system.holdings[0].clone(),
+        policy.clone(),
+        scopes.clone(),
+        p.authorizer.clone(),
+        HoldingId::new("h001").unwrap(),
+        Arc::new(BTreeSet::from([CompanyId::new("company").unwrap()])),
+    ));
+    let tasks = Arc::new(ProjectCatchallTasks::new(
+        p.authorizer.clone(),
+        policy,
+        scopes,
+        CompanyId::new("company").unwrap(),
+        p.system.scenario.clock.clone(),
+    ));
+    projects_catchall_router(vec![ProjectsCatchallTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: Arc::new(ReceiptVerifyingProjectsCatchallBackend {
+            inner: Arc::new(DelegatingProjectsCatchallBackend {
+                read: read_backend,
+                members: member_backend,
+                save: backend.clone(),
+                milestones: backend.clone(),
+                actuals: backend,
+                tasks,
+            }),
+        }),
+    }])
+    .unwrap()
+}
+
+async fn grant_ops(p: &review::Prepared, revision: i64, permissions: &[&str], version: i64) {
+    let pool = p.system.holdings[0].raw();
+    sqlx::query(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',$2,$1::jsonb,'[]','[\"holding\",\"branch\"]','fixture',0)",
+    )
+    .bind(serde_json::to_string(&permissions).unwrap())
+    .bind(revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE iam_roles SET published_revision=$1 WHERE company_id='*' AND id='custom_finance_review'",
+    )
+    .bind(revision)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE assignments SET modules_json='[\"finance\",\"projects\",\"operations\"]',version=$1 WHERE id='finance-fixture-a'",
+    )
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "UPDATE assignments SET modules_json='[\"finance\",\"projects\",\"operations\"]' WHERE id='finance-fixture-b'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_version=$1 WHERE assignment_id='finance-fixture-a'",
+    )
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], version: i64) {
@@ -2505,6 +2612,195 @@ async fn projects_live_task_creation_workspace_authorized_and_denied_gates() {
         assert_eq!(creation_snapshot(pool, &id).await, before);
         assert_eq!(creation_snapshot(pool, foreign_id).await, foreign_before);
         assert_eq!(creation_snapshot(pool, completed_id).await, completed_before);
+    })
+    .await;
+}
+
+async fn catchall_task_snapshot(
+    pool: &sqlx::PgPool,
+    task_id: &str,
+    project_id: &str,
+) -> (String, String, String, i64, String, i64, i64) {
+    sqlx::query_as(
+        "SELECT (SELECT title FROM staff_tasks WHERE id=$1),\
+         (SELECT creator_user_id FROM staff_tasks WHERE id=$1),\
+         (SELECT assignee_user_id FROM staff_tasks WHERE id=$1),\
+         (SELECT due_at::bigint FROM staff_tasks WHERE id=$1),\
+         (SELECT state FROM staff_tasks WHERE id=$1),\
+         (SELECT version::bigint FROM staff_tasks WHERE id=$1),\
+         (SELECT count(*)::bigint FROM staff_tasks WHERE project_id=$2)",
+    )
+    .bind(task_id)
+    .bind(project_id)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn projects_live_catchall_task_list_authorized_revoked_and_no_mutation() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_ops(
+            &p,
+            2,
+            &[
+                "records.read",
+                "records.write",
+                "module.projects.read",
+                "module.operations.read",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let pool = p.system.holdings[0].raw();
+        let id = "project-projects-live-catchall-tasks-1";
+        let task_id = "task-projects-live-catchall-1";
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,branch_id,department_id,title,description,owner_user_id,version,created_at,updated_at,lifecycle_status) VALUES \
+             ('project-projects-live-catchall-tasks-1','company',NULL,NULL,'Catchall task delivery','Catchall task list','fixture-a',1,0,0,'active');\
+             INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) VALUES \
+             ('project-projects-live-catchall-tasks-1','fixture-b','fixture-a',0);\
+             INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) VALUES \
+             ('task-projects-live-catchall-1','company',NULL,NULL,'Catchall history task','fixture-a','fixture-b',1790000000000,'project-projects-live-catchall-tasks-1','[]','[]','ready',1,0,0)",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(catchall_router(&p)).await;
+        let before = creation_snapshot(pool, id).await;
+        let task_before = catchall_task_snapshot(pool, task_id, id).await;
+        assert_eq!(
+            task_before,
+            (
+                "Catchall history task".to_owned(),
+                "fixture-a".to_owned(),
+                "fixture-b".to_owned(),
+                1790000000000,
+                "ready".to_owned(),
+                1,
+                1
+            )
+        );
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["project"]["id"], id, "{detail}");
+        assert_eq!(
+            detail["data"]["project"]["title"], "Catchall task delivery",
+            "{detail}"
+        );
+        assert_eq!(detail["data"]["project"]["company_id"], "company", "{detail}");
+        let members: Vec<&str> = detail["data"]["members"]
+            .as_array()
+            .expect("catchall members")
+            .iter()
+            .filter_map(|row| row["user_id"].as_str())
+            .collect();
+        assert_eq!(members, vec!["fixture-b"], "{detail}");
+        let tasks = detail["data"]["tasks"]
+            .as_array()
+            .expect("catchall tasks");
+        assert_eq!(tasks.len(), 1, "{detail}");
+        assert_eq!(tasks[0]["id"], task_id, "{detail}");
+        assert_eq!(tasks[0]["title"], "Catchall history task", "{detail}");
+        assert_eq!(tasks[0]["project_id"], id, "{detail}");
+        assert_eq!(tasks[0]["creator_user_id"], "fixture-a", "{detail}");
+        assert_eq!(tasks[0]["assignee_user_id"], "fixture-b", "{detail}");
+        assert_eq!(tasks[0]["due_at"], 1790000000000i64, "{detail}");
+        assert_eq!(tasks[0]["state"], "ready", "{detail}");
+        assert_eq!(creation_snapshot(pool, id).await, before);
+        assert_eq!(
+            catchall_task_snapshot(pool, task_id, id).await,
+            task_before
+        );
+
+        grant_ops(
+            &p,
+            3,
+            &["records.read", "records.write", "module.projects.read"],
+            5,
+        )
+        .await;
+        let (status, denied) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs(&p, "5", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["error"]["code"], "MODULE_UNAVAILABLE", "{denied}");
+        assert!(denied.get("data").is_none(), "{denied}");
+        let denied_text = denied.to_string();
+        assert!(!denied_text.contains(id), "{denied}");
+        assert!(!denied_text.contains("Catchall task delivery"), "{denied}");
+        assert!(!denied_text.contains(task_id), "{denied}");
+        assert_eq!(creation_snapshot(pool, id).await, before);
+        assert_eq!(
+            catchall_task_snapshot(pool, task_id, id).await,
+            task_before
+        );
+
+        grant_ops(
+            &p,
+            4,
+            &[
+                "records.read",
+                "records.write",
+                "module.projects.read",
+                "module.operations.read",
+            ],
+            6,
+        )
+        .await;
+        let (status, restored) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/projects/{id}"),
+            hdrs(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{restored}");
+        assert_eq!(restored["data"]["project"]["id"], id, "{restored}");
+        assert_eq!(
+            restored["data"]["project"]["title"], "Catchall task delivery",
+            "{restored}"
+        );
+        assert_eq!(restored["data"]["project"]["company_id"], "company", "{restored}");
+        let members: Vec<&str> = restored["data"]["members"]
+            .as_array()
+            .expect("restored catchall members")
+            .iter()
+            .filter_map(|row| row["user_id"].as_str())
+            .collect();
+        assert_eq!(members, vec!["fixture-b"], "{restored}");
+        let tasks = restored["data"]["tasks"]
+            .as_array()
+            .expect("restored catchall tasks");
+        assert_eq!(tasks.len(), 1, "{restored}");
+        assert_eq!(tasks[0]["id"], task_id, "{restored}");
+        assert_eq!(tasks[0]["title"], "Catchall history task", "{restored}");
+        assert_eq!(tasks[0]["project_id"], id, "{restored}");
+        assert_eq!(tasks[0]["creator_user_id"], "fixture-a", "{restored}");
+        assert_eq!(tasks[0]["assignee_user_id"], "fixture-b", "{restored}");
+        assert_eq!(tasks[0]["due_at"], 1790000000000i64, "{restored}");
+        assert_eq!(tasks[0]["state"], "ready", "{restored}");
+        assert_eq!(creation_snapshot(pool, id).await, before);
+        assert_eq!(
+            catchall_task_snapshot(pool, task_id, id).await,
+            task_before
+        );
     })
     .await;
 }

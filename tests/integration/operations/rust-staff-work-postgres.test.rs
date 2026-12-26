@@ -3,7 +3,8 @@
 #[path = "../../support/operations/rust-operations-database.rs"]
 mod fixture;
 use erpx_operations_server::public::staff_tasks::{
-    AlertPlan, ApprovalView, PgStaffTaskSources, PgStaffTasks, PostFact, ProjectFact, RouteFact,
+    AlertPlan, ApprovalView, MAX_LIST, PgStaffTaskSources, PgStaffTasks, PostFact, ProjectFact,
+    RouteFact,
     SaveTaskCommand, SaveTaskPlan, StaffTaskActor, StaffTaskFactDelegates, StaffTaskFuture,
     StaffTaskRepository, TaskReceipt, TaskScope, TransitionTaskCommand, TransitionTaskPlan,
     list_tasks, lock_staff_task_sources, plan_transition, staff_task_work_rows, task_detail,
@@ -97,7 +98,7 @@ fn save_plan(key: &str, now: i64) -> SaveTaskPlan {
 #[allow(clippy::drop_non_drop)]
 #[tokio::test]
 async fn creates_transitions_and_replays_staff_tasks_with_a_ledger() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         let mut tx = serializable(&holding).await;
@@ -186,7 +187,7 @@ async fn creates_transitions_and_replays_staff_tasks_with_a_ledger() {
 
 #[tokio::test]
 async fn rejects_a_replayed_key_with_a_different_fingerprint() {
-    fixture::with_database(1, |holding| async move {
+    fixture::with_staff_work_database(1, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         let mut tx = serializable(&holding).await;
@@ -243,7 +244,7 @@ impl StaffTaskFactDelegates for SameUnitDelegates {
 
 #[tokio::test]
 async fn sources_resolve_facts_inside_the_repository_unit() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         let mut tx = serializable(&holding).await;
@@ -263,7 +264,7 @@ async fn sources_resolve_facts_inside_the_repository_unit() {
 
 #[tokio::test]
 async fn alerts_are_deduplicated_by_owner_notification_identity() {
-    fixture::with_database(1, |holding| async move {
+    fixture::with_staff_work_database(1, |holding| async move {
         migrate(&holding).await;
         let now = NOW.load(Ordering::SeqCst);
         sqlx::raw_sql(
@@ -396,7 +397,7 @@ impl StaffTaskFactDelegates for WorkDelegates {
 
 #[tokio::test]
 async fn staff_task_work_rows_scope_actions_and_blocked_over_postgres() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         sqlx::raw_sql(
             "INSERT INTO staff_projects(id,company_id,title,owner_user_id,version,created_at,updated_at) VALUES\
@@ -561,7 +562,7 @@ impl StaffTaskFactDelegates for PostDelegates {
 
 #[tokio::test]
 async fn work_rows_skip_unreadable_post_tasks_and_derive_service_route_flag() {
-    fixture::with_database(2, |holding| async move {
+    fixture::with_staff_work_database(2, |holding| async move {
         migrate(&holding).await;
         sqlx::raw_sql(
             "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
@@ -643,6 +644,91 @@ async fn work_rows_skip_unreadable_post_tasks_and_derive_service_route_flag() {
         assert_eq!(detail.task.id, "task-post-readable");
         assert_eq!(detail.task.source_post_id.as_deref(), Some("post-readable"));
 
+        tx.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn project_history_gate_excludes_newer_project_rows_and_preserves_visible_overflow() {
+    fixture::with_staff_work_database(2, |holding| async move {
+        migrate(&holding).await;
+        sqlx::raw_sql(
+            "INSERT INTO staff_projects(id,company_id,title,owner_user_id,version,created_at,updated_at) VALUES\
+             ('proj-1','company','Website relaunch','proj-owner',1,0,0);\
+             INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) VALUES\
+             ('task-visible','company','branch','department','Visible task','creator','worker',1790000000000,NULL,'[]','[]','ready',1,0,0);",
+        )
+        .execute(holding.raw())
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) \
+             SELECT 'task-proj-'||lpad(i::text,3,'0'),'company','branch','department','Project task','creator','worker',1790000000000,'proj-1','[]','[]','ready',1,0,10000+i \
+             FROM generate_series($1,$2) AS s(i)",
+        )
+        .bind(0_i64)
+        .bind(MAX_LIST as i64)
+        .execute(holding.raw())
+        .await
+        .unwrap();
+
+        let mut tx = serializable(&holding).await;
+        lock_staff_task_sources(&mut tx).await.unwrap();
+        let mut repository = PgStaffTasks::new(&mut tx);
+        let actor = actor();
+
+        let crowded = repository.list(&actor, None).await.unwrap_err();
+        assert!(
+            matches!(
+                crowded,
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    erpx_platform_shared_server::public::BusinessError {
+                        code: "TASK_LIST_LIMIT",
+                        ..
+                    }
+                )
+            ),
+            "ungated project history crowds out the ordinary task: {crowded:?}"
+        );
+
+        repository.set_project_history(false);
+        let rows = repository.list(&actor, None).await.unwrap();
+        assert_eq!(rows.len(), 1, "excluded project rows stay out of the ordinary list");
+        assert_eq!(rows[0].id, "task-visible");
+        assert!(
+            repository.list(&actor, Some("proj-1")).await.unwrap().is_empty(),
+            "history=false explicit project filter never exposes denied project tasks"
+        );
+
+        let connection = repository.connection().unwrap();
+        sqlx::query(
+            "INSERT INTO staff_tasks(id,company_id,branch_id,department_id,title,creator_user_id,\
+             assignee_user_id,due_at,project_id,start_approvers_json,completion_approvers_json,state,version,created_at,updated_at) \
+             SELECT 'task-vis-'||lpad(i::text,3,'0'),'company','branch','department','Visible task','creator','worker',1790000000000,NULL,'[]','[]','ready',1,0,20000+i \
+             FROM generate_series($1,$2) AS s(i)",
+        )
+        .bind(1_i64)
+        .bind(MAX_LIST as i64)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+
+        let overflow = repository.list(&actor, None).await.unwrap_err();
+        assert!(
+            matches!(
+                overflow,
+                erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+                    erpx_platform_shared_server::public::BusinessError {
+                        code: "TASK_LIST_LIMIT",
+                        ..
+                    }
+                )
+            ),
+            "visible overflow still refuses: {overflow:?}"
+        );
         tx.rollback().await.unwrap();
     })
     .await;
