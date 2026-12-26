@@ -15459,6 +15459,70 @@ async fn assemble_checked(
             );
         }
     }
+    #[cfg(feature = "existing-business")]
+    {
+        let publications = Arc::new(
+            crate::workspace_publication::WorkspacePublicationService::new(
+                config
+                    .holdings
+                    .iter()
+                    .enumerate()
+                    .map(|(index, holding)| {
+                        (
+                            holding.registration.slug.clone(),
+                            pools[index + 1].clone(),
+                        )
+                    }),
+                config.supplementary_menu_approved(),
+            ),
+        );
+        let mut publication_targets = Vec::new();
+        for (index, holding) in config.holdings.iter().enumerate() {
+            for company in config
+                .supplementary_menu_extension_fields
+                .iter()
+                .filter_map(|((holding_id, company), fields)| {
+                    (holding_id == &holding.registration.holding_id && !fields.is_empty())
+                        .then_some(company)
+                })
+            {
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[index + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_WORKSPACE_PUBLICATION_CONFIGURATION_INVALID")?,
+                );
+                publication_targets.push(
+                    crate::workspace_publication_http::WorkspacePublicationRegistration::new(
+                        holding.host.clone(),
+                        holding.registration.slug.clone(),
+                        holding.registration.holding_id.clone(),
+                        company.clone(),
+                        authorizer,
+                        publications.clone(),
+                        clock.clone(),
+                    )
+                    .into_target()
+                    .map_err(|_| "PRIVATE_API_WORKSPACE_PUBLICATION_CONFIGURATION_INVALID")?,
+                );
+            }
+        }
+        if !publication_targets.is_empty() {
+            router = router.merge(
+                crate::workspace_publication_http::workspace_publication_http_router(
+                    config.policy.clone(),
+                    Arc::new(FinanceJournalReadScopeHeaders),
+                    publication_targets,
+                )
+                .map_err(|_| "PRIVATE_API_WORKSPACE_PUBLICATION_CONFIGURATION_INVALID")?,
+            );
+        }
+    }
     // Workflow wf3a13 planner (Company reads/writes, Holding reads and the
     // executing route) mounts independently of the business catalogue,
     // mirroring the Customer Authority wave3 mount below. The planner is

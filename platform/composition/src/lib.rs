@@ -752,6 +752,8 @@ pub mod workspace_query_http;
 #[cfg(feature = "existing-business")]
 pub mod workspace_publication;
 #[cfg(feature = "existing-business")]
+pub mod workspace_publication_http;
+#[cfg(feature = "existing-business")]
 pub mod workspace_submission;
 #[cfg(feature = "existing-business")]
 pub mod workspace_submission_http;
