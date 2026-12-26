@@ -318,7 +318,7 @@ const SQL_RD_PMS_BOOKING_PUBLICATIONS: &str = "SELECT id FROM attachment_publica
 /// planned. Company isolation stays in the owner SQL via the company bind.
 pub const RD_RECORDS_EVIDENCE_SETS: &str = "RD_RECORDS_EVIDENCE_SETS";
 pub const RD_FILES_USED_STORAGE: &str = "RD_FILES_USED_STORAGE";
-const SQL_RD_FILES_USED_STORAGE: &str = "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=$1 AND state IN ('reserved','stored')"; // binds=1
+const SQL_RD_FILES_USED_STORAGE: &str = "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger WHERE company_id=$1 AND state IN ('reserved','stored')"; // binds=1
 pub const RD_FILES_PENDING_STORAGE: &str = "RD_FILES_PENDING_STORAGE";
 pub const RD_FILES_SET_BY_ID: &str = "RD_FILES_SET_BY_ID";
 const SQL_RD_FILES_SET_BY_ID: &str = "SELECT * FROM attachment_sets WHERE id=$1 AND company_id=$2"; // binds=2
@@ -500,7 +500,7 @@ pub const RD_FILES_DOCUMENT_DERIVATIVE: &str = "RD_FILES_DOCUMENT_DERIVATIVE";
 const SQL_RD_FILES_DOCUMENT_DERIVATIVE: &str = "SELECT id,checksum_sha256 FROM attachment_derivatives WHERE attachment_id=$1 AND page_number=$2 AND original_checksum=$3"; // binds=3
 
 const SQL_RD_FILES_ORPHAN_COLUMNS: &str = "SELECT table_name,column_name FROM information_schema.columns WHERE table_schema='public' AND (data_type IN ('text','character varying','json','jsonb') OR udt_name IN ('_text','_varchar')) AND table_name NOT LIKE 'pg_%' ORDER BY table_name,column_name"; // binds=0
-const SQL_RD_FILES_BETA_MANAGEMENT_STORAGE: &str = "SELECT COALESCE(SUM(a.bytes),0)+COALESCE((SELECT SUM(bytes) FROM attachment_derivatives WHERE company_id=$1),0) bytes FROM attachments a WHERE a.revoked_at IS NULL AND (\n               (a.owner_type='social_draft' AND EXISTS(SELECT 1 FROM social_post_drafts p WHERE p.id=a.owner_id AND p.company_id=$2)) OR\n               (a.owner_type='staff_task' AND EXISTS(SELECT 1 FROM staff_tasks t WHERE t.id=a.owner_id AND t.company_id=$3)) OR\n               (a.owner_type='expense_claim' AND EXISTS(SELECT 1 FROM finance_expenses e WHERE e.id=a.owner_id AND e.company_id=$4)) OR\n               (a.owner_type='expense_payment' AND EXISTS(SELECT 1 FROM expense_payment_drafts e WHERE e.id=a.owner_id AND e.company_id=$5)) OR\n               (a.owner_type='leave_request' AND EXISTS(SELECT 1 FROM leave_requests l WHERE l.id=a.owner_id AND l.company_id=$6)))"; // binds=6
+const SQL_RD_FILES_BETA_MANAGEMENT_STORAGE: &str = "SELECT (COALESCE(SUM(a.bytes),0)+COALESCE((SELECT SUM(bytes) FROM attachment_derivatives WHERE company_id=$1),0))::bigint bytes FROM attachments a WHERE a.revoked_at IS NULL AND (\n               (a.owner_type='social_draft' AND EXISTS(SELECT 1 FROM social_post_drafts p WHERE p.id=a.owner_id AND p.company_id=$2)) OR\n               (a.owner_type='staff_task' AND EXISTS(SELECT 1 FROM staff_tasks t WHERE t.id=a.owner_id AND t.company_id=$3)) OR\n               (a.owner_type='expense_claim' AND EXISTS(SELECT 1 FROM finance_expenses e WHERE e.id=a.owner_id AND e.company_id=$4)) OR\n               (a.owner_type='expense_payment' AND EXISTS(SELECT 1 FROM expense_payment_drafts e WHERE e.id=a.owner_id AND e.company_id=$5)) OR\n               (a.owner_type='leave_request' AND EXISTS(SELECT 1 FROM leave_requests l WHERE l.id=a.owner_id AND l.company_id=$6)))"; // binds=6
 pub const RD_FILES_ORPHAN_SEALED: &str = "RD_FILES_ORPHAN_SEALED";
 const SQL_RD_FILES_ORPHAN_SEALED: &str = "SELECT id,object_sha256,manifest_sha256,bytes,preservation_mode FROM attachment_orphan_preservations WHERE object_key=$1"; // binds=1
 pub const RD_FILES_ORPHAN_PRIOR: &str = "RD_FILES_ORPHAN_PRIOR";
@@ -579,7 +579,7 @@ pub const RD_FILES_RECONCILE_UPLOAD_INTENTS: &str = "RD_FILES_RECONCILE_UPLOAD_I
 const SQL_RD_FILES_RECONCILE_UPLOAD_INTENTS: &str = "SELECT staging_key,quarantine_key,final_key FROM upload_intents WHERE status IN ('pending','uploaded')"; // binds=0
 pub const RD_FILES_LEDGER_STORED_BYTES: &str = "RD_FILES_LEDGER_STORED_BYTES";
 const SQL_RD_FILES_LEDGER_STORED_BYTES: &str =
-    "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE state='stored'"; // binds=0
+    "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger WHERE state='stored'"; // binds=0
 pub const RD_FILES_LEDGER_DUPLICATE_KEYS: &str = "RD_FILES_LEDGER_DUPLICATE_KEYS";
 const SQL_RD_FILES_LEDGER_DUPLICATE_KEYS: &str = "SELECT count(*) AS count FROM (SELECT object_key FROM attachment_storage_ledger WHERE state='stored' GROUP BY object_key HAVING count(*)>1) duplicates"; // binds=0
 
@@ -711,7 +711,7 @@ const SQL_RD_FILES_DRAFT_LINK_COUNT: &str = "SELECT count(*) AS count FROM attac
 
 const SQL_RD_FILES_PUBLICATION_ORDER_VERSION: &str = "SELECT version FROM attachment_publication_orders WHERE company_id=$1 AND target_type=$2 AND target_id=$3"; // binds=3
 
-const SQL_RD_FILES_PENDING_STORAGE: &str = "SELECT COALESCE(sum(declared_bytes),0) FROM upload_intents WHERE company_id=$1 AND status='pending' AND expires_at>$2"; // binds=2
+const SQL_RD_FILES_PENDING_STORAGE: &str = "SELECT COALESCE(sum(declared_bytes),0)::bigint FROM upload_intents WHERE company_id=$1 AND status='pending' AND expires_at>$2"; // binds=2
 
 const SQL_RD_RECORDS_EVIDENCE_SETS: &str = "SELECT target_type FROM attachment_sets WHERE company_id=$1 AND id = ANY(ARRAY(SELECT jsonb_array_elements_text($2::jsonb)))"; // binds=2
 
@@ -2005,7 +2005,8 @@ mod tests {
         use sha2::{Digest, Sha256};
         assert!(is_read(RD_FILES_BETA_MANAGEMENT_STORAGE));
         let statement = sql(RD_FILES_BETA_MANAGEMENT_STORAGE).expect("owner statement");
-        assert!(statement.starts_with("SELECT COALESCE(SUM(a.bytes),0)"));
+        assert!(statement.starts_with("SELECT (COALESCE(SUM(a.bytes),0)"));
+        assert!(statement.contains(")::bigint bytes"));
         for table in [
             "attachment_derivatives",
             "social_post_drafts",
@@ -2018,7 +2019,7 @@ mod tests {
         }
         assert_eq!(
             format!("{:x}", Sha256::digest(statement.as_bytes())),
-            "2174960a1ef384105011bcd49d71765a1769f9640909cc5b5536cac59524dc62"
+            "7634e577397d0a31b378478dc38750b1edf19a981a49e12f47bdf45f1a8cb097"
         );
         assert_eq!(statement.matches('$').count(), 6);
         assert!(

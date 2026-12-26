@@ -697,4 +697,35 @@ mod tests {
         ));
         assert_eq!(pg_sql(statement, 0).expect("zero binds"), statement);
     }
+
+    #[test]
+    fn ledger_sum_reads_cast_bigint_sums_for_executor_decoding() {
+        for (kind, binds) in [
+            (crate::domain::files_wave1b::RD_FILES_LEDGER_STORED_BYTES, 0),
+            (crate::domain::files_wave1b::RD_FILES_USED_STORAGE, 1),
+            (crate::domain::files_wave1b::RD_FILES_PENDING_STORAGE, 2),
+            (
+                crate::domain::files_wave1b::RD_FILES_BETA_MANAGEMENT_STORAGE,
+                6,
+            ),
+        ] {
+            let statement = crate::domain::files_wave1b::sql(kind).expect("owner statement");
+            assert!(statement.contains("::bigint"), "{kind}");
+            let planned = question_form(statement);
+            assert!(
+                PgFilesPlanExecutor::executes_read(kind, &planned),
+                "{kind}"
+            );
+            let pg = pg_sql(&planned, binds).expect("binds");
+            assert!(pg.contains("::bigint"), "{kind}");
+            assert_eq!(pg.matches('$').count(), binds, "{kind}");
+        }
+        assert_eq!(
+            crate::domain::files_wave1b::sql(
+                crate::domain::files_wave1b::RD_FILES_LEDGER_STORED_BYTES
+            )
+            .expect("owner statement"),
+            "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger WHERE state='stored'"
+        );
+    }
 }

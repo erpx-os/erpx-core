@@ -426,7 +426,7 @@ mod tests {
                 holding_slug: "acme",
                 headers,
                 kind: "RD_FILES_USED_STORAGE",
-                sql: "SELECT COALESCE(sum(bytes),0) FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')",
+                sql: "SELECT COALESCE(sum(bytes),0)::bigint FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')",
                 values: &values,
             })
             .await
