@@ -1637,6 +1637,12 @@ fn refunded_payment_reduces_paid_and_due() {
         method: "cash".to_owned(),
         amount_minor: 10000,
         refunded_minor: 2500,
+        id: String::new(),
+        version: 0,
+        payer_email: String::new(),
+        checkout_url: String::new(),
+        qr_data: String::new(),
+        provider_confirmed: false,
     }];
     assert_eq!(due_minor(&ticket), Some(2500));
     assert!(blockers(&ticket, false).contains(&"Payment is incomplete."));

@@ -101,6 +101,12 @@ pub struct Pay {
     pub method: String,
     pub amount_minor: i64,
     pub refunded_minor: i64,
+    pub id: String,
+    pub version: i64,
+    pub payer_email: String,
+    pub checkout_url: String,
+    pub qr_data: String,
+    pub provider_confirmed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3703,6 +3709,12 @@ fn pay_of(row: &Value) -> Option<Pay> {
         method: text_of(row, &["method"]),
         amount_minor: present_minor(row, &["amount_minor", "amountMinor"])?,
         refunded_minor: present_minor(row, &["refunded_minor", "refundedMinor"])?,
+        id: text_of(row, &["id"]),
+        version: minor_of(row, &["version"]),
+        payer_email: text_of(row, &["payer_email", "payerEmail"]),
+        checkout_url: text_of(row, &["checkout_url", "checkoutUrl"]),
+        qr_data: text_of(row, &["qr_data", "qrData"]),
+        provider_confirmed: bool_of(row, &["provider_payment_confirmed", "providerConfirmed"]),
     })
 }
 
@@ -10152,10 +10164,19 @@ mod tests {
     fn pay_money_requires_present_amount_and_refunded() {
         let full = json!({
             "state": "succeeded", "method": "cash",
-            "amount_minor": 10000, "refunded_minor": 2500
+            "amount_minor": 10000, "refunded_minor": 2500,
+            "id": "pay-1", "version": 3, "payer_email": "payer@example.test",
+            "checkout_url": "https://checkout.stripe.com/c/pay/cs_test_123", "qr_data": "qr-data-test-123",
+            "provider_payment_confirmed": true
         });
         let pay = pay_of(&full).expect("complete payment parses");
         assert_eq!(pay.refunded_minor, 2500);
+        assert_eq!(pay.id, "pay-1");
+        assert_eq!(pay.version, 3);
+        assert_eq!(pay.payer_email, "payer@example.test");
+        assert_eq!(pay.checkout_url, "https://checkout.stripe.com/c/pay/cs_test_123");
+        assert_eq!(pay.qr_data, "qr-data-test-123");
+        assert!(pay.provider_confirmed);
         let no_refunded = json!({
             "state": "succeeded", "method": "cash", "amount_minor": 10000
         });
@@ -10164,6 +10185,14 @@ mod tests {
             "state": "succeeded", "method": "cash", "refunded_minor": 0
         });
         assert!(pay_of(&no_amount).is_none());
+        let bare = json!({
+            "state": "pending", "method": "stripe_promptpay",
+            "amount_minor": 10000, "refunded_minor": 0
+        });
+        let bare = pay_of(&bare).expect("payment without provider link parses");
+        assert_eq!(bare.checkout_url, "");
+        assert_eq!(bare.qr_data, "");
+        assert!(!bare.provider_confirmed);
     }
 
     #[test]

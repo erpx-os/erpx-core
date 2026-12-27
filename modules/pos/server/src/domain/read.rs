@@ -765,7 +765,11 @@ pub struct PosPaymentRow {
     pub state: String,
     pub amount_minor: i64,
     pub tendered_minor: i64,
+    pub refunded_minor: i64,
     pub reference: String,
+    pub payer_email: Option<String>,
+    pub checkout_url: Option<String>,
+    pub qr_data: Option<String>,
     pub created_by: String,
     pub created_at: i64,
     pub version: i64,
@@ -1004,8 +1008,22 @@ fn valid_payment(payment: &PosPaymentRow, sale_id: &str) -> bool {
         && positive(payment.amount_minor)
         && payment.tendered_minor >= payment.amount_minor
         && payment.tendered_minor <= MAX_SAFE_INTEGER
+        && nonnegative(payment.refunded_minor)
+        && payment.refunded_minor <= payment.amount_minor
         && payment.reference.chars().count() <= 200
         && !payment.reference.chars().any(char::is_control)
+        && payment
+            .payer_email
+            .as_ref()
+            .is_none_or(|email| crate::domain::commands::valid_email(email))
+        && payment
+            .checkout_url
+            .as_ref()
+            .is_none_or(|url| crate::domain::stripe::stripe_hosted_url(url, "checkout.stripe.com"))
+        && payment
+            .qr_data
+            .as_ref()
+            .is_none_or(|data| text(data, 4096))
         && identifier(&payment.created_by)
         && nonnegative(payment.created_at)
         && positive(payment.version)
@@ -1396,7 +1414,11 @@ impl PosPaymentRow {
             "state": self.state,
             "amount_minor": self.amount_minor,
             "tendered_minor": self.tendered_minor,
+            "refunded_minor": self.refunded_minor,
             "reference": self.reference,
+            "payer_email": option_string(&self.payer_email),
+            "checkout_url": option_string(&self.checkout_url),
+            "qr_data": option_string(&self.qr_data),
             "created_by": self.created_by,
             "created_at": self.created_at,
             "version": self.version,

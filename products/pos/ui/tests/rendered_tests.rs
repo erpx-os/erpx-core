@@ -683,6 +683,12 @@ fn completed_ticket() -> Ticket {
         method: "cash".to_owned(),
         amount_minor: 12_345,
         refunded_minor: 0,
+        id: "pay-1".to_owned(),
+        version: 1,
+        payer_email: String::new(),
+        checkout_url: String::new(),
+        qr_data: String::new(),
+        provider_confirmed: false,
     }];
     ticket
 }
@@ -695,8 +701,52 @@ fn tender_pending_ticket() -> Ticket {
         method: "stripe_card".to_owned(),
         amount_minor: 12_345,
         refunded_minor: 0,
+        id: "pay-1".to_owned(),
+        version: 1,
+        payer_email: String::new(),
+        checkout_url: String::new(),
+        qr_data: String::new(),
+        provider_confirmed: false,
     }];
     ticket
+}
+
+fn provider_link_ticket(confirmed: bool) -> Ticket {
+    let mut ticket = open_ticket();
+    ticket.version = 2;
+    ticket.payments = vec![Pay {
+        state: "pending".to_owned(),
+        method: "stripe_promptpay".to_owned(),
+        amount_minor: 12_345,
+        refunded_minor: 0,
+        id: "pay-1".to_owned(),
+        version: 1,
+        payer_email: "payer@example.test".to_owned(),
+        checkout_url: "https://checkout.stripe.com/c/pay/cs_test_wire1108".to_owned(),
+        qr_data: "qr-data-wire1108-test".to_owned(),
+        provider_confirmed: confirmed,
+    }];
+    ticket
+}
+
+#[test]
+fn ticket_provider_link_shows_checkout_and_qr_until_confirmed() {
+    let mut fake = Fake::full();
+    let swap = fake.swap.clone();
+    *swap.lock().expect("ticket swap lock") = Some(provider_link_ticket(false));
+    let texts = render(fake.port(), ticket);
+    assert!(has(&texts, "Open Stripe checkout"));
+    assert!(has_part(&texts, "qr-data-wire1108-test"));
+    assert!(has(&texts, "Check result / cancel wait"));
+    let mut fake = Fake::full();
+    let swap = fake.swap.clone();
+    *swap.lock().expect("ticket swap lock") = Some(provider_link_ticket(true));
+    let texts = render(fake.port(), ticket);
+    assert!(has_part(&texts, "Stripe payment confirmed · accounting pending"));
+    assert!(has(&texts, "Check accounting result"));
+    assert!(!has(&texts, "Open Stripe checkout"));
+    assert!(!has_part(&texts, "qr-data-wire1108-test"));
+    assert!(!has(&texts, "Check result / cancel wait"));
 }
 
 fn day_close_rec() -> DayClose {
@@ -3173,6 +3223,7 @@ fn ticket_tender_unknown_refresh_landed_pending_clears_lock() {
     assert!(!shown.contains("Refresh this ticket and check the Receipt timeline manually"));
     assert!(!shown.contains("Refresh status"));
     assert!(shown.contains("Wait for the payment result before checkout."));
+    assert!(shown.contains("Check result / cancel wait"));
     assert!(button_disabled(&live.tree, &["Complete sale"]));
     assert_eq!(log.lock().expect("tender log lock").len(), 1);
 }

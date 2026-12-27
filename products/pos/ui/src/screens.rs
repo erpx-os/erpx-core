@@ -787,8 +787,15 @@ pub struct PayIdentity {
 }
 
 pub fn pay_identity(pay: &Pay) -> Option<PayIdentity> {
-    let _ = pay;
-    None
+    if pay.id.is_empty() || pay.version < 1 {
+        return None;
+    }
+    Some(PayIdentity {
+        payment_id: pay.id.clone(),
+        payment_version: pay.version,
+        provider_id: String::new(),
+        payer_email: pay.payer_email.clone(),
+    })
 }
 
 pub fn pay_action_eligible(pay: &Pay) -> bool {
@@ -840,6 +847,32 @@ pub fn pay_retry_done_text() -> &'static str {
 
 pub fn pay_cancel_done_text() -> &'static str {
     "Payment cancelled."
+}
+
+pub fn pay_state_label(pay: &Pay) -> &str {
+    if pay.provider_confirmed && pay.state != "succeeded" {
+        "Stripe payment confirmed · accounting pending"
+    } else {
+        &pay.state
+    }
+}
+
+pub fn pay_checkout_ready(pay: &Pay) -> bool {
+    !pay.provider_confirmed
+        && pay.checkout_url.starts_with("https://checkout.stripe.com/")
+        && matches!(pay.state.as_str(), "requested" | "pending" | "exception")
+}
+
+pub fn pay_qr_ready(pay: &Pay) -> bool {
+    !pay.provider_confirmed && !pay.qr_data.is_empty() && pay.state == "pending"
+}
+
+pub fn pay_cancel_label(pay: &Pay) -> &'static str {
+    if pay.provider_confirmed {
+        "Check accounting result"
+    } else {
+        "Check result / cancel wait"
+    }
 }
 
 pub fn pay_retry_landed(ticket: &Ticket, held: &PayRetryAct) -> bool {
@@ -5205,7 +5238,13 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                             div { class: "pos-line", key: "{index}-{pay.method}-{pay.amount_minor}-{pay.state}",
                                 div { class: "pos-line-main",
                                     span { class: "pos-row-title", "{receipt_method_label(&pay.method)}" }
-                                    span { class: "pos-row-sub", "{money(pay.amount_minor, &found.sale.currency)} · {pay.state}" }
+                                    span { class: "pos-row-sub", "{money(pay.amount_minor, &found.sale.currency)} · {pay_state_label(&pay)}" }
+                                }
+                                if pay_checkout_ready(&pay) {
+                                    a { class: "pos-btn pos-btn-ghost", href: "{pay.checkout_url}", target: "_blank", rel: "noreferrer", "Open Stripe checkout" }
+                                }
+                                if pay_qr_ready(&pay) {
+                                    p { class: "pos-muted", "PromptPay QR payload: {pay.qr_data}" }
                                 }
                                 if let Some(identity) = &identity {
                                     if pay.method == "stripe_promptpay" && matches!(pay.state.as_str(), "requested" | "exception") {
@@ -5290,7 +5329,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                                                     disabled: busy || dirty || pay_cancel_uncertain_now || !ready_cancel,
                                                     aria_label: "Check result or cancel this payment",
                                                     onclick: move |_| pay_cancel_ask.set(Some(ask_id.clone())),
-                                                    "Check result / cancel wait"
+                                                    {pay_cancel_label(&pay)}
                                                 }
                                             }
                                         }
@@ -14279,6 +14318,12 @@ mod tests {
             method: "cash".to_owned(),
             amount_minor,
             refunded_minor,
+            id: String::new(),
+            version: 0,
+            payer_email: String::new(),
+            checkout_url: String::new(),
+            qr_data: String::new(),
+            provider_confirmed: false,
         }
     }
 
@@ -14505,6 +14550,12 @@ mod tests {
             method: "transfer".to_owned(),
             amount_minor: 10000,
             refunded_minor: 0,
+            id: String::new(),
+            version: 0,
+            payer_email: String::new(),
+            checkout_url: String::new(),
+            qr_data: String::new(),
+            provider_confirmed: false,
         }];
         assert!(!tender_ready(&pending, "transfer", 10000, "REF-1", ""));
     }
@@ -14517,6 +14568,12 @@ mod tests {
                 method: method.to_owned(),
                 amount_minor,
                 refunded_minor: 0,
+                id: String::new(),
+                version: 0,
+                payer_email: String::new(),
+                checkout_url: String::new(),
+                qr_data: String::new(),
+                provider_confirmed: false,
             }
         }
         let held: TenderAct = (3, "transfer".to_owned(), 10000, 0, "REF-1".to_owned(), String::new());
@@ -14550,6 +14607,12 @@ mod tests {
                 method: method.to_owned(),
                 amount_minor: 10000,
                 refunded_minor: 0,
+                id: String::new(),
+                version: 0,
+                payer_email: String::new(),
+                checkout_url: String::new(),
+                qr_data: String::new(),
+                provider_confirmed: false,
             }
         }
         let open = ticket(10000, Vec::new(), Vec::new(), true);
@@ -14606,38 +14669,84 @@ mod tests {
     }
 
     #[test]
-    fn pay_identity_gates_retry_cancel_until_port_supplies_identity() {
+    fn pay_identity_supplies_stored_retry_cancel_identity() {
         fn stripe(method: &str, state: &str) -> Pay {
             Pay {
                 state: state.to_owned(),
                 method: method.to_owned(),
                 amount_minor: 10000,
                 refunded_minor: 0,
+                id: "pay-1".to_owned(),
+                version: 2,
+                payer_email: "payer@example.test".to_owned(),
+                checkout_url: String::new(),
+                qr_data: String::new(),
+                provider_confirmed: false,
             }
         }
         let open = ticket(10000, Vec::new(), Vec::new(), true);
         let card = stripe("stripe_card", "pending");
         let promptpay = stripe("stripe_promptpay", "requested");
         assert!(pay_action_eligible(&card));
-        assert!(pay_identity(&card).is_none());
-        assert!(pay_identity(&promptpay).is_none());
-        let identity = PayIdentity {
-            payment_id: "pay-1".to_owned(),
-            payment_version: 2,
-            provider_id: String::new(),
-            payer_email: String::new(),
-        };
+        let identity = pay_identity(&card).expect("stored payment identity");
+        assert_eq!(identity.payment_id, "pay-1");
+        assert_eq!(identity.payment_version, 2);
+        assert_eq!(identity.provider_id, "");
+        assert_eq!(identity.payer_email, "payer@example.test");
         assert!(pay_cancel_ready(&open, &card, &identity.payment_id, identity.payment_version));
-        assert!(pay_retry_ready(&open, &promptpay, &identity.payment_id, identity.payment_version, &identity.provider_id, &identity.payer_email, "payer@example.com"));
-        let mut blank = identity.clone();
-        blank.payment_id = String::new();
-        assert!(!pay_cancel_ready(&open, &card, &blank.payment_id, blank.payment_version));
-        let mut unversioned = identity.clone();
-        unversioned.payment_version = 0;
-        assert!(!pay_cancel_ready(&open, &card, &unversioned.payment_id, unversioned.payment_version));
-        let mut provided = identity;
-        provided.provider_id = "cs_1".to_owned();
-        assert!(!pay_retry_ready(&open, &promptpay, &provided.payment_id, provided.payment_version, &provided.provider_id, &provided.payer_email, "payer@example.com"));
+        assert!(pay_retry_ready(&open, &promptpay, &identity.payment_id, identity.payment_version, &identity.provider_id, &identity.payer_email, ""));
+        let mut blank = card.clone();
+        blank.id = String::new();
+        assert!(pay_identity(&blank).is_none());
+        let mut unversioned = card;
+        unversioned.version = 0;
+        assert!(pay_identity(&unversioned).is_none());
+    }
+
+    #[test]
+    fn pay_provider_presentation_gates_link_qr_and_confirmed_state() {
+        fn stripe(method: &str, state: &str) -> Pay {
+            Pay {
+                state: state.to_owned(),
+                method: method.to_owned(),
+                amount_minor: 10000,
+                refunded_minor: 0,
+                id: "pay-1".to_owned(),
+                version: 2,
+                payer_email: "payer@example.test".to_owned(),
+                checkout_url: "https://checkout.stripe.com/c/pay/cs_test_123".to_owned(),
+                qr_data: "qr-data-test-123".to_owned(),
+                provider_confirmed: false,
+            }
+        }
+        let pending = stripe("stripe_promptpay", "pending");
+        assert!(pay_checkout_ready(&pending));
+        assert!(pay_qr_ready(&pending));
+        assert_eq!(pay_state_label(&pending), "pending");
+        assert_eq!(pay_cancel_label(&pending), "Check result / cancel wait");
+        let requested = stripe("stripe_card", "requested");
+        assert!(pay_checkout_ready(&requested));
+        assert!(!pay_qr_ready(&requested));
+        let mut confirmed = pending.clone();
+        confirmed.provider_confirmed = true;
+        assert!(!pay_checkout_ready(&confirmed));
+        assert!(!pay_qr_ready(&confirmed));
+        assert_eq!(
+            pay_state_label(&confirmed),
+            "Stripe payment confirmed · accounting pending"
+        );
+        assert_eq!(pay_cancel_label(&confirmed), "Check accounting result");
+        let mut succeeded = confirmed.clone();
+        succeeded.state = "succeeded".to_owned();
+        assert_eq!(pay_state_label(&succeeded), "succeeded");
+        let mut evil = pending.clone();
+        evil.checkout_url = "http://checkout.stripe.com/c/pay/cs_test_123".to_owned();
+        assert!(!pay_checkout_ready(&evil));
+        evil.checkout_url = "javascript:alert(1)".to_owned();
+        assert!(!pay_checkout_ready(&evil));
+        let mut blank = pending.clone();
+        blank.qr_data = String::new();
+        assert!(!pay_qr_ready(&blank));
     }
 
     #[test]
@@ -14648,6 +14757,12 @@ mod tests {
                 method: "transfer".to_owned(),
                 amount_minor,
                 refunded_minor: 0,
+                id: String::new(),
+                version: 0,
+                payer_email: String::new(),
+                checkout_url: String::new(),
+                qr_data: String::new(),
+                provider_confirmed: false,
             }
         }
         fn item(id: &str, sale_id: &str, amount_minor: i64, version: i64) -> PendingTransfer {
@@ -14998,6 +15113,12 @@ mod tests {
             method: "transfer".to_owned(),
             amount_minor: 1000,
             refunded_minor: 0,
+            id: String::new(),
+            version: 0,
+            payer_email: String::new(),
+            checkout_url: String::new(),
+            qr_data: String::new(),
+            provider_confirmed: false,
         }];
         assert!(!split_line_ready(&pending, &line, 1000));
         let mut completed = open.clone();

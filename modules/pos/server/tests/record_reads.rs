@@ -425,7 +425,11 @@ fn payment() -> PosPaymentRow {
         state: "succeeded".into(),
         amount_minor: 10_700,
         tendered_minor: 11_000,
+        refunded_minor: 700,
         reference: String::new(),
+        payer_email: Some("payer@example.test".into()),
+        checkout_url: Some("https://checkout.stripe.com/c/pay/cs_test_wire1108".into()),
+        qr_data: Some("qr-data-test-123".into()),
         created_by: "cashier".into(),
         created_at: 1_700_000_200_000,
         version: 1,
@@ -474,6 +478,26 @@ async fn sale_by_id_returns_sale_lines_and_payments() {
     assert_eq!(workspace.lines[0].id, "line-1");
     assert_eq!(workspace.payments.len(), 1);
     assert_eq!(workspace.payments[0].id, "payment-1");
+    assert_eq!(
+        workspace.payments[0].payer_email.as_deref(),
+        Some("payer@example.test")
+    );
+    assert_eq!(
+        workspace.to_wire()["payments"][0]["payer_email"],
+        "payer@example.test"
+    );
+    assert_eq!(workspace.payments[0].refunded_minor, 700);
+    assert_eq!(workspace.to_wire()["payments"][0]["refunded_minor"], 700);
+    assert_eq!(
+        workspace.payments[0].checkout_url.as_deref(),
+        Some("https://checkout.stripe.com/c/pay/cs_test_wire1108")
+    );
+    assert_eq!(workspace.payments[0].qr_data.as_deref(), Some("qr-data-test-123"));
+    assert_eq!(
+        workspace.to_wire()["payments"][0]["checkout_url"],
+        "https://checkout.stripe.com/c/pay/cs_test_wire1108"
+    );
+    assert_eq!(workspace.to_wire()["payments"][0]["qr_data"], "qr-data-test-123");
 }
 
 #[tokio::test]

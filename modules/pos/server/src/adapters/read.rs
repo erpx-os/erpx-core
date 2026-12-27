@@ -539,7 +539,7 @@ impl<'c> PgPosWorkspaceRead<'c> {
 
     async fn payments(&mut self, sale_id: &str) -> Result<Vec<PosPaymentRow>, Error> {
         let rows = sqlx::query(
-            "SELECT id,sale_id,method,state,amount_minor,tendered_minor,reference,created_by,\
+            "SELECT id,sale_id,method,state,amount_minor,tendered_minor,refunded_minor,reference,payer_email,checkout_url,qr_data,created_by,\
              created_at,version,(provider_received_at IS NOT NULL) provider_confirmed \
              FROM pos_payments WHERE sale_id=$1 ORDER BY created_at,id LIMIT $2",
         )
@@ -556,7 +556,11 @@ impl<'c> PgPosWorkspaceRead<'c> {
                     state: row.try_get("state")?,
                     amount_minor: row.try_get("amount_minor")?,
                     tendered_minor: row.try_get("tendered_minor")?,
+                    refunded_minor: row.try_get("refunded_minor")?,
                     reference: row.try_get("reference")?,
+                    payer_email: row.try_get("payer_email")?,
+                    checkout_url: row.try_get("checkout_url")?,
+                    qr_data: row.try_get("qr_data")?,
                     created_by: row.try_get("created_by")?,
                     created_at: row.try_get("created_at")?,
                     version: row.try_get("version")?,
