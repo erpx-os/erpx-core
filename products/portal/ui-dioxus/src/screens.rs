@@ -4443,17 +4443,19 @@ mod tests {
         let password = use_signal(String::new);
         let dir_username = use_signal(String::new);
         let dir_password = use_signal(String::new);
-        PortalLogin {
-            context: login_context_sample(Some("/holdings/acme/customer-portal/acme")),
-            signed_in: true,
-            email,
-            password,
-            dir_username,
-            dir_password,
-            busy: false,
-            failed: None,
-            on_sign_in: Callback::new(|_: ()| {}),
-            on_directory: Callback::new(|_: ()| {}),
+        rsx! {
+            PortalLogin {
+                context: login_context_sample(Some("/holdings/acme/customer-portal/acme")),
+                signed_in: true,
+                email,
+                password,
+                dir_username,
+                dir_password,
+                busy: false,
+                failed: None,
+                on_sign_in: Callback::new(|_: ()| {}),
+                on_directory: Callback::new(|_: ()| {}),
+            }
         }
     }
 
@@ -4489,19 +4491,21 @@ mod tests {
         let password = use_signal(String::new);
         let dir_username = use_signal(String::new);
         let dir_password = use_signal(String::new);
-        PortalLogin {
-            context: login_context_sample(Some("/holdings/acme/customer-portal/acme")),
-            signed_in: false,
-            email,
-            password,
-            dir_username,
-            dir_password,
-            busy: false,
-            failed: Some(PortalError::Invalid(
-                "Check your email, password or approved Directory sign-in.".to_owned(),
-            )),
-            on_sign_in: Callback::new(|_: ()| {}),
-            on_directory: Callback::new(|_: ()| {}),
+        rsx! {
+            PortalLogin {
+                context: login_context_sample(Some("/holdings/acme/customer-portal/acme")),
+                signed_in: false,
+                email,
+                password,
+                dir_username,
+                dir_password,
+                busy: false,
+                failed: Some(PortalError::Invalid(
+                    "Check your email, password or approved Directory sign-in.".to_owned(),
+                )),
+                on_sign_in: Callback::new(|_: ()| {}),
+                on_directory: Callback::new(|_: ()| {}),
+            }
         }
     }
 

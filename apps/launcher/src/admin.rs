@@ -816,7 +816,9 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
             };
         }
         if parts[6] != "connections"
-            || !(parts.len() >= 10 && parts[7] == "records" && parts[8] == "iam_assignment")
+            || !(parts.len() >= 10
+                && parts[7] == "records"
+                && matches!(parts[8], "iam_assignment" | "iam_group"))
         {
             return Entry::Unavailable;
         }
@@ -838,6 +840,23 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
             return Entry::Unavailable;
         }
         return Entry::Link(parts[8].to_owned(), id.to_owned());
+    }
+    if parts.len() >= 10
+        && parts[1] == "holdings"
+        && parts[3] == "administration"
+        && parts[4] == "technology"
+        && parts[5] == "directory"
+        && parts[6] == "connections"
+        && parts[7] == "records"
+        && parts[8] == "iam_group"
+    {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 11 || parts[10] != "overview" {
+            return Entry::Unavailable;
+        }
+        return match iam_group_id_decoded(parts[9]) {
+            Some(id) => Entry::Link("iam_group".to_owned(), id),
+            None => Entry::Unavailable,
+        };
     }
     let scoped = parts.get(3..).and_then(|rest| scoped_cursor(rest));
     if scoped.is_none()
@@ -952,6 +971,24 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
             return Entry::Unavailable;
         }
         return Entry::Link("iam_group".to_owned(), id);
+    }
+    if parts.len() >= 9
+        && parts[1] == "holdings"
+        && parts[3] == "administration"
+        && parts[4] == "technology"
+        && parts[5] == "resources"
+        && parts[6] == "groups"
+        && parts[7] == "records"
+        && parts[8] == "iam_assignment"
+    {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 11 || parts[10] != "overview" {
+            return Entry::Unavailable;
+        }
+        let id = parts[9];
+        if id.trim() != id || !id_ok(id) {
+            return Entry::Unavailable;
+        }
+        return Entry::Link(parts[8].to_owned(), id.to_owned());
     }
     if parts.len() >= 7
         && parts[1] == "holdings"
@@ -6121,6 +6158,90 @@ mod tests {
     }
 
     #[test]
+    fn holding_directory_connections_iam_group_link_opens_typed_record_in_matching_holding() {
+        for raw in [
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview?tab=events",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview#top",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1%3Aext-9/overview",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Link("iam_group".to_owned(), "conn-1:ext-9".to_owned()),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/g-1/overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some("/holdings/acme/administration/technology/directory/connections".to_owned())
+            ),
+            super::Entry::Nav,
+            "connections list unchanged"
+        );
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/administration/technology/directory/connections/records/iam_assignment/asg-1/overview"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Link("iam_assignment".to_owned(), "asg-1".to_owned()),
+            "iam_assignment sibling opens typed record"
+        );
+    }
+
+    #[test]
+    fn holding_directory_connections_iam_group_link_fails_closed_on_wrong_holding_or_section() {
+        for raw in [
+            "/holdings/other/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/ACME/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/history",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/Overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/ overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group//overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/has space/overview",
+            "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview/extra",
+            "/holdings//administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/branches/b1/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/departments/d1/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/branches/b1/departments/d1/administration/technology/directory/connections/records/iam_group/conn-1%3Aext-9/overview",
+            "/holdings/acme/branches/b1/departments/d1/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/other/branches/b1/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "",
+                Some(
+                    "/holdings/acme/administration/technology/directory/connections/records/iam_group/conn-1:ext-9/overview"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Unavailable,
+            "empty slug"
+        );
+    }
+
+    #[test]
     fn holding_directory_connections_and_mappings_link_open_list_in_matching_holding() {
         for raw in [
             "/holdings/acme/administration/technology/directory/connections",
@@ -7026,8 +7147,91 @@ mod tests {
                         .to_owned()
                 )
             ),
+            super::Entry::Link("iam_assignment".to_owned(), "asg-1".to_owned()),
+            "iam_assignment sibling opens typed record"
+        );
+    }
+
+    #[test]
+    fn holding_resources_groups_iam_assignment_link_opens_typed_record_in_matching_holding() {
+        for raw in [
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/overview?tab=events",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/overview#top",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Link("iam_assignment".to_owned(), "asg-1".to_owned()),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment//overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/has space/overview",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some("/holdings/acme/administration/technology/resources/groups".to_owned())
+            ),
             super::Entry::Unavailable,
-            "iam_assignment sibling unchanged"
+            "groups list unchanged"
+        );
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/administration/technology/resources/groups/records/iam_group/conn-1:ext-9/overview"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Link("iam_group".to_owned(), "conn-1:ext-9".to_owned()),
+            "iam_group sibling opens typed record"
+        );
+    }
+
+    #[test]
+    fn holding_resources_groups_iam_assignment_link_fails_closed_on_wrong_holding_or_section() {
+        for raw in [
+            "/holdings/other/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/ACME/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/history",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/Overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/ overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment//overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/has space/overview",
+            "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/overview/extra",
+            "/holdings//administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/acme/branches/bangkok/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/acme/departments/sales/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/acme/branches/bangkok/departments/sales/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+            "/holdings/other/branches/bangkok/administration/technology/resources/groups/records/iam_assignment/asg-1/overview",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "",
+                Some(
+                    "/holdings/acme/administration/technology/resources/groups/records/iam_assignment/asg-1/overview"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Unavailable,
+            "empty slug"
         );
     }
 

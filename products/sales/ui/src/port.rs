@@ -370,6 +370,13 @@ pub struct CuView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuReviews {
+    pub identity: i64,
+    pub duplicates: i64,
+    pub access: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CuInput {
     pub code: String,
     pub name: String,
@@ -435,6 +442,52 @@ pub struct CuDupDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupCustomer {
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    pub tax_registration: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupCreateInput {
+    pub left_customer_id: String,
+    pub right_customer_id: String,
+    pub evidence: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupCreateReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupResolveInput {
+    pub review_id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub canonical_customer_id: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupResolveReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupView {
+    pub rows: Vec<CuDupRow>,
+    pub customers: Vec<CuDupCustomer>,
+    pub can_create: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CuAxRow {
     pub id: String,
     pub number: String,
@@ -442,6 +495,7 @@ pub struct CuAxRow {
     pub customer_id: String,
     pub email: String,
     pub version: i64,
+    pub can_revoke: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -459,6 +513,13 @@ pub struct CuAxRead {
     pub user_id: String,
     pub read_at: i64,
     pub projection_version: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuAxReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -487,6 +548,13 @@ pub struct CuIxRow {
 pub struct CuIxView {
     pub rows: Vec<CuIxRow>,
     pub can_create: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuIxDecideReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2542,6 +2610,35 @@ pub trait SalesPort: Send + Sync {
             ))
         })
     }
+    fn customer_duplicate_workspace<'a>(&'a self) -> Fut<'a, CuDupView> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer duplicate reviews are not available from this source".into(),
+            ))
+        })
+    }
+    fn create_customer_duplicate<'a>(
+        &'a self,
+        _input: &'a CuDupCreateInput,
+        _key: &'a str,
+    ) -> Fut<'a, CuDupCreateReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer duplicate request is not available from this source".into(),
+            ))
+        })
+    }
+    fn resolve_customer_duplicate<'a>(
+        &'a self,
+        _input: &'a CuDupResolveInput,
+        _key: &'a str,
+    ) -> Fut<'a, CuDupResolveReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer duplicate decision is not available from this source".into(),
+            ))
+        })
+    }
     fn customer_access_detail<'a>(
         &'a self,
         _access_id: &'a str,
@@ -2556,6 +2653,40 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "customer identity reviews are not available from this source".into(),
+            ))
+        })
+    }
+    fn customer_identity_decide<'a>(
+        &'a self,
+        _id: &'a str,
+        _action: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CuIxDecideReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer identity decision is not available from this source".into(),
+            ))
+        })
+    }
+    fn customer_review_counts<'a>(&'a self) -> Fut<'a, CuReviews> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer review counts are not available from this source".into(),
+            ))
+        })
+    }
+    fn customer_access_revoke<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _key: &'a str,
+    ) -> Fut<'a, CuAxReceipt> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "customer access revocation is not available from this source".into(),
             ))
         })
     }
@@ -5196,6 +5327,188 @@ fn cu_dup_detail_of(
     Ok(CuDupDetail { row, history })
 }
 
+fn cu_dup_customer_of(row: &Value) -> Option<CuDupCustomer> {
+    let parsed = CuDupCustomer {
+        id: cu_dup_bounded(row, "id", 1, 200)?,
+        name: cu_dup_bounded(row, "name", 1, 300)?,
+        code: cu_dup_bounded(row, "code", 0, 200)?,
+        tax_registration: null_text(row, "tax_registration")
+            .filter(|value| value.as_deref().is_none_or(|text| text.chars().count() <= 200 && !text.chars().any(char::is_control)))?,
+        version: num_req(row, "version")?,
+    };
+    (id_like(&parsed.id)
+        && !parsed.name.trim().is_empty()
+        && (1..=MAX_SAFE_VERSION).contains(&parsed.version))
+    .then_some(parsed)
+}
+
+fn cu_dup_view_of(data: &Value, company: Option<&str>) -> Result<CuDupView, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer duplicate reviews".into());
+    let entries = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 200)
+        .ok_or_else(bad)?;
+    let mut rows = Vec::new();
+    for entry in entries {
+        let parsed = cu_dup_row_of(entry).ok_or_else(bad)?;
+        if company.is_some_and(|want| want != parsed.company_id) {
+            return Err(bad());
+        }
+        if rows.iter().any(|seen: &CuDupRow| seen.id == parsed.id) {
+            return Err(bad());
+        }
+        rows.push(parsed);
+    }
+    let customer_entries = data
+        .get("customers")
+        .and_then(Value::as_array)
+        .filter(|customers| customers.len() <= 500)
+        .ok_or_else(bad)?;
+    let mut customers = Vec::new();
+    for entry in customer_entries {
+        let parsed = cu_dup_customer_of(entry).ok_or_else(bad)?;
+        if customers
+            .iter()
+            .any(|seen: &CuDupCustomer| seen.id == parsed.id)
+        {
+            return Err(bad());
+        }
+        customers.push(parsed);
+    }
+    Ok(CuDupView {
+        rows,
+        customers,
+        can_create: cu_dup_bool(data, "canCreate").ok_or_else(bad)?,
+    })
+}
+
+pub(crate) fn cu_dup_bad_create_receipt() -> SalesError {
+    SalesError::Unavailable("invalid customer duplicate result".into())
+}
+
+fn cu_dup_reason_text(value: &str) -> Option<String> {
+    let reason = value.trim();
+    ((3..=2000).contains(&reason.chars().count()) && !reason.chars().any(char::is_control))
+        .then(|| reason.to_owned())
+}
+
+pub fn cu_dup_create_body(input: &CuDupCreateInput) -> Result<String, SalesError> {
+    let invalid = |message: &str| SalesError::Invalid(message.to_owned());
+    if !id_like(&input.left_customer_id)
+        || !id_like(&input.right_customer_id)
+        || input.left_customer_id == input.right_customer_id
+    {
+        return Err(invalid(
+            "Choose two different customers for this duplicate review.",
+        ));
+    }
+    let evidence = cu_dup_reason_text(&input.evidence)
+        .ok_or_else(|| invalid("Record evidence between 3 and 2000 characters."))?;
+    Ok(serde_json::json!({
+        "leftCustomerId": input.left_customer_id,
+        "rightCustomerId": input.right_customer_id,
+        "evidence": evidence,
+    })
+    .to_string())
+}
+
+fn cu_dup_create_receipt_of(data: &Value, key: &str) -> Result<CuDupCreateReceipt, SalesError> {
+    let bad = cu_dup_bad_create_receipt;
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let receipt = CuDupCreateReceipt {
+        id: text_req(data, &["id"]).ok_or_else(bad)?,
+        status: text_req(data, &["status"]).ok_or_else(bad)?,
+        version: num_req(data, "version").ok_or_else(bad)?,
+    };
+    if receipt.id != format!("customer-duplicate-{key}")
+        || !id_like(&receipt.id)
+        || receipt.status != "pending"
+        || receipt.version != 1
+    {
+        return Err(bad());
+    }
+    Ok(receipt)
+}
+
+pub(crate) fn cu_dup_bad_resolve_receipt() -> SalesError {
+    SalesError::Unavailable("invalid customer duplicate result".into())
+}
+
+pub fn cu_dup_resolve_body(input: &CuDupResolveInput) -> Result<String, SalesError> {
+    let invalid = |message: &str| SalesError::Invalid(message.to_owned());
+    if !id_like(&input.review_id) || input.review_id == "." || input.review_id == ".." {
+        return Err(invalid(
+            "Choose a duplicate review available in this workspace.",
+        ));
+    }
+    if !matches!(input.action.as_str(), "distinct" | "duplicate") {
+        return Err(invalid(
+            "Choose whether these customers are duplicates or distinct.",
+        ));
+    }
+    if !(1..=MAX_SAFE_VERSION).contains(&input.expected_version) {
+        return Err(invalid(
+            "Refresh the duplicate reviews before recording a decision.",
+        ));
+    }
+    let reason = cu_dup_reason_text(&input.reason)
+        .ok_or_else(|| invalid("Record a reason between 3 and 2000 characters."))?;
+    let body = if input.action == "duplicate" {
+        let canonical = input
+            .canonical_customer_id
+            .as_deref()
+            .filter(|value| id_like(value))
+            .ok_or_else(|| invalid("Choose the canonical customer record."))?;
+        serde_json::json!({
+            "id": input.review_id,
+            "action": "duplicate",
+            "expectedVersion": input.expected_version,
+            "canonicalCustomerId": canonical,
+            "reason": reason,
+        })
+    } else {
+        if input.canonical_customer_id.is_some() {
+            return Err(invalid(
+                "Record a distinct decision without a canonical customer.",
+            ));
+        }
+        serde_json::json!({
+            "id": input.review_id,
+            "action": "distinct",
+            "expectedVersion": input.expected_version,
+            "reason": reason,
+        })
+    };
+    Ok(body.to_string())
+}
+
+fn cu_dup_resolve_receipt_of(
+    data: &Value,
+    input: &CuDupResolveInput,
+) -> Result<CuDupResolveReceipt, SalesError> {
+    let bad = cu_dup_bad_resolve_receipt;
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let receipt = CuDupResolveReceipt {
+        id: text_req(data, &["id"]).ok_or_else(bad)?,
+        status: text_req(data, &["status"]).ok_or_else(bad)?,
+        version: num_req(data, "version").ok_or_else(bad)?,
+    };
+    let want_version = input.expected_version.checked_add(1).ok_or_else(bad)?;
+    if receipt.id != input.review_id
+        || !id_like(&receipt.id)
+        || receipt.status != input.action
+        || receipt.version != want_version
+    {
+        return Err(bad());
+    }
+    Ok(receipt)
+}
+
 fn cu_ax_email_of(row: &Value) -> Option<String> {
     let email = row.get("email")?.as_str()?;
     let held = email.trim().to_ascii_lowercase();
@@ -5218,6 +5531,7 @@ fn cu_ax_row_of(row: &Value, company: Option<&str>) -> Option<CuAxRow> {
         customer_id: cu_dup_bounded(row, "customer_id", 1, 200)?,
         email: cu_ax_email_of(row)?,
         version: num_req(row, "version")?,
+        can_revoke: cu_dup_bool(row, "canRevoke")?,
     };
     (id_like(&parsed.id)
         && id_like(&parsed.customer_id)
@@ -5225,8 +5539,33 @@ fn cu_ax_row_of(row: &Value, company: Option<&str>) -> Option<CuAxRow> {
             parsed.status.as_str(),
             "pending" | "approved" | "rejected" | "revoked"
         )
+        && (!parsed.can_revoke || matches!(parsed.status.as_str(), "pending" | "approved"))
         && (1..=MAX_SAFE_VERSION).contains(&parsed.version))
     .then_some(parsed)
+}
+
+fn cu_ax_revoke_receipt_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<CuAxReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer access revocation receipt".into());
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    let want_version = expected_version.checked_add(1).ok_or_else(bad)?;
+    if rid != id
+        || text_req(data, &["status"]).as_deref() != Some("revoked")
+        || num_req(data, "version") != Some(want_version)
+    {
+        return Err(bad());
+    }
+    Ok(CuAxReceipt {
+        id: rid,
+        status: "revoked".to_owned(),
+        version: want_version,
+    })
 }
 
 fn cu_ax_event_of(row: &Value) -> Option<CuAxEvent> {
@@ -5321,6 +5660,37 @@ fn cu_ix_row_of(row: &Value) -> Option<CuIxRow> {
     .then_some(parsed)
 }
 
+fn cu_reviews_of(data: &Value) -> Result<CuReviews, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer review counts".into());
+    let entries = data
+        .get("reviews")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() == 3)
+        .ok_or_else(bad)?;
+    let mut counts = [0_i64; 3];
+    for (index, entry) in entries.iter().enumerate() {
+        let object = entry
+            .as_object()
+            .filter(|object| object.len() == 2)
+            .ok_or_else(bad)?;
+        if object.get("kind").and_then(Value::as_str)
+            != Some(["identity", "duplicates", "access"][index])
+        {
+            return Err(bad());
+        }
+        counts[index] = object
+            .get("count")
+            .and_then(Value::as_i64)
+            .filter(|count| (0..=MAX_SAFE_VERSION).contains(count))
+            .ok_or_else(bad)?;
+    }
+    Ok(CuReviews {
+        identity: counts[0],
+        duplicates: counts[1],
+        access: counts[2],
+    })
+}
+
 fn cu_ix_view_of(data: &Value, company: Option<&str>) -> Result<CuIxView, SalesError> {
     let bad = || SalesError::Unavailable("malformed customer identity reviews".into());
     let entries = data
@@ -5345,6 +5715,40 @@ fn cu_ix_view_of(data: &Value, company: Option<&str>) -> Result<CuIxView, SalesE
     Ok(CuIxView {
         rows,
         can_create: cu_dup_bool(data, "canCreate").ok_or_else(bad)?,
+    })
+}
+
+fn cu_ix_action_status(action: &str) -> Option<&'static str> {
+    match action {
+        "apply" => Some("applied"),
+        "reject" => Some("rejected"),
+        _ => None,
+    }
+}
+
+fn cu_ix_decide_receipt_of(
+    data: &Value,
+    id: &str,
+    action: &str,
+    expected_version: i64,
+) -> Result<CuIxDecideReceipt, SalesError> {
+    let bad = || SalesError::Unavailable("malformed customer identity decision receipt".into());
+    if !exact_keys(data, &["id", "status", "version"]) {
+        return Err(bad());
+    }
+    let rid = text_req(data, &["id"]).ok_or_else(bad)?;
+    let want_status = cu_ix_action_status(action).ok_or_else(bad)?;
+    let want_version = expected_version.checked_add(1).ok_or_else(bad)?;
+    if rid != id
+        || text_req(data, &["status"]).as_deref() != Some(want_status)
+        || num_req(data, "version") != Some(want_version)
+    {
+        return Err(bad());
+    }
+    Ok(CuIxDecideReceipt {
+        id: rid,
+        status: want_status.to_owned(),
+        version: want_version,
     })
 }
 
@@ -10769,6 +11173,62 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn customer_duplicate_workspace<'a>(&'a self) -> Fut<'a, CuDupView> {
+        Box::pin(async move {
+            let reply = self.get("/customer-duplicates")?;
+            let company = self.context.as_ref().map(|held| held.company());
+            cu_dup_view_of(&data_of(&reply.body)?, company)
+        })
+    }
+
+    fn create_customer_duplicate<'a>(
+        &'a self,
+        input: &'a CuDupCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CuDupCreateReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_command_key(&key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = cu_dup_create_body(&input)?;
+            let reply = self.post(
+                "/customer-duplicates",
+                &body,
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.clone()),
+                ],
+            )?;
+            cu_dup_create_receipt_of(&data_of(&reply.body)?, &key)
+        })
+    }
+
+    fn resolve_customer_duplicate<'a>(
+        &'a self,
+        input: &'a CuDupResolveInput,
+        key: &'a str,
+    ) -> Fut<'a, CuDupResolveReceipt> {
+        let input = input.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            if !valid_command_key(&key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let body = cu_dup_resolve_body(&input)?;
+            let reply = self.post(
+                "/customer-duplicates",
+                &body,
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.clone()),
+                ],
+            )?;
+            cu_dup_resolve_receipt_of(&data_of(&reply.body)?, &input)
+        })
+    }
+
     fn customer_access_detail<'a>(
         &'a self,
         access_id: &'a str,
@@ -10800,6 +11260,113 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
             let reply = self.get("/customer-identity")?;
             let company = self.context.as_ref().map(|held| held.company());
             cu_ix_view_of(&data_of(&reply.body)?, company)
+        })
+    }
+
+    fn customer_identity_decide<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CuIxDecideReceipt> {
+        Box::pin(async move {
+            if id.is_empty() || !id_like(id) {
+                return Err(SalesError::Invalid(
+                    "customer identity review id is required".into(),
+                ));
+            }
+            if cu_ix_action_status(action).is_none() {
+                return Err(SalesError::Invalid(
+                    "choose a customer identity decision".into(),
+                ));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid(
+                    "refresh the customer identity review before deciding".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=2000).contains(&reason.chars().count())
+                || reason.chars().any(char::is_control)
+            {
+                return Err(SalesError::Invalid(
+                    "record a decision reason of 3 to 2000 characters".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "id": id,
+                "action": action,
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let reply = self.post(
+                "/customer-identity",
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cu_ix_decide_receipt_of(&data_of(&reply.body)?, id, action, expected_version)
+        })
+    }
+
+    fn customer_access_revoke<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CuAxReceipt> {
+        Box::pin(async move {
+            if id.is_empty() || !id_like(id) {
+                return Err(SalesError::Invalid(
+                    "customer access review id is required".into(),
+                ));
+            }
+            if !(1..=MAX_SAFE_VERSION).contains(&expected_version) {
+                return Err(SalesError::Invalid(
+                    "refresh the customer access review before revoking".into(),
+                ));
+            }
+            if !valid_command_key(key) {
+                return Err(SalesError::Invalid("idempotency key is required".into()));
+            }
+            let reason = reason.trim();
+            if !(3..=2000).contains(&reason.chars().count())
+                || reason.chars().any(char::is_control)
+            {
+                return Err(SalesError::Invalid(
+                    "record a revocation reason of 3 to 2000 characters".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "action": "revoke",
+                "expectedVersion": expected_version,
+                "reason": reason,
+            });
+            let suffix = format!("/customer-access/{}", escape(id));
+            let reply = self.post(
+                &suffix,
+                &body.to_string(),
+                &[
+                    ("content-type".to_owned(), "application/json".to_owned()),
+                    ("idempotency-key".to_owned(), key.to_owned()),
+                ],
+            )?;
+            cu_ax_revoke_receipt_of(&data_of(&reply.body)?, id, expected_version)
+        })
+    }
+
+    fn customer_review_counts<'a>(&'a self) -> Fut<'a, CuReviews> {
+        Box::pin(async move {
+            let reply = self.get("/customer-reviews/counts")?;
+            cu_reviews_of(&data_of(&reply.body)?)
         })
     }
 
@@ -18076,6 +18643,649 @@ mod cu_tests {
         assert!(rec.calls().is_empty());
     }
 
+    fn dup_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "rows": [
+                    {
+                        "id": "dup-1",
+                        "company_id": "co1",
+                        "left_customer_id": "party-1",
+                        "right_customer_id": "party-2",
+                        "left_name": "Buyer One",
+                        "right_name": "Buyer Uno",
+                        "left_code": "CUS-1",
+                        "right_code": "",
+                        "left_tax_registration": "0105556000000",
+                        "right_tax_registration": null,
+                        "left_status": "active",
+                        "right_status": "active",
+                        "left_merged_into_id": null,
+                        "right_merged_into_id": null,
+                        "status": "pending",
+                        "canonical_customer_id": null,
+                        "evidence": "Same phone and tax id",
+                        "created_by": "user-1",
+                        "reviewed_by": null,
+                        "version": 2,
+                        "created_at": 1735689600000_i64,
+                        "updated_at": 1735689700000_i64,
+                        "actor_eligible": true,
+                        "canReview": true,
+                        "canReopen": false,
+                        "canMerge": false,
+                    },
+                    {
+                        "id": "dup-2",
+                        "company_id": "co1",
+                        "left_customer_id": "party-3",
+                        "right_customer_id": "party-4",
+                        "left_name": "Seller One",
+                        "right_name": "Seller Uno",
+                        "left_code": "SEL-1",
+                        "right_code": "",
+                        "left_tax_registration": null,
+                        "right_tax_registration": null,
+                        "left_status": "active",
+                        "right_status": "blocked",
+                        "left_merged_into_id": null,
+                        "right_merged_into_id": null,
+                        "status": "distinct",
+                        "canonical_customer_id": null,
+                        "evidence": "Different tax ids",
+                        "created_by": "user-2",
+                        "reviewed_by": null,
+                        "version": 1,
+                        "created_at": 1735689600000_i64,
+                        "updated_at": 1735689700000_i64,
+                        "actor_eligible": false,
+                        "canReview": false,
+                        "canReopen": false,
+                        "canMerge": false,
+                    },
+                ],
+                "customers": [
+                    {
+                        "id": "party-1",
+                        "name": "Buyer One",
+                        "code": "CUS-1",
+                        "tax_registration": "0105556000000",
+                        "version": 1,
+                    },
+                    {
+                        "id": "party-2",
+                        "name": "Buyer Two",
+                        "code": "",
+                        "tax_registration": null,
+                        "version": 2,
+                    },
+                    {
+                        "id": "party-3",
+                        "name": "Seller One",
+                        "code": "SEL-1",
+                        "tax_registration": null,
+                        "version": 1,
+                    },
+                ],
+                "canCreate": true,
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string()
+    }
+
+    fn dup_workspace_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&dup_workspace_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_http_duplicate_workspace_shape_and_identity() {
+        let rec = CuRec::new(200, &dup_workspace_body());
+        let port = http(rec.clone());
+        let view = run(port.customer_duplicate_workspace()).expect("workspace");
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.rows[0].id, "dup-1");
+        assert_eq!(view.rows[0].company_id, "co1");
+        assert_eq!(view.rows[0].left_name, "Buyer One");
+        assert_eq!(view.rows[0].right_name, "Buyer Uno");
+        assert_eq!(view.rows[0].status, "pending");
+        assert_eq!(view.rows[0].version, 2);
+        assert!(view.rows[0].can_review && view.rows[0].actor_eligible);
+        assert_eq!(view.rows[1].id, "dup-2");
+        assert_eq!(view.rows[1].status, "distinct");
+        assert!(!view.rows[1].can_review && !view.rows[1].can_merge);
+        assert!(view.can_create);
+        assert_eq!(view.customers.len(), 3);
+        assert_eq!(view.customers[0].id, "party-1");
+        assert_eq!(view.customers[0].name, "Buyer One");
+        assert_eq!(view.customers[0].code, "CUS-1");
+        assert_eq!(view.customers[0].tax_registration.as_deref(), Some("0105556000000"));
+        assert_eq!(view.customers[0].version, 1);
+        assert_eq!(view.customers[1].id, "party-2");
+        assert!(view.customers[1].code.is_empty());
+        assert_eq!(view.customers[1].tax_registration, None);
+        assert_eq!(view.customers[1].version, 2);
+        assert_eq!(view.customers[2].id, "party-3");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-duplicates"),
+            "{}",
+            calls[0].1
+        );
+        let rec = CuRec::new(200, &dup_workspace_body());
+        let port = http(rec.clone());
+        let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+        let port = port.with_context(context);
+        assert_eq!(
+            run(port.customer_duplicate_workspace())
+                .expect("scoped")
+                .rows
+                .len(),
+            2
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn cu_http_duplicate_workspace_malformed_and_denied() {
+        let bodies = vec![
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][0]["company_id"] = Value::String("co9".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][1]["id"] = Value::String("dup-1".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][0]["status"] = Value::String("gone".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][0]["evidence"] = Value::String("ab".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][1]["canReview"] = Value::Bool(true);
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][0]["canMerge"] = Value::Bool(true);
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["rows"][0]["left_customer_id"] = Value::String("party-2".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("canCreate");
+            }),
+            dup_workspace_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("rows");
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["customers"][1]["id"] = Value::String("party-1".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["customers"][0]["version"] = serde_json::json!(0);
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["customers"][0]["name"] = Value::String(String::new());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"]["customers"][0]["id"] = Value::String("party 1".into());
+            }),
+            dup_workspace_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("customers");
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            let context = Context::new("co1", "asg1", 7, 3, None, None).expect("valid context");
+            let port = port.with_context(context);
+            assert!(
+                matches!(
+                    run(port.customer_duplicate_workspace()),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_duplicate_workspace()),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_duplicate_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    fn dup_create_input() -> CuDupCreateInput {
+        CuDupCreateInput {
+            left_customer_id: "party-2".to_owned(),
+            right_customer_id: "party-1".to_owned(),
+            evidence: "  Same phone and tax id  ".to_owned(),
+        }
+    }
+
+    fn dup_create_body() -> String {
+        serde_json::json!({
+            "data": {
+                "id": "customer-duplicate-dup-create-0001",
+                "status": "pending",
+                "version": 1,
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string()
+    }
+
+    fn dup_create_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&dup_create_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_http_duplicate_create_sends_pair_without_id_and_binds_receipt() {
+        let rec = CuRec::new(200, &dup_create_body());
+        let port = http(rec.clone());
+        let receipt = run(
+            port.create_customer_duplicate(&dup_create_input(), "dup-create-0001"),
+        )
+        .expect("create");
+        assert_eq!(receipt.id, "customer-duplicate-dup-create-0001");
+        assert_eq!(receipt.status, "pending");
+        assert_eq!(receipt.version, 1);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-duplicates"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "dup-create-0001"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "content-type" && value == "application/json"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(sent.get("id"), None, "{sent}");
+        assert_eq!(
+            sent.get("leftCustomerId").and_then(Value::as_str),
+            Some("party-2")
+        );
+        assert_eq!(
+            sent.get("rightCustomerId").and_then(Value::as_str),
+            Some("party-1")
+        );
+        assert_eq!(
+            sent.get("evidence").and_then(Value::as_str),
+            Some("Same phone and tax id")
+        );
+        assert_eq!(sent.as_object().expect("object").len(), 3);
+    }
+
+    #[test]
+    fn cu_http_duplicate_create_malformed_denied_and_invalid() {
+        let bad_inputs = vec![
+            CuDupCreateInput {
+                left_customer_id: "party-1".to_owned(),
+                right_customer_id: "party-1".to_owned(),
+                evidence: "Same phone and tax id".to_owned(),
+            },
+            CuDupCreateInput {
+                evidence: "ab".to_owned(),
+                ..dup_create_input()
+            },
+            CuDupCreateInput {
+                evidence: "bad\u{1}evidence".to_owned(),
+                ..dup_create_input()
+            },
+            CuDupCreateInput {
+                left_customer_id: "party 1".to_owned(),
+                ..dup_create_input()
+            },
+        ];
+        for input in bad_inputs {
+            let rec = CuRec::new(200, &dup_create_body());
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.create_customer_duplicate(&input, "dup-create-0001")),
+                    Err(SalesError::Invalid(_))
+                ),
+                "{input:?} must be invalid before transport"
+            );
+            assert!(rec.calls().is_empty());
+        }
+        let rec = CuRec::new(200, &dup_create_body());
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.create_customer_duplicate(&dup_create_input(), "short")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let bodies = vec![
+            dup_create_variant(|root| {
+                root["data"]["id"] = Value::String("customer-duplicate-other-0001".into());
+            }),
+            dup_create_variant(|root| {
+                root["data"]["status"] = Value::String("duplicate".into());
+            }),
+            dup_create_variant(|root| {
+                root["data"]["version"] = serde_json::json!(2);
+            }),
+            dup_create_variant(|root| {
+                root["data"]["canonicalCustomerId"] = Value::String("party-1".into());
+            }),
+            dup_create_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("status");
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.create_customer_duplicate(&dup_create_input(), "dup-create-0001")),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.create_customer_duplicate(&dup_create_input(), "dup-create-0001")),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let rec = CuRec::new(
+            409,
+            r#"{"error":{"code":"CUSTOMER_DUPLICATE_IDEMPOTENCY_CONFLICT","message":"key reused"}}"#,
+        );
+        let port = http(rec);
+        assert!(matches!(
+            run(port.create_customer_duplicate(&dup_create_input(), "dup-create-0001")),
+            Err(SalesError::Conflict(_))
+        ));
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.create_customer_duplicate(&dup_create_input(), "dup-create-0001")),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    fn dup_resolve_input() -> CuDupResolveInput {
+        CuDupResolveInput {
+            review_id: "dup-1".to_owned(),
+            action: "duplicate".to_owned(),
+            expected_version: 2,
+            canonical_customer_id: Some("party-1".to_owned()),
+            reason: "  Same tax registration and address  ".to_owned(),
+        }
+    }
+
+    fn dup_resolve_body() -> String {
+        serde_json::json!({
+            "data": {
+                "id": "dup-1",
+                "status": "duplicate",
+                "version": 3,
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string()
+    }
+
+    fn dup_resolve_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&dup_resolve_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_http_duplicate_resolve_sends_decision_and_binds_receipt() {
+        let rec = CuRec::new(200, &dup_resolve_body());
+        let port = http(rec.clone());
+        let receipt = run(
+            port.resolve_customer_duplicate(&dup_resolve_input(), "dup-resolve-0001"),
+        )
+        .expect("resolve duplicate");
+        assert_eq!(receipt.id, "dup-1");
+        assert_eq!(receipt.status, "duplicate");
+        assert_eq!(receipt.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-duplicates"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == "dup-resolve-0001"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "content-type" && value == "application/json"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(sent.get("id").and_then(Value::as_str), Some("dup-1"));
+        assert_eq!(sent.get("action").and_then(Value::as_str), Some("duplicate"));
+        assert_eq!(sent.get("expectedVersion").and_then(Value::as_i64), Some(2));
+        assert_eq!(
+            sent.get("canonicalCustomerId").and_then(Value::as_str),
+            Some("party-1")
+        );
+        assert_eq!(
+            sent.get("reason").and_then(Value::as_str),
+            Some("Same tax registration and address")
+        );
+        assert_eq!(sent.as_object().expect("object").len(), 5);
+        let distinct_body = serde_json::json!({
+            "data": {
+                "id": "dup-1",
+                "status": "distinct",
+                "version": 3,
+            },
+            "context": {"company": "co1"},
+        })
+        .to_string();
+        let rec = CuRec::new(200, &distinct_body);
+        let port = http(rec.clone());
+        let distinct = CuDupResolveInput {
+            canonical_customer_id: None,
+            action: "distinct".to_owned(),
+            reason: "  Different tax registrations  ".to_owned(),
+            ..dup_resolve_input()
+        };
+        let receipt = run(port.resolve_customer_duplicate(&distinct, "dup-resolve-0001"))
+            .expect("resolve distinct");
+        assert_eq!(receipt.id, "dup-1");
+        assert_eq!(receipt.status, "distinct");
+        assert_eq!(receipt.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(sent.get("action").and_then(Value::as_str), Some("distinct"));
+        assert_eq!(sent.get("canonicalCustomerId"), None, "{sent}");
+        assert_eq!(
+            sent.get("reason").and_then(Value::as_str),
+            Some("Different tax registrations")
+        );
+        assert_eq!(sent.as_object().expect("object").len(), 4);
+    }
+
+    #[test]
+    fn cu_http_duplicate_resolve_malformed_denied_and_invalid() {
+        let bad_inputs = vec![
+            CuDupResolveInput {
+                action: "merge".to_owned(),
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                action: "reopen".to_owned(),
+                canonical_customer_id: None,
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                canonical_customer_id: None,
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                canonical_customer_id: Some("party 1".to_owned()),
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                action: "distinct".to_owned(),
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                expected_version: 0,
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                reason: "ab".to_owned(),
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                reason: "bad\u{1}reason".to_owned(),
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                review_id: "dup 1".to_owned(),
+                ..dup_resolve_input()
+            },
+            CuDupResolveInput {
+                review_id: "..".to_owned(),
+                ..dup_resolve_input()
+            },
+        ];
+        for input in bad_inputs {
+            let rec = CuRec::new(200, &dup_resolve_body());
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.resolve_customer_duplicate(&input, "dup-resolve-0001")),
+                    Err(SalesError::Invalid(_))
+                ),
+                "{input:?} must be invalid before transport"
+            );
+            assert!(rec.calls().is_empty());
+        }
+        let rec = CuRec::new(200, &dup_resolve_body());
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.resolve_customer_duplicate(&dup_resolve_input(), "short")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        let bodies = vec![
+            dup_resolve_variant(|root| {
+                root["data"]["id"] = Value::String("dup-9".into());
+            }),
+            dup_resolve_variant(|root| {
+                root["data"]["status"] = Value::String("distinct".into());
+            }),
+            dup_resolve_variant(|root| {
+                root["data"]["version"] = serde_json::json!(2);
+            }),
+            dup_resolve_variant(|root| {
+                root["data"]["version"] = serde_json::json!(4);
+            }),
+            dup_resolve_variant(|root| {
+                root["data"]["canonicalCustomerId"] = Value::String("party-1".into());
+            }),
+            dup_resolve_variant(|root| {
+                root["data"]["mergedCustomerId"] = Value::String("party-2".into());
+            }),
+            dup_resolve_variant(|root| {
+                root["data"].as_object_mut().expect("data").remove("status");
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.resolve_customer_duplicate(&dup_resolve_input(), "dup-resolve-0001")),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.resolve_customer_duplicate(&dup_resolve_input(), "dup-resolve-0001")),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let rec = CuRec::new(
+            409,
+            r#"{"error":{"code":"CUSTOMER_DUPLICATE_CHANGED","message":"changed"}}"#,
+        );
+        let port = http(rec);
+        assert!(matches!(
+            run(port.resolve_customer_duplicate(&dup_resolve_input(), "dup-resolve-0001")),
+            Err(SalesError::Conflict(_))
+        ));
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.resolve_customer_duplicate(&dup_resolve_input(), "dup-resolve-0001")),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
     fn ax_body() -> String {
         serde_json::json!({
             "data": {
@@ -18152,6 +19362,7 @@ mod cu_tests {
         assert_eq!(detail.row.customer_id, "party-1");
         assert_eq!(detail.row.email, "buyer@example.com");
         assert_eq!(detail.row.version, 3);
+        assert!(detail.row.can_revoke);
         assert_eq!(detail.events.len(), 2);
         assert_eq!(detail.events[1].action, "approved");
         assert_eq!(detail.events[1].reason, "verified identity");
@@ -18399,6 +19610,106 @@ mod cu_tests {
         assert_eq!(rec.calls().len(), 1);
     }
 
+    fn rev_body() -> String {
+        "{\"data\":{\"reviews\":[{\"kind\":\"identity\",\"count\":2},{\"kind\":\"duplicates\",\"count\":0},{\"kind\":\"access\",\"count\":5}]}}".to_owned()
+    }
+
+    fn rev_variant(mutate: impl Fn(&mut Value)) -> String {
+        let mut root: Value = serde_json::from_str(&rev_body()).expect("fixture");
+        mutate(&mut root);
+        root.to_string()
+    }
+
+    #[test]
+    fn cu_http_review_counts_shape_and_identity() {
+        let rec = CuRec::new(200, &rev_body());
+        let port = http(rec.clone());
+        let counts = run(port.customer_review_counts()).expect("counts");
+        assert_eq!(counts.identity, 2);
+        assert_eq!(counts.duplicates, 0);
+        assert_eq!(counts.access, 5);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-reviews/counts"),
+            "{}",
+            calls[0].1
+        );
+    }
+
+    #[test]
+    fn cu_http_review_counts_malformed_and_denied() {
+        let bodies = vec![
+            rev_variant(|root| {
+                root["data"]["reviews"]
+                    .as_array_mut()
+                    .expect("rows")
+                    .swap(0, 1);
+            }),
+            rev_variant(|root| {
+                root["data"]["reviews"]
+                    .as_array_mut()
+                    .expect("rows")
+                    .pop();
+            }),
+            rev_variant(|root| {
+                root["data"]["reviews"][0]["count"] = Value::from(-1);
+            }),
+            rev_variant(|root| {
+                root["data"]["reviews"][1]["count"] = Value::String("0".into());
+            }),
+            rev_variant(|root| {
+                root["data"]["reviews"][2]
+                    .as_object_mut()
+                    .expect("row")
+                    .insert("extra".into(), Value::from(1));
+            }),
+            rev_variant(|root| {
+                root["data"]
+                    .as_object_mut()
+                    .expect("data")
+                    .remove("reviews");
+            }),
+        ];
+        for body in bodies {
+            let rec = CuRec::new(200, &body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.customer_review_counts()),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_review_counts()),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_review_counts()),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
     #[test]
     fn cu_ix_http_malformed_and_denied() {
         let bodies = vec![
@@ -18469,6 +19780,278 @@ mod cu_tests {
     }
 
     #[test]
+    fn cu_ix_http_decide_posts_exact_body_and_receipt() {
+        let rec = CuRec::new(
+            200,
+            r#"{"data":{"id":"ix-1","status":"applied","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        let receipt = run(port.customer_identity_decide(
+            "ix-1",
+            "apply",
+            2,
+            "  Registry evidence verified  ",
+            "sales-customer-identity-decide-ix-1-apply-v2-nonce1",
+        ))
+        .expect("apply decide");
+        assert_eq!(receipt.id, "ix-1");
+        assert_eq!(receipt.status, "applied");
+        assert_eq!(receipt.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-identity"),
+            "{}",
+            calls[0].1
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "id": "ix-1",
+                "action": "apply",
+                "expectedVersion": 2,
+                "reason": "Registry evidence verified",
+            })
+        );
+        assert!(calls[0].2.iter().any(|(name, value)| {
+            name == "idempotency-key"
+                && value == "sales-customer-identity-decide-ix-1-apply-v2-nonce1"
+        }));
+        let rec = CuRec::new(
+            200,
+            r#"{"data":{"id":"ix-1","status":"rejected","version":3}}"#,
+        );
+        let port = http(rec);
+        let receipt = run(port.customer_identity_decide(
+            "ix-1",
+            "reject",
+            2,
+            "Evidence does not support the change",
+            "sales-customer-identity-decide-ix-1-reject-v2-nonce1",
+        ))
+        .expect("reject decide");
+        assert_eq!(receipt.status, "rejected");
+        assert_eq!(receipt.version, 3);
+    }
+
+    #[test]
+    fn cu_ix_http_decide_malformed_denied_and_local() {
+        let key = "sales-customer-identity-decide-ix-1-apply-v2-nonce1";
+        for body in [
+            r#"{"data":{"id":"ix-9","status":"applied","version":3}}"#,
+            r#"{"data":{"id":"ix-1","status":"rejected","version":3}}"#,
+            r#"{"data":{"id":"ix-1","status":"applied","version":2}}"#,
+            r#"{"data":{"id":"ix-1","status":"applied","version":3,"extra":true}}"#,
+            r#"{"data":{"id":"ix-1","status":"applied"}}"#,
+        ] {
+            let rec = CuRec::new(200, body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.customer_identity_decide(
+                        "ix-1",
+                        "apply",
+                        2,
+                        "Registry evidence verified",
+                        key,
+                    )),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_identity_decide(
+                    "ix-1",
+                    "apply",
+                    2,
+                    "Registry evidence verified",
+                    key,
+                )),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let rec = CuRec::new(
+            200,
+            r#"{"data":{"id":"ix-1","status":"applied","version":3}}"#,
+        );
+        let port = http(rec.clone());
+        for (id, action, version, reason, at) in [
+            ("", "apply", 2, "Registry evidence verified", key),
+            ("ix 1", "apply", 2, "Registry evidence verified", key),
+            ("ix/1", "apply", 2, "Registry evidence verified", key),
+            ("ix-1", "approve", 2, "Registry evidence verified", key),
+            ("ix-1", "resubmit", 2, "Registry evidence verified", key),
+            ("ix-1", "apply", 0, "Registry evidence verified", key),
+            ("ix-1", "apply", 2, "no", key),
+            ("ix-1", "apply", 2, "Registry evidence verified", ""),
+            ("ix-1", "apply", 2, "Registry evidence verified", "bad key"),
+        ] {
+            assert!(
+                matches!(
+                    run(port.customer_identity_decide(id, action, version, reason, at)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "{id} {action} {version} {reason:?} {at:?} must stay local"
+            );
+        }
+        assert!(rec.calls().is_empty());
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_identity_decide(
+                "ix-1",
+                "apply",
+                2,
+                "Registry evidence verified",
+                key,
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn cu_ax_http_revoke_posts_exact_body_and_receipt() {
+        let rec = CuRec::new(
+            200,
+            r#"{"data":{"id":"ax-1","status":"revoked","version":4}}"#,
+        );
+        let port = http(rec.clone());
+        let receipt = run(port.customer_access_revoke(
+            "ax-1",
+            3,
+            "  Invitation must no longer be usable  ",
+            "sales-customer-access-revoke-ax-1-v3-nonce1",
+        ))
+        .expect("revoke access");
+        assert_eq!(receipt.id, "ax-1");
+        assert_eq!(receipt.status, "revoked");
+        assert_eq!(receipt.version, 4);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/customer-access/ax-1"),
+            "{}",
+            calls[0].1
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "action": "revoke",
+                "expectedVersion": 3,
+                "reason": "Invitation must no longer be usable",
+            })
+        );
+        assert!(calls[0].2.iter().any(|(name, value)| {
+            name == "idempotency-key"
+                && value == "sales-customer-access-revoke-ax-1-v3-nonce1"
+        }));
+    }
+
+    #[test]
+    fn cu_ax_http_revoke_malformed_denied_and_local() {
+        let key = "sales-customer-access-revoke-ax-1-v3-nonce1";
+        for body in [
+            r#"{"data":{"id":"ax-9","status":"revoked","version":4}}"#,
+            r#"{"data":{"id":"ax-1","status":"approved","version":4}}"#,
+            r#"{"data":{"id":"ax-1","status":"revoked","version":3}}"#,
+            r#"{"data":{"id":"ax-1","status":"revoked","version":4,"extra":true}}"#,
+            r#"{"data":{"id":"ax-1","status":"revoked"}}"#,
+        ] {
+            let rec = CuRec::new(200, body);
+            let port = http(rec.clone());
+            assert!(
+                matches!(
+                    run(port.customer_access_revoke(
+                        "ax-1",
+                        3,
+                        "Invitation must no longer be usable",
+                        key,
+                    )),
+                    Err(SalesError::Unavailable(_))
+                ),
+                "body {body} must be unavailable"
+            );
+            assert_eq!(rec.calls().len(), 1);
+        }
+        let denied = [
+            (401_u16, SalesError::Unauthorized),
+            (403, SalesError::Forbidden),
+            (404, SalesError::NotFound),
+        ];
+        for (status, want) in denied {
+            let rec = CuRec::new(
+                status,
+                r#"{"error":{"code":"OTHER_NOT_FOUND","message":"denied"}}"#,
+            );
+            let port = http(rec);
+            assert_eq!(
+                run(port.customer_access_revoke(
+                    "ax-1",
+                    3,
+                    "Invitation must no longer be usable",
+                    key,
+                )),
+                Err(want),
+                "status {status} must fail closed"
+            );
+        }
+        let rec = CuRec::new(
+            200,
+            r#"{"data":{"id":"ax-1","status":"revoked","version":4}}"#,
+        );
+        let port = http(rec.clone());
+        for (id, version, reason, at) in [
+            ("", 3, "Invitation must no longer be usable", key),
+            ("ax 1", 3, "Invitation must no longer be usable", key),
+            ("ax/1", 3, "Invitation must no longer be usable", key),
+            ("ax-1", 0, "Invitation must no longer be usable", key),
+            ("ax-1", 3, "no", key),
+            ("ax-1", 3, "Invitation must no longer be usable", ""),
+            ("ax-1", 3, "Invitation must no longer be usable", "bad key"),
+        ] {
+            assert!(
+                matches!(
+                    run(port.customer_access_revoke(id, version, reason, at)),
+                    Err(SalesError::Invalid(_))
+                ),
+                "{id} {version} {reason:?} {at:?} must stay local"
+            );
+        }
+        assert!(rec.calls().is_empty());
+        let port = http(CuRec::down());
+        assert!(matches!(
+            run(port.customer_access_revoke(
+                "ax-1",
+                3,
+                "Invitation must no longer be usable",
+                key,
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
+    }
+
+    #[test]
     fn cu_default_port_is_unavailable() {
         struct Stub;
 
@@ -18504,11 +20087,62 @@ mod cu_tests {
             Err(SalesError::Unavailable(_))
         ));
         assert!(matches!(
+            run(Stub.customer_duplicate_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.create_customer_duplicate(
+                &CuDupCreateInput {
+                    left_customer_id: "party-1".to_owned(),
+                    right_customer_id: "party-2".to_owned(),
+                    evidence: "Same phone and tax id".to_owned(),
+                },
+                "dup-create-0001",
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.resolve_customer_duplicate(
+                &CuDupResolveInput {
+                    review_id: "dup-1".to_owned(),
+                    action: "distinct".to_owned(),
+                    expected_version: 2,
+                    canonical_customer_id: None,
+                    reason: "Different tax registrations".to_owned(),
+                },
+                "dup-resolve-0001",
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
             run(Stub.customer_access_detail("ax-1")),
             Err(SalesError::Unavailable(_))
         ));
         assert!(matches!(
             run(Stub.customer_identity_workspace()),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.customer_review_counts()),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.customer_access_revoke(
+                "ax-1",
+                3,
+                "Invitation must no longer be usable",
+                "sales-customer-access-revoke-ax-1-v3-nonce1",
+            )),
+            Err(SalesError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(Stub.customer_identity_decide(
+                "ix-1",
+                "apply",
+                2,
+                "Registry evidence verified",
+                "sales-customer-identity-decide-ix-1-apply-v2-nonce1",
+            )),
             Err(SalesError::Unavailable(_))
         ));
     }

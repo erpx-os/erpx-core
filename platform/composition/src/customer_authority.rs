@@ -1226,9 +1226,12 @@ impl<C: Clock + Send + Sync + 'static> CustomerDuplicateHttpBackend
                 }
                 CustomerDuplicateHttpCommand::Change {
                     review_id,
-                    body,
+                    mut body,
                     idempotency_key,
                 } => {
+                    if let Some(object) = body.as_object_mut() {
+                        object.remove("id");
+                    }
                     let command_input: DuplicateChange =
                         serde_json::from_value(body).map_err(|_| duplicate_invalid())?;
                     self.service
@@ -1292,9 +1295,12 @@ impl<C: Clock + Send + Sync + 'static> CustomerIdentityHttpBackend for CustomerA
                 }
                 CustomerIdentityHttpCommand::Change {
                     change_id,
-                    body,
+                    mut body,
                     idempotency_key,
                 } => {
+                    if let Some(object) = body.as_object_mut() {
+                        object.remove("id");
+                    }
                     let command_input: IdentityChange =
                         serde_json::from_value(body).map_err(|_| identity_invalid())?;
                     self.service

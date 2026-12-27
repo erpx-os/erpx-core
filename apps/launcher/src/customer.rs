@@ -1727,12 +1727,17 @@ fn enroll_port(stand: &crate::select::Stand) -> Option<Arc<dyn LegalPortalPort>>
 }
 
 fn home_portal_port(stand: &crate::select::Stand) -> Arc<dyn PortalPort> {
-    let port = HttpPortalPort::new(
+    let mut port = HttpPortalPort::new(
         stand.base.clone(),
         stand.slug.clone(),
         portal_headers(&stand.headers),
         erpx_ui::live_transport(),
     );
+    if let Some(bytes) =
+        erpx_ui::live_transport().portal_upload_transport(&stand.base, &stand.slug)
+    {
+        port = port.with_upload_transport(bytes);
+    }
     let port: Arc<dyn PortalPort> = Arc::new(port);
     port
 }
@@ -2868,6 +2873,30 @@ mod screen_tests {
             .find("resolve_context(held_live, fallback, denied)")
             .expect("resolved context");
         assert!(probe < resolved);
+    }
+
+    #[test]
+    fn portal_home_port_wires_upload_transport() {
+        let source = include_str!("customer.rs");
+        let start = source.find("fn home_portal_port").expect("portal home port");
+        let rest = &source[start..];
+        let end = rest.find("fn public_headers").expect("public headers");
+        let builder = &rest[..end];
+        let port_at = builder.find("HttpPortalPort::new").expect("http portal port");
+        let live_at = builder
+            .find("portal_upload_transport(&stand.base, &stand.slug)")
+            .expect("live upload transport");
+        let bytes_at = builder
+            .find(".with_upload_transport(bytes)")
+            .expect("upload transport");
+        assert!(port_at < live_at && live_at < bytes_at);
+        assert_eq!(builder.matches(".with_upload_transport(bytes)").count(), 1);
+        assert_eq!(
+            builder
+                .matches("portal_upload_transport(&stand.base, &stand.slug)")
+                .count(),
+            1
+        );
     }
 
     #[test]

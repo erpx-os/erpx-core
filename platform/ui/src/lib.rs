@@ -25,7 +25,7 @@ pub use account_recovery::{
 };
 pub use aurora::{EmptyState, LoadingState, RetryState};
 pub use foundation::{
-    CompanySelector, FoundationScreen, Live, company_selector, live_transport,
+    CompanySelector, FoundationScreen, Live, account_transport, company_selector, live_transport,
     provide_company_selector, standalone_finance_port,
 };
 pub use front_access::{

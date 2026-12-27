@@ -1,5 +1,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Product {
+    Account,
     Finance,
     Sales,
     Assets,
@@ -28,6 +29,7 @@ pub enum Product {
 impl Product {
     pub fn slug(self) -> &'static str {
         match self {
+            Product::Account => "account",
             Product::Finance => "finance",
             Product::Sales => "sales",
             Product::Assets => "assets",
@@ -56,6 +58,7 @@ impl Product {
 
     pub fn prefix(self) -> &'static str {
         match self {
+            Product::Account => "ACCOUNT",
             Product::Finance => "FINANCE",
             Product::Sales => "SALES",
             Product::Assets => "ASSETS",
@@ -84,6 +87,7 @@ impl Product {
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug {
+            "account" => Some(Product::Account),
             "finance" => Some(Product::Finance),
             "sales" => Some(Product::Sales),
             "assets" => Some(Product::Assets),
@@ -369,6 +373,50 @@ pub fn launcher_open_from_search(search: &str) -> bool {
 #[cfg(any(target_arch = "wasm32", test))]
 pub fn applications_entry_path(path: &str) -> bool {
     path == "/applications"
+}
+
+pub fn account_host(host: &str) -> bool {
+    let lowered = host.to_ascii_lowercase();
+    let host = lowered.strip_suffix(":443").unwrap_or(&lowered);
+    matches!(
+        host,
+        "account-dev-erpx.jesadakorn.com" | "account.erpxbrowser.test:3102"
+    )
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn account_host_ok(host: Option<&str>) -> bool {
+    host.is_none_or(account_host)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn account_entry_path(path: &str) -> bool {
+    matches!(
+        booking_stripped_path(path),
+        "/login"
+            | "/sso/authorize"
+            | "/activate"
+            | "/forgot-password"
+            | "/reset-password"
+            | "/verify-email"
+            | "/signup"
+            | "/join"
+            | "/onboarding"
+            | "/my-profile"
+            | "/my-access"
+            | "/my-access/assignment"
+            | "/security"
+            | "/account/launch"
+            | "/account/device-return"
+            | "/work-role"
+            | "/work-context"
+            | "/legal-portal/enroll"
+    )
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn account_root_path(path: &str) -> bool {
+    matches!(booking_stripped_path(path), "" | "/" | "/product-entry")
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -1080,6 +1128,16 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
             true => Selection::Product(Product::Booking),
             false => Selection::None,
         };
+    }
+    let account_match = path.is_some_and(account_entry_path) && account_host_ok(host)
+        || path.is_some_and(account_root_path) && host.is_some_and(account_host);
+    if account_match {
+        if search_has_product(search)
+            && product_from_search(search) != Some(Product::Account)
+        {
+            return Selection::Invalid("?product=");
+        }
+        return Selection::Product(Product::Account);
     }
     if host.is_some_and(|host| slug_for_host(host).is_none()) {
         return Selection::None;
@@ -5689,6 +5747,77 @@ mod tests {
             None
         );
         assert_eq!(recovery_route_from_args(&args(&[])), None);
+    }
+
+    #[test]
+    fn account_selection_pins_account_host_and_entry_paths() {
+        assert!(super::account_host("account-dev-erpx.jesadakorn.com"));
+        assert!(super::account_host("ACCOUNT-DEV-ERPX.JESADAKORN.COM:443"));
+        assert!(super::account_host("account.erpxbrowser.test:3102"));
+        for host in [
+            "acme.jesadakorn.com",
+            "account-dev-erpx.jesadakorn.com.",
+            "account-dev-erpx.jesadakorn.com:8443",
+            "evil-account-dev-erpx.jesadakorn.com",
+            "",
+        ] {
+            assert!(!super::account_host(host), "{host}");
+        }
+        for path in [
+            "/login",
+            "/my-profile",
+            "/security",
+            "/account/launch",
+            "/dom/my-access",
+            "/blitz/reset-password",
+        ] {
+            assert!(super::account_entry_path(path), "{path}");
+        }
+        for path in [
+            "/",
+            "/legal-portal/continue",
+            "/holdings/acme/front",
+            "/my-profile/extra",
+            "/book/acme",
+        ] {
+            assert!(!super::account_entry_path(path), "{path}");
+        }
+        let account_host = Some("account-dev-erpx.jesadakorn.com");
+        for path in ["/", "/login", "/my-profile", "/security"] {
+            assert_eq!(
+                super::selection_from_search_path("", Some(path), account_host),
+                Selection::Product(Product::Account),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            super::selection_from_search_path("?product=account", Some("/login"), account_host),
+            Selection::Product(Product::Account)
+        );
+        assert_eq!(
+            super::selection_from_search_path("?product=finance", Some("/login"), account_host),
+            Selection::Invalid("?product=")
+        );
+        assert_eq!(
+            super::selection_from_search_path("", Some("/my-profile"), Some("acme.jesadakorn.com")),
+            Selection::None
+        );
+        assert_eq!(
+            super::selection_from_search_path(
+                "",
+                Some("/my-profile"),
+                Some("account.erpxbrowser.test:3102")
+            ),
+            Selection::Product(Product::Account)
+        );
+        assert_eq!(
+            super::selection_from_search_path("", Some("/"), Some("acme.jesadakorn.com")),
+            Selection::None
+        );
+        assert_eq!(Product::Account.slug(), "account");
+        assert_eq!(Product::Account.prefix(), "ACCOUNT");
+        assert_eq!(Product::from_slug("account"), Some(Product::Account));
+        assert_eq!(Product::from_section("account"), None);
     }
 
     #[test]

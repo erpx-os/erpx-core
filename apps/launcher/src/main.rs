@@ -1,3 +1,4 @@
+mod account;
 mod admin;
 mod agent;
 mod apps;
@@ -378,6 +379,7 @@ fn ShellBody() -> Element {
 
 fn root(product: select::Product) -> fn() -> dioxus::prelude::Element {
     match product {
+        select::Product::Account => account::AccountStandalone,
         select::Product::Finance => finance::FinanceStandalone,
         select::Product::Sales => sales::SalesStandalone,
         select::Product::Assets => assets::AssetsStandalone,
@@ -442,7 +444,12 @@ fn holding_denied(path: &str, host: Option<&str>) -> bool {
 
 fn entry(path: &str, host: Option<&str>, selection: select::Selection) -> Entry {
     if host.is_some_and(|host| !authorized_host(host)) {
-        return Entry::Denied;
+        let account_ok =
+            matches!(selection, select::Selection::Product(select::Product::Account))
+                && host.is_some_and(select::account_host);
+        if !account_ok {
+            return Entry::Denied;
+        }
     }
     if holding_denied(path, host) {
         return Entry::Denied;

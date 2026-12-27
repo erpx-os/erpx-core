@@ -1233,10 +1233,13 @@ enum SalesRecord {
     Followup(String),
     Notes(String),
     Listing(String),
+    Cart(String),
+    Channel(String),
     Campaign(String, String),
     Lead(String),
     Party(String),
     CustomerIdentityReviews,
+    CustomerDuplicateReviews,
     Services,
 }
 
@@ -1321,6 +1324,12 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
         ["customers-sales", "ecommerce", "records", "ecommerce_listing", id]
         | ["customers-sales", "ecommerce", "records", "ecommerce_listing", id, "overview"]
         | ["record-details", "ecommerce_listing", id] => (5, *id),
+        ["customers-sales", "ecommerce", "records", "ecommerce_cart", id]
+        | ["customers-sales", "ecommerce", "records", "ecommerce_cart", id, "overview"]
+        | ["record-details", "ecommerce_cart", id] => (12, *id),
+        ["customers-sales", "ecommerce", "records", "ecommerce_channel", id]
+        | ["customers-sales", "ecommerce", "records", "ecommerce_channel", id, "overview"]
+        | ["record-details", "ecommerce_channel", id] => (13, *id),
         ["record-details", "marketing_campaign_sources", id]
         | ["customers-sales", "marketing", "records", "marketing_campaign_sources", id]
         | ["customers-sales", "marketing", "records", "marketing_campaign_sources", id, "overview"] => (6, *id),
@@ -1333,15 +1342,18 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
         | ["record-details", "party", id]
         | ["record-details", "party", id, "overview"] => (8, *id),
         ["customers-sales", "customers", "reviews", "identity"] => (9, ""),
+        ["customers-sales", "customers", "reviews", "duplicates"] => (11, ""),
         ["customers-sales", "sales", "settings", "services"] => (10, ""),
         _ => return None,
     };
-    if kind == 9 || kind == 10 {
+    if kind == 9 || kind == 10 || kind == 11 {
         if !overview_query_ok(href) {
             return None;
         }
         return Some(if kind == 9 {
             SalesRecord::CustomerIdentityReviews
+        } else if kind == 11 {
+            SalesRecord::CustomerDuplicateReviews
         } else {
             SalesRecord::Services
         });
@@ -1378,6 +1390,18 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
                 return None;
             }
             SalesRecord::Listing(id)
+        }
+        12 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Cart(id)
+        }
+        13 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Channel(id)
         }
         6 => SalesRecord::Campaign(id, campaign_source(href)?),
         7 => {
@@ -5598,6 +5622,7 @@ enum SalesScreen {
     Returns,
     Settlement,
     CustomerIdentityReviews,
+    CustomerDuplicateReviews,
 }
 
 fn sales_id(text: &str) -> Option<String> {
@@ -5636,6 +5661,16 @@ fn SalesQuoteRecordView(port: SalesPort, slug: String, id: String) -> Element {
 #[component]
 fn EcommerceListingRecordView(port: SalesPort, slug: String, id: String) -> Element {
     erpx_sales_product_ui::EcommerceListingRecord(port.0, slug, id)
+}
+
+#[component]
+fn EcommerceCartRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::screens::EcommerceCartRecord(port.0, slug, id)
+}
+
+#[component]
+fn EcommerceChannelRecordView(port: SalesPort, slug: String, id: String) -> Element {
+    erpx_sales_product_ui::screens::EcommerceChannelRecord(port.0, slug, id)
 }
 
 #[component]
@@ -5747,6 +5782,11 @@ fn SalesCustomerRecordView(port: SalesPort, slug: String, id: String) -> Element
 #[component]
 fn SalesCustomerIdentityReviewsView(port: SalesPort, slug: String) -> Element {
     erpx_sales_product_ui::screens::SalesCustomerIdentityReviews(port.0, slug)
+}
+
+#[component]
+fn SalesCustomerDuplicateReviewsView(port: SalesPort, slug: String) -> Element {
+    erpx_sales_product_ui::screens::SalesCustomerDuplicateReviews(port.0, slug)
 }
 
 #[component]
@@ -5976,6 +6016,14 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                     aria_label: "Open customer identity reviews",
                     onclick: move |_| screen.set(SalesScreen::CustomerIdentityReviews),
                     span { class: "fx-tile-label", "Customer identity reviews" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == SalesScreen::CustomerDuplicateReviews { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == SalesScreen::CustomerDuplicateReviews { "true" } else { "false" },
+                    aria_label: "Open customer duplicate reviews",
+                    onclick: move |_| screen.set(SalesScreen::CustomerDuplicateReviews),
+                    span { class: "fx-tile-label", "Customer duplicate reviews" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
             }
@@ -6210,6 +6258,9 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                 SalesScreen::CustomerIdentityReviews => rsx! {
                     SalesCustomerIdentityReviewsView { port: port.clone(), slug: slug.clone() }
                 },
+                SalesScreen::CustomerDuplicateReviews => rsx! {
+                    SalesCustomerDuplicateReviewsView { port: port.clone(), slug: slug.clone() }
+                },
             }
             match &record {
                 Some(SalesRecord::Quote(id)) if !(now == SalesScreen::Quote && quote.as_ref() == Some(id)) => rsx! {
@@ -6242,6 +6293,16 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                         EcommerceListingRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 },
+                Some(SalesRecord::Cart(id)) => rsx! {
+                    div { key: "sales-record-cart-{slug}-{id}",
+                        EcommerceCartRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(SalesRecord::Channel(id)) => rsx! {
+                    div { key: "sales-record-channel-{slug}-{id}",
+                        EcommerceChannelRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
                 Some(SalesRecord::Campaign(id, source)) => rsx! {
                     div { key: "sales-record-campaign-{slug}-{id}-{source}",
                         CampaignSourcesRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), source: source.clone() }
@@ -6260,6 +6321,11 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                 Some(SalesRecord::CustomerIdentityReviews) if now != SalesScreen::CustomerIdentityReviews => rsx! {
                     div { key: "sales-record-customer-identity-reviews-{slug}",
                         SalesCustomerIdentityReviewsView { port: port.clone(), slug: slug.clone() }
+                    }
+                },
+                Some(SalesRecord::CustomerDuplicateReviews) if now != SalesScreen::CustomerDuplicateReviews => rsx! {
+                    div { key: "sales-record-customer-duplicate-reviews-{slug}",
+                        SalesCustomerDuplicateReviewsView { port: port.clone(), slug: slug.clone() }
                     }
                 },
                 Some(SalesRecord::Services) if now != SalesScreen::Services => rsx! {
@@ -6715,6 +6781,70 @@ fn record_details_entry(slug: &str, raw: Option<String>) -> RecordDetailsEntry {
     RecordDetailsEntry::Index
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AccountEntry {
+    Nav,
+    Account(erpx_account_product_ui::AccountRoute),
+    Unavailable,
+}
+
+fn account_stripped_path(path: &str) -> &str {
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = path.strip_prefix(base) {
+            if rest.is_empty() {
+                return "/";
+            }
+            if rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#') {
+                return rest;
+            }
+        }
+    }
+    path
+}
+
+fn account_entry(raw: Option<String>) -> AccountEntry {
+    let Some(raw) = raw else {
+        return AccountEntry::Nav;
+    };
+    let stripped = account_stripped_path(&raw);
+    let raw_path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let self_path = |path: &str| {
+        matches!(
+            path,
+            "/my-profile"
+                | "/my-access"
+                | "/my-access/assignment"
+                | "/security"
+                | "/work-role"
+                | "/work-context"
+        )
+    };
+    let Some(decoded) = pct_decode(stripped) else {
+        let self_raw =
+            self_path(raw_path) || pct_decode(raw_path).is_some_and(|path| self_path(&path));
+        return if self_raw {
+            AccountEntry::Unavailable
+        } else {
+            AccountEntry::Nav
+        };
+    };
+    let decoded_path = decoded.split(['?', '#']).next().unwrap_or_default();
+    if !self_path(decoded_path) {
+        return AccountEntry::Nav;
+    }
+    if !crate::front_access::valid_return_path(stripped) || !crate::safe_nav_href(&decoded) {
+        return AccountEntry::Unavailable;
+    }
+    let query = stripped
+        .split_once('?')
+        .map(|(_, tail)| tail.split('#').next().unwrap_or_default())
+        .unwrap_or_default();
+    AccountEntry::Account(erpx_account_product_ui::parse_account_route(
+        decoded_path,
+        query,
+    ))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum StripeEntry {
     Nav,
@@ -6913,6 +7043,95 @@ fn tasks_entry_fails_closed_outside_the_matching_holding() {
         tasks_entry("", Some("/holdings/acme/tasks".to_owned())),
         TasksEntry::Unavailable
     );
+}
+
+#[cfg(test)]
+#[test]
+fn account_entry_opens_authenticated_self_routes_only() {
+    use erpx_account_product_ui::AccountRoute;
+    assert_eq!(account_entry(None), AccountEntry::Nav);
+    assert_eq!(account_entry(Some("/".to_owned())), AccountEntry::Nav);
+    assert_eq!(
+        account_entry(Some("/holdings/acme/front".to_owned())),
+        AccountEntry::Nav
+    );
+    assert_eq!(
+        account_entry(Some("/login?next=%2Fmy-profile".to_owned())),
+        AccountEntry::Nav
+    );
+    assert_eq!(
+        account_entry(Some("/my-profile/extra".to_owned())),
+        AccountEntry::Nav
+    );
+    assert_eq!(
+        account_entry(Some("/holdings/acme/front?x=%zz".to_owned())),
+        AccountEntry::Nav
+    );
+    assert_eq!(
+        account_entry(Some("/my-profile".to_owned())),
+        AccountEntry::Account(AccountRoute::MyProfile)
+    );
+    assert_eq!(
+        account_entry(Some("/my-access".to_owned())),
+        AccountEntry::Account(AccountRoute::MyAccessList)
+    );
+    assert_eq!(
+        account_entry(Some("/my-access/assignment?id=as-1".to_owned())),
+        AccountEntry::Account(AccountRoute::AssignmentDetail {
+            id: "as-1".to_owned(),
+        })
+    );
+    assert_eq!(
+        account_entry(Some("/security#top".to_owned())),
+        AccountEntry::Account(AccountRoute::Security)
+    );
+    assert_eq!(
+        account_entry(Some("/dom/work-role?from=%2Fholdings%2Facme%2Ffront".to_owned())),
+        AccountEntry::Account(AccountRoute::WorkRole {
+            from: Some("/holdings/acme/front".to_owned()),
+        })
+    );
+    assert_eq!(
+        account_entry(Some("/my%2Dprofile".to_owned())),
+        AccountEntry::Account(AccountRoute::MyProfile)
+    );
+    for raw in [
+        "/my-profile?token=secret",
+        "/security?error=secret",
+        "/my-access?x=%zz",
+        "/my%2Dprofile?x=%zz",
+        "/work-context?from=%2F%2Fevil.example%2Ffront",
+    ] {
+        assert_eq!(
+            account_entry(Some(raw.to_owned())),
+            AccountEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn account_port_pins_account_origin_and_holding_without_company_context() {
+    let source = include_str!("foundation.rs");
+    let start = source.find("\nfn live_account_port(").expect("account port");
+    let rest = &source[start..];
+    let end = rest.find("\nfn account_language()").expect("language");
+    let body = &rest[..end];
+    assert!(body.contains("account_transport(&origin)"));
+    assert!(body.contains("HttpAccountPort::with_holding"));
+    assert!(body.contains("HttpAccountPort::new(origin, headers, transport)"));
+    assert!(!body.contains("live_transport()"));
+    assert!(!body.contains("with_context"));
+    assert!(!body.contains("x-erpx-context"));
+    let origin_at = source.find("\nfn account_port_origin()").expect("origin");
+    let origin_body = &source[origin_at..start];
+    assert!(origin_body.contains("valid_account_origin"));
+    assert!(origin_body.contains("ERPX_ACCOUNT_ORIGIN"));
+    assert!(origin_body.contains("account_anchor"));
+    assert!(source.contains("AccountEntry::Account(route) => Some(route.clone())"));
+    assert!(source.contains("let account_on = account_route.is_some() && ports_fresh && !expired_now && !denied_now && !*signed_out.read();"));
+    assert!(source.contains("AccountPanel { port: account.clone(), route: route }"));
 }
 
 #[cfg(test)]
@@ -17050,24 +17269,138 @@ impl PartialEq for PortalPort {
     }
 }
 
+struct PortalBytes {
+    inner: Live,
+    base: String,
+    slug: String,
+}
+
+fn portal_upload_ok(base: &str, slug: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if !erpx_client::slug(slug)
+        || url.is_empty()
+        || url.bytes().any(|byte| {
+            byte <= b' ' || byte == b'\\' || byte == b'?' || byte == b'#'
+        })
+    {
+        return false;
+    }
+    let prefix = format!("{base}/api/customer-portal/{slug}/attachments/uploads/");
+    let Some(intent) = url
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    let lower = intent.to_ascii_lowercase();
+    !intent.is_empty()
+        && !intent.contains('/')
+        && !intent.contains('@')
+        && intent != "."
+        && intent != ".."
+        && !intent.contains("..")
+        && !lower.contains("%2f")
+        && !lower.contains("%5c")
+        && !lower.contains("%2e")
+        && upload_segment_ok(intent)
+}
+
+fn portal_bytes(
+    inner: Live,
+    base: String,
+    slug: String,
+) -> Arc<dyn erpx_portal_product_ui::BytesTransport> {
+    Arc::new(PortalBytes { inner, base, slug })
+}
+
+impl Live {
+    pub fn portal_upload_transport(
+        self,
+        base: &str,
+        slug: &str,
+    ) -> Option<Arc<dyn erpx_portal_product_ui::BytesTransport>> {
+        let base = base.trim_end_matches('/');
+        (self.blocked.is_none() && erpx_client::slug(slug))
+            .then(|| portal_bytes(self, base.to_owned(), slug.to_owned()))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_portal_product_ui::BytesTransport for PortalBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !portal_upload_ok(&self.base, &self.slug, url) {
+            return Err("support evidence upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_portal_product_ui::BytesTransport for PortalBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !portal_upload_ok(&self.base, &self.slug, url) {
+            return Err("support evidence upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
 fn live_portal_port(held: Option<erpx_client::Context>) -> PortalPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
+    let (base, slug, anchor, transport, bytes) = match live_config() {
         Ok(config) => (
             config.base.clone(),
             config.slug.clone(),
             config.anchor.clone(),
             client_transport(config.fingerprint.clone()),
+            Some(portal_bytes(
+                client_transport(config.fingerprint.clone()),
+                config.base.clone(),
+                config.slug.clone(),
+            )),
         ),
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
             blocked_transport(error),
+            None,
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -17081,7 +17414,10 @@ fn live_portal_port(held: Option<erpx_client::Context>) -> PortalPort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
-    let http = erpx_portal_product_ui::HttpPortalPort::new(base, slug, headers, transport);
+    let mut http = erpx_portal_product_ui::HttpPortalPort::new(base, slug, headers, transport);
+    if let Some(bytes) = bytes {
+        http = http.with_upload_transport(bytes);
+    }
     PortalPort(Arc::new(http))
 }
 
@@ -17265,6 +17601,98 @@ fn live_quality_port(
 #[component]
 fn QualityPanel(port: QualityPort) -> Element {
     erpx_quality_product_ui::QualityScreen(port.0.clone(), port.1.clone())
+}
+
+#[derive(Clone)]
+struct AccountPort(Arc<dyn erpx_account_product_ui::AccountPort>);
+
+impl PartialEq for AccountPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn account_port_origin() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        location_origin()
+            .filter(|origin| {
+                crate::account_recovery::valid_account_origin(origin).is_some()
+            })
+            .unwrap_or_default()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        live_config()
+            .ok()
+            .and_then(|config| config.account_anchor)
+            .or_else(|| setting("ERPX_ACCOUNT_ORIGIN"))
+            .filter(|origin| {
+                crate::account_recovery::valid_account_origin(origin).is_some()
+            })
+            .unwrap_or_default()
+    }
+}
+
+fn live_account_port(slug: &str) -> AccountPort {
+    let origin = account_port_origin();
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let transport = account_transport(&origin);
+    if erpx_client::slug(slug) {
+        AccountPort(Arc::new(
+            erpx_account_product_ui::HttpAccountPort::with_holding(
+                origin,
+                headers,
+                transport,
+                slug.to_owned(),
+            ),
+        ))
+    } else {
+        AccountPort(Arc::new(
+            erpx_account_product_ui::HttpAccountPort::new(origin, headers, transport),
+        ))
+    }
+}
+
+fn account_language() -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let raw = match web_sys::window().and_then(|window| window.document()) {
+            Some(document) => web_sys::js_sys::Reflect::get(
+                document.as_ref(),
+                &"cookie".into(),
+            )
+            .ok()
+            .and_then(|value| value.as_string())
+            .unwrap_or_default(),
+            None => String::new(),
+        };
+        let th = raw.split(';').any(|part| {
+            let part = part.trim();
+            part == "erpx_language=th"
+        });
+        if th {
+            return "th".to_owned();
+        }
+    }
+    "en".to_owned()
+}
+
+#[component]
+fn AccountPanel(
+    port: AccountPort,
+    route: erpx_account_product_ui::AccountRoute,
+) -> Element {
+    erpx_account_product_ui::AccountApp(
+        port.0,
+        route,
+        account_language(),
+        "/applications".to_owned(),
+        String::new(),
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -21100,6 +21528,194 @@ fn supply_purchase_order_raw_route(slug: &str) -> Option<String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SupplyTransferEntry {
+    Nav,
+    List,
+    Record(String),
+    Unavailable,
+}
+
+fn supply_transfers_href(slug: &str) -> Option<String> {
+    if slug.is_empty()
+        || slug.trim() != slug
+        || slug.contains('/')
+        || slug.contains('\\')
+        || slug.contains('?')
+        || slug.contains('#')
+    {
+        return None;
+    }
+    let href = format!("/holdings/{slug}/inventory-quality/transfers");
+    crate::safe_nav_href(&href).then_some(href)
+}
+
+fn supply_transfer_entry(slug: &str, raw: Option<String>) -> SupplyTransferEntry {
+    let Some(raw) = raw else {
+        return SupplyTransferEntry::Nav;
+    };
+    let bare = raw.split('#').next().unwrap_or_default();
+    let path = bare.split('?').next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.len() < at + 2
+        || parts.get(at) != Some(&"inventory-quality")
+        || parts.get(at + 1) != Some(&"transfers")
+    {
+        return SupplyTransferEntry::Nav;
+    }
+    if slug.is_empty() || parts.get(2) != Some(&slug) {
+        return SupplyTransferEntry::Unavailable;
+    }
+    let id_at = at + 2;
+    if parts.len() == id_at {
+        return SupplyTransferEntry::List;
+    }
+    if parts.len() > id_at + 2 {
+        return SupplyTransferEntry::Unavailable;
+    }
+    let id = parts[id_at];
+    if id.trim() != id || !supply_count_id_ok(id) {
+        return SupplyTransferEntry::Unavailable;
+    }
+    if parts.len() == id_at + 2 && parts[id_at + 1] != "overview" {
+        return SupplyTransferEntry::Unavailable;
+    }
+    if supply_count_section_query(&raw).is_err() {
+        return SupplyTransferEntry::Unavailable;
+    }
+    SupplyTransferEntry::Record(id.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn supply_transfer_synthesized_route(slug: &str) -> Option<String> {
+    supply_transfers_href(slug)?;
+    let id = setting("ERPX_SUPPLY_TRANSFER_ID").and_then(|value| supply_count_clean_id(&value))?;
+    Some(format!("/holdings/{slug}/inventory-quality/transfers/{id}"))
+}
+
+fn supply_transfer_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        supply_window_route()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = setting("ERPX_SUPPLY_TRANSFER_ROUTE") {
+            return Some(route);
+        }
+        supply_transfer_synthesized_route(slug)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn supply_transfer_entry_links_canonical_transfer_routes() {
+    assert_eq!(supply_transfer_entry("acme", None), SupplyTransferEntry::Nav);
+    assert_eq!(
+        supply_transfer_entry("acme", Some("/holdings/acme".to_owned())),
+        SupplyTransferEntry::Nav
+    );
+    assert_eq!(
+        supply_transfer_entry(
+            "acme",
+            Some("/holdings/acme/inventory-quality/counts/count-1".to_owned())
+        ),
+        SupplyTransferEntry::Nav
+    );
+    assert_eq!(
+        supply_transfer_entry(
+            "acme",
+            Some("/holdings/acme/inventory-quality/transfers".to_owned())
+        ),
+        SupplyTransferEntry::List
+    );
+    assert_eq!(
+        supply_transfer_entry(
+            "acme",
+            Some("/holdings/acme/@record/inventory-quality/transfers".to_owned())
+        ),
+        SupplyTransferEntry::List
+    );
+    for raw in [
+        "/holdings/acme/inventory-quality/transfers/tr-1",
+        "/holdings/acme/inventory-quality/transfers/tr-1/overview",
+        "/holdings/acme/@record/inventory-quality/transfers/tr-1",
+        "/holdings/acme/@record/inventory-quality/transfers/tr-1/overview",
+        "/holdings/acme/inventory-quality/transfers/tr-1?section=overview",
+        "/holdings/acme/inventory-quality/transfers/tr-1?recordSection=overview",
+        "/holdings/acme/inventory-quality/transfers/tr-1/overview?section=overview#top",
+        "/holdings/acme/inventory-quality/transfers/tr-1?tab=lines",
+    ] {
+        assert_eq!(
+            supply_transfer_entry("acme", Some(raw.to_owned())),
+            SupplyTransferEntry::Record("tr-1".to_owned()),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        supply_transfers_href("acme").as_deref(),
+        Some("/holdings/acme/inventory-quality/transfers")
+    );
+    assert_eq!(supply_transfers_href(""), None);
+    assert_eq!(supply_transfers_href("a/b"), None);
+}
+
+#[cfg(test)]
+#[test]
+fn supply_transfer_entry_fails_closed_on_unscoped_or_malformed_links() {
+    for raw in [
+        "/holdings/other/inventory-quality/transfers/tr-1",
+        "/holdings/other/inventory-quality/transfers",
+        "/holdings//inventory-quality/transfers/tr-1",
+        "/holdings/acme/inventory-quality/transfers/tr 1",
+        "/holdings/acme/inventory-quality/transfers/tr-1/bogus",
+        "/holdings/acme/inventory-quality/transfers/tr-1/overview/extra",
+        "/holdings/acme/inventory-quality/transfers/tr-1/Overview",
+        "/holdings/acme/inventory-quality/transfers/tr-1/%6fverview",
+        "/holdings/acme/inventory-quality/transfers/tr-1/",
+        "/holdings/acme/inventory-quality/transfers/",
+        "/holdings/acme/inventory-quality/transfers/%2e%2e",
+        "/holdings/acme/inventory-quality/transfers/tr-1?recordSection=history",
+        "/holdings/acme/inventory-quality/transfers/tr-1/overview?section=history",
+        "/holdings/acme/inventory-quality/transfers/tr-1/overview?section=overview&section=overview",
+        "/holdings/acme/inventory-quality/transfers/tr-1?recordSection=overview&section=overview",
+        "/holdings/acme/inventory-quality/transfers/tr-1?recordSection=overview&%73ection=history",
+        "/holdings/acme/inventory-quality/transfers/tr-1?recordSection=%zz",
+    ] {
+        assert_eq!(
+            supply_transfer_entry("acme", Some(raw.to_owned())),
+            SupplyTransferEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        supply_transfer_entry(
+            "acme",
+            Some(format!(
+                "/holdings/acme/inventory-quality/transfers/{}",
+                "x".repeat(201)
+            ))
+        ),
+        SupplyTransferEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn supply_panel_wires_canonical_transfer_url_and_back() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("supply_transfer_entry(&slug, supply_transfer_raw_route(&slug))"));
+    assert!(source.contains("Warehouse transfer record link unavailable"));
+    assert!(source.contains("/holdings/{slug}/inventory-quality/transfers"));
+    assert!(source.contains("\"← Warehouse transfers\""));
+    let panel_at = source.find("fn SupplyPanel").expect("panel");
+    let panel = &source[panel_at..];
+    assert!(panel.contains("supply_transfer_entry(&slug, supply_transfer_raw_route(&slug))"));
+    assert!(panel.contains("SupplyScreen::Transfers"));
+    assert!(panel.contains("SupplyScreen::Transfer"));
+}
+
 #[cfg(test)]
 #[test]
 fn supply_count_entry_links_canonical_count_routes() {
@@ -22027,6 +22643,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let rfq_entry = supply_rfq_entry(&slug, supply_rfq_raw_route(&slug));
     let stock_entry = supply_stock_position_entry(&slug, supply_stock_position_raw_route(&slug));
     let purchase_order_entry = supply_purchase_order_entry(&slug, supply_purchase_order_raw_route(&slug));
+    let transfer_entry = supply_transfer_entry(&slug, supply_transfer_raw_route(&slug));
     let linked_count = match &entry {
         SupplyCountEntry::Record(id) => Some(id.clone()),
         _ => None,
@@ -22045,6 +22662,10 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
         SupplyPurchaseOrderEntry::Record(id) => Some(id.clone()),
         _ => None,
     };
+    let linked_transfer = match &transfer_entry {
+        SupplyTransferEntry::Record(id) => Some(id.clone()),
+        _ => None,
+    };
     let linked_screen = match &entry {
         SupplyCountEntry::Record(_) => SupplyScreen::Count,
         SupplyCountEntry::List => SupplyScreen::Counts,
@@ -22058,7 +22679,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                         SupplyPurchaseOrderEntry::Record(_) => SupplyScreen::PurchaseOrder,
                         SupplyPurchaseOrderEntry::List => SupplyScreen::PurchaseOrders,
                         SupplyPurchaseOrderEntry::Nav | SupplyPurchaseOrderEntry::Unavailable => {
-                            SupplyScreen::Home
+                            match &transfer_entry {
+                                SupplyTransferEntry::Record(..) => SupplyScreen::Transfer,
+                                SupplyTransferEntry::List => SupplyScreen::Transfers,
+                                SupplyTransferEntry::Nav | SupplyTransferEntry::Unavailable => {
+                                    SupplyScreen::Home
+                                }
+                            }
                         }
                     }
                 }
@@ -22132,8 +22759,8 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut bill_id = use_signal(|| None::<String>);
     let mut bill_decision_text = use_signal(String::new);
     let mut bill_decision_id = use_signal(|| None::<String>);
-    let mut transfer_text = use_signal(String::new);
-    let mut transfer_id = use_signal(|| None::<String>);
+    let mut transfer_text = use_signal(|| linked_transfer.clone().unwrap_or_default());
+    let mut transfer_id = use_signal(|| linked_transfer.clone());
     let mut transfer_transition_text = use_signal(String::new);
     let mut transfer_transition_id = use_signal(|| None::<String>);
     let mut count_text = use_signal(|| linked_count.clone().unwrap_or_default());
@@ -22158,18 +22785,21 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut seen_rfq_entry = use_signal(|| rfq_entry.clone());
     let mut seen_stock_entry = use_signal(|| stock_entry.clone());
     let mut seen_purchase_order_entry = use_signal(|| purchase_order_entry.clone());
+    let mut seen_transfer_entry = use_signal(|| transfer_entry.clone());
     let slug_changed = *seen_slug.read() != slug;
     let entry_changed = *seen_entry.read() != entry;
     let rfq_changed = *seen_rfq_entry.read() != rfq_entry;
     let stock_changed = *seen_stock_entry.read() != stock_entry;
     let purchase_order_changed = *seen_purchase_order_entry.read() != purchase_order_entry;
-    if slug_changed || entry_changed || rfq_changed || stock_changed || purchase_order_changed {
+    let transfer_changed = *seen_transfer_entry.read() != transfer_entry;
+    if slug_changed || entry_changed || rfq_changed || stock_changed || purchase_order_changed || transfer_changed {
         let prev = seen_entry.read().clone();
         seen_slug.set(slug.clone());
         seen_entry.set(entry.clone());
         seen_rfq_entry.set(rfq_entry.clone());
         seen_stock_entry.set(stock_entry.clone());
         seen_purchase_order_entry.set(purchase_order_entry.clone());
+        seen_transfer_entry.set(transfer_entry.clone());
         if slug_changed {
             count_drawer_open.set(false);
             screen.set(linked_screen);
@@ -22218,6 +22848,8 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
             );
             purchase_order_text.set(linked_purchase_order.clone().unwrap_or_default());
             purchase_order_id.set(linked_purchase_order.clone());
+            transfer_text.set(linked_transfer.clone().unwrap_or_default());
+            transfer_id.set(linked_transfer.clone());
         } else {
             if entry_changed {
                 count_drawer_open.set(supply_count_drawer_for(&prev, &entry));
@@ -22266,6 +22898,17 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     _ => {}
                 }
             }
+            if transfer_changed {
+                match &transfer_entry {
+                    SupplyTransferEntry::Record(id) => {
+                        screen.set(SupplyScreen::Transfer);
+                        transfer_text.set(id.clone());
+                        transfer_id.set(Some(id.clone()));
+                    }
+                    SupplyTransferEntry::List => screen.set(SupplyScreen::Transfers),
+                    _ => {}
+                }
+            }
         }
     }
     if entry == SupplyCountEntry::Unavailable {
@@ -22295,6 +22938,14 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     if purchase_order_entry == SupplyPurchaseOrderEntry::Unavailable {
         return rsx! {
             section { class: "fx-card", aria_label: "Purchase order record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
+    }
+    if transfer_entry == SupplyTransferEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Warehouse transfer record link unavailable",
                 h2 { class: "fx-h2", "Record link unavailable" }
                 p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
             }
@@ -22352,6 +23003,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let count_back_href = supply_counts_href(&slug);
     let rfq_back_href = supply_rfqs_href(&slug);
     let purchase_order_back_href = supply_purchase_orders_href(&slug);
+    let transfer_back_href = supply_transfers_href(&slug);
     let transit = transit_id.read().clone();
     let transit_dispatch = transit_dispatch_id.read().clone();
     let transit_cancel = transit_cancel_id.read().clone();
@@ -22977,6 +23629,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                             disabled: supply_id(&transfer_value).is_none(),
                             onclick: move |_| transfer_id.set(supply_id(&transfer_text.read())),
                             "Open transfer"
+                        }
+                    }
+                    if let Some(href) = &transfer_back_href {
+                        a {
+                            class: "fx-btn fx-btn-ghost",
+                            href: "{href}",
+                            "← Warehouse transfers"
                         }
                     }
                     if let Some(id) = &transfer {
@@ -25774,6 +26433,116 @@ fn recruit_panel_mounts_hire_handoff_and_privacy_section_through_typed_port() {
     assert!(panel.contains("RecCandidatePrivacyRecordSectionView"));
     assert!(panel.contains("RecruitLink::Privacy"));
     assert!(panel.contains("RecruitLink::Handoff"));
+}
+
+
+#[cfg(test)]
+#[test]
+fn portal_upload_ok_allows_only_same_origin_upload_content() {
+    let base = "https://acme.example.test";
+    let good =
+        "https://acme.example.test/api/customer-portal/acme/attachments/uploads/up-1/content";
+    assert!(portal_upload_ok(base, "acme", good));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://evil.example.test/api/customer-portal/acme/attachments/uploads/up-1/content"
+    ));
+    assert!(!portal_upload_ok(base, "northstar", good));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://acme.example.test/api/customer-portal/northstar/attachments/uploads/up-1/content"
+    ));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://acme.example.test/api/customer-portal/acme/attachments/uploads/up-1/content?x=1"
+    ));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://acme.example.test/api/customer-portal/acme/attachments/uploads//content"
+    ));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://acme.example.test/api/customer-portal/acme/attachments/uploads/%2e%2e/content"
+    ));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://acme.example.test/api/customer-portal/acme/attachments/uploads/up-1/extra/content"
+    ));
+    assert!(!portal_upload_ok(
+        base,
+        "acme",
+        "https://acme.example.test\\api\\customer-portal\\acme\\attachments\\uploads\\up-1\\content"
+    ));
+    assert!(!portal_upload_ok(base, "", good));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let bytes = PortalBytes {
+            inner: blocked_transport("config invalid".to_owned()),
+            base: base.to_owned(),
+            slug: "acme".to_owned(),
+        };
+        let denied = erpx_portal_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://evil.example.test/api/customer-portal/acme/attachments/uploads/up-1/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(
+            denied.err(),
+            Some("support evidence upload URL refused".to_owned())
+        );
+        let allowed = erpx_portal_product_ui::BytesTransport::put_bytes(&bytes, good, &[], b"%PDF-1.7");
+        assert_eq!(allowed.err(), Some("config invalid".to_owned()));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn portal_shell_port_wires_upload_transport() {
+    let source = include_str!("foundation.rs");
+    let start = source.find("fn live_portal_port").expect("portal port builder");
+    let rest = &source[start..];
+    let end = rest.find("struct LegalPortalPort").expect("legal portal port");
+    let builder = &rest[..end];
+    let err_at = builder.find("Err(error)").expect("invalid config arm");
+    let ok = &builder[..err_at];
+    let invalid = &builder[err_at..];
+    assert!(ok.contains("Some(portal_bytes("));
+    assert!(!invalid.contains("portal_bytes("));
+    assert!(invalid.contains("None,"));
+    assert_eq!(builder.matches("portal_bytes(").count(), 1);
+    assert_eq!(
+        builder
+            .matches("client_transport(config.fingerprint.clone())")
+            .count(),
+        2
+    );
+    let port_at = builder.find("HttpPortalPort::new").expect("http portal port");
+    let bytes_at = builder
+        .find(".with_upload_transport(bytes)")
+        .expect("upload transport");
+    assert!(port_at < bytes_at);
+    assert_eq!(builder.matches(".with_upload_transport(bytes)").count(), 1);
+}
+#[cfg(test)]
+#[test]
+fn portal_upload_transport_requires_unblocked_valid_slug() {
+    let base = "https://acme.example.test";
+    assert!(client_transport(None)
+        .portal_upload_transport(base, "acme")
+        .is_some());
+    assert!(blocked_transport("config invalid".to_owned())
+        .portal_upload_transport(base, "acme")
+        .is_none());
+    assert!(client_transport(None)
+        .portal_upload_transport(base, "")
+        .is_none());
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33413,6 +34182,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         record_details_entry(&slug_now, inbox_raw_route(&slug_now))
     });
     let record_details_entry_now = *record_details_now.read();
+    let account_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        account_entry(inbox_raw_route(&slug_now))
+    });
+    let account_entry_now = account_now.read().clone();
     let mut inbox_denied = use_signal(|| inbox_entry_now == InboxEntry::Unavailable);
     let mut insights_denied = use_signal(|| insights_entry_now == InsightsEntry::Unavailable);
     let mut tasks_denied = use_signal(|| tasks_entry_now == TasksEntry::Unavailable);
@@ -33551,6 +34325,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 .filter(|work| context_live(work))
                 .and_then(|work| work.user_id().map(str::to_owned)),
         )
+    });
+    let mut account_port = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        live_account_port(&slug_now)
     });
     let mut it_port = use_signal(|| live_it_port(state.read().3.clone()));
     let mut people_port = use_signal(|| {
@@ -34019,6 +34797,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             legal_portal_port.set(live_legal_portal_port(held_now.clone(), legal_user_now));
             quality_port.set(live_quality_port(held_now.clone(), quality_user_now));
             admin_port.set(live_admin_port(held_now.clone(), admin_user_now));
+            account_port.set(live_account_port(&state.read().2.clone()));
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
             recruit_port.set(live_recruit_port(held_now.clone()));
@@ -34214,6 +34993,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let quality = quality_port.read().clone();
     let admin_on = admin_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let admin = admin_port.read().clone();
+    let account_route = match &account_entry_now {
+        AccountEntry::Account(route) => Some(route.clone()),
+        AccountEntry::Unavailable => Some(erpx_account_product_ui::AccountRoute::NotFound),
+        AccountEntry::Nav => None,
+    };
+    let account_on = account_route.is_some() && ports_fresh && !expired_now && !denied_now && !*signed_out.read();
+    let account = account_port.read().clone();
     let it_on = it_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -34909,6 +35695,13 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         AdminPanel { port: admin.clone(), slug: panel_slug.clone() }
                     }
                 }
+                if account_on {
+                    div { key: "account-{mount_stamp}",
+                        if let Some(route) = account_route.clone() {
+                            AccountPanel { port: account.clone(), route: route }
+                        }
+                    }
+                }
                 if it_on {
                     div { key: "it-{mount_stamp}",
                         ItPanel { port: it.clone(), slug: panel_slug.clone() }
@@ -34974,7 +35767,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         RecordDetailsIndexPanel { work: work.clone() }
                     }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on && !account_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", onmounted: move |evt| register_focus_mount(focus_mounts, TASKS_ID, evt), "Tasks" }
@@ -35258,7 +36051,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !tasks_index_on && !record_details_index_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !tasks_index_on && !record_details_index_on && !account_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -35339,7 +36132,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !tasks_index_on && !record_details_index_on {
+            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !tasks_index_on && !record_details_index_on && !account_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -41940,6 +42733,35 @@ mod tests {
     }
 
     #[test]
+    fn sales_record_wires_customer_duplicate_reviews_bare_only() {
+        let rows = snapshot(&[
+            fin_item(1, "Duplicate reviews", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates"), None),
+            fin_item(2, "Duplicate reviews sourced", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates"), Some("rev-1")),
+            fin_item(3, "Duplicate reviews legacy query", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates?view=reviews&review=duplicates"), None),
+            fin_item(4, "Duplicate reviews overview query", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates?recordSection=overview"), None),
+            fin_item(5, "Duplicate review record", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates/rev-1"), Some("rev-1")),
+            fin_item(6, "Duplicate review overview", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates/rev-1/overview"), Some("rev-1")),
+            fin_item(7, "Duplicate bare overview", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates/overview"), None),
+            fin_item(8, "Duplicate record slot", "sales · duplicate reviews", Some("/@record/customers-sales/customers/reviews/duplicates"), None),
+            fin_item(9, "Duplicate holding record slot", "sales · duplicate reviews", Some("/holdings/acme/@record/customers-sales/customers/reviews/duplicates"), None),
+            fin_item(10, "Duplicate bad section", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates?recordSection=history"), None),
+            fin_item(11, "Duplicate dup section", "sales · duplicate reviews", Some("/customers-sales/customers/reviews/duplicates?recordSection=overview&section=overview"), None),
+            fin_item(12, "Duplicate doubled prefix", "sales · duplicate reviews", Some("/customers-sales/customers-sales/customers/reviews/duplicates"), None),
+        ]);
+        for row in &rows[..4] {
+            assert_eq!(
+                sales_record(row),
+                Some(SalesRecord::CustomerDuplicateReviews),
+                "{}",
+                row.title
+            );
+        }
+        for row in &rows[4..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
     fn sales_record_wires_services_bare_only() {
         let rows = snapshot(&[
             fin_item(1, "Services", "sales · services", Some("/customers-sales/sales/settings/services"), None),
@@ -42109,7 +42931,44 @@ mod tests {
             sales_record(&rows[12]),
             Some(SalesRecord::Campaign("camp-2".to_owned(), "paid+ads".to_owned()))
         );
-        for row in &rows[13..] {
+        assert_eq!(sales_record(&rows[15]), Some(SalesRecord::Cart("cart-1".to_owned())));
+        for row in &rows[13..15] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+        for row in &rows[16..] {
+            assert_eq!(sales_record(row), None, "{}", row.title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_ecommerce_cart_and_channel_records() {
+        let rows = snapshot(&[
+            fin_item(1, "Cart", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1"), Some("cart-1")),
+            fin_item(2, "Cart overview", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1/overview"), Some("cart-1")),
+            fin_item(3, "Cart details", "sales · cart", Some("/record-details/ecommerce_cart/cart-2"), Some("cart-2")),
+            fin_item(4, "Cart overview query", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1?recordSection=overview"), Some("cart-1")),
+            fin_item(5, "Channel", "sales · channel", Some("/customers-sales/ecommerce/records/ecommerce_channel/ch-1"), Some("ch-1")),
+            fin_item(6, "Channel overview", "sales · channel", Some("/customers-sales/ecommerce/records/ecommerce_channel/ch-1/overview"), Some("ch-1")),
+            fin_item(7, "Channel details", "sales · channel", Some("/record-details/ecommerce_channel/ch-2"), Some("ch-2")),
+            fin_item(8, "Channel overview query", "sales · channel", Some("/customers-sales/ecommerce/records/ecommerce_channel/ch-1?recordSection=overview"), Some("ch-1")),
+            fin_item(9, "Cart history", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1/history"), Some("cart-1")),
+            fin_item(10, "Cart mismatch", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1"), Some("cart-9")),
+            fin_item(11, "Cart bad section", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1?recordSection=history"), Some("cart-1")),
+            fin_item(12, "Cart dup section", "sales · cart", Some("/customers-sales/ecommerce/records/ecommerce_cart/cart-1?recordSection=overview&section=overview"), Some("cart-1")),
+            fin_item(13, "Cart details section", "sales · cart", Some("/record-details/ecommerce_cart/cart-1/history"), Some("cart-1")),
+            fin_item(14, "Channel lines", "sales · channel", Some("/customers-sales/ecommerce/records/ecommerce_channel/ch-1/lines"), Some("ch-1")),
+            fin_item(15, "Channel mismatch", "sales · channel", Some("/customers-sales/ecommerce/records/ecommerce_channel/ch-1"), Some("ch-9")),
+            fin_item(16, "Channel bad section alias", "sales · channel", Some("/customers-sales/ecommerce/records/ecommerce_channel/ch-1?section=history"), Some("ch-1")),
+        ]);
+        assert_eq!(sales_record(&rows[0]), Some(SalesRecord::Cart("cart-1".to_owned())));
+        assert_eq!(sales_record(&rows[1]), Some(SalesRecord::Cart("cart-1".to_owned())));
+        assert_eq!(sales_record(&rows[2]), Some(SalesRecord::Cart("cart-2".to_owned())));
+        assert_eq!(sales_record(&rows[3]), Some(SalesRecord::Cart("cart-1".to_owned())));
+        assert_eq!(sales_record(&rows[4]), Some(SalesRecord::Channel("ch-1".to_owned())));
+        assert_eq!(sales_record(&rows[5]), Some(SalesRecord::Channel("ch-1".to_owned())));
+        assert_eq!(sales_record(&rows[6]), Some(SalesRecord::Channel("ch-2".to_owned())));
+        assert_eq!(sales_record(&rows[7]), Some(SalesRecord::Channel("ch-1".to_owned())));
+        for row in &rows[8..] {
             assert_eq!(sales_record(row), None, "{}", row.title);
         }
     }
@@ -45813,7 +46672,7 @@ mod tests {
             "let ports_fresh = !ports_stale(ports_bound.read().as_deref(), Some(&ports_now));"
         ));
         let ports_fresh_gates = production.matches("&& ports_fresh").count();
-        assert!(ports_fresh_gates == 25 || ports_fresh_gates == 30);
+        assert!(ports_fresh_gates == 25 || ports_fresh_gates == 30 || ports_fresh_gates == 33);
         assert!(production.contains("let legal_on = legal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;"));
         assert!(production.contains("let legal_allowed = legal_active(Some(\"legal\"), &sections, &tiles) && ports_fresh;"));
         let render_at = production

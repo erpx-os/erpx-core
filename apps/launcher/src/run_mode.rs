@@ -9,7 +9,7 @@ pub const SKIP_LOCAL_DISCOVERY_ONCE_ENV: &str = "ERPX_SKIP_LOCAL_DISCOVERY_ONCE"
 
 const DENIED_HOSTS: [&str; 2] = ["erpx.jesadakorn.com", "console-erpx.jesadakorn.com"];
 
-const PRODUCTS: [crate::select::Product; 23] = [
+const PRODUCTS: [crate::select::Product; 24] = [
     crate::select::Product::Finance,
     crate::select::Product::Sales,
     crate::select::Product::Assets,
@@ -33,6 +33,7 @@ const PRODUCTS: [crate::select::Product; 23] = [
     crate::select::Product::Admin,
     crate::select::Product::Forms,
     crate::select::Product::Booking,
+    crate::select::Product::Account,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -301,6 +302,10 @@ fn inherited_env(
         crate::select::Selection::Product(crate::select::Product::Forms)
         | crate::select::Selection::Saved(crate::select::Product::Forms) => {
             &[COOKIE_ENV, "ERPX_FORMS_HOST"]
+        }
+        crate::select::Selection::Product(crate::select::Product::Account)
+        | crate::select::Selection::Saved(crate::select::Product::Account) => {
+            &[COOKIE_ENV, "ERPX_ACCOUNT_HOST"]
         }
         _ => &[],
     };
@@ -1304,6 +1309,32 @@ mod tests {
                 ],
                 "{selection:?}"
             );
+        }
+    }
+
+    #[test]
+    fn account_scrubs_privileged_local_env_on_mode_switch() {
+        for selection in [
+            crate::select::Selection::Product(crate::select::Product::Account),
+            crate::select::Selection::Saved(crate::select::Product::Account),
+        ] {
+            let setting = |name: &str| match name {
+                "ERPX_INBOX_COOKIE" => Some("session=shell".to_owned()),
+                "ERPX_ACCOUNT_HOST" => Some("account-dev-erpx.jesadakorn.com".to_owned()),
+                "ERPX_ACCOUNT_BASE_URL" => Some("https://10.0.0.8:9443".to_owned()),
+                _ => None,
+            };
+            assert_eq!(
+                inherited_env(selection, "https://192.168.1.20:8443", &setting),
+                vec![
+                    "ERPX_INBOX_COOKIE".to_owned(),
+                    "ERPX_ACCOUNT_HOST".to_owned(),
+                    "ERPX_ACCOUNT_BASE_URL".to_owned()
+                ],
+                "{selection:?}"
+            );
+            let setting = |_: &str| Option::<String>::None;
+            assert!(inherited_env(selection, LOCAL, &setting).is_empty());
         }
     }
 

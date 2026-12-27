@@ -868,7 +868,7 @@ fn http_save_quick_access_posts_and_validates() {
 
 #[test]
 fn http_enroll_signup_accept_and_validation() {
-    let rec = Rec::posting(200, r#"{"token":null,"user":{"id":"user-1"}}"#);
+    let rec = Rec::posting(200, r#"{"token":null,"user":{"id":"user-1","name":"Ada","email":"ada@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#);
     let port = http(rec.clone());
     run(port.enroll_signup("invite-token", "  Ada  ", "correct-horse-12"))
         .expect("signup");
@@ -1100,7 +1100,7 @@ fn http_enroll_accept_rejects_wrong_holding_and_unaccepted_replies() {
 fn http_enroll_signup_rejects_token_reply_and_stale_token_without_call() {
     let port = http(Rec::posting(
         200,
-        r#"{"token":"session-secret","user":{"id":"user-1"}}"#,
+        r#"{"token":"session-secret","user":{"id":"user-1","name":"Ada","email":"ada@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#,
     ));
     let err = run(port.enroll_signup("invite-token", "Ada", "correct-horse-12"))
         .expect_err("token reply");

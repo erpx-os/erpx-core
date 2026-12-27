@@ -17,7 +17,7 @@ use erpx_sales_product_ui::{
 use erpx_sales_product_ui::screens::{
     EcommerceCartRecord, EcommerceChannelRecord, EcommerceList, EcommerceListingRecord,
     SalesCampaignSourcesRecord, SalesCustomerAccessRecord, SalesCustomerContacts,
-    SalesCustomerDuplicateRecord, SalesCustomerIdentityReviews, SalesMarketing,
+    SalesCustomerDuplicateRecord, SalesCustomerDuplicateReviews, SalesCustomerIdentityReviews, SalesMarketing,
     SalesMarketingCandidateRecord, SalesPipelineRecord,
 };
 
@@ -97,6 +97,7 @@ enum Screen {
     CustomerDuplicate,
     CustomerAccess,
     CustomerIdentityReviews,
+    CustomerDuplicateReviews,
     Returns,
     Settlement,
     PostingSettings,
@@ -119,7 +120,7 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 29] {
+    fn all() -> [Screen; 30] {
         [
             Screen::Home,
             Screen::Quotes,
@@ -133,6 +134,7 @@ impl Screen {
             Screen::Followup,
             Screen::Customers,
             Screen::CustomerIdentityReviews,
+            Screen::CustomerDuplicateReviews,
             Screen::Customer,
             Screen::Returns,
             Screen::Settlement,
@@ -171,6 +173,7 @@ impl Screen {
             Screen::CustomerDuplicate => "sal-customer-duplicate",
             Screen::CustomerAccess => "sal-customer-access",
             Screen::CustomerIdentityReviews => "sal-customer-identity-reviews",
+            Screen::CustomerDuplicateReviews => "sal-customer-duplicate-reviews",
             Screen::Returns => "sal-returns",
             Screen::Settlement => "sal-settlement",
             Screen::PostingSettings => "sal-posting",
@@ -211,6 +214,7 @@ impl Screen {
             Screen::CustomerDuplicate => "Duplicate customer review",
             Screen::CustomerAccess => "Customer access review",
             Screen::CustomerIdentityReviews => "Customer identity reviews",
+            Screen::CustomerDuplicateReviews => "Customer duplicate reviews",
             Screen::Returns => "Returns",
             Screen::Settlement => "Invoice settlement",
             Screen::PostingSettings => "Posting settings",
@@ -1426,7 +1430,11 @@ fn entry_for_holding_duplicate_review(path: &str, slug: &str, rest: &str) -> Ent
     }
     let id_at = root_at + 3;
     if parts.len() == id_at {
-        return Entry::Unavailable;
+        return if root > 3 && parts[root - 1] == "@record" {
+            Entry::Nav
+        } else {
+            Entry::List(Screen::CustomerDuplicateReviews)
+        };
     }
     if parts.len() > id_at + 2 {
         return Entry::Unavailable;
@@ -2375,6 +2383,11 @@ fn CustomerIdentityReviewsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn CustomerDuplicateReviewsView(port: Port, slug: String) -> Element {
+    SalesCustomerDuplicateReviews(port.0, slug)
+}
+
+#[component]
 fn SalesReturnsView(port: Port, slug: String) -> Element {
     SalesReturns(port.0, slug)
 }
@@ -3073,6 +3086,11 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
                 CustomerIdentityReviewsView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::CustomerDuplicateReviews => rsx! {
+            div { key: "{active.key()}",
+                CustomerDuplicateReviewsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
         Screen::Returns => rsx! {
             div { key: "{active.key()}",
                 SalesReturnsView { port: view.clone(), slug: slug.clone() }
@@ -3251,7 +3269,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 29);
+        assert_eq!(all.len(), 30);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -6470,7 +6488,7 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/customers-sales/customers/reviews/duplicates".to_owned())
             ),
-            Entry::Unavailable
+            Entry::List(Screen::CustomerDuplicateReviews)
         );
         assert_eq!(plain, record);
         assert_eq!(follow(&plain, &record), None);
@@ -7033,22 +7051,17 @@ mod tests {
     }
 
     #[test]
-    fn customer_duplicate_review_list_is_unavailable_not_customers() {
-        let want = Entry::Unavailable;
+    fn customer_duplicate_review_list_opens_reviews_in_matching_workspace() {
+        let want = Entry::List(Screen::CustomerDuplicateReviews);
         for raw in [
             "/holdings/acme/customers-sales/customers/reviews/duplicates".to_owned(),
             "/holdings/acme/customers-sales/customers/reviews/duplicates?tab=activity&x=1"
                 .to_owned(),
-            "/holdings/acme/@record/customers-sales/customers/reviews/duplicates".to_owned(),
             "/holdings/acme/branches/main/customers-sales/customers/reviews/duplicates"
                 .to_owned(),
             "/holdings/acme/departments/sales/customers-sales/customers/reviews/duplicates"
                 .to_owned(),
             "/holdings/acme/branches/main/departments/sales/customers-sales/customers/reviews/duplicates"
-                .to_owned(),
-            "/holdings/acme/branches/main/@record/customers-sales/customers/reviews/duplicates"
-                .to_owned(),
-            "/holdings/acme/branches/main/departments/sales/@record/customers-sales/customers/reviews/duplicates"
                 .to_owned(),
         ] {
             assert_eq!(entry_for("acme", Some(raw.clone())), want, "{raw}");
@@ -7064,9 +7077,19 @@ mod tests {
                 "{raw}"
             );
         }
-        assert_eq!(follow(&Entry::Nav, &want), None);
-        assert_eq!(follow(&want, &want), None);
-        assert_ne!(want, Entry::List(Screen::Customers));
+        for raw in [
+            "/holdings/acme/@record/customers-sales/customers/reviews/duplicates".to_owned(),
+            "/holdings/acme/branches/main/@record/customers-sales/customers/reviews/duplicates"
+                .to_owned(),
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.clone())), Entry::Nav, "{raw}");
+            assert_eq!(path_slug(&raw).as_deref(), Some("acme"), "{raw}");
+            assert_eq!(
+                holding_slug("acme", Some(&raw)),
+                Some("acme".to_owned()),
+                "{raw}"
+            );
+        }
         for raw in [
             "/holdings/other/customers-sales/customers/reviews/duplicates",
             "/holdings/other/@record/customers-sales/customers/reviews/duplicates",
@@ -7094,6 +7117,22 @@ mod tests {
             ),
             None
         );
+        assert_ne!(want, Entry::List(Screen::Customers));
+        assert_eq!(
+            follow(&Entry::Nav, &want),
+            Some((Screen::CustomerDuplicateReviews, None))
+        );
+        assert_eq!(
+            follow(&Entry::List(Screen::Quotes), &want),
+            Some((Screen::CustomerDuplicateReviews, None))
+        );
+        assert_eq!(follow(&want, &want), None);
+        let record_list = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/customers-sales/customers/reviews/duplicates".to_owned()),
+        );
+        assert_eq!(record_list, Entry::Nav);
+        assert_eq!(follow(&want, &record_list), Some((Screen::Home, None)));
     }
 
     #[test]
@@ -8326,6 +8365,22 @@ mod tests {
         assert_eq!(Screen::CustomerIdentityReviews.label(), "Customer identity reviews");
         assert!(Screen::all().contains(&Screen::CustomerIdentityReviews));
         assert!(source.contains("SalesCustomerIdentityReviews(port.0, slug)"));
+    }
+
+    #[test]
+    fn standalone_mounts_customer_duplicate_reviews_behind_the_gate() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let at = mount.find("CustomerDuplicateReviewsView {").expect("mounted view");
+        assert!(gate_at < at, "CustomerDuplicateReviewsView must mount behind the gate");
+        assert_eq!(Screen::CustomerDuplicateReviews.key(), "sal-customer-duplicate-reviews");
+        assert_eq!(Screen::CustomerDuplicateReviews.label(), "Customer duplicate reviews");
+        assert!(Screen::all().contains(&Screen::CustomerDuplicateReviews));
+        assert!(source.contains("SalesCustomerDuplicateReviews(port.0, slug)"));
     }
 
     #[test]

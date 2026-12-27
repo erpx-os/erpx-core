@@ -5,8 +5,10 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Action, CnAdapter, CnReceipt, CnReconcileReceipt, CnSettingsReceipt, CuAxDetail, CuAxEvent,
-    CuAxRead, CuAxRow, CuCustomer,
-    CuDupDetail, CuDupEvent, CuDupRow, CuInput, CuIxRow, CuIxView, CuReceipt, CuView,
+    CuAxRead, CuAxReceipt, CuAxRow, CuCustomer,
+    CuDupCreateInput, CuDupCreateReceipt, CuDupCustomer, CuDupDetail, CuDupEvent,
+    CuDupResolveInput, CuDupResolveReceipt, CuDupRow, CuDupView, CuInput, CuIxDecideReceipt, CuIxRow, CuIxView,
+    CuReceipt, CuReviews, CuView, cu_dup_bad_create_receipt, cu_dup_bad_resolve_receipt,
     CustomerTimeline, Detail,
     DlAllocationIn, DlLineIn, Doc, DocInput,
     DocLineIn, DocPage,
@@ -9123,6 +9125,1143 @@ fn cu_dup_denied_card() -> Element {
     }
 }
 
+pub const CU_DUP_REVIEW_STATUSES: [&str; 5] = ["", "pending", "duplicate", "distinct", "merged"];
+
+fn cu_dup_review_row(row: &CuDupRow) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: format!("{} / {}", row.left_name, row.right_name),
+        sub: join_bits(&[
+            &cu_dup_status_text(&row.status),
+            &row.left_code,
+            &row.right_code,
+            &format!("version {}", row.version),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn cu_dup_filter_input(status: &str, search: &str) -> Result<(String, String), String> {
+    let status = status.trim().to_owned();
+    if !CU_DUP_REVIEW_STATUSES.contains(&status.as_str()) {
+        return Err("Choose a review status: pending, duplicate, distinct, or merged.".to_owned());
+    }
+    if !filter_search_ok(search) {
+        return Err("Keep the search under 200 characters without control characters.".to_owned());
+    }
+    Ok((status, search.trim().to_owned()))
+}
+
+pub fn cu_dup_visible_rows(view: &CuDupView, status: &str, search: &str) -> Vec<Row> {
+    let needle = search.trim().to_lowercase();
+    view.rows
+        .iter()
+        .filter(|row| status.is_empty() || row.status == status)
+        .filter(|row| {
+            needle.is_empty()
+                || format!(
+                    "{} {} {} {}",
+                    row.left_name, row.right_name, row.left_code, row.right_code
+                )
+                .to_lowercase()
+                .contains(&needle)
+        })
+        .map(cu_dup_review_row)
+        .collect()
+}
+
+pub fn cu_dup_customer_label(customer: &CuDupCustomer) -> String {
+    join_bits(&[&customer.name, &customer.code])
+}
+
+pub fn cu_dup_create_evidence_error(evidence: &str) -> Option<String> {
+    let evidence = evidence.trim();
+    (!(3..=2000).contains(&evidence.chars().count()) || evidence.chars().any(char::is_control))
+        .then(|| "Record evidence between 3 and 2000 characters.".to_owned())
+}
+
+pub fn cu_dup_create_input_for(
+    view: &CuDupView,
+    left_customer_id: &str,
+    right_customer_id: &str,
+    evidence: &str,
+) -> Result<CuDupCreateInput, SalesError> {
+    let invalid = |message: &str| SalesError::Invalid(message.to_owned());
+    if !view.can_create {
+        return Err(invalid(
+            "Refresh the duplicate reviews before requesting a review.",
+        ));
+    }
+    if left_customer_id == right_customer_id
+        || !view
+            .customers
+            .iter()
+            .any(|customer| customer.id == left_customer_id)
+        || !view
+            .customers
+            .iter()
+            .any(|customer| customer.id == right_customer_id)
+    {
+        return Err(invalid(
+            "Choose two different customers for this duplicate review.",
+        ));
+    }
+    if let Some(message) = cu_dup_create_evidence_error(evidence) {
+        return Err(SalesError::Invalid(message));
+    }
+    Ok(CuDupCreateInput {
+        left_customer_id: left_customer_id.to_owned(),
+        right_customer_id: right_customer_id.to_owned(),
+        evidence: evidence.trim().to_owned(),
+    })
+}
+
+pub fn cu_dup_create_key(left_customer_id: &str, nonce: &str) -> String {
+    bounded_key(
+        "sales-customer-duplicate-request-",
+        left_customer_id,
+        nonce.to_owned(),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupCreateIntent {
+    pub input: CuDupCreateInput,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CuDupCreateView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(CuDupCreateReceipt),
+    Failed(SalesError),
+}
+
+fn cu_dup_create_gate_open(view: &CuDupView) -> bool {
+    view.can_create && view.customers.len() >= 2
+}
+
+fn cu_dup_create_intent_held(view: &CuDupView, intent: &CuDupCreateIntent) -> bool {
+    view.customers
+        .iter()
+        .any(|customer| customer.id == intent.input.left_customer_id)
+        && view
+            .customers
+            .iter()
+            .any(|customer| customer.id == intent.input.right_customer_id)
+}
+
+pub fn cu_dup_create_view_for(
+    view: &CuDupView,
+    intent: Option<&CuDupCreateIntent>,
+    result: Option<&Result<Option<CuDupCreateReceipt>, SalesError>>,
+) -> CuDupCreateView {
+    if let Some(intent) = intent {
+        if !cu_dup_create_intent_held(view, intent) {
+            return CuDupCreateView::Hidden;
+        }
+        return match result {
+            None => CuDupCreateView::Sending,
+            Some(Ok(Some(outcome))) => {
+                if outcome.id == format!("customer-duplicate-{}", intent.key)
+                    && outcome.status == "pending"
+                    && outcome.version == 1
+                {
+                    CuDupCreateView::Recorded(outcome.clone())
+                } else {
+                    CuDupCreateView::Failed(cu_dup_bad_create_receipt())
+                }
+            }
+            Some(Ok(None)) => CuDupCreateView::Sending,
+            Some(Err(error)) => CuDupCreateView::Failed(error.clone()),
+        };
+    }
+    if cu_dup_create_gate_open(view) {
+        CuDupCreateView::Ready
+    } else {
+        CuDupCreateView::Hidden
+    }
+}
+
+fn cu_dup_create_local_state(
+    view: &CuDupView,
+    intent: Option<&CuDupCreateIntent>,
+    local: Option<&SalesError>,
+    result: Option<&Result<Option<CuDupCreateReceipt>, SalesError>>,
+) -> CuDupCreateView {
+    if intent.is_none() {
+        if let Some(error) = local {
+            if cu_dup_create_gate_open(view) {
+                return CuDupCreateView::Failed(error.clone());
+            }
+        }
+    }
+    cu_dup_create_view_for(view, intent, result)
+}
+
+fn cu_dup_create_select(
+    label: &str,
+    value: &str,
+    placeholder: &str,
+    customers: &[CuDupCustomer],
+    disabled: bool,
+    on_change: Callback<String>,
+) -> Element {
+    rsx! {
+        label { class: "sal-label",
+            "{label}"
+            select {
+                class: "sal-input",
+                value: "{value}",
+                disabled: disabled,
+                aria_label: "{label}",
+                onchange: move |event| on_change.call(event.value()),
+                option { value: "", "{placeholder}" }
+                for customer in customers.iter() {
+                    option { key: "{customer.id}", value: "{customer.id}", "{cu_dup_customer_label(customer)}" }
+                }
+            }
+        }
+    }
+}
+
+fn cu_dup_create_section(
+    view: &CuDupView,
+    state: &CuDupCreateView,
+    left_customer_id: &str,
+    right_customer_id: &str,
+    evidence: &str,
+    submit_ok: bool,
+    on_left: Callback<String>,
+    on_right: Callback<String>,
+    on_text: Callback<String>,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_reload: Callback<()>,
+) -> Element {
+    match state {
+        CuDupCreateView::Hidden => rsx! {
+            span {}
+        },
+        CuDupCreateView::Ready => rsx! {
+            section { class: "sal-actions", aria_label: "Request duplicate review",
+                h3 { class: "sal-h3", "Request a duplicate review" }
+                p { class: "sal-hint", "Ask an independent reviewer to decide whether these customers are duplicates." }
+                { cu_dup_create_select("First customer", left_customer_id, "Choose first customer", &view.customers, false, on_left) }
+                { cu_dup_create_select("Second customer", right_customer_id, "Choose second customer", &view.customers, false, on_right) }
+                if !left_customer_id.is_empty() && left_customer_id == right_customer_id {
+                    p { class: "sal-error", role: "alert", "Choose two different customers." }
+                }
+                label { class: "sal-label", "Evidence" }
+                textarea {
+                    class: "sal-input",
+                    rows: "3",
+                    value: "{evidence}",
+                    placeholder: "Why these records may be duplicates",
+                    oninput: move |event| on_text.call(event.value()),
+                }
+                if cu_dup_create_evidence_error(evidence).is_some() && !evidence.is_empty() {
+                    p { class: "sal-error", role: "alert", "{cu_dup_create_evidence_error(evidence).unwrap_or_default()}" }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        type: "button",
+                        disabled: !submit_ok,
+                        onclick: move |_| on_submit.call(()),
+                        "Request duplicate review"
+                    }
+                }
+            }
+        },
+        CuDupCreateView::Sending => rsx! {
+            section { class: "sal-actions", aria_label: "Request duplicate review",
+                p { class: "sal-muted", role: "status", "Requesting duplicate review…" }
+                { cu_dup_create_select("First customer", left_customer_id, "Choose first customer", &view.customers, true, on_left.clone()) }
+                { cu_dup_create_select("Second customer", right_customer_id, "Choose second customer", &view.customers, true, on_right.clone()) }
+                textarea {
+                    class: "sal-input",
+                    rows: "3",
+                    value: "{evidence}",
+                    disabled: true,
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        type: "button",
+                        disabled: true,
+                        "Requesting…"
+                    }
+                }
+            }
+        },
+        CuDupCreateView::Recorded(outcome) => rsx! {
+            section { class: "sal-actions", aria_label: "Request duplicate review",
+                p { class: "sal-muted", role: "status", "Review requested — review {outcome.id} ({outcome.status}). Reload reviews to see it in the list." }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        type: "button",
+                        onclick: move |_| on_reload.call(()),
+                        "Reload reviews"
+                    }
+                }
+            }
+        },
+        CuDupCreateView::Failed(error) => rsx! {
+            section { class: "sal-actions", aria_label: "Request duplicate review",
+                { cu_dup_create_select("First customer", left_customer_id, "Choose first customer", &view.customers, true, on_left.clone()) }
+                { cu_dup_create_select("Second customer", right_customer_id, "Choose second customer", &view.customers, true, on_right.clone()) }
+                textarea {
+                    class: "sal-input",
+                    rows: "3",
+                    value: "{evidence}",
+                    disabled: true,
+                }
+                p { class: "sal-error", role: "alert", "{error_line(error)}" }
+                div { class: "sal-action-row",
+                    if held_retry(error) {
+                        button {
+                            class: "sal-btn",
+                            type: "button",
+                            onclick: move |_| on_retry.call(()),
+                            "Try again"
+                        }
+                    }
+                    if matches!(error, SalesError::Conflict(_) | SalesError::Invalid(_)) {
+                        button {
+                            class: "sal-btn",
+                            type: "button",
+                            onclick: move |_| on_reload.call(()),
+                            "Reload reviews"
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+pub fn cu_dup_resolve_reason_error(reason: &str) -> Option<String> {
+    let reason = reason.trim();
+    (!(3..=2000).contains(&reason.chars().count()) || reason.chars().any(char::is_control))
+        .then(|| "Record a reason between 3 and 2000 characters.".to_owned())
+}
+
+pub fn cu_dup_resolve_input_for(
+    view: &CuDupView,
+    review_id: &str,
+    action: &str,
+    canonical_customer_id: &str,
+    reason: &str,
+) -> Result<CuDupResolveInput, SalesError> {
+    let invalid = |message: &str| SalesError::Invalid(message.to_owned());
+    if !view.can_create {
+        return Err(invalid(
+            "Refresh the duplicate reviews before recording a decision.",
+        ));
+    }
+    let row = view
+        .rows
+        .iter()
+        .find(|held| held.id == review_id)
+        .ok_or_else(|| {
+            invalid("Refresh the duplicate reviews before recording a decision.")
+        })?;
+    if row.status != "pending" || !row.can_review {
+        return Err(invalid(
+            "Refresh the duplicate reviews before recording a decision.",
+        ));
+    }
+    if !matches!(action, "distinct" | "duplicate") {
+        return Err(invalid(
+            "Choose whether these customers are duplicates or distinct.",
+        ));
+    }
+    let canonical = if action == "duplicate" {
+        if canonical_customer_id == row.left_customer_id {
+            Some(row.left_customer_id.clone())
+        } else if canonical_customer_id == row.right_customer_id {
+            Some(row.right_customer_id.clone())
+        } else {
+            return Err(invalid("Choose the canonical customer record."));
+        }
+    } else {
+        None
+    };
+    if let Some(message) = cu_dup_resolve_reason_error(reason) {
+        return Err(SalesError::Invalid(message));
+    }
+    Ok(CuDupResolveInput {
+        review_id: row.id.clone(),
+        action: action.to_owned(),
+        expected_version: row.version,
+        canonical_customer_id: canonical,
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn cu_dup_resolve_key(review_id: &str, nonce: &str) -> String {
+    bounded_key(
+        "sales-customer-duplicate-resolve-",
+        review_id,
+        nonce.to_owned(),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CuDupResolveIntent {
+    pub input: CuDupResolveInput,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CuDupResolveView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(CuDupResolveReceipt),
+    Failed(SalesError),
+}
+
+fn cu_dup_resolve_gate_open(view: &CuDupView) -> bool {
+    view.can_create
+        && view
+            .rows
+            .iter()
+            .any(|row| row.status == "pending" && row.can_review)
+}
+
+fn cu_dup_resolve_intent_held(view: &CuDupView, intent: &CuDupResolveIntent) -> bool {
+    view.rows.iter().any(|row| {
+        row.id == intent.input.review_id
+            && row.status == "pending"
+            && row.can_review
+            && row.version == intent.input.expected_version
+            && (intent.input.action == "distinct"
+                || intent
+                    .input
+                    .canonical_customer_id
+                    .as_deref()
+                    .is_some_and(|canonical| {
+                        canonical == row.left_customer_id
+                            || canonical == row.right_customer_id
+                    }))
+    })
+}
+
+pub fn cu_dup_resolve_view_for(
+    view: &CuDupView,
+    intent: Option<&CuDupResolveIntent>,
+    result: Option<&Result<Option<CuDupResolveReceipt>, SalesError>>,
+) -> CuDupResolveView {
+    if let Some(intent) = intent {
+        if !cu_dup_resolve_intent_held(view, intent) {
+            return CuDupResolveView::Hidden;
+        }
+        return match result {
+            None => CuDupResolveView::Sending,
+            Some(Ok(Some(outcome))) => {
+                if outcome.id == intent.input.review_id
+                    && outcome.status == intent.input.action
+                    && intent.input.expected_version.checked_add(1) == Some(outcome.version)
+                {
+                    CuDupResolveView::Recorded(outcome.clone())
+                } else {
+                    CuDupResolveView::Failed(cu_dup_bad_resolve_receipt())
+                }
+            }
+            Some(Ok(None)) => CuDupResolveView::Sending,
+            Some(Err(error)) => CuDupResolveView::Failed(error.clone()),
+        };
+    }
+    if cu_dup_resolve_gate_open(view) {
+        CuDupResolveView::Ready
+    } else {
+        CuDupResolveView::Hidden
+    }
+}
+
+fn cu_dup_resolve_local_state(
+    view: &CuDupView,
+    intent: Option<&CuDupResolveIntent>,
+    local: Option<&SalesError>,
+    result: Option<&Result<Option<CuDupResolveReceipt>, SalesError>>,
+) -> CuDupResolveView {
+    if intent.is_none() {
+        if let Some(error) = local {
+            if cu_dup_resolve_gate_open(view) {
+                return CuDupResolveView::Failed(error.clone());
+            }
+        }
+    }
+    cu_dup_resolve_view_for(view, intent, result)
+}
+
+fn cu_dup_resolve_review_select(
+    label: &str,
+    value: &str,
+    view: &CuDupView,
+    disabled: bool,
+    on_change: Callback<String>,
+) -> Element {
+    rsx! {
+        label { class: "sal-label",
+            "{label}"
+            select {
+                class: "sal-input",
+                value: "{value}",
+                disabled: disabled,
+                aria_label: "{label}",
+                onchange: move |event| on_change.call(event.value()),
+                option { value: "", "Choose a requested review" }
+                for row in view.rows.iter().filter(|held| held.status == "pending" && held.can_review) {
+                    option { key: "{row.id}", value: "{row.id}", "{row.left_name} / {row.right_name} · version {row.version}" }
+                }
+            }
+        }
+    }
+}
+
+fn cu_dup_resolve_decision_select(
+    value: &str,
+    disabled: bool,
+    on_change: Callback<String>,
+) -> Element {
+    rsx! {
+        label { class: "sal-label",
+            "Decision"
+            select {
+                class: "sal-input",
+                value: "{value}",
+                disabled: disabled,
+                aria_label: "Decision",
+                onchange: move |event| on_change.call(event.value()),
+                option { value: "distinct", "Keep as distinct customers" }
+                option { value: "duplicate", "Confirm duplicate pair" }
+            }
+        }
+    }
+}
+
+fn cu_dup_resolve_canonical_select(
+    row: &CuDupRow,
+    value: &str,
+    disabled: bool,
+    on_change: Callback<String>,
+) -> Element {
+    rsx! {
+        label { class: "sal-label",
+            "Canonical record"
+            select {
+                class: "sal-input",
+                value: "{value}",
+                disabled: disabled,
+                aria_label: "Canonical record",
+                onchange: move |event| on_change.call(event.value()),
+                option { value: "", "Choose canonical customer" }
+                option { value: "{row.left_customer_id}", "{row.left_name}" }
+                option { value: "{row.right_customer_id}", "{row.right_name}" }
+            }
+        }
+    }
+}
+
+fn cu_dup_resolve_section(
+    view: &CuDupView,
+    state: &CuDupResolveView,
+    review_id: &str,
+    action: &str,
+    canonical: &str,
+    reason: &str,
+    submit_ok: bool,
+    on_review: Callback<String>,
+    on_action: Callback<String>,
+    on_canonical: Callback<String>,
+    on_text: Callback<String>,
+    on_submit: Callback<()>,
+    on_retry: Callback<()>,
+    on_reload: Callback<()>,
+) -> Element {
+    let selected = view.rows.iter().find(|row| row.id == review_id);
+    match state {
+        CuDupResolveView::Hidden => rsx! {
+            span {}
+        },
+        CuDupResolveView::Ready => rsx! {
+            section { class: "sal-actions", aria_label: "Resolve duplicate review",
+                h3 { class: "sal-h3", "Resolve a requested duplicate review" }
+                p { class: "sal-hint", "An independent reviewer decides whether these customers are duplicates or distinct. Recording a decision reloads the reviews list." }
+                { cu_dup_resolve_review_select("Requested review", review_id, view, false, on_review) }
+                { cu_dup_resolve_decision_select(action, false, on_action) }
+                if action == "duplicate" {
+                    if let Some(row) = selected {
+                        { cu_dup_resolve_canonical_select(row, canonical, false, on_canonical.clone()) }
+                    }
+                }
+                label { class: "sal-label", "Evidence and reason" }
+                textarea {
+                    class: "sal-input",
+                    rows: "3",
+                    value: "{reason}",
+                    placeholder: "Why these customers are duplicates or distinct",
+                    oninput: move |event| on_text.call(event.value()),
+                }
+                if cu_dup_resolve_reason_error(reason).is_some() && !reason.is_empty() {
+                    p { class: "sal-error", role: "alert", "{cu_dup_resolve_reason_error(reason).unwrap_or_default()}" }
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        type: "button",
+                        disabled: !submit_ok,
+                        onclick: move |_| on_submit.call(()),
+                        "Record independent decision"
+                    }
+                }
+            }
+        },
+        CuDupResolveView::Sending => rsx! {
+            section { class: "sal-actions", aria_label: "Resolve duplicate review",
+                p { class: "sal-muted", role: "status", "Recording decision…" }
+                { cu_dup_resolve_review_select("Requested review", review_id, view, true, on_review.clone()) }
+                { cu_dup_resolve_decision_select(action, true, on_action.clone()) }
+                if action == "duplicate" {
+                    if let Some(row) = selected {
+                        { cu_dup_resolve_canonical_select(row, canonical, true, on_canonical.clone()) }
+                    }
+                }
+                textarea {
+                    class: "sal-input",
+                    rows: "3",
+                    value: "{reason}",
+                    disabled: true,
+                }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        type: "button",
+                        disabled: true,
+                        "Recording decision…"
+                    }
+                }
+            }
+        },
+        CuDupResolveView::Recorded(outcome) => rsx! {
+            section { class: "sal-actions", aria_label: "Resolve duplicate review",
+                p { class: "sal-muted", role: "status", "Decision recorded — review {outcome.id} ({outcome.status}, version {outcome.version}). Reload reviews to see it in the list." }
+                div { class: "sal-action-row",
+                    button {
+                        class: "sal-btn",
+                        type: "button",
+                        onclick: move |_| on_reload.call(()),
+                        "Reload reviews"
+                    }
+                }
+            }
+        },
+        CuDupResolveView::Failed(error) => rsx! {
+            section { class: "sal-actions", aria_label: "Resolve duplicate review",
+                { cu_dup_resolve_review_select("Requested review", review_id, view, true, on_review.clone()) }
+                { cu_dup_resolve_decision_select(action, true, on_action.clone()) }
+                if action == "duplicate" {
+                    if let Some(row) = selected {
+                        { cu_dup_resolve_canonical_select(row, canonical, true, on_canonical.clone()) }
+                    }
+                }
+                textarea {
+                    class: "sal-input",
+                    rows: "3",
+                    value: "{reason}",
+                    disabled: true,
+                }
+                p { class: "sal-error", role: "alert", "{error_line(error)}" }
+                div { class: "sal-action-row",
+                    if held_retry(error) {
+                        button {
+                            class: "sal-btn",
+                            type: "button",
+                            onclick: move |_| on_retry.call(()),
+                            "Try again"
+                        }
+                    }
+                    if matches!(error, SalesError::Conflict(_) | SalesError::Invalid(_)) {
+                        button {
+                            class: "sal-btn",
+                            type: "button",
+                            onclick: move |_| on_reload.call(()),
+                            "Reload reviews"
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesCustomerDuplicateReviews(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let scope = scope_key(&holding_slug, &port);
+    rsx! {
+        SalesCustomerDuplicateReviewsBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn SalesCustomerDuplicateReviewsBodyView(port: SalPort, holding_slug: String) -> Element {
+    sales_customer_duplicate_reviews_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn sales_customer_duplicate_reviews_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Element {
+    let s_search = use_signal(String::new);
+    let s_status = use_signal(|| "pending".to_owned());
+    let applied = use_signal(|| ("pending".to_owned(), String::new()));
+    let filter_failed = use_signal(|| None::<String>);
+    let mut s_left = use_signal(String::new);
+    let mut s_right = use_signal(String::new);
+    let mut s_evidence = use_signal(String::new);
+    let mut create_intent = use_signal(|| None::<CuDupCreateIntent>);
+    let mut create_local = use_signal(|| None::<SalesError>);
+    let mut s_resolve_id = use_signal(String::new);
+    let mut s_resolve_action = use_signal(|| "distinct".to_owned());
+    let mut s_resolve_canonical = use_signal(String::new);
+    let mut s_resolve_reason = use_signal(String::new);
+    let mut resolve_intent = use_signal(|| None::<CuDupResolveIntent>);
+    let mut resolve_local = use_signal(|| None::<SalesError>);
+    let first = port.clone();
+    let view_resource = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move {
+            let tag = filters.clone();
+            (tag, p.customer_duplicate_workspace().await)
+        }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = view_resource;
+        v.restart();
+    });
+    let second = port.clone();
+    let create_resource = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match create_intent.read().clone() {
+                Some(intent) => {
+                    let outcome = p
+                        .create_customer_duplicate(&intent.input, &intent.key)
+                        .await;
+                    Some(outcome)
+                }
+                None => None,
+            }
+        }
+    });
+    let third = port.clone();
+    let resolve_resource = use_resource(move || {
+        let p = third.clone();
+        async move {
+            match resolve_intent.read().clone() {
+                Some(intent) => {
+                    let outcome = p
+                        .resolve_customer_duplicate(&intent.input, &intent.key)
+                        .await;
+                    Some(outcome)
+                }
+                None => None,
+            }
+        }
+    });
+    let on_apply = Callback::new(move |_: ()| {
+        match cu_dup_filter_input(&s_status.read(), &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_pending = Callback::new(move |_: ()| {
+        match cu_dup_filter_input("pending", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_all = Callback::new(move |_: ()| {
+        match cu_dup_filter_input("", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_duplicate = Callback::new(move |_: ()| {
+        match cu_dup_filter_input("duplicate", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_distinct = Callback::new(move |_: ()| {
+        match cu_dup_filter_input("distinct", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let on_merged = Callback::new(move |_: ()| {
+        match cu_dup_filter_input("merged", &s_search.read()) {
+            Ok(filters) => {
+                let mut f = filter_failed;
+                f.set(None);
+                let mut s = s_status;
+                s.set(filters.0.clone());
+                let mut a = applied;
+                a.set(filters);
+            }
+            Err(message) => {
+                let mut f = filter_failed;
+                f.set(Some(message));
+            }
+        }
+    });
+    let applied_now = applied.read().clone();
+    let got = view_resource.read();
+    let (ready_view, waiting, view_error) = match current_view((*got).as_ref(), &applied_now) {
+        View::Ready(held) => (Some(held.clone()), false, None),
+        View::Fail(error) => (None, false, Some(error.clone())),
+        View::Wait => (None, true, None),
+    };
+    let status_text = s_status.read().clone();
+    let search_text = s_search.read().clone();
+    let filter_text = filter_failed.read().clone();
+    let review_rows = ready_view
+        .as_ref()
+        .map(|held| cu_dup_visible_rows(held, &applied_now.0, &applied_now.1));
+    let show_empty = review_rows.as_ref().is_some_and(|rows| rows.is_empty());
+    let reload_create = Callback::new(move |_: ()| {
+        create_intent.set(None);
+        create_local.set(None);
+        let mut v = view_resource;
+        v.restart();
+    });
+    let retry_create = Callback::new(move |_: ()| {
+        let mut r = create_resource;
+        r.restart();
+    });
+    let on_create_left = Callback::new(move |text: String| {
+        s_left.set(text);
+        create_local.set(None);
+    });
+    let on_create_right = Callback::new(move |text: String| {
+        s_right.set(text);
+        create_local.set(None);
+    });
+    let on_create_text = Callback::new(move |text: String| {
+        s_evidence.set(text);
+        create_local.set(None);
+    });
+    let create_view_for_submit = ready_view.clone();
+    let on_create_submit = Callback::new(move |_: ()| {
+        let Some(view_ref) = create_view_for_submit.as_ref() else {
+            return;
+        };
+        let view_now = view_ref.clone();
+        match cu_dup_create_input_for(
+            &view_now,
+            &s_left.read(),
+            &s_right.read(),
+            &s_evidence.read(),
+        ) {
+            Err(error) => create_local.set(Some(error)),
+            Ok(input) => {
+                let key = match create_intent.read().as_ref() {
+                    Some(old) if old.input == input => Some(old.key.clone()),
+                    _ => mint_nonce()
+                        .map(|nonce| cu_dup_create_key(&input.left_customer_id, &nonce)),
+                };
+                match key {
+                    Some(key) => {
+                        create_local.set(None);
+                        create_intent.set(Some(CuDupCreateIntent { input, key }));
+                        let mut r = create_resource;
+                        r.restart();
+                    }
+                    None => create_local.set(Some(SalesError::Unavailable(
+                        SECURE_KEY_TEXT.to_owned(),
+                    ))),
+                }
+            }
+        }
+    });
+    let got_create = create_resource.read();
+    let create_result: Option<Result<Option<CuDupCreateReceipt>, SalesError>> =
+        (*got_create).clone().flatten().map(|result| result.map(Some));
+    let create_intent_now = create_intent.read().clone();
+    let create_local_now = create_local.read().clone();
+    let create_state = ready_view
+        .as_ref()
+        .map(|view| {
+            cu_dup_create_local_state(
+                view,
+                create_intent_now.as_ref(),
+                create_local_now.as_ref(),
+                create_result.as_ref(),
+            )
+        })
+        .unwrap_or(CuDupCreateView::Hidden);
+    let left_now = s_left.read().clone();
+    let right_now = s_right.read().clone();
+    let evidence_now = s_evidence.read().clone();
+    let create_ok = ready_view.as_ref().is_some_and(|view| {
+        cu_dup_create_input_for(view, &left_now, &right_now, &evidence_now).is_ok()
+    });
+    let reload_resolve = Callback::new(move |_: ()| {
+        resolve_intent.set(None);
+        resolve_local.set(None);
+        s_resolve_id.set(String::new());
+        s_resolve_canonical.set(String::new());
+        s_resolve_reason.set(String::new());
+        s_resolve_action.set("distinct".to_owned());
+        let mut v = view_resource;
+        v.restart();
+    });
+    let retry_resolve = Callback::new(move |_: ()| {
+        let mut r = resolve_resource;
+        r.restart();
+    });
+    let resolve_view_for_select = ready_view.clone();
+    let on_resolve_review = Callback::new(move |text: String| {
+        s_resolve_id.set(text.clone());
+        resolve_local.set(None);
+        let canonical = resolve_view_for_select
+            .as_ref()
+            .and_then(|view| {
+                view.rows
+                    .iter()
+                    .find(|row| row.id.as_str() == text.as_str())
+            })
+            .map(|row| row.left_customer_id.clone())
+            .unwrap_or_default();
+        s_resolve_canonical.set(canonical);
+    });
+    let on_resolve_action = Callback::new(move |text: String| {
+        s_resolve_action.set(text);
+        resolve_local.set(None);
+    });
+    let on_resolve_canonical = Callback::new(move |text: String| {
+        s_resolve_canonical.set(text);
+        resolve_local.set(None);
+    });
+    let on_resolve_text = Callback::new(move |text: String| {
+        s_resolve_reason.set(text);
+        resolve_local.set(None);
+    });
+    let resolve_view_for_submit = ready_view.clone();
+    let on_resolve_submit = Callback::new(move |_: ()| {
+        let Some(view_ref) = resolve_view_for_submit.as_ref() else {
+            return;
+        };
+        let view_now = view_ref.clone();
+        match cu_dup_resolve_input_for(
+            &view_now,
+            &s_resolve_id.read(),
+            &s_resolve_action.read(),
+            &s_resolve_canonical.read(),
+            &s_resolve_reason.read(),
+        ) {
+            Err(error) => resolve_local.set(Some(error)),
+            Ok(input) => {
+                let key = match resolve_intent.read().as_ref() {
+                    Some(old) if old.input == input => Some(old.key.clone()),
+                    _ => mint_nonce()
+                        .map(|nonce| cu_dup_resolve_key(&input.review_id, &nonce)),
+                };
+                match key {
+                    Some(key) => {
+                        resolve_local.set(None);
+                        resolve_intent.set(Some(CuDupResolveIntent { input, key }));
+                        let mut r = resolve_resource;
+                        r.restart();
+                    }
+                    None => resolve_local.set(Some(SalesError::Unavailable(
+                        SECURE_KEY_TEXT.to_owned(),
+                    ))),
+                }
+            }
+        }
+    });
+    let got_resolve = resolve_resource.read();
+    let resolve_result: Option<Result<Option<CuDupResolveReceipt>, SalesError>> =
+        (*got_resolve).clone().flatten().map(|result| result.map(Some));
+    let resolve_intent_now = resolve_intent.read().clone();
+    let resolve_local_now = resolve_local.read().clone();
+    let resolve_state = ready_view
+        .as_ref()
+        .map(|view| {
+            cu_dup_resolve_local_state(
+                view,
+                resolve_intent_now.as_ref(),
+                resolve_local_now.as_ref(),
+                resolve_result.as_ref(),
+            )
+        })
+        .unwrap_or(CuDupResolveView::Hidden);
+    let resolve_id_now = s_resolve_id.read().clone();
+    let resolve_action_now = s_resolve_action.read().clone();
+    let resolve_canonical_now = s_resolve_canonical.read().clone();
+    let resolve_reason_now = s_resolve_reason.read().clone();
+    let resolve_ok = ready_view.as_ref().is_some_and(|view| {
+        cu_dup_resolve_input_for(
+            view,
+            &resolve_id_now,
+            &resolve_action_now,
+            &resolve_canonical_now,
+            &resolve_reason_now,
+        )
+        .is_ok()
+    });
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Customer duplicate reviews", &holding_slug)}
+            section { class: "sal-card", aria_label: "Customer duplicate reviews",
+                h2 { class: "sal-h2", "Customer duplicate reviews" }
+                p { class: "sal-hint", "Duplicate reviews stay pending until an independent reviewer decides whether the customers are duplicates or distinct. Your permission is checked again when these records are loaded." }
+                div { class: "sal-action-row",
+                    button {
+                        class: if status_text == "pending" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "pending" { "true" } else { "false" },
+                        onclick: move |_| on_pending.call(()),
+                        "Pending"
+                    }
+                    button {
+                        class: if status_text.is_empty() { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text.is_empty() { "true" } else { "false" },
+                        onclick: move |_| on_all.call(()),
+                        "All statuses"
+                    }
+                    button {
+                        class: if status_text == "duplicate" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "duplicate" { "true" } else { "false" },
+                        onclick: move |_| on_duplicate.call(()),
+                        "Duplicate"
+                    }
+                    button {
+                        class: if status_text == "distinct" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "distinct" { "true" } else { "false" },
+                        onclick: move |_| on_distinct.call(()),
+                        "Distinct"
+                    }
+                    button {
+                        class: if status_text == "merged" { "sal-btn" } else { "sal-btn sal-btn-ghost" },
+                        aria_pressed: if status_text == "merged" { "true" } else { "false" },
+                        onclick: move |_| on_merged.call(()),
+                        "Merged"
+                    }
+                }
+                div { class: "sal-action-row",
+                    input {
+                        class: "sal-input",
+                        r#type: "search",
+                        value: "{search_text}",
+                        placeholder: "Search review requests",
+                        aria_label: "Search review requests",
+                        oninput: move |evt| {
+                            let mut s = s_search;
+                            s.set(evt.value());
+                        }
+                    }
+                    button {
+                        class: "sal-btn sal-btn-ghost",
+                        onclick: move |_| on_apply.call(()),
+                        "Search"
+                    }
+                }
+                if let Some(text) = &filter_text {
+                    p { class: "sal-error", role: "alert", "{text}" }
+                }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if show_empty {
+                    div { class: "sal-empty",
+                        p { class: "sal-empty-title", "No review requests match" }
+                        p { class: "sal-muted", "All statuses includes completed requests." }
+                    }
+                }
+                if let Some(rows) = &review_rows {
+                    if !rows.is_empty() {
+                        div { class: "sal-rows",
+                            for row in rows.iter() {
+                                div {
+                                    key: "{row.id}",
+                                    class: "sal-line",
+                                    span {
+                                        span { class: "sal-row-title", "{row.title}" }
+                                        span { class: "sal-row-sub", "{row.sub}" }
+                                    }
+                                }
+                            }
+                        }
+                        p { class: "sal-muted", "{rows.len()} records loaded" }
+                    }
+                }
+                if let Some(held_view) = &ready_view {
+                    { cu_dup_create_section(held_view, &create_state, &left_now, &right_now, &evidence_now, create_ok, on_create_left, on_create_right, on_create_text, on_create_submit, retry_create, reload_create) }
+                    { cu_dup_resolve_section(held_view, &resolve_state, &resolve_id_now, &resolve_action_now, &resolve_canonical_now, &resolve_reason_now, resolve_ok, on_resolve_review, on_resolve_action, on_resolve_canonical, on_resolve_text, on_resolve_submit, retry_resolve, reload_resolve) }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SalesCustomerDuplicateRecord(
     port: Arc<dyn SalesPort>,
@@ -9283,6 +10422,59 @@ pub fn cu_ax_record<'a>(
     }
 }
 
+pub fn cu_ax_revoke_actions(row: &CuAxRow) -> Vec<&'static str> {
+    if row.can_revoke && row.status == "pending" {
+        vec!["revoke"]
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn cu_ax_revoke_input(row: &CuAxRow, reason: &str) -> Result<(i64, String), String> {
+    if !cu_ax_revoke_actions(row).contains(&"revoke") {
+        return Err("Refresh the access review before recording a decision.".to_owned());
+    }
+    if !(1..=MAX_SAFE_VERSION).contains(&row.version) {
+        return Err("Refresh the access review before recording a decision.".to_owned());
+    }
+    let reason = reason.trim();
+    if !(3..=2000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err("Record a reason between 3 and 2000 characters.".to_owned());
+    }
+    Ok((row.version, reason.to_owned()))
+}
+
+pub fn cu_ax_revoke_key(id: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-customer-access-revoke-",
+        id,
+        format!("v{version}-{nonce}"),
+    )
+}
+
+fn cu_ax_revoke_done_text(receipt: &CuAxReceipt) -> String {
+    format!(
+        "Customer access revocation recorded — {} (version {}). Reload the review to see the updated record.",
+        receipt.status, receipt.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CuAxRevokeAttempt {
+    key: String,
+    id: String,
+    expected_version: i64,
+    reason: String,
+}
+
+pub fn cu_ax_revoke_note(row: &CuAxRow) -> &'static str {
+    if !cu_ax_revoke_actions(row).is_empty() {
+        "An eligible reviewer can revoke this pending access. Your permission is checked again when the revocation is saved."
+    } else {
+        "Review actions are unavailable in your current role."
+    }
+}
+
 pub fn cu_ax_status_text(status: &str) -> String {
     match status {
         "pending" => "Pending".to_owned(),
@@ -9386,15 +10578,46 @@ fn sales_customer_access_body(
         let mut r = report;
         r.restart();
     });
+    let mut s_reason = use_signal(String::new);
+    let mut s_intent = use_signal(|| None::<CuAxRevokeAttempt>);
+    let mut s_local = use_signal(|| None::<SalesError>);
+    let revoke_port = port.clone();
+    let revoke = use_resource(move || {
+        let p = revoke_port.clone();
+        let intent = s_intent.read().clone();
+        async move {
+            match intent {
+                Some(attempt) => {
+                    let tag = (attempt.id.clone(), attempt.expected_version);
+                    let outcome = p
+                        .customer_access_revoke(
+                            &attempt.id,
+                            attempt.expected_version,
+                            &attempt.reason,
+                            &attempt.key,
+                        )
+                        .await
+                        .map(Some);
+                    (Some(tag), outcome)
+                }
+                None => (None, Ok(None)),
+            }
+        }
+    });
     let got = report.read();
     let (ready, waiting, view_error) = match current_view((*got).as_ref(), &id) {
         View::Ready(held) => (Some(held.clone()), false, None),
         View::Fail(error) => (None, false, Some(error.clone())),
         View::Wait => (None, true, None),
     };
-    let empty: (Option<String>, String, Vec<Row>, Vec<Row>) =
-        (None, String::new(), Vec::new(), Vec::new());
-    let (title, outcome, history_rows, read_rows) = match &ready {
+    let empty: (Option<String>, String, Vec<Row>, Vec<Row>, Option<CuAxRow>) = (
+        None,
+        String::new(),
+        Vec::new(),
+        Vec::new(),
+        None,
+    );
+    let (title, outcome, history_rows, read_rows, revoke_row) = match &ready {
         Some(detail) => match cu_ax_record(detail.as_ref(), &id, &section) {
             CuAxRecord::Ready(held) => (
                 Some(held.row.number.clone()),
@@ -9405,11 +10628,93 @@ fn sales_customer_access_body(
                     .enumerate()
                     .map(|(index, read)| cu_ax_read_row(read, index))
                     .collect(),
+                Some(held.row.clone()),
             ),
             CuAxRecord::Denied => empty,
         },
         None => empty,
     };
+    let got_revoke = revoke.read();
+    let accepted_tag = revoke_row.as_ref().map(|row| (row.id.clone(), row.version));
+    let (revoke_done, revoke_remote_failed) = match accepted_tag.as_ref() {
+        Some(_) => match current_view((*got_revoke).as_ref(), &accepted_tag) {
+            View::Ready(Some(receipt)) => (Some(cu_ax_revoke_done_text(receipt)), None),
+            View::Fail(error) => (None, Some(error.clone())),
+            _ => (None, None),
+        },
+        None => (None, None),
+    };
+    let revoke_failed = s_local.read().clone().or(revoke_remote_failed);
+    let revoke_actions = revoke_row
+        .as_ref()
+        .map(|row| cu_ax_revoke_actions(row))
+        .unwrap_or_default();
+    let sending = s_intent.read().is_some()
+        && revoke_done.is_none()
+        && revoke_failed.is_none()
+        && !revoke_actions.is_empty();
+    let reason_now = s_reason.read().clone();
+    let submit_ok = revoke_row
+        .as_ref()
+        .is_some_and(|row| cu_ax_revoke_input(row, &reason_now).is_ok());
+    let row_now = revoke_row.clone();
+    let on_revoke = Callback::new(move |_: ()| {
+        let Some(row) = row_now.clone() else {
+            return;
+        };
+        match cu_ax_revoke_input(&row, &s_reason.read()) {
+            Err(message) => {
+                let mut l = s_local;
+                l.set(Some(SalesError::Invalid(message)));
+            }
+            Ok((version, reason)) => {
+                let key = match s_intent.read().clone() {
+                    Some(old)
+                        if old.id == row.id
+                            && old.expected_version == version
+                            && old.reason == reason =>
+                    {
+                        old.key.clone()
+                    }
+                    _ => match mint_nonce() {
+                        Some(nonce) => cu_ax_revoke_key(&row.id, version, &nonce),
+                        None => {
+                            let mut l = s_local;
+                            l.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                            return;
+                        }
+                    },
+                };
+                let mut l = s_local;
+                l.set(None);
+                let mut i = s_intent;
+                i.set(Some(CuAxRevokeAttempt {
+                    key,
+                    id: row.id.clone(),
+                    expected_version: version,
+                    reason,
+                }));
+                let mut rv = revoke;
+                rv.restart();
+            }
+        }
+    });
+    let on_text = Callback::new(move |text: String| {
+        let mut r = s_reason;
+        r.set(text);
+        let mut l = s_local;
+        l.set(None);
+    });
+    let on_reload = Callback::new(move |_: ()| {
+        let mut i = s_intent;
+        i.set(None);
+        let mut r = s_reason;
+        r.set(String::new());
+        let mut l = s_local;
+        l.set(None);
+        let mut rp = report;
+        rp.restart();
+    });
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -9427,6 +10732,46 @@ fn sales_customer_access_body(
                 if let Some(name) = &title {
                     h2 { class: "sal-h2", "{name}" }
                     p { class: "sal-hint", "{outcome}" }
+                    if let Some(row) = &revoke_row {
+                        p { class: "sal-hint", "{cu_ax_revoke_note(row)}" }
+                    }
+                    if let Some(text) = &revoke_done {
+                        p { class: "sal-hint", role: "status", "{text}" }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_reload.call(()),
+                                "Reload review"
+                            }
+                        }
+                    } else if !revoke_actions.is_empty() {
+                        h3 { class: "sal-h3", "Revoke pending access" }
+                        p { class: "sal-hint", "Only the requester or an authorized sales manager can revoke this access. Your permission is checked again when the revocation is saved." }
+                        textarea {
+                            class: "sal-input",
+                            value: "{reason_now}",
+                            placeholder: "Why is this access being revoked",
+                            aria_label: "Revocation reason",
+                            disabled: sending,
+                            oninput: move |evt| on_text.call(evt.value()),
+                        }
+                        if let Some(error) = &revoke_failed {
+                            p { class: "sal-error", role: "alert", "{error_line(error)}" }
+                        }
+                        if sending {
+                            p { class: "sal-muted", role: "status", "Saving revocation…" }
+                        }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn",
+                                type: "button",
+                                disabled: !submit_ok || sending,
+                                onclick: move |_| on_revoke.call(()),
+                                "Revoke access"
+                            }
+                        }
+                    }
                     h3 { class: "sal-h3", "Immutable decision history" }
                     if history_rows.is_empty() {
                         p { class: "sal-muted", "No decision history yet." }
@@ -9773,8 +11118,62 @@ pub fn cu_ix_outcome_text(row: &CuIxRow) -> String {
     ])
 }
 
+pub const CU_IX_DECIDE_ACTIONS: [&str; 2] = ["apply", "reject"];
+
+pub fn cu_ix_decide_actions(row: &CuIxRow) -> Vec<&'static str> {
+    if row.can_review && row.status == "pending" {
+        CU_IX_DECIDE_ACTIONS.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+pub fn cu_ix_decide_input(
+    row: &CuIxRow,
+    action: &str,
+    reason: &str,
+) -> Result<(i64, String), String> {
+    if !cu_ix_decide_actions(row).contains(&action) {
+        return Err("Refresh the identity review before recording a decision.".to_owned());
+    }
+    if !(1..=MAX_SAFE_VERSION).contains(&row.version) {
+        return Err("Refresh the identity review before recording a decision.".to_owned());
+    }
+    let reason = reason.trim();
+    if !(3..=2000).contains(&reason.chars().count()) || reason.chars().any(char::is_control) {
+        return Err("Record a reason between 3 and 2000 characters.".to_owned());
+    }
+    Ok((row.version, reason.to_owned()))
+}
+
+pub fn cu_ix_decide_key(id: &str, action: &str, version: i64, nonce: &str) -> String {
+    bounded_key(
+        "sales-customer-identity-decide-",
+        id,
+        format!("{action}-v{version}-{nonce}"),
+    )
+}
+
+fn cu_ix_decide_done_text(receipt: &CuIxDecideReceipt) -> String {
+    format!(
+        "Customer identity decision recorded — {} (version {}). Reload the reviews to see the updated record.",
+        receipt.status, receipt.version
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CuIxDecideAttempt {
+    key: String,
+    id: String,
+    action: String,
+    expected_version: i64,
+    reason: String,
+}
+
 pub fn cu_ix_review_note(row: &CuIxRow) -> &'static str {
-    if row.can_review || row.can_resubmit {
+    if !cu_ix_decide_actions(row).is_empty() {
+        "An eligible independent reviewer can apply or reject this change. Your permission is checked again when the decision is saved."
+    } else if row.can_resubmit {
         "Review actions are not available in this view yet."
     } else {
         "Review actions are unavailable in your current role."
@@ -9844,26 +11243,142 @@ fn sales_customer_identity_review_body(
         let mut r = report;
         r.restart();
     });
+    let mut s_reason = use_signal(String::new);
+    let mut s_intent = use_signal(|| None::<CuIxDecideAttempt>);
+    let mut s_local = use_signal(|| None::<SalesError>);
+    let decide_port = port.clone();
+    let decide = use_resource(move || {
+        let p = decide_port.clone();
+        let intent = s_intent.read().clone();
+        async move {
+            match intent {
+                Some(attempt) => {
+                    let tag = (attempt.id.clone(), attempt.expected_version);
+                    let outcome = p
+                        .customer_identity_decide(
+                            &attempt.id,
+                            &attempt.action,
+                            attempt.expected_version,
+                            &attempt.reason,
+                            &attempt.key,
+                        )
+                        .await
+                        .map(Some);
+                    (Some(tag), outcome)
+                }
+                None => (None, Ok(None)),
+            }
+        }
+    });
     let got = report.read();
     let (ready, waiting, view_error) = match current_view((*got).as_ref(), &id) {
         View::Ready(held) => (Some(held.clone()), false, None),
         View::Fail(error) => (None, false, Some(error.clone())),
         View::Wait => (None, true, None),
     };
-    let empty: (Option<String>, String, String, String) =
-        (None, String::new(), String::new(), String::new());
-    let (title, outcome, evidence, note) = match &ready {
+    let empty: (Option<String>, String, String, String, Option<CuIxRow>) = (
+        None,
+        String::new(),
+        String::new(),
+        String::new(),
+        None,
+    );
+    let (title, outcome, evidence, note, decide_row) = match &ready {
         Some(held) => match cu_ix_record(Some(held), &id, &section) {
             CuIxRecord::Ready(row) => (
                 Some(cu_ix_row(row).title),
                 cu_ix_outcome_text(row),
                 cu_dup_text(&row.evidence),
                 cu_ix_review_note(row).to_owned(),
+                Some(row.clone()),
             ),
             CuIxRecord::Denied => empty,
         },
         None => empty,
     };
+    let got_decide = decide.read();
+    let accepted_tag = decide_row.as_ref().map(|row| (row.id.clone(), row.version));
+    let (decide_done, decide_remote_failed) = match accepted_tag.as_ref() {
+        Some(_) => match current_view((*got_decide).as_ref(), &accepted_tag) {
+            View::Ready(Some(receipt)) => (Some(cu_ix_decide_done_text(receipt)), None),
+            View::Fail(error) => (None, Some(error.clone())),
+            _ => (None, None),
+        },
+        None => (None, None),
+    };
+    let decide_failed = s_local.read().clone().or(decide_remote_failed);
+    let decide_actions = decide_row
+        .as_ref()
+        .map(|row| cu_ix_decide_actions(row))
+        .unwrap_or_default();
+    let sending = s_intent.read().is_some()
+        && decide_done.is_none()
+        && decide_failed.is_none()
+        && !decide_actions.is_empty();
+    let reason_now = s_reason.read().clone();
+    let submit_ok = decide_row.as_ref().is_some_and(|row| {
+        cu_ix_decide_input(row, "apply", &reason_now).is_ok()
+    });
+    let row_now = decide_row.clone();
+    let on_decide = Callback::new(move |action: String| {
+        let Some(row) = row_now.clone() else {
+            return;
+        };
+        match cu_ix_decide_input(&row, &action, &s_reason.read()) {
+            Err(message) => {
+                let mut l = s_local;
+                l.set(Some(SalesError::Invalid(message)));
+            }
+            Ok((version, reason)) => {
+                let key = match s_intent.read().clone() {
+                    Some(old)
+                        if old.id == row.id
+                            && old.action == action
+                            && old.expected_version == version
+                            && old.reason == reason =>
+                    {
+                        old.key.clone()
+                    }
+                    _ => match mint_nonce() {
+                        Some(nonce) => cu_ix_decide_key(&row.id, &action, version, &nonce),
+                        None => {
+                            let mut l = s_local;
+                            l.set(Some(SalesError::Unavailable(SECURE_KEY_TEXT.to_owned())));
+                            return;
+                        }
+                    },
+                };
+                let mut l = s_local;
+                l.set(None);
+                let mut i = s_intent;
+                i.set(Some(CuIxDecideAttempt {
+                    key,
+                    id: row.id.clone(),
+                    action,
+                    expected_version: version,
+                    reason,
+                }));
+                let mut d = decide;
+                d.restart();
+            }
+        }
+    });
+    let on_reason = Callback::new(move |text: String| {
+        let mut r = s_reason;
+        r.set(text);
+        let mut l = s_local;
+        l.set(None);
+    });
+    let on_reload = Callback::new(move |_: ()| {
+        let mut i = s_intent;
+        i.set(None);
+        let mut r = s_reason;
+        r.set(String::new());
+        let mut l = s_local;
+        l.set(None);
+        let mut rp = report;
+        rp.restart();
+    });
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
@@ -9886,6 +11401,50 @@ fn sales_customer_identity_review_body(
                     }
                     h3 { class: "sal-h3", "Submitted evidence" }
                     p { class: "sal-muted", "{evidence}" }
+                    if let Some(text) = &decide_done {
+                        p { class: "sal-hint", role: "status", "{text}" }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_reload.call(()),
+                                "Reload reviews"
+                            }
+                        }
+                    } else if !decide_actions.is_empty() {
+                        h3 { class: "sal-h3", "Record decision" }
+                        p { class: "sal-hint", "Only an eligible independent sales manager can decide this review. Your permission is checked again when the decision is saved." }
+                        textarea {
+                            class: "sal-input",
+                            value: "{reason_now}",
+                            placeholder: "Why is this decision being recorded",
+                            aria_label: "Decision reason",
+                            disabled: sending,
+                            oninput: move |evt| on_reason.call(evt.value()),
+                        }
+                        if let Some(error) = &decide_failed {
+                            p { class: "sal-error", role: "alert", "{error_line(error)}" }
+                        }
+                        if sending {
+                            p { class: "sal-muted", role: "status", "Saving decision…" }
+                        }
+                        div { class: "sal-action-row",
+                            button {
+                                class: "sal-btn",
+                                type: "button",
+                                disabled: !submit_ok || sending,
+                                onclick: move |_| on_decide.call("apply".to_owned()),
+                                "Apply identity change"
+                            }
+                            button {
+                                class: "sal-btn sal-btn-ghost",
+                                type: "button",
+                                disabled: !submit_ok || sending,
+                                onclick: move |_| on_decide.call("reject".to_owned()),
+                                "Reject identity change"
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -10750,6 +12309,11 @@ fn sales_customer_contacts_body(
     }
 }
 
+pub fn cu_reviews_badge(view: &CuReviews) -> Option<String> {
+    let total = view.identity + view.duplicates + view.access;
+    (total > 0).then(|| format!("Review customer data: {total} pending"))
+}
+
 #[allow(non_snake_case)]
 fn sales_customers_body(
     port: Arc<dyn SalesPort>,
@@ -10761,6 +12325,11 @@ fn sales_customers_body(
     let view = use_resource(move || {
         let p = first.clone();
         async move { p.customer_workspace().await }
+    });
+    let counts_first = port.clone();
+    let review_counts = use_resource(move || {
+        let p = counts_first.clone();
+        async move { p.customer_review_counts().await }
     });
     let s_code = use_signal(String::new);
     let s_name = use_signal(String::new);
@@ -11184,6 +12753,10 @@ fn sales_customers_body(
                 .cloned()
         })
     });
+    let reviews_badge = match &*review_counts.read() {
+        Some(Ok(held)) => cu_reviews_badge(held),
+        _ => None,
+    };
     let top_notice = notice.read().clone();
     let got_failed = s_failed.read().clone();
     let held = busy && got_failed.as_ref().is_some_and(held_retry);
@@ -11201,6 +12774,9 @@ fn sales_customers_body(
             section { class: "sal-card", aria_label: "Sales customers",
                 h2 { class: "sal-h2", "Sales customers" }
                 p { class: "sal-hint", "A current Sales user who can sell (commerce.sales) can add or change a customer; your permission is checked again when it is recorded. Pick a customer to revise its code, name, payment terms, credit limit, status or notification details at its current version." }
+                if let Some(text) = &reviews_badge {
+                    p { class: "sal-muted", role: "status", "{text}" }
+                }
                 if let Some(text) = &top_notice {
                     p { class: "sal-notice", role: "status", "{text}" }
                 }
@@ -22979,6 +24555,25 @@ mod home_tests {
     }
 
     #[test]
+    fn cu_reviews_badge_counts_pending_only() {
+        let held = CuReviews {
+            identity: 2,
+            duplicates: 0,
+            access: 5,
+        };
+        assert_eq!(
+            cu_reviews_badge(&held).as_deref(),
+            Some("Review customer data: 7 pending")
+        );
+        let empty = CuReviews {
+            identity: 0,
+            duplicates: 0,
+            access: 0,
+        };
+        assert_eq!(cu_reviews_badge(&empty), None);
+    }
+
+    #[test]
     fn home_followup_tile_counts_open_only() {
         let view = FuView {
             order: None,
@@ -25580,7 +27175,66 @@ mod cu_screen_tests {
             customer_id: "party-1".to_owned(),
             email: "buyer@example.com".to_owned(),
             version: 3,
+            can_revoke: true,
         }
+    }
+
+
+    fn cu_ax_pending_row() -> CuAxRow {
+        CuAxRow {
+            status: "pending".to_owned(),
+            ..cu_ax_row()
+        }
+    }
+
+    #[test]
+    fn cu_ax_revoke_actions_and_input_follow_server_flags() {
+        let pending = cu_ax_pending_row();
+        assert_eq!(cu_ax_revoke_actions(&pending), ["revoke"]);
+        assert_eq!(
+            cu_ax_revoke_input(&pending, "  Invitation must no longer be usable  "),
+            Ok((3, "Invitation must no longer be usable".to_owned()))
+        );
+        assert!(cu_ax_revoke_note(&pending).contains("revoke this pending access"));
+        let cannot = CuAxRow {
+            can_revoke: false,
+            ..cu_ax_pending_row()
+        };
+        assert!(cu_ax_revoke_actions(&cannot).is_empty());
+        assert!(cu_ax_revoke_input(&cannot, "Invitation must no longer be usable").is_err());
+        let approved = cu_ax_row();
+        assert!(cu_ax_revoke_actions(&approved).is_empty());
+        assert!(cu_ax_revoke_input(&approved, "Invitation must no longer be usable").is_err());
+        let revoked = CuAxRow {
+            status: "revoked".to_owned(),
+            can_revoke: false,
+            ..cu_ax_row()
+        };
+        assert!(cu_ax_revoke_actions(&revoked).is_empty());
+        assert!(cu_ax_revoke_input(&pending, "no").is_err());
+        assert!(cu_ax_revoke_input(&pending, &"a".repeat(2001)).is_err());
+        assert!(cu_ax_revoke_input(&pending, "bad\treason here").is_err());
+        let stale = CuAxRow {
+            version: 0,
+            ..cu_ax_pending_row()
+        };
+        assert!(cu_ax_revoke_input(&stale, "Invitation must no longer be usable").is_err());
+        assert_eq!(
+            cu_ax_revoke_key("ax-1", 3, "nonce1"),
+            "sales-customer-access-revoke-ax-1-v3-nonce1"
+        );
+        assert_eq!(
+            cu_ax_revoke_key("ax-1", 3, "nonce1"),
+            cu_ax_revoke_key("ax-1", 3, "nonce1")
+        );
+        assert_ne!(
+            cu_ax_revoke_key("ax-1", 3, "nonce1"),
+            cu_ax_revoke_key("ax-1", 4, "nonce1")
+        );
+        assert_ne!(
+            cu_ax_revoke_key("ax-1", 3, "nonce1"),
+            cu_ax_revoke_key("ax-2", 3, "nonce1")
+        );
     }
 
     fn cu_ax_detail() -> CuAxDetail {
@@ -25752,6 +27406,394 @@ mod cu_screen_tests {
         }
     }
 
+    fn cu_dup_view() -> CuDupView {
+        let mut second = cu_dup_row();
+        second.id = "dup-2".to_owned();
+        second.left_customer_id = "party-3".to_owned();
+        second.right_customer_id = "party-4".to_owned();
+        second.left_name = "Seller One".to_owned();
+        second.right_name = "Seller Uno".to_owned();
+        second.left_code = "SEL-1".to_owned();
+        second.status = "distinct".to_owned();
+        second.version = 1;
+        CuDupView {
+            rows: vec![cu_dup_row(), second],
+            customers: cu_dup_customers(),
+            can_create: true,
+        }
+    }
+
+    #[test]
+    fn cu_dup_visible_rows_defaults_to_pending_and_searches() {
+        let view = cu_dup_view();
+        let pending = cu_dup_visible_rows(&view, "pending", "");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].title, "Buyer One / Buyer Two");
+        assert_eq!(pending[0].sub, "Pending · CUS-1 · version 2");
+        let all = cu_dup_visible_rows(&view, "", "");
+        assert_eq!(all.len(), 2);
+        let searched = cu_dup_visible_rows(&view, "", "seller");
+        assert_eq!(searched.len(), 1);
+        assert_eq!(searched[0].id, "dup-2");
+        let by_code = cu_dup_visible_rows(&view, "distinct", "sel-1");
+        assert_eq!(by_code.len(), 1);
+        assert_eq!(by_code[0].id, "dup-2");
+        assert!(cu_dup_visible_rows(&view, "pending", "missing").is_empty());
+        assert!(cu_dup_visible_rows(&view, "merged", "").is_empty());
+        assert_eq!(CU_DUP_REVIEW_STATUSES, ["", "pending", "duplicate", "distinct", "merged"]);
+    }
+
+    #[test]
+    fn cu_dup_filter_input_rejects_unknown_status_and_bad_search() {
+        assert_eq!(
+            cu_dup_filter_input("pending", " buyer "),
+            Ok(("pending".to_owned(), "buyer".to_owned()))
+        );
+        assert!(cu_dup_filter_input("", "").is_ok());
+        assert!(cu_dup_filter_input("approved", "").is_err());
+        assert!(cu_dup_filter_input("Pending", "").is_err());
+        assert!(cu_dup_filter_input("pending", &"a".repeat(201)).is_err());
+        assert!(cu_dup_filter_input("pending", "a\u{1}b").is_err());
+        for status in ["pending", "", "duplicate", "distinct", "merged"] {
+            assert!(cu_dup_filter_input(status, " buyer ").is_ok());
+            assert!(cu_dup_filter_input(status, &"a".repeat(201)).is_err());
+        }
+    }
+
+    fn cu_dup_customers() -> Vec<CuDupCustomer> {
+        vec![
+            CuDupCustomer {
+                id: "party-1".to_owned(),
+                name: "Buyer One".to_owned(),
+                code: "CUS-1".to_owned(),
+                tax_registration: Some("0105556000000".to_owned()),
+                version: 1,
+            },
+            CuDupCustomer {
+                id: "party-2".to_owned(),
+                name: "Buyer Two".to_owned(),
+                code: String::new(),
+                tax_registration: None,
+                version: 2,
+            },
+            CuDupCustomer {
+                id: "party-3".to_owned(),
+                name: "Seller One".to_owned(),
+                code: "SEL-1".to_owned(),
+                tax_registration: None,
+                version: 1,
+            },
+        ]
+    }
+
+    #[test]
+    fn cu_dup_create_input_key_and_label_bind_the_pair() {
+        let view = cu_dup_view();
+        let input =
+            cu_dup_create_input_for(&view, "party-2", "party-1", "  Same phone and tax id  ")
+                .expect("pair");
+        assert_eq!(input.left_customer_id, "party-2");
+        assert_eq!(input.right_customer_id, "party-1");
+        assert_eq!(input.evidence, "Same phone and tax id");
+        assert!(cu_dup_create_input_for(&view, "party-1", "party-1", "Same phone and tax id")
+            .is_err());
+        assert!(cu_dup_create_input_for(&view, "party-9", "party-1", "Same phone and tax id")
+            .is_err());
+        assert!(cu_dup_create_input_for(&view, "", "party-1", "Same phone and tax id").is_err());
+        for evidence in ["ab", "  ", "bad\u{1}evidence"] {
+            assert!(
+                cu_dup_create_input_for(&view, "party-1", "party-2", evidence).is_err(),
+                "{evidence:?}"
+            );
+        }
+        assert!(
+            cu_dup_create_input_for(&view, "party-1", "party-2", &"a".repeat(2001)).is_err()
+        );
+        let mut blocked = cu_dup_view();
+        blocked.can_create = false;
+        assert!(
+            cu_dup_create_input_for(&blocked, "party-1", "party-2", "Same phone and tax id")
+                .is_err()
+        );
+        assert_eq!(
+            cu_dup_create_key("party-1", "nonce0001"),
+            "sales-customer-duplicate-request-party-1-nonce0001"
+        );
+        assert_eq!(
+            cu_dup_customer_label(&cu_dup_customers()[0]),
+            "Buyer One \u{00b7} CUS-1"
+        );
+        assert_eq!(cu_dup_customer_label(&cu_dup_customers()[1]), "Buyer Two");
+        assert!(cu_dup_create_evidence_error("Same phone").is_none());
+        assert!(cu_dup_create_evidence_error("ab").is_some());
+    }
+
+    #[test]
+    fn cu_dup_create_view_binds_intent_receipt_and_stale_customers() {
+        let view = cu_dup_view();
+        assert_eq!(
+            cu_dup_create_view_for(&view, None, None),
+            CuDupCreateView::Ready
+        );
+        let mut blocked = cu_dup_view();
+        blocked.can_create = false;
+        assert_eq!(
+            cu_dup_create_view_for(&blocked, None, None),
+            CuDupCreateView::Hidden
+        );
+        let mut thin = cu_dup_view();
+        thin.customers.retain(|customer| customer.id == "party-1");
+        assert_eq!(
+            cu_dup_create_view_for(&thin, None, None),
+            CuDupCreateView::Hidden
+        );
+        let input = cu_dup_create_input_for(
+            &view,
+            "party-1",
+            "party-2",
+            "Same phone and tax id",
+        )
+        .expect("pair");
+        let intent = CuDupCreateIntent {
+            input,
+            key: "sales-customer-duplicate-request-party-1-nonce0001".to_owned(),
+        };
+        assert_eq!(
+            cu_dup_create_view_for(&view, Some(&intent), None),
+            CuDupCreateView::Sending
+        );
+        assert_eq!(
+            cu_dup_create_view_for(&view, Some(&intent), Some(&Ok(None))),
+            CuDupCreateView::Sending
+        );
+        let receipt = CuDupCreateReceipt {
+            id: "customer-duplicate-sales-customer-duplicate-request-party-1-nonce0001"
+                .to_owned(),
+            status: "pending".to_owned(),
+            version: 1,
+        };
+        assert_eq!(
+            cu_dup_create_view_for(&view, Some(&intent), Some(&Ok(Some(receipt.clone())))),
+            CuDupCreateView::Recorded(receipt.clone())
+        );
+        for bad in [
+            CuDupCreateReceipt {
+                id: "customer-duplicate-other".to_owned(),
+                ..receipt.clone()
+            },
+            CuDupCreateReceipt {
+                status: "duplicate".to_owned(),
+                ..receipt.clone()
+            },
+            CuDupCreateReceipt {
+                version: 2,
+                ..receipt.clone()
+            },
+        ] {
+            assert_eq!(
+                cu_dup_create_view_for(&view, Some(&intent), Some(&Ok(Some(bad)))),
+                CuDupCreateView::Failed(cu_dup_bad_create_receipt())
+            );
+        }
+        let conflict = SalesError::Conflict("changed".to_owned());
+        assert_eq!(
+            cu_dup_create_view_for(&view, Some(&intent), Some(&Err(conflict.clone()))),
+            CuDupCreateView::Failed(conflict)
+        );
+        let mut moved = cu_dup_view();
+        moved.customers.retain(|customer| customer.id != "party-2");
+        assert_eq!(
+            cu_dup_create_view_for(&moved, Some(&intent), None),
+            CuDupCreateView::Hidden
+        );
+        let local = SalesError::Invalid("Choose two different customers.".to_owned());
+        assert_eq!(
+            cu_dup_create_local_state(&view, None, Some(&local), None),
+            CuDupCreateView::Failed(local)
+        );
+    }
+
+    #[test]
+    fn cu_dup_resolve_input_key_binds_the_pending_row() {
+        let mut view = cu_dup_view();
+        view.rows[0].can_review = true;
+        view.rows[0].actor_eligible = true;
+        let input = cu_dup_resolve_input_for(
+            &view,
+            "dup-1",
+            "duplicate",
+            "party-2",
+            "  Same tax registration and address  ",
+        )
+        .expect("duplicate decision");
+        assert_eq!(input.review_id, "dup-1");
+        assert_eq!(input.action, "duplicate");
+        assert_eq!(input.expected_version, 2);
+        assert_eq!(input.canonical_customer_id.as_deref(), Some("party-2"));
+        assert_eq!(input.reason, "Same tax registration and address");
+        let distinct = cu_dup_resolve_input_for(
+            &view,
+            "dup-1",
+            "distinct",
+            "party-1",
+            "Different tax registrations",
+        )
+        .expect("distinct decision");
+        assert_eq!(distinct.action, "distinct");
+        assert_eq!(distinct.canonical_customer_id, None);
+        assert_eq!(distinct.expected_version, 2);
+        assert!(
+            cu_dup_resolve_input_for(&view, "dup-2", "distinct", "", "Different tax registrations")
+                .is_err()
+        );
+        assert!(
+            cu_dup_resolve_input_for(&view, "dup-9", "distinct", "", "Different tax registrations")
+                .is_err()
+        );
+        assert!(
+            cu_dup_resolve_input_for(&view, "", "distinct", "", "Different tax registrations")
+                .is_err()
+        );
+        assert!(
+            cu_dup_resolve_input_for(&view, "dup-1", "merge", "", "Different tax registrations")
+                .is_err()
+        );
+        assert!(
+            cu_dup_resolve_input_for(&view, "dup-1", "duplicate", "party-3", "Same tax registration")
+                .is_err()
+        );
+        assert!(
+            cu_dup_resolve_input_for(&view, "dup-1", "duplicate", "", "Same tax registration")
+                .is_err()
+        );
+        for reason in ["ab", "  ", "bad\u{1}reason"] {
+            assert!(
+                cu_dup_resolve_input_for(&view, "dup-1", "distinct", "", reason).is_err(),
+                "{reason:?}"
+            );
+        }
+        assert!(
+            cu_dup_resolve_input_for(&view, "dup-1", "distinct", "", &"a".repeat(2001)).is_err()
+        );
+        let mut blocked = cu_dup_view();
+        assert!(
+            cu_dup_resolve_input_for(&blocked, "dup-1", "distinct", "", "Different tax registrations")
+                .is_err()
+        );
+        let mut scoped = cu_dup_view();
+        scoped.rows[0].can_review = true;
+        scoped.rows[0].actor_eligible = true;
+        scoped.can_create = false;
+        assert!(
+            cu_dup_resolve_input_for(&scoped, "dup-1", "distinct", "", "Different tax registrations")
+                .is_err()
+        );
+        assert_eq!(
+            cu_dup_resolve_key("dup-1", "nonce0001"),
+            "sales-customer-duplicate-resolve-dup-1-nonce0001"
+        );
+        assert!(cu_dup_resolve_reason_error("Valid reason text").is_none());
+        assert!(cu_dup_resolve_reason_error("ab").is_some());
+    }
+
+    #[test]
+    fn cu_dup_resolve_view_binds_intent_receipt_and_stale_rows() {
+        let mut view = cu_dup_view();
+        view.rows[0].can_review = true;
+        view.rows[0].actor_eligible = true;
+        assert_eq!(
+            cu_dup_resolve_view_for(&view, None, None),
+            CuDupResolveView::Ready
+        );
+        let blocked = cu_dup_view();
+        assert_eq!(
+            cu_dup_resolve_view_for(&blocked, None, None),
+            CuDupResolveView::Hidden
+        );
+        let mut scoped = view.clone();
+        scoped.can_create = false;
+        assert_eq!(
+            cu_dup_resolve_view_for(&scoped, None, None),
+            CuDupResolveView::Hidden
+        );
+        let input = cu_dup_resolve_input_for(
+            &view,
+            "dup-1",
+            "duplicate",
+            "party-2",
+            "Same tax registration and address",
+        )
+        .expect("duplicate decision");
+        let intent = CuDupResolveIntent {
+            input,
+            key: "sales-customer-duplicate-resolve-dup-1-nonce0001".to_owned(),
+        };
+        assert_eq!(
+            cu_dup_resolve_view_for(&view, Some(&intent), None),
+            CuDupResolveView::Sending
+        );
+        assert_eq!(
+            cu_dup_resolve_view_for(&view, Some(&intent), Some(&Ok(None))),
+            CuDupResolveView::Sending
+        );
+        let receipt = CuDupResolveReceipt {
+            id: "dup-1".to_owned(),
+            status: "duplicate".to_owned(),
+            version: 3,
+        };
+        assert_eq!(
+            cu_dup_resolve_view_for(&view, Some(&intent), Some(&Ok(Some(receipt.clone())))),
+            CuDupResolveView::Recorded(receipt.clone())
+        );
+        for bad in [
+            CuDupResolveReceipt {
+                id: "dup-9".to_owned(),
+                ..receipt.clone()
+            },
+            CuDupResolveReceipt {
+                status: "distinct".to_owned(),
+                ..receipt.clone()
+            },
+            CuDupResolveReceipt {
+                version: 2,
+                ..receipt.clone()
+            },
+            CuDupResolveReceipt {
+                version: 4,
+                ..receipt.clone()
+            },
+        ] {
+            assert_eq!(
+                cu_dup_resolve_view_for(&view, Some(&intent), Some(&Ok(Some(bad)))),
+                CuDupResolveView::Failed(cu_dup_bad_resolve_receipt())
+            );
+        }
+        let conflict = SalesError::Conflict("changed".to_owned());
+        assert_eq!(
+            cu_dup_resolve_view_for(&view, Some(&intent), Some(&Err(conflict.clone()))),
+            CuDupResolveView::Failed(conflict)
+        );
+        let mut moved = view.clone();
+        moved.rows[0].version = 3;
+        assert_eq!(
+            cu_dup_resolve_view_for(&moved, Some(&intent), None),
+            CuDupResolveView::Hidden
+        );
+        let mut decided = view.clone();
+        decided.rows[0].status = "duplicate".to_owned();
+        decided.rows[0].can_review = false;
+        decided.rows[0].canonical_customer_id = Some("party-2".to_owned());
+        assert_eq!(
+            cu_dup_resolve_view_for(&decided, Some(&intent), None),
+            CuDupResolveView::Hidden
+        );
+        let local = SalesError::Invalid("Choose the canonical customer record.".to_owned());
+        assert_eq!(
+            cu_dup_resolve_local_state(&view, None, Some(&local), None),
+            CuDupResolveView::Failed(local)
+        );
+    }
+
     #[test]
     fn cu_ix_record_overview_selects_workspace_row() {
         let view = cu_ix_view();
@@ -25764,10 +27806,7 @@ mod cu_screen_tests {
                     cu_ix_outcome_text(found),
                     "Pending · C-100 · party-1 · version 2"
                 );
-                assert_eq!(
-                    cu_ix_review_note(found),
-                    "Review actions are not available in this view yet."
-                );
+                assert!(cu_ix_review_note(found).contains("apply or reject"));
             }
             CuIxRecord::Denied => panic!("overview must select ix-1"),
         }
@@ -25784,6 +27823,48 @@ mod cu_screen_tests {
         assert_eq!(
             cu_ix_review_note(&applied),
             "Review actions are unavailable in your current role."
+        );
+    }
+
+    #[test]
+    fn cu_ix_decide_actions_and_input_follow_server_flags() {
+        let pending = cu_ix_row("ix-1", "Ada Trading", "pending");
+        assert_eq!(cu_ix_decide_actions(&pending), ["apply", "reject"]);
+        assert_eq!(
+            cu_ix_decide_input(&pending, "apply", "  Registry evidence verified  "),
+            Ok((2, "Registry evidence verified".to_owned()))
+        );
+        assert_eq!(
+            cu_ix_decide_input(&pending, "reject", "Evidence does not support it"),
+            Ok((2, "Evidence does not support it".to_owned()))
+        );
+        assert!(cu_ix_decide_input(&pending, "approve", "Registry evidence verified").is_err());
+        assert!(cu_ix_decide_input(&pending, "resubmit", "Registry evidence verified").is_err());
+        assert!(cu_ix_decide_input(&pending, "apply", "no").is_err());
+        assert!(cu_ix_decide_input(&pending, "apply", &"a".repeat(2001)).is_err());
+        assert!(cu_ix_decide_input(&pending, "apply", "bad\treason here").is_err());
+        let rejected = cu_ix_row("ix-3", "Ada Beta", "rejected");
+        assert!(cu_ix_decide_actions(&rejected).is_empty());
+        assert!(cu_ix_decide_input(&rejected, "apply", "Registry evidence verified").is_err());
+        let mut applied = cu_ix_row("ix-2", "Beta Co", "applied");
+        applied.can_review = false;
+        applied.can_resubmit = false;
+        assert!(cu_ix_decide_actions(&applied).is_empty());
+        assert_eq!(
+            cu_ix_decide_key("ix-1", "apply", 2, "nonce1"),
+            "sales-customer-identity-decide-ix-1-apply-v2-nonce1"
+        );
+        assert_ne!(
+            cu_ix_decide_key("ix-1", "apply", 2, "nonce1"),
+            cu_ix_decide_key("ix-1", "reject", 2, "nonce1")
+        );
+        assert_ne!(
+            cu_ix_decide_key("ix-1", "apply", 2, "nonce1"),
+            cu_ix_decide_key("ix-1", "apply", 3, "nonce1")
+        );
+        assert_ne!(
+            cu_ix_decide_key("ix-1", "apply", 2, "nonce1"),
+            cu_ix_decide_key("ix-2", "apply", 2, "nonce1")
         );
     }
 

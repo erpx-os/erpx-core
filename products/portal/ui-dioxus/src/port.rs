@@ -4,8 +4,8 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use erpx_client::wire::{
-    command_key, data_envelope, error_code, error_message, escape, public_headers, text_of,
-    valid_command_key,
+    command_key, data_envelope, error_code, error_message, escape, json_value, public_headers,
+    text_of, valid_command_key,
 };
 use erpx_client::{Transport, TransportResponse};
 use serde_json::Value;
@@ -1117,10 +1117,14 @@ impl<T: Transport> HttpPortalPort<T> {
                 !(name.eq_ignore_ascii_case("authorization")
                     || name.eq_ignore_ascii_case("idempotency-key")
                     || name.eq_ignore_ascii_case("content-type")
+                    || name.eq_ignore_ascii_case("origin")
                     || name.to_ascii_lowercase().starts_with("x-erpx-")
                     || (!keep_cookie && name.eq_ignore_ascii_case("cookie")))
             })
             .collect();
+        if let Some(origin) = enroll_origin(&headers, &self.base) {
+            headers.push(("origin".to_owned(), origin));
+        }
         headers.extend(command_headers(key));
         let reply = bounded_reply(
             self.transport
@@ -1918,58 +1922,94 @@ fn enroll_token(token: &str) -> Result<(), PortalError> {
     Ok(())
 }
 
+fn exact_keys(row: &Value, want: &[&str]) -> bool {
+    let Some(object) = row.as_object() else {
+        return false;
+    };
+    if object.len() != want.len() {
+        return false;
+    }
+    let mut got: Vec<&str> = object.keys().map(String::as_str).collect();
+    let mut want_sorted: Vec<&str> = want.to_vec();
+    got.sort_unstable();
+    want_sorted.sort_unstable();
+    got == want_sorted
+}
+
+fn enroll_id(value: &str, max: usize) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= max
+        && !value.contains(['/', '\\'])
+        && !value.chars().any(char::is_control)
+}
+
+fn enroll_email(value: &str) -> bool {
+    value.chars().count() <= 254
+        && value == value.to_lowercase()
+        && value.split('@').count() == 2
+        && value.split('@').next().is_some_and(|local| !local.is_empty())
+        && value.split('@').nth(1).is_some_and(|domain| domain.contains('.'))
+        && !value.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+fn enroll_origin(headers: &[(String, String)], base: &str) -> Option<String> {
+    let authority = |value: &str| {
+        (!value.is_empty()
+            && value.chars().count() <= 1024
+            && !value.contains(['@', '?', '#', '/', '\\'])
+            && !value.chars().any(|ch| ch.is_whitespace() || ch.is_control()))
+        .then(|| format!("https://{value}"))
+    };
+    if let Some(origin) = headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("host"))
+        .map(|(_, value)| value.as_str())
+        .and_then(authority)
+    {
+        return Some(origin);
+    }
+    authority(base.strip_prefix("https://")?.split('/').next()?)
+}
+
 fn signup_reply(body: &str) -> Result<(), PortalError> {
     let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
-    let root: Value = serde_json::from_str(body).map_err(|_| malformed())?;
-    if root.get("token") != Some(&Value::Null) {
+    let root = json_value(body).map_err(|_| malformed())?;
+    if !exact_keys(&root, &["token", "user"]) || root.get("token") != Some(&Value::Null) {
         return Err(malformed());
     }
-    let user = root.get("user").and_then(Value::as_object).ok_or_else(malformed)?;
-    let id = user
-        .get("id")
-        .and_then(Value::as_str)
-        .ok_or_else(malformed)?;
-    if !valid_id(id) {
+    let user = root.get("user").ok_or_else(malformed)?;
+    if !exact_keys(
+        user,
+        &[
+            "createdAt", "email", "emailVerified", "id", "image", "name", "updatedAt",
+        ],
+    ) {
         return Err(malformed());
     }
-    if let Some(name) = user.get("name") {
-        let name = name.as_str().ok_or_else(malformed)?;
-        if !bounded(name, 100) {
-            return Err(malformed());
-        }
+    let id = user.get("id").and_then(Value::as_str).ok_or_else(malformed)?;
+    if !enroll_id(id, 200) {
+        return Err(malformed());
     }
-    if let Some(email) = user.get("email") {
-        let email = email.as_str().ok_or_else(malformed)?;
-        let parts: Vec<&str> = email.split('@').collect();
-        if email.chars().count() > 254
-            || parts.len() != 2
-            || parts.iter().any(|part| part.is_empty())
-            || email.chars().any(|ch| ch.is_whitespace() || ch.is_control())
-        {
-            return Err(malformed());
-        }
+    let name = user.get("name").and_then(Value::as_str).ok_or_else(malformed)?;
+    if !bounded(name, 100) {
+        return Err(malformed());
     }
-    if let Some(verified) = user.get("emailVerified") {
-        if verified.as_bool().is_none() {
-            return Err(malformed());
-        }
+    let email = user.get("email").and_then(Value::as_str).ok_or_else(malformed)?;
+    if !enroll_email(email) {
+        return Err(malformed());
     }
-    if let Some(image) = user.get("image") {
-        match image {
-            Value::Null => {}
-            Value::String(text)
-                if !text.is_empty()
-                    && text.chars().count() <= 1024
-                    && !text.chars().any(char::is_control) => {}
-            _ => return Err(malformed()),
-        }
+    if user.get("emailVerified").and_then(Value::as_bool).is_none() {
+        return Err(malformed());
+    }
+    match user.get("image") {
+        Some(Value::Null) => {}
+        Some(Value::String(image)) if bounded(image, 1024) => {}
+        _ => return Err(malformed()),
     }
     for key in ["createdAt", "updatedAt"] {
-        if let Some(stamp) = user.get(key) {
-            let stamp = stamp.as_str().ok_or_else(malformed)?;
-            if !bounded(stamp, 64) {
-                return Err(malformed());
-            }
+        let stamp = user.get(key).and_then(Value::as_str).ok_or_else(malformed)?;
+        if !bounded(stamp, 64) {
+            return Err(malformed());
         }
     }
     Ok(())
@@ -1977,14 +2017,13 @@ fn signup_reply(body: &str) -> Result<(), PortalError> {
 
 fn accept_reply(data: &Value, base: &str, host: Option<&str>) -> Result<String, PortalError> {
     let malformed = || PortalError::Unavailable("malformed enrollment reply".into());
+    if !exact_keys(data, &["accepted", "bindingId", "holdingSlug", "portalUrl"]) {
+        return Err(malformed());
+    }
     let binding_id = req_text(data, "bindingId").ok_or_else(malformed)?;
     let slug = req_text(data, "holdingSlug").ok_or_else(malformed)?;
-    if binding_id.is_empty()
-        || binding_id.chars().count() > 200
-        || binding_id.contains(['/', '\\'])
-        || binding_id.chars().any(char::is_control)
-        || !bounded(&slug, 100)
-        || slug.contains(['/', '\\'])
+    if !enroll_id(&binding_id, 200)
+        || !enroll_id(&slug, 100)
         || data.get("accepted").and_then(Value::as_bool) != Some(true)
     {
         return Err(malformed());
@@ -2334,7 +2373,12 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                 .iter()
                 .find(|(name, _)| name.eq_ignore_ascii_case("host"))
                 .map(|(_, value)| value.as_str());
-            accept_reply(&data_of(&reply.body)?, &self.base, host)
+            let root = json_value(&reply.body)
+                .map_err(|_| PortalError::Unavailable("malformed enrollment reply".into()))?;
+            if !exact_keys(&root, &["data"]) {
+                return Err(PortalError::Unavailable("malformed enrollment reply".into()));
+            }
+            accept_reply(&root["data"], &self.base, host)
         })
     }
 
@@ -2964,6 +3008,7 @@ mod tests {
                 ("authorization".to_owned(), "Bearer stale".to_owned()),
                 ("x-erpx-custom".to_owned(), "stale".to_owned()),
                 ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+                ("origin".to_owned(), "https://stale.example".to_owned()),
             ]
         };
         let accept = |body: &str| {
@@ -2985,7 +3030,7 @@ mod tests {
         };
         let reply = |url: &str| {
             format!(
-                r#"{{"data":{{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"{url}"}},"context":{{}}}}"#
+                r#"{{"data":{{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"{url}"}}}}"#
             )
         };
         let (url, seen) = accept(&reply("/customer-portal/acme"));
@@ -2997,6 +3042,13 @@ mod tests {
         assert!(seen
             .iter()
             .any(|(name, value)| name == "host" && value == "acme.jesadakorn.com"));
+        assert_eq!(
+            seen.iter()
+                .filter(|(name, _)| name == "origin")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://acme.jesadakorn.com"]
+        );
         assert!(seen.iter().any(|(name, value)| {
             name == "idempotency-key" && value == "accept-key-0001"
         }));
@@ -3024,7 +3076,7 @@ mod tests {
             assert!(matches!(err, PortalError::Unavailable(_)), "{url} gave {err:?}");
         }
         let (accepted, _) = accept(
-            r#"{"data":{"bindingId":"a/b","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"},"context":{}}"#,
+            r#"{"data":{"bindingId":"a/b","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"}}"#,
         );
         let err = accepted.expect_err("slash binding id");
         assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
@@ -3036,7 +3088,7 @@ mod tests {
             ScopedSpy {
                 seen: seen.clone(),
                 status: 200,
-                body: r#"{"token":null,"user":{"id":"user-1"}}"#.to_owned(),
+                body: r#"{"token":null,"user":{"id":"user-1","name":"Ada","email":"ada@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#.to_owned(),
             },
         );
         run(port.enroll_signup_with_key("tok", "Ada", "correct-horse-12", "signup-key-0001"))
@@ -3054,6 +3106,47 @@ mod tests {
         assert!(seen
             .iter()
             .any(|(name, value)| name == "host" && value == "acme.jesadakorn.com"));
+        assert_eq!(
+            seen.iter()
+                .filter(|(name, _)| name == "origin")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["https://acme.jesadakorn.com"]
+        );
+        drop(seen);
+        let signup = |body: &str| {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let port = HttpPortalPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                headers(),
+                ScopedSpy {
+                    seen,
+                    status: 200,
+                    body: body.to_owned(),
+                },
+            );
+            run(port.enroll_signup_with_key("tok", "Ada", "correct-horse-12", "signup-key-0001"))
+        };
+        for body in [
+            r#"{"token":null,"user":{"id":"user-1"}}"#,
+            r#"{"token":null,"user":{"id":"user-1","name":"Ada","email":"ada@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z","extra":1}}"#,
+            r#"{"token":null,"user":{"id":"user-1","name":"Ada","email":"ADA@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#,
+            r#"{"token":null,"user":{"id":"user-1","name":"Ada","email":"ada@localhost","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#,
+            r#"{"token":null,"user":{"id":"a/b","name":"Ada","email":"ada@example.com","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}}"#,
+        ] {
+            let err = signup(body).expect_err("malformed signup reply");
+            assert!(matches!(err, PortalError::Unavailable(_)), "{body} gave {err:?}");
+        }
+        for body in [
+            r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":true}}"#,
+            r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme","extra":1}}"#,
+            r#"{"data":{"bindingId":"binding-1","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"},"context":{}}"#,
+        ] {
+            let (accepted, _) = accept(body);
+            let err = accepted.expect_err("malformed accept reply");
+            assert!(matches!(err, PortalError::Unavailable(_)), "{body} gave {err:?}");
+        }
     }
 
     #[test]
@@ -3237,13 +3330,13 @@ mod tests {
             public_surface_target(Some(
                 "/customer-portal/h001/tickets?code=secret&token=secret&tag=one#ticket-original"
             ))
-            .map(|found| found.target.as_str()),
-            Some("/customer-portal/h001/tickets?tag=one#ticket-original")
+            .map(|found| found.target),
+            Some("/customer-portal/h001/tickets?tag=one#ticket-original".to_owned())
         );
         assert_eq!(
             public_surface_target(Some("/customer-portal/h001?tag=\u{85}x"))
-                .map(|found| found.target.as_str()),
-            Some("/customer-portal/h001?tag=\u{85}x")
+                .map(|found| found.target),
+            Some("/customer-portal/h001?tag=\u{85}x".to_owned())
         );
         for rejected in [
             "/legal-portal/enroll",
