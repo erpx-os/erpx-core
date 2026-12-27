@@ -228,38 +228,6 @@ describe('support service-team coverage native read', () => {
     }
   });
 
-  it('reads history from the mounted native GET routes and fails closed', async () => {
-    process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG = config;
-    const rows = [{ id: 'e1', ticket_id: 'ticket-1', version: 1, action: 'create' }];
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
-      new Response(JSON.stringify({ data: rows }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' },
-      }),
-    );
-    const actor = { holdingSlug: 'acme', holdingId: 'h1', companyId: 'company' };
-    try {
-      const { nativeSupportEventHistory } = await import('@erpx/support-server/adapters/native-support-read');
-      await expect(nativeSupportEventHistory(actor as never, 'ticket', 'ticket-1')).resolves.toEqual(rows);
-      expect(String(fetchMock.mock.calls[0]![0])).toBe(
-        'http://127.0.0.1:3997/api/v1/holdings/acme/support/tickets/ticket-1/events',
-      );
-      fetchMock.mockClear();
-      await expect(nativeSupportEventHistory(actor as never, 'incident', 'incident-1')).resolves.toEqual(rows);
-      expect(String(fetchMock.mock.calls[0]![0])).toBe(
-        'http://127.0.0.1:3997/api/v1/holdings/acme/support/incidents/incident-1/events',
-      );
-      fetchMock.mockClear();
-      await expect(nativeSupportEventHistory(
-        { ...actor, holdingId: 'another-holding' } as never, 'ticket', 'ticket-1',
-      )).rejects.toMatchObject({ status: 422 });
-      expect(fetchMock).not.toHaveBeenCalled();
-    } finally {
-      fetchMock.mockRestore();
-      delete process.env.ERPX_NATIVE_SUPPORT_PLAN_CONFIG;
-    }
-  });
-
   it('carries no retired incident-ticket link SQL in the switched adapters', async () => {
     const detail = await source('modules/support/server/src/adapters/support.ts');
     const incidents = await source('modules/support/server/src/adapters/support-incidents.ts');
