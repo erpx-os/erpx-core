@@ -2203,11 +2203,12 @@ it('dispatches registered workflow approvals reads to the native owner', async (
     await rm(root, { recursive: true, force: true });
   }
 }, 15_000);
-it('forwards supply procurement, bills and transit without injected context user while leave and supplier-bill policy still receive it', async () => {
+it('forwards supply procurement with server stamps, bills and transit without injected context user while leave and supplier-bill policy still receive it', async () => {
   await free(3104);
   const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-supply-injection-dispatch-')));
-  const calls: Array<{ assignment?: string; company?: string; method?: string; modules?: string; revision?: string; transport?: string; url?: string; user?: string }> = [];
+  const calls: Array<{ assignment?: string; company?: string; method?: string; modules?: string; permissions?: string; revision?: string; transport?: string; url?: string; user?: string }> = [];
   let contextCalls = 0;
+  let workRolesCalls = 0;
   const owner = createServer((req, res) => {
     if (req.url?.startsWith('/internal/session-context')) {
       contextCalls++;
@@ -2216,7 +2217,14 @@ it('forwards supply procurement, bills and transit without injected context user
       res.end(JSON.stringify({ data: { companyId: 'acme-co', holdingId: 'acme', userId: 'native-user', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, role: 'holding_owner', assignmentScopeKind: 'holding', modules: ['procurement', 'supply'] } }));
       return;
     }
-    calls.push({ method: req.method, url: req.url, company: req.headers['x-erpx-context-company'] as string | undefined, assignment: req.headers['x-erpx-context-assignment'] as string | undefined, revision: req.headers['x-erpx-context-revision'] as string | undefined, user: req.headers['x-erpx-context-user'] as string | undefined, modules: req.headers['x-erpx-context-modules'] as string | undefined, transport: req.headers['x-erpx-api-transport'] as string | undefined });
+    if (req.url?.startsWith('/api/v1/holdings/acme/field-service/work-roles/context')) {
+      workRolesCalls++;
+      req.resume();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ data: { valid: true, userId: 'native-user', companyId: 'acme-co', branchId: null, departmentId: null, expiresAt: 1798301935306, selection: { assignmentId: 'assignment-1', assignmentVersion: 2, revision: 1, expiresAt: 1798301935306 }, context: { expiresAt: 1798301935306, modules: ['procurement', 'supply'], iam: { permissions: ['commerce.read', 'commerce.purchase'] } } } }));
+      return;
+    }
+    calls.push({ method: req.method, url: req.url, company: req.headers['x-erpx-context-company'] as string | undefined, assignment: req.headers['x-erpx-context-assignment'] as string | undefined, revision: req.headers['x-erpx-context-revision'] as string | undefined, user: req.headers['x-erpx-context-user'] as string | undefined, modules: req.headers['x-erpx-context-modules'] as string | undefined, permissions: req.headers['x-erpx-context-permissions'] as string | undefined, transport: req.headers['x-erpx-api-transport'] as string | undefined });
     req.resume();
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: true, data: {} }));
@@ -2255,18 +2263,19 @@ it('forwards supply procurement, bills and transit without injected context user
     expect((await send(acme, transit, 'GET')).status).toBe(200);
     expect((await send(acme, transit + '/bogus-557', 'GET')).status).toBe(200);
     expect((await send(acme, transit + '/transit-1/dispatch', 'POST', { 'Idempotency-Key': 'transit-dispatch-557' })).status).toBe(200);
-    expect(contextCalls).toBe(0);
+    expect(contextCalls).toBe(4);
+    expect(workRolesCalls).toBe(4);
     expect(calls).toEqual([
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: rfqs + '/bogus-557', user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: rfqs, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: transit, user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, revision: '1', transport: 'public', url: transit + '/bogus-557', user: undefined },
-      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, revision: '1', transport: 'public', url: transit + '/transit-1/dispatch', user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: 'commerce.read,commerce.purchase', revision: '1', transport: 'public', url: rfqs, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: 'commerce.read,commerce.purchase', revision: '1', transport: 'public', url: rfqs + '/bogus-557', user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: 'procurement,supply', permissions: 'commerce.read,commerce.purchase', revision: '1', transport: 'public', url: rfqs, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', permissions: 'commerce.read,commerce.purchase', revision: '1', transport: 'public', url: rfqs, user: 'native-user' },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: bills, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: transit, user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: transit + '/bogus-557', user: undefined },
+      { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: undefined, permissions: undefined, revision: '1', transport: 'public', url: transit + '/transit-1/dispatch', user: undefined },
     ]);
     const leave = '/api/v1/holdings/acme/leave/summary';
     const policy = bills + '/policy';
@@ -2280,7 +2289,8 @@ it('forwards supply procurement, bills and transit without injected context user
       { assignment: 'assignment-1', company: 'acme-co', method: 'POST', modules: 'procurement,supply', revision: '1', transport: 'public', url: policy, user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: bills + '/bogus-557', user: 'native-user' },
     ]);
-    expect(contextCalls).toBe(4);
+    expect(contextCalls).toBe(8);
+    expect(workRolesCalls).toBe(4);
     expect((await send(northstar, rfqs, 'GET')).status).toBe(404);
     expect(calls).toHaveLength(14);
   } finally {
@@ -2368,9 +2378,16 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
   const root = await realpath(await mkdtemp(join(tmpdir(), 'erpx-supply-inventory-dispatch-')));
   const calls: Array<{ assignment?: string; company?: string; method?: string; modules?: string; revision?: string; transport?: string; url?: string; user?: string }> = [];
   let contextCalls = 0;
+  const contextRequested: Array<string | undefined> = [];
   const owner = createServer((req, res) => {
     if (req.url?.startsWith('/internal/session-context')) {
       contextCalls++;
+      contextRequested.push(req.headers['x-erpx-requested-company'] as string | undefined);
+      if (req.headers['x-erpx-requested-company'] !== 'acme-co') {
+        res.writeHead(409, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'WORK_CONTEXT_CHANGED', message: 'Your work role changed. Reload and review before retrying.' } }));
+        return;
+      }
       req.resume();
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ data: { companyId: 'acme-co', holdingId: 'acme', userId: 'native-user', assignmentId: 'assignment-1', revision: 1, assignmentVersion: 2, role: 'holding_owner', assignmentScopeKind: 'holding', modules: ['procurement', 'supply'] } }));
@@ -2417,6 +2434,7 @@ it('dispatches registered inventory reads and forwards the transfer list read wi
     expect((await send(acme, transferList, 'POST')).status).toBe(200);
     expect((await send(acme, transferDetail, 'POST')).status).toBe(200);
     expect(contextCalls).toBe(7);
+    expect(contextRequested).toEqual(Array(7).fill('acme-co'));
     expect(calls).toEqual([
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: avail, user: 'native-user' },
       { assignment: 'assignment-1', company: 'acme-co', method: 'GET', modules: 'procurement,supply', revision: '1', transport: 'public', url: movements, user: 'native-user' },
@@ -2880,7 +2898,7 @@ it('injects the scoped native Marketing read config into the Forms child only fr
       await writeFile(join(root, 'node_modules/next/dist/bin/next'), script);
       gateway = await startWorkspaceGateway({ root, node: process.execPath, port: 3104, preview: false, fallback: null,
         appPorts: new Map([['forms', 3295]]),
-        environment: { PATH: process.env.PATH, NODE_ENV: 'development', ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ...environment },
+        environment: { PATH: process.env.PATH, ERPX_HOLDING_ROUTING: 'enabled', ERPX_ENVIRONMENT: 'local', ERPX_PRODUCT_ENVIRONMENT: 'development', ...environment, NODE_ENV: 'development' },
         settings: () => ({ version: 1, activeApps: ['forms'], maxApps: 1, idleMinutes: 10, bundlers: {}, defaultBundler: 'webpack' }) });
       await gateway.prewarm('forms');
       const portal = activeHoldingHosts().find(holding => holding.holdingId === 'h001')!;
@@ -2889,7 +2907,7 @@ it('injects the scoped native Marketing read config into the Forms child only fr
       return JSON.parse(result.body) as { appId: string | null; read: string | null; marketing: string | null; lead: string | null };
     } finally { await gateway?.close(); await rm(root, { recursive: true, force: true }); }
   };
-  const baseEnv = { ERPX_DEV_NATIVE_API: 'http://127.0.0.1:3411' };
+  const baseEnv = { ERPX_DEV_NATIVE_API: 'http://127.0.0.1:3411' } as unknown as NodeJS.ProcessEnv;
   const profileHoldings = activeHoldingHosts().map(({ hostname, holdingSlug, holdingId }) => ({ origin: `https://${hostname}`, holdingSlug, holdingId }));
   const portalHolding = profileHoldings.find(holding => holding.holdingId === 'h001')!;
   const expectedRead = { privateBaseUrl: 'http://127.0.0.1:3411', timeoutMs: 10000, holdings: profileHoldings };
@@ -2914,7 +2932,7 @@ it('injects the scoped native Marketing read config into the Forms child only fr
   expect(invalid.marketing).toBeNull();
   expect(JSON.parse(invalid.lead!)).toEqual(expectedLead);
   for (const nativeApi of [undefined, 'http://localhost:3411', 'http://user:pass@127.0.0.1:3411'] as const) {
-    const blocked = await launch(nativeApi === undefined ? {} : { ERPX_DEV_NATIVE_API: nativeApi });
+    const blocked = await launch((nativeApi === undefined ? {} : { ERPX_DEV_NATIVE_API: nativeApi }) as unknown as NodeJS.ProcessEnv);
     expect(blocked.read).toBeNull();
     expect(blocked.marketing).toBeNull();
     expect(blocked.lead).toBeNull();

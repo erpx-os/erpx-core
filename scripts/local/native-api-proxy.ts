@@ -445,7 +445,7 @@ async function rfqStampHeaders(base: URL, req: IncomingMessage, slug: string, br
 export async function nativeSessionContext(base: URL, req: IncomingMessage, url = req.url ?? "", workspace?: HoldingNativeWorkspace): Promise<Record<string, string>> {
   const slug = /^\/api\/v1\/holdings\/([^/]+)\//.exec(url)?.[1];
   if (!slug || !req.headers.cookie) return {};
-  const requested = req.headers["x-erpx-requested-company"];
+  const requested = req.headers["x-erpx-requested-company"] ?? req.headers["x-erpx-context-company"];
   const target = `/internal/session-context?holding=${encodeURIComponent(slug)}`;
   const body = await new Promise<string>((done, reject) => {
     const call = httpRequest({
