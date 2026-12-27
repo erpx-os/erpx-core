@@ -1,8 +1,7 @@
 import "server-only";
-import { headers } from "next/headers";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { nativeRequest } from "@erpx/platform-runtime-server/public/native-http";
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type {
   ProjectCostAllocationRow,
   ProjectCostSourceRow,
@@ -551,20 +550,17 @@ function createProjectSsrReader(
   return readerFor(actor, incoming, environment, transport, true);
 }
 
-/** Next throws synchronously outside a request scope, so `.catch` alone
- * never runs; read inside try/catch and treat absence as no headers. */
-export function incomingHeaders(mode: "required"): Promise<Awaited<ReturnType<typeof headers>>>;
-export function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null>;
-export async function incomingHeaders(mode?: "required"): Promise<Awaited<ReturnType<typeof headers>> | null> {
+export function incomingHeaders(mode: "required"): Promise<Headers>;
+export function incomingHeaders(): Promise<Headers | null>;
+export async function incomingHeaders(mode?: "required"): Promise<Headers | null> {
   try {
-    return await headers();
+    return (await currentSession()).requestHeaders;
   } catch (error) {
     if (mode === "required") throw error;
     return null;
   }
 }
 
-/** Reader bound to the current Next request headers. */
 async function nativeProjectActualsReader(
   actor: ProjectActualsActor,
 ): Promise<ProjectActualsReader> {

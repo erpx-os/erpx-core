@@ -6,10 +6,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const nextHeaders = vi.hoisted(() => ({ value: new Headers(), fail: false }));
-vi.mock("next/headers", () => ({
-  headers: async () => {
+vi.mock("@erpx/identity-access-server/public/authorization", () => ({
+  currentSession: async () => {
     if (nextHeaders.fail) throw new Error("outside request scope");
-    return nextHeaders.value;
+    return { requestHeaders: nextHeaders.value };
   },
 }));
 

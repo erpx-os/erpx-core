@@ -1,7 +1,7 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
 vi.mock('server-only',()=>({}));
 const readerHeadersState=vi.hoisted(()=>({value:new Headers(),fail:false}));
-vi.mock('next/headers',()=>({headers:async()=>{if(readerHeadersState.fail)throw new Error("outside request scope");return readerHeadersState.value;}}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({currentSession:async()=>{if(readerHeadersState.fail)throw new Error("outside request scope");return {requestHeaders:readerHeadersState.value};}}));
 import {nativeProjectGraph} from '../../../modules/projects/server/src/adapters/native-project-graph';
 import {
   createNativeProjectsClient,

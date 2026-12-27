@@ -168,7 +168,7 @@ test('Manufacturing THB functional profile preserves original USD document mappi
 const mfgSetupPorts=vi.hoisted(()=>({actor:vi.fn(),prerequisites:vi.fn(),chart:vi.fn(),account:vi.fn(),period:vi.fn(),rate:vi.fn(),profiles:vi.fn(),prepare:vi.fn(),decide:vi.fn()}));
 vi.mock("@erpx/finance-server/public/manufacturing-posting-prerequisites",async()=>({...await import('@erpx/finance-server/domain/manufacturing-posting-prerequisites'),manufacturingPostingPrerequisites:mfgSetupPorts.prerequisites,createManufacturingPostingChart:mfgSetupPorts.chart,createManufacturingPostingAccount:mfgSetupPorts.account,createManufacturingPostingPeriod:mfgSetupPorts.period,confirmManufacturingPostingRate:mfgSetupPorts.rate}));
 vi.mock("@erpx/manufacturing-server/public/posting-profiles",async()=>({...await import('@erpx/manufacturing-server/domain/posting-profiles'),manufacturingPostingProfiles:mfgSetupPorts.profiles,prepareManufacturingPostingProfile:mfgSetupPorts.prepare,decideManufacturingPostingProfile:mfgSetupPorts.decide}));
-vi.mock("@erpx/identity-access-server/public/authorization",()=>({requireWorkContext:mfgSetupPorts.actor,publicScope:(value:{scope:unknown})=>value.scope}));
+vi.mock("@erpx/identity-access-server/public/authorization",()=>({requireWorkContext:mfgSetupPorts.actor,currentSession:async()=>({requestHeaders:new Headers()}),publicScope:(value:{scope:unknown})=>value.scope}));
 vi.mock("@erpx/manage-erpx-server/public/public-origin",()=>({requestPublicOrigin:(request:Request)=>new URL(request.url).origin}));
 vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers()}));

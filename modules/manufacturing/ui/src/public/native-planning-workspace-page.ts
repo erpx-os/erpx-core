@@ -1,5 +1,5 @@
 import 'server-only';
-import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import { currentSession, type WorkContext } from '@erpx/identity-access-server/public/authorization';
 import {
   createNativePlanningClient,
   nativePlanningAvailable,
@@ -8,7 +8,6 @@ import {
   type NativePlanningPageContext,
 } from './native-planning-workspace';
 import type { NativePlanningWorkspace } from '../lib/native-planning-types';
-import { headers } from 'next/headers';
 
 export { nativePlanningAvailable };
 export type { NativePlanningPageContext } from './native-planning-workspace';
@@ -75,7 +74,7 @@ export async function nativePlanningWorkspace(
   if (!native) return undefined;
   if (actor.holdingSlug !== holdingSlug)
     throw new NativePlanningError('NATIVE_PLANNING_CONTEXT_CHANGED');
-  return native.workspace(await headers(), actor, { holdingSlug, ...scope(actor), expected: expected(actor) }, undefined);
+  return native.workspace((await currentSession()).requestHeaders, actor, { holdingSlug, ...scope(actor), expected: expected(actor) }, undefined);
 }
 
 

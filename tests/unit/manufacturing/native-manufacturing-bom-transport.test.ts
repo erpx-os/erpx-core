@@ -2,6 +2,7 @@ import {describe,it,expect,vi} from 'vitest';
 import * as nodeFs from 'node:fs';
 import * as nodePath from 'node:path';
 vi.mock('server-only',()=>({}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({currentSession:async()=>({requestHeaders:new Headers()})}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers()}));
 import {
   createNativeManufacturingBomClient,

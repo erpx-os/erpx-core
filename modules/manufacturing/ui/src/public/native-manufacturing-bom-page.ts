@@ -1,5 +1,5 @@
 import 'server-only';
-import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import { currentSession, type WorkContext } from '@erpx/identity-access-server/public/authorization';
 import {
   createNativeManufacturingBomClient,
   nativeManufacturingAvailable,
@@ -8,7 +8,6 @@ import {
   type NativeManufacturingPageContext,
 } from './native-manufacturing-bom';
 import type { NativeManufacturingBom } from '../lib/native-manufacturing-types';
-import { headers } from 'next/headers';
 
 export { nativeManufacturingAvailable };
 export type {
@@ -71,7 +70,7 @@ export async function nativeManufacturingBom(
   if (!native) return undefined;
   if (actor.holdingSlug !== holdingSlug)
     throw new NativeManufacturingError('NATIVE_MANUFACTURING_CONTEXT_CHANGED');
-  return native.bom(await headers(), actor, { holdingSlug, ...scope(actor), expected: expected(actor) }, undefined);
+  return native.bom((await currentSession()).requestHeaders, actor, { holdingSlug, ...scope(actor), expected: expected(actor) }, undefined);
 }
 
 /** Bounded failure policy for the retained page/route error handling. */
