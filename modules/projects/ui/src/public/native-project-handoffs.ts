@@ -10,7 +10,7 @@ import {
   type NativeProjectsPageContext,
 } from './native-project-wbs';
 import { nativeProjectsFailure, nativeProjectsPageContext } from './native-project-wbs-page';
-import { createNextNativeProjectHandoffsReader } from '../adapters/server/next-native-project-handoffs';
+import { readNativeProject } from '../adapters/server/next-native-project-handoffs';
 
 /** The complete owner payload from the mounted Projects handoff-view read. */
 export type NativeProjectHandoffView = Readonly<{
@@ -233,10 +233,9 @@ export async function ownedProjectHandoffs(
 ): Promise<NativeProjectHandoffView[]> {
   if (process.env.ERPX_NATIVE_PROJECTS_CONFIG === undefined) unavailable();
   try {
-    const read = createNextNativeProjectHandoffsReader((incoming, slug, id, signal) =>
-      nativeProjectHandoffs(incoming, nativeProjectsPageContext(actor), slug, id, signal),
+    const data = await readNativeProject((incoming) =>
+      nativeProjectHandoffs(incoming, nativeProjectsPageContext(actor), holdingSlug, projectId),
     );
-    const data = await read(projectId, holdingSlug);
     if (!data) unavailable();
     return data;
   } catch (error) {
