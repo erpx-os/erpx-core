@@ -6,7 +6,7 @@ import { useHydrated } from "@erpx/platform-ui/components/use-hydrated";
 import { navigationSearch } from "@erpx/work-projection-ui/lib/navigation-catalog";
 import Link from "@erpx/platform-workplace/components/workspace-link";
 import { useCallback, useEffect, useId, useState, useSyncExternalStore } from "react";
-import { usePathname } from "next/navigation";
+import { useWorkspacePathname } from "./product-link-context";
 import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 import {
   ArrowLeftRight,
@@ -207,7 +207,7 @@ function LegacyWorkplaceNavigation(
   const { workspaceBase, mobile = false, appearance = "legacy" } = props;
   const { counts, readHome } = useNavigationCounts();
   const ready = useHydrated();
-  const pathname = usePathname();
+  const pathname = useWorkspacePathname();
   const searchParams = useSearchParams();
   const model = workplaceNavigation(props);
   const resolved = resolveNavigation(model, workspaceBase, pathname, searchParams);

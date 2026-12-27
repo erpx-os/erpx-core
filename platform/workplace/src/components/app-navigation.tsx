@@ -1,5 +1,5 @@
 "use client";
-import { canonicalUiHref,workspacePathParts } from "@erpx/work-projection-ui/lib/destination-registry";
+import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import type { UiAppearance } from "@erpx/platform-ui/components/appearance";
 
 import { SidebarIcon, SidebarSection, sidebarItemClassName } from "@erpx/platform-ui/components/sidebar-navigation";
@@ -7,7 +7,7 @@ import { sidebarCategoryTone, sidebarCategoryItems, sidebarSelection } from "@er
 import { Button, TextInput } from "@erpx/platform-ui/components/foundation";
 
 import Link from "@erpx/platform-workplace/components/workspace-link";
-import {useProductNavigationScope,useProductPathname} from './product-link-context';
+import {useWorkspacePathname} from './product-link-context';
 import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 import {
   ArrowUpRight,
@@ -64,8 +64,7 @@ export function AppNavigation({
   const base = context.workspaceBase;
   const { readHome, workViewAvailability } = useNavigationState();
   const model = workplaceNavigation({ ...context, workViewAvailability });
-  const visiblePath=useProductPathname(),productScope=useProductNavigationScope(),parsedPath=workspacePathParts(visiblePath,productScope.holdingSlug);
-  const pathname = parsedPath?`${parsedPath.base}/${parsedPath.path}`:visiblePath;
+  const pathname = useWorkspacePathname();
   const query = useSearchParams();
   const active = resolveNavigation(model, base, pathname, query);
   const activePrimary = model.primary.some((entry) => entry.id === active.activeId);
