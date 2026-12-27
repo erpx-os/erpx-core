@@ -23,6 +23,8 @@ use erpx_finance_product_ui::port::{
     PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund, RefundDetail, RefundPage,
     SalesDefaultsWorkspaceData, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
     SalesMoneyRow, StarterCreateInput, StatementPackage,
+    ThaiDocument, ThaiDocumentDetail, ThaiDocumentEvent, ThaiDocumentItem, ThaiDocumentParty,
+    ThaiDocumentSnapshot,
     ReversedBookAdjustment, ReversedJournal, ScheduledDueDraft, TodayAttention, Voided,
 };
 use erpx_finance_product_ui::screens::{
@@ -6768,6 +6770,95 @@ impl FinancePort for ThaiGateFake {
         let access = self.access.clone();
         Box::pin(async move { Ok(access) })
     }
+
+    fn get_thai_document_detail<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<ThaiDocumentDetail>> {
+        let access = self.access.clone();
+        let id = id.to_owned();
+        Box::pin(async move {
+            if id.trim() != "doc-1" {
+                return Ok(None);
+            }
+            let payer = ThaiDocumentParty {
+                id: "party-payer".to_owned(),
+                legal_name: "Payer Co., Ltd.".to_owned(),
+                tax_id: "0105559000001".to_owned(),
+                address: "Bangkok".to_owned(),
+                branch_code: "00000".to_owned(),
+                signer_name: None,
+            };
+            Ok(Some(ThaiDocumentDetail {
+                document: ThaiDocument {
+                    id: "doc-1".to_owned(),
+                    company_id: "company-1".to_owned(),
+                    kind: "withholding_certificate".to_owned(),
+                    document_number: "WT-2026-1".to_owned(),
+                    issue_date: "2026-09-30".to_owned(),
+                    payment_id: None,
+                    invoice_id: None,
+                    assessment_id: None,
+                    previous_document_id: None,
+                    edition: 1,
+                    payer_identity_id: "identity-payer".to_owned(),
+                    payee_identity_id: "identity-payee".to_owned(),
+                    source_fingerprint: "fingerprint".to_owned(),
+                    export_sha256: "0".repeat(64),
+                    reason: String::new(),
+                    issued_by: "user-1".to_owned(),
+                    created_at: 0,
+                },
+                snapshot: ThaiDocumentSnapshot {
+                    kind: "withholding_certificate".to_owned(),
+                    document_number: "WT-2026-1".to_owned(),
+                    issue_date: "2026-09-30".to_owned(),
+                    payment_date: None,
+                    form_kind: Some("50".to_owned()),
+                    payer,
+                    payee: ThaiDocumentParty {
+                        id: "party-payee".to_owned(),
+                        legal_name: "Payee Co., Ltd.".to_owned(),
+                        tax_id: "0105559000002".to_owned(),
+                        address: "Bangkok".to_owned(),
+                        branch_code: "00000".to_owned(),
+                        signer_name: None,
+                    },
+                    income_minor: 100000,
+                    tax_minor: 7000,
+                    gross_minor: 107000,
+                    items: vec![ThaiDocumentItem {
+                        description: "Service fee".to_owned(),
+                        quantity: None,
+                        unit_price_minor: None,
+                        income_minor: 100000,
+                        tax_minor: 7000,
+                        section: None,
+                        category: None,
+                        rate_bps: None,
+                    }],
+                    edition: 1,
+                    reason: String::new(),
+                    previous_document_number: None,
+                },
+                source_party_id: None,
+                events: vec![ThaiDocumentEvent {
+                    id: "event-1".to_owned(),
+                    company_id: "company-1".to_owned(),
+                    document_id: "doc-1".to_owned(),
+                    action: "issued".to_owned(),
+                    replacement_document_id: None,
+                    reason: "first issue".to_owned(),
+                    actor_id: "user-1".to_owned(),
+                    created_at: 0,
+                }],
+                changes: Vec::new(),
+                identities: Vec::new(),
+                access,
+                viewer_id: None,
+            }))
+        })
+    }
 }
 
 fn thai_port(access: Access) -> Arc<dyn FinancePort> {
@@ -6816,7 +6907,7 @@ fn render_thai(
 }
 
 #[test]
-fn thai_document_record_allowed_unavailable_and_wrong_id_denied_fail_closed() {
+fn thai_document_record_allowed_denied_and_wrong_id_fail_closed() {
     let allowed = Access {
         read: true,
         write: false,
@@ -6825,22 +6916,36 @@ fn thai_document_record_allowed_unavailable_and_wrong_id_denied_fail_closed() {
         role: Some("accountant".to_owned()),
     };
     let allowed_texts = render_thai(thai_port(allowed.clone()), "acme", "doc-1", None);
-    assert!(case_has(&allowed_texts, "Thai tax document doc-1"));
+    assert!(case_has(&allowed_texts, "WT-2026-1"));
     assert!(case_has(
         &allowed_texts,
-        "Nothing was loaded for the issued document"
+        "Payer Co., Ltd. \u{00b7} 0105559000001"
     ));
+    assert!(case_has(
+        &allowed_texts,
+        "Payee Co., Ltd. \u{00b7} 0105559000002"
+    ));
+    assert!(case_has(
+        &allowed_texts,
+        "Service fee \u{00b7} income 1,000.00 THB \u{00b7} tax 70.00 THB"
+    ));
+    assert!(case_has(&allowed_texts, "SHA256"));
     assert!(!case_has(&allowed_texts, "Thai tax document not found"));
     assert!(!case_has(
         &allowed_texts,
         "Your role cannot view Thai tax documents."
+    ));
+    assert!(!case_has(
+        &allowed_texts,
+        "Nothing was loaded for the issued document"
     ));
     let denied_texts = render_thai(thai_port(Access::none()), "acme", "doc-1", None);
     assert!(case_has(
         &denied_texts,
         "Your role cannot view Thai tax documents."
     ));
-    assert!(!case_has(&denied_texts, "Thai tax document doc-1"));
+    assert!(!case_has(&denied_texts, "WT-2026-1"));
+    assert!(!case_has(&denied_texts, "Payer Co., Ltd."));
     assert!(!case_has(
         &denied_texts,
         "Nothing was loaded for the issued document"
@@ -6851,10 +6956,7 @@ fn thai_document_record_allowed_unavailable_and_wrong_id_denied_fail_closed() {
         &wrong_id_texts,
         "It may belong to another workspace, or it may no longer exist."
     ));
-    assert!(!case_has(
-        &wrong_id_texts,
-        "Nothing was loaded for the issued document"
-    ));
+    assert!(!case_has(&wrong_id_texts, "WT-2026-1"));
     let bad_section_texts =
         render_thai(thai_port(allowed.clone()), "acme", "doc-1", Some("history"));
     assert!(case_has(
@@ -6865,18 +6967,15 @@ fn thai_document_record_allowed_unavailable_and_wrong_id_denied_fail_closed() {
         &bad_section_texts,
         "It may belong to another workspace, or it may no longer exist."
     ));
-    assert!(!case_has(&bad_section_texts, "Thai tax document doc-1"));
-    assert!(!case_has(
-        &bad_section_texts,
-        "Nothing was loaded for the issued document"
-    ));
+    assert!(!case_has(&bad_section_texts, "WT-2026-1"));
     let tenant_texts = render_thai(thai_port(allowed), "northstar", "doc-1", None);
     assert!(case_has(&tenant_texts, "northstar"));
-    assert!(case_has(
+    assert!(case_has(&tenant_texts, "WT-2026-1"));
+    assert!(!case_has(&tenant_texts, "Thai tax document not found"));
+    assert!(!case_has(
         &tenant_texts,
         "Nothing was loaded for the issued document"
     ));
-    assert!(!case_has(&tenant_texts, "Thai tax document not found"));
 }
 
 #[derive(Clone, PartialEq, Props)]
