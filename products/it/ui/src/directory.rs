@@ -27,6 +27,8 @@ pub struct DirConnection {
     pub write_enabled: bool,
     pub tested_version: Option<i64>,
     pub inventory_objects: Option<usize>,
+    pub inventory_provider_version: Option<String>,
+    pub inventory_observed_at: Option<i64>,
     pub mappings: usize,
 }
 
@@ -705,9 +707,9 @@ fn arr_of<'a>(row: &'a Value, key: &str, max: usize) -> Option<&'a Vec<Value>> {
     Some(values)
 }
 
-fn inventory_objects(row: &Value) -> Option<Option<usize>> {
+fn inventory_of(row: &Value) -> Option<(Option<usize>, Option<String>, Option<i64>)> {
     match row.get("inventory") {
-        None | Some(Value::Null) => Some(None),
+        None | Some(Value::Null) => Some((None, None, None)),
         Some(inventory) => {
             let objects = arr_of(inventory, "objects", 10_000)?;
             let mut seen = BTreeSet::new();
@@ -719,7 +721,12 @@ fn inventory_objects(row: &Value) -> Option<Option<usize>> {
                     return None;
                 }
             }
-            Some(Some(objects.len()))
+            let provider_version = opt_text_of(inventory, "providerVersion", 512)?;
+            let observed_at = match inventory.get("observedAt") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(num_of(inventory, "observedAt", 0)?),
+            };
+            Some((Some(objects.len()), provider_version, observed_at))
         }
     }
 }
@@ -729,6 +736,8 @@ fn connection_of(row: &Value) -> Option<DirConnection> {
         None | Some(Value::Null) => None,
         Some(_) => Some(num_of(row, "testedVersion", 0)?),
     };
+    let (inventory_objects, inventory_provider_version, inventory_observed_at) =
+        inventory_of(row)?;
     Some(DirConnection {
         id: text_of(row, "id", 200)?,
         name: text_of(row, "name", 512)?,
@@ -736,7 +745,9 @@ fn connection_of(row: &Value) -> Option<DirConnection> {
         version: num_of(row, "version", 0)?,
         write_enabled: bool_of(row, "writeEnabled")?,
         tested_version,
-        inventory_objects: inventory_objects(row)?,
+        inventory_objects,
+        inventory_provider_version,
+        inventory_observed_at,
         mappings: arr_of(row, "mappings", 1000)?.len(),
     })
 }
@@ -1908,6 +1919,10 @@ fn DirectoryBody(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Element 
             Err(error) => {
                 let mut f = failed;
                 f.set(Some(error));
+                if matches!(current, DirAttempt::Refresh(..)) {
+                    let mut r = list;
+                    r.restart();
+                }
             }
         }
     });
@@ -2095,7 +2110,21 @@ fn DirectoryBody(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Element 
                                         }
                                         span { class: "it-row-amount",
                                             match item.inventory_objects {
-                                                Some(count) => format!("{count} objects"),
+                                                Some(count) => {
+                                                    let mut text = format!("{count} objects");
+                                                    if let Some(provider) =
+                                                        &item.inventory_provider_version
+                                                    {
+                                                        text.push_str(&format!(" ({provider})"));
+                                                    }
+                                                    if let Some(at) = item.inventory_observed_at {
+                                                        text.push_str(&format!(
+                                                            " · synced {}",
+                                                            format_millis(at)
+                                                        ));
+                                                    }
+                                                    text
+                                                }
                                                 None => "Not refreshed".to_owned(),
                                             }
                                         }
@@ -3124,6 +3153,8 @@ mod tests {
                 write_enabled: true,
                 tested_version: Some(4),
                 inventory_objects: Some(2),
+                inventory_provider_version: Some("p1".to_owned()),
+                inventory_observed_at: Some(5),
                 mappings: 1,
             }],
             jobs: vec![DirJob {

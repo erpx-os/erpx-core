@@ -1082,6 +1082,8 @@ fn sample_directory() -> DirectoryData {
             write_enabled: true,
             tested_version: Some(4),
             inventory_objects: Some(2),
+            inventory_provider_version: Some("p1".to_owned()),
+            inventory_observed_at: Some(5),
             mappings: 1,
         }],
         jobs: vec![DirJob {
