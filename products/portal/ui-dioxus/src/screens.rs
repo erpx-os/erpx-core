@@ -1298,9 +1298,6 @@ fn portal_home_body(
         stn.set(None);
     });
     use_effect(move || {
-        if picked_ver.read().is_some() {
-            return;
-        }
         let Some(want) = picked.read().clone() else {
             return;
         };
@@ -1313,8 +1310,10 @@ fn portal_home_body(
         }
         if let Some(record) = page.items.iter().find(|record| record.binding_id == want) {
             let version = record.binding_version;
-            let mut ver = picked_ver;
-            ver.set(Some(version));
+            if picked_ver.read().as_ref() != Some(&version) {
+                let mut ver = picked_ver;
+                ver.set(Some(version));
+            }
         }
     });
     use_effect(move || {

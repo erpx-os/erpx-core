@@ -4650,6 +4650,19 @@ pub fn VisitFilesPanel(
     let bindable_now = shown_page
         .as_ref()
         .is_some_and(|page| visit_bind_open(page, job_version));
+    let current_ready = current_set
+        .as_ref()
+        .map(|set| set.links.iter().filter(|link| link.ready()).count())
+        .unwrap_or(0);
+    let current_required_suffix = if current_set
+        .as_ref()
+        .map(|set| set.required_count)
+        == Some(1)
+    {
+        ""
+    } else {
+        "s"
+    };
     let upload_available = match (*upload_ok.read()).as_ref() {
         Some(Ok(value)) => Some(*value),
         _ => None,
@@ -4919,7 +4932,12 @@ pub fn VisitFilesPanel(
                 }
                 if !waiting_files && list_error.is_none() {
                     if let Some(set) = &current_set {
-                        p { class: "svc-muted", "{purpose_now.label()} · {set.state} · {set.active_links().len()} of {set.max_files} files" }
+                        p { class: "svc-muted",
+                            "{purpose_now.label()} · {set.state} · {set.active_links().len()} of {set.max_files} files"
+                            if set.required_count > 0 {
+                                " · {set.required_count} required"
+                            }
+                        }
                         if set.links.is_empty() {
                             p { class: "svc-muted", "No {purpose_now.label()} files yet." }
                         }
@@ -4994,7 +5012,9 @@ pub fn VisitFilesPanel(
                                 }
                             }
                         }
-                        if set.state == "draft" && !set.active_links().is_empty() && !set.bindable() {
+                        if set.state == "draft" && set.required_count > 0 && (current_ready as i64) < set.required_count {
+                            p { class: "svc-muted", "This visit needs {set.required_count} ready {purpose_now.label()} file{current_required_suffix}. {current_ready} ready so far. Add files and wait for each security scan to pass before binding." }
+                        } else if set.state == "draft" && !set.active_links().is_empty() && !set.bindable() {
                             p { class: "svc-muted", "Wait for every selected file to pass its security scan." }
                         }
                     } else {

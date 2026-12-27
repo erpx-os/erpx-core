@@ -3410,6 +3410,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
     let mut held_key = use_signal(String::new);
     let mut validation = use_signal(String::new);
     let mut status_line = use_signal(String::new);
+    let mut ack_item = use_signal(|| None::<Notification>);
     let mut latched = use_signal(|| false);
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
@@ -3479,6 +3480,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
         held_key.set(String::new());
         validation.set(String::new());
         status_line.set(String::new());
+        ack_item.set(None);
         latched.set(false);
         want_pages.set(1);
         let mut next = list;
@@ -3523,7 +3525,16 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             Some(Ok(Some(receipt))) => {
                 let shown_now = shown.read().clone();
                 if let Some((key, mut page)) = shown_now {
-                    if want.archived == Some(true) {
+                    let drop_read = want.read == Some(true)
+                        && *view_sel.read() == NotificationView::Unread;
+                    if want.archived == Some(true) || drop_read {
+                        if drop_read {
+                            if let Some(done) =
+                                page.items.iter().find(|item| item.id == want.id)
+                            {
+                                ack_item.set(Some(done.clone()));
+                            }
+                        }
                         page.items.retain(|item| item.id != want.id);
                     } else if let Some(item) =
                         page.items.iter_mut().find(|item| item.id == want.id)
@@ -3570,6 +3581,9 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             }
             if !status_line.read().is_empty() {
                 status_line.set(String::new());
+            }
+            if ack_item.read().is_some() {
+                ack_item.set(None);
             }
             if *latched.read() {
                 latched.set(false);
@@ -3674,6 +3688,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
         held_key.set(String::new());
         validation.set(String::new());
         status_line.set(String::new());
+        ack_item.set(None);
         latched.set(false);
         shown.set(None);
         let mut next = list;
@@ -3756,6 +3771,7 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             }
             validation.set(String::new());
             status_line.set(String::new());
+            ack_item.set(None);
             intent.set(Some(NotificationStateIntent { id, read, archived }));
             let mut next = apply;
             next.restart();
@@ -3806,6 +3822,10 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             )
         })
         .collect();
+    let ack_now = ack_item.read().clone();
+    let ack_link = ack_now.as_ref().and_then(|done| {
+        notification_link(done, denied).map(|href| (done.message.clone(), href))
+    });
     let is_forbidden = matches!(&state_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
         section { class: "app-card", aria_label: "Notifications",
@@ -3967,6 +3987,14 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             }
             if !status_now.is_empty() {
                 p { class: "app-muted", role: "status", "{status_now}" }
+            }
+            if let Some((done_title, done_href)) = &ack_link {
+                a {
+                    class: "app-btn app-btn-ghost app-reply-btn",
+                    href: "{done_href}",
+                    aria_label: "Open: {done_title}",
+                    "Open"
+                }
             }
             if let Some(error) = &state_error {
                 if locked {

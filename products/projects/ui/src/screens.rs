@@ -6,7 +6,8 @@ use crate::port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
     BindAttachment, CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource,
     CostSourcePage, CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask,
-    DecideCost, DecideHandoff, DecideWorkLog, DelegateProjectTask, GraphActual, GraphPackage,
+    CreateProjectTaskReceipt, DecideCost, DecideHandoff, DecideWorkLog, DelegateProjectTask,
+    GraphActual, GraphPackage,
     GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
     MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
     ProjectGraph,
@@ -1948,6 +1949,25 @@ pub fn approval_readback_line(
         line.push_str(&approval_step_line(step));
     }
     Some(line)
+}
+
+pub fn assignee_readback_line(
+    task_id: &str,
+    version: i64,
+    state: &str,
+    assignee_user_id: &str,
+    detail: &ProjectTaskDetail,
+) -> Option<String> {
+    if task_id.is_empty()
+        || assignee_user_id.is_empty()
+        || detail.task.id != task_id
+        || detail.task.version != version
+        || detail.task.state != state
+        || detail.task.assignee_user_id != assignee_user_id
+    {
+        return None;
+    }
+    Some(format!("Assignee: {}", detail.task.assignee_user_id))
 }
 
 pub fn project_task_detail_row(detail: &ProjectTaskDetail) -> Row {
@@ -6688,23 +6708,37 @@ fn ProjectTaskCreate(
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
     let submit_allowed = allowed;
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(CreateProjectTaskReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
         async move {
             if !submit_allowed {
                 return Ok(None);
             }
             match intent.read().clone() {
-                Some(draft) => p.create_project_task(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.create_project_task(&draft).await?;
+                    let readback = match p.get_project_task(&receipt.id).await {
+                        Ok(Some(detail)) => assignee_readback_line(
+                            &receipt.id,
+                            receipt.version,
+                            &receipt.state,
+                            &draft.assignee_user_id,
+                            &detail,
+                        ),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -6753,6 +6787,9 @@ fn ProjectTaskCreate(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Task created" }
                     p { class: "proj-muted", "Task {done.id} was created ({done.state}, version {done.version}). Reload to review project tasks." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -7154,21 +7191,48 @@ fn TaskEdit(
     let mut validation = use_signal(|| None::<String>);
     let base = detail.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(ProjectTaskReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(TaskSave::Revise(draft)) => p.revise_project_task(&draft).await.map(Some),
-                Some(TaskSave::Update(draft)) => p.update_project_task(&draft).await.map(Some),
+                Some(TaskSave::Revise(draft)) => {
+                    let receipt = p.revise_project_task(&draft).await?;
+                    let readback = match p.get_project_task(&receipt.id).await {
+                        Ok(Some(detail)) => assignee_readback_line(
+                            &receipt.id,
+                            receipt.version,
+                            &receipt.state,
+                            &draft.assignee_user_id,
+                            &detail,
+                        ),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
+                Some(TaskSave::Update(draft)) => {
+                    let receipt = p.update_project_task(&draft).await?;
+                    let readback = match p.get_project_task(&receipt.id).await {
+                        Ok(Some(detail)) => assignee_readback_line(
+                            &receipt.id,
+                            receipt.version,
+                            &receipt.state,
+                            &draft.assignee_user_id,
+                            &detail,
+                        ),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -7205,6 +7269,9 @@ fn TaskEdit(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Task {saved_word}" }
                     p { class: "proj-muted", "Task {done.id} was {saved_word} ({done.state}, version {done.version}). Reload to review the task." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -18409,6 +18476,45 @@ mod tests {
         let mut foreign = reviewed.clone();
         foreign.task.id = "task-2".to_owned();
         assert_eq!(approval_readback_line(&receipt, &foreign), None);
+    }
+
+    #[test]
+    fn assignee_readback_line_confirms_only_the_saved_assignee() {
+        let detail = task_detail(&["edit"]);
+        assert_eq!(
+            assignee_readback_line("task-1", 3, "in_progress", "user-2", &detail).as_deref(),
+            Some("Assignee: user-2")
+        );
+        assert_eq!(
+            assignee_readback_line("task-1", 3, "in_progress", "user-1", &detail),
+            None
+        );
+        let mut stale = task_detail(&["edit"]);
+        stale.task.version = 4;
+        assert_eq!(
+            assignee_readback_line("task-1", 3, "in_progress", "user-2", &stale),
+            None
+        );
+        let mut moved = task_detail(&["edit"]);
+        moved.task.state = "ready".to_owned();
+        assert_eq!(
+            assignee_readback_line("task-1", 3, "in_progress", "user-2", &moved),
+            None
+        );
+        let mut foreign = task_detail(&["edit"]);
+        foreign.task.id = "task-2".to_owned();
+        assert_eq!(
+            assignee_readback_line("task-1", 3, "in_progress", "user-2", &foreign),
+            None
+        );
+        assert_eq!(
+            assignee_readback_line("", 3, "in_progress", "user-2", &detail),
+            None
+        );
+        assert_eq!(
+            assignee_readback_line("task-1", 3, "in_progress", "", &detail),
+            None
+        );
     }
 
     fn task_detail(sample_permitted: &[&str]) -> ProjectTaskDetail {
