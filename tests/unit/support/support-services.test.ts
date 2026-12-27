@@ -99,7 +99,7 @@ afterEach(()=>vi.unstubAllEnvs());
 it('dedicated staff pages use only the native ticket-portal SSR read and exact empty parallel slots',async()=>{
     const view=portalView();
     const workspace=vi.fn(async()=>view),binding=vi.fn(async()=>view),Component=()=>null;
-    const ports={React,requireWorkContext:async()=>actor,supportTicketPortalSelectionSchema,publicScope:(value:WorkContext)=>value,workspaceBase:()=>portalBase,...nativeSupportPagePorts(view),createNativeSupportTicketPortal:()=>({workspace,binding}),pageError:(error:unknown)=>{throw error;},SupportTicketPortalSetup:Component};
+    const ports={React,requireWorkContext:async()=>actor,currentSession:async()=>({requestHeaders:new Headers()}),supportTicketPortalSelectionSchema,publicScope:(value:WorkContext)=>value,workspaceBase:()=>portalBase,...nativeSupportPagePorts(view),createNativeSupportTicketPortal:()=>({workspace,binding}),pageError:(error:unknown)=>{throw error;},SupportTicketPortalSetup:Component};
     const root=await supportRoute("modules/support/ui/src/routes/holdings/[holdingSlug]/customers-sales/customers/service/portal/page.tsx",ports);
     const Page=root.default as (p:{params:Promise<{holdingSlug:string}>;searchParams:Promise<Record<string,string>>})=>Promise<React.ReactElement>;
     await Page({params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({})});
