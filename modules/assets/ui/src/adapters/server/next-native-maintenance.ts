@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import type {
   NativeMaintenanceReadInput,
 } from './native-maintenance';
@@ -18,7 +18,7 @@ export function createNextNativeMaintenanceReader(
   ) => Promise<NativeMaintenanceWorkspace>,
 ) {
   return async (input: NativeMaintenanceReadInput, signal?: AbortSignal) =>
-    read(await headers(), input, signal);
+    read((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativeMaintenanceDetailReader(
@@ -29,7 +29,7 @@ export function createNextNativeMaintenanceDetailReader(
   ) => Promise<NativeMaintenanceDetail>,
 ) {
   return async (input: NativeMaintenanceReadInput & { id: string }, signal?: AbortSignal) =>
-    detail(await headers(), input, signal);
+    detail((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativeMaintenancePlanReader(
@@ -40,7 +40,7 @@ export function createNextNativeMaintenancePlanReader(
   ) => Promise<NativeMaintenancePlan[]>,
 ) {
   return async (input: NativeMaintenanceReadInput, signal?: AbortSignal) =>
-    plans(await headers(), input, signal);
+    plans((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativeMaintenancePlanDetailReader(
@@ -51,5 +51,5 @@ export function createNextNativeMaintenancePlanDetailReader(
   ) => Promise<NativeMaintenancePlanDetail>,
 ) {
   return async (input: NativeMaintenanceReadInput & { id: string }, signal?: AbortSignal) =>
-    detail(await headers(), input, signal);
+    detail((await currentSession()).requestHeaders, input, signal);
 }

@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import type {
   NativePayrollRun,
   NativePayrollRunDetail,
@@ -16,7 +16,7 @@ export function createNextNativePeoplePayrollSummaryReader(
   ) => Promise<NativePayrollSummaryRow[]>,
 ) {
   return async (input: NativePeoplePayrollReadInput, signal?: AbortSignal) =>
-    read(await headers(), input, signal);
+    read((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativePeoplePayrollRunsReader(
@@ -27,7 +27,7 @@ export function createNextNativePeoplePayrollRunsReader(
   ) => Promise<NativePayrollRun[]>,
 ) {
   return async (input: NativePeoplePayrollReadInput, signal?: AbortSignal) =>
-    runs(await headers(), input, signal);
+    runs((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativePeoplePayrollDetailReader(
@@ -38,7 +38,7 @@ export function createNextNativePeoplePayrollDetailReader(
   ) => Promise<NativePayrollRunDetail>,
 ) {
   return async (input: NativePeoplePayrollReadInput, signal?: AbortSignal) =>
-    detail(await headers(), input, signal);
+    detail((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativePeoplePayrollWorkRowsReader(
@@ -49,5 +49,5 @@ export function createNextNativePeoplePayrollWorkRowsReader(
   ) => Promise<NativePayrollWorkRow[]>,
 ) {
   return async (input: NativePeoplePayrollReadInput, signal?: AbortSignal) =>
-    workRows(await headers(), input, signal);
+    workRows((await currentSession()).requestHeaders, input, signal);
 }

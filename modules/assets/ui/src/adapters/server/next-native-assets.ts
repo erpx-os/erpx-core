@@ -1,5 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import type { NativeAssetsReadInput } from './native-assets';
 import type { NativeAssetDetail, NativeAssetWorkspace } from '../../lib/asset-view';
 
@@ -13,7 +13,7 @@ export function createNextNativeAssetsReader(
   ) => Promise<NativeAssetWorkspace>,
 ) {
   return async (input: NativeAssetsReadInput, signal?: AbortSignal) =>
-    read(await headers(), input, signal);
+    read((await currentSession()).requestHeaders, input, signal);
 }
 
 export function createNextNativeAssetsDetailReader(
@@ -24,5 +24,5 @@ export function createNextNativeAssetsDetailReader(
   ) => Promise<NativeAssetDetail>,
 ) {
   return async (input: NativeAssetsReadInput & { id: string }, signal?: AbortSignal) =>
-    detail(await headers(), input, signal);
+    detail((await currentSession()).requestHeaders, input, signal);
 }
