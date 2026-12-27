@@ -38,7 +38,7 @@ pub use port::{
     checked_executed_copy_id, checked_executed_reason, executed_checks_complete,
     executed_review_key, valid_executed_decision,
     SigningReceipt, checked_envelope_id, checked_signing_consent, signing_view_key,
-    signing_send_key, signing_action_key,
+    signing_send_key, signing_action_key, signing_decline_key,
     ApprovalDecisionRow, ApprovalReceipt, ApprovalState, ApprovalStep,
     approval_decide_key, approval_decision_state, approval_open_key, approval_openable_state,
     approval_reroute_key, checked_approval_people, valid_approval_decision,

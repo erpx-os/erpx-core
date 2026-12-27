@@ -2274,7 +2274,7 @@ pub fn signing_action_key(
     envelope_id: &str,
     nonce: &str,
 ) -> Option<String> {
-    if !nonce_valid(nonce) || !matches!(action, "signing.sign" | "signing.decline") {
+    if !nonce_valid(nonce) || action != "signing.sign" {
         return None;
     }
     let version = expected_version.to_string();
@@ -2282,6 +2282,25 @@ pub fn signing_action_key(
     Some(command_key(
         "legal-signing-action",
         &[nonce, id, &version, action, envelope_id],
+    ))
+}
+
+pub fn signing_decline_key(
+    id: &str,
+    expected_version: i64,
+    envelope_id: &str,
+    reason: &str,
+    nonce: &str,
+) -> Option<String> {
+    if !nonce_valid(nonce) {
+        return None;
+    }
+    let version = expected_version.to_string();
+    let envelope_id = js_trim(envelope_id);
+    let reason = js_trim(reason);
+    Some(command_key(
+        "legal-signing-decline",
+        &[nonce, id, &version, envelope_id, reason],
     ))
 }
 
@@ -5362,8 +5381,9 @@ pub trait LegalPort: Send + Sync {
         kind: &'a str,
         id: &'a str,
         envelope_id: &'a str,
+        reason: &'a str,
     ) -> Fut<'a, SigningReceipt> {
-        let _ = (kind, id, envelope_id);
+        let _ = (kind, id, envelope_id, reason);
         Box::pin(async move {
             Err(LegalError::Invalid(
                 "signing declines are unavailable".into(),
@@ -5376,12 +5396,13 @@ pub trait LegalPort: Send + Sync {
         kind: &'a str,
         id: &'a str,
         envelope_id: &'a str,
+        reason: &'a str,
         expected_version: i64,
         expected_state: &'a str,
         key: &'a str,
     ) -> Fut<'a, SigningReceipt> {
         let _ = (expected_version, expected_state, key);
-        self.signing_decline_kind(kind, id, envelope_id)
+        self.signing_decline_kind(kind, id, envelope_id, reason)
     }
 
     fn executed_copies_kind<'a>(
@@ -10292,6 +10313,21 @@ impl<T: Transport> HttpLegalPort<T> {
         })
     }
 
+    fn signing_decline_inputs(
+        &self,
+        kind: &str,
+        id: &str,
+        envelope_id: &str,
+        reason: &str,
+    ) -> Result<(String, String), LegalError> {
+        let _ = self;
+        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        let reason = checked_reason(reason).ok_or_else(|| {
+            LegalError::Invalid("explain the decline in 3 to 4000 characters".into())
+        })?;
+        Ok((envelope_id, reason))
+    }
+
     fn post_signing(
         &self,
         action: &str,
@@ -10299,6 +10335,7 @@ impl<T: Transport> HttpLegalPort<T> {
         envelope_id: &str,
         expires_at: i64,
         consent: &str,
+        reason: &str,
         expected_version: i64,
         expected_state: &str,
         key: &str,
@@ -10327,6 +10364,14 @@ impl<T: Transport> HttpLegalPort<T> {
                 "expectedVersion": expected_version,
                 "expiresAt": expires_at,
                 "consent": consent,
+            })
+        } else if action == "signing.decline" {
+            serde_json::json!({
+                "action": action,
+                "id": id,
+                "expectedVersion": expected_version,
+                "envelopeId": envelope_id,
+                "reason": reason,
             })
         } else {
             serde_json::json!({
@@ -11008,6 +11053,7 @@ impl<T: Transport> HttpLegalPort<T> {
             &envelope_id,
             0,
             "",
+            "",
             facts.version,
             &facts.state,
             &key,
@@ -11032,6 +11078,7 @@ impl<T: Transport> HttpLegalPort<T> {
             &envelope_id,
             0,
             "",
+            "",
             expected_version,
             expected_state,
             key,
@@ -11055,6 +11102,7 @@ impl<T: Transport> HttpLegalPort<T> {
             "",
             expires_at,
             &consent,
+            "",
             facts.version,
             &facts.state,
             &key,
@@ -11080,6 +11128,7 @@ impl<T: Transport> HttpLegalPort<T> {
             "",
             expires_at,
             &consent,
+            "",
             expected_version,
             expected_state,
             key,
@@ -11092,17 +11141,32 @@ impl<T: Transport> HttpLegalPort<T> {
         kind: &str,
         id: &str,
         envelope_id: &str,
+        reason: &str,
     ) -> Result<SigningReceipt, LegalError> {
-        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        let (envelope_id, reason) = if action == "signing.decline" {
+            self.signing_decline_inputs(kind, id, envelope_id, reason)?
+        } else {
+            (
+                self.signing_envelope_inputs(kind, id, envelope_id)?,
+                String::new(),
+            )
+        };
         let facts = self.fetch_facts(kind, id)?.ok_or(LegalError::NotFound)?;
-        let fingerprint = format!("legal-held:signing_action_key:{:?}", (action, id, facts.version, &envelope_id,));
-        let (key, reused) = self.intent_key(fingerprint, |nonce| signing_action_key(action, id, facts.version, &envelope_id, &nonce))?;
+        let fingerprint = format!("legal-held:signing_action_key:{:?}", (action, id, facts.version, &envelope_id, &reason,));
+        let (key, reused) = self.intent_key(fingerprint, |nonce| {
+            if action == "signing.decline" {
+                signing_decline_key(id, facts.version, &envelope_id, &reason, &nonce)
+            } else {
+                signing_action_key(action, id, facts.version, &envelope_id, &nonce)
+            }
+        })?;
         let out = self.post_signing(
             action,
             id,
             &envelope_id,
             0,
             "",
+            &reason,
             facts.version,
             &facts.state,
             &key,
@@ -11117,17 +11181,26 @@ impl<T: Transport> HttpLegalPort<T> {
         kind: &str,
         id: &str,
         envelope_id: &str,
+        reason: &str,
         expected_version: i64,
         expected_state: &str,
         key: &str,
     ) -> Result<SigningReceipt, LegalError> {
-        let envelope_id = self.signing_envelope_inputs(kind, id, envelope_id)?;
+        let (envelope_id, reason) = if action == "signing.decline" {
+            self.signing_decline_inputs(kind, id, envelope_id, reason)?
+        } else {
+            (
+                self.signing_envelope_inputs(kind, id, envelope_id)?,
+                String::new(),
+            )
+        };
         self.post_signing(
             action,
             id,
             &envelope_id,
             0,
             "",
+            &reason,
             expected_version,
             expected_state,
             key,
@@ -16882,7 +16955,7 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         id: &'a str,
         envelope_id: &'a str,
     ) -> Fut<'a, SigningReceipt> {
-        Box::pin(async move { self.fetch_signing_action("signing.sign", kind, id, envelope_id) })
+        Box::pin(async move { self.fetch_signing_action("signing.sign", kind, id, envelope_id, "") })
     }
 
     fn signing_sign_exact<'a>(
@@ -16900,6 +16973,7 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 kind,
                 id,
                 envelope_id,
+                "",
                 expected_version,
                 expected_state,
                 key,
@@ -16912,9 +16986,10 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         kind: &'a str,
         id: &'a str,
         envelope_id: &'a str,
+        reason: &'a str,
     ) -> Fut<'a, SigningReceipt> {
         Box::pin(async move {
-            self.fetch_signing_action("signing.decline", kind, id, envelope_id)
+            self.fetch_signing_action("signing.decline", kind, id, envelope_id, reason)
         })
     }
 
@@ -16923,6 +16998,7 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
         kind: &'a str,
         id: &'a str,
         envelope_id: &'a str,
+        reason: &'a str,
         expected_version: i64,
         expected_state: &'a str,
         key: &'a str,
@@ -16933,6 +17009,7 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 kind,
                 id,
                 envelope_id,
+                reason,
                 expected_version,
                 expected_state,
                 key,
@@ -23937,12 +24014,12 @@ mod tests {
         let err = run(stub.signing_sign_exact("contract", "c1", "env1", 2, "signing", "k"))
             .expect_err("sign exact");
         assert_eq!(err, LegalError::Invalid("signing actions are unavailable".into()));
-        let err = run(stub.signing_decline_kind("contract", "c1", "env1")).expect_err("decline");
+        let err = run(stub.signing_decline_kind("contract", "c1", "env1", "Terms not agreed")).expect_err("decline");
         assert_eq!(
             err,
             LegalError::Invalid("signing declines are unavailable".into())
         );
-        let err = run(stub.signing_decline_exact("contract", "c1", "env1", 2, "signing", "k"))
+        let err = run(stub.signing_decline_exact("contract", "c1", "env1", "Terms not agreed", 2, "signing", "k"))
             .expect_err("decline exact");
         assert_eq!(
             err,
@@ -23966,7 +24043,13 @@ mod tests {
         assert!(signing_view_key("c1", 2, "env1", "short").is_none());
         assert!(signing_send_key("c1", 2, 99, "12345678901234567890", nonce).is_some());
         assert!(signing_action_key("signing.sign", "c1", 2, "env1", nonce).is_some());
-        assert!(signing_action_key("signing.decline", "c1", 2, "env1", nonce).is_some());
+        assert!(signing_action_key("signing.decline", "c1", 2, "env1", nonce).is_none());
+        assert!(signing_decline_key("c1", 2, "env1", "Terms not agreed", nonce).is_some());
+        assert!(signing_decline_key("c1", 2, "env1", "Terms not agreed", "short").is_none());
+        assert_ne!(
+            signing_decline_key("c1", 2, "env1", "Terms not agreed", nonce),
+            signing_decline_key("c1", 2, "env1", "Other reason here", nonce)
+        );
         assert!(signing_action_key("signing.view", "c1", 2, "env1", nonce).is_none());
         assert!(signing_action_key("signing.sign", "c1", 2, "env1", "short").is_none());
     }
@@ -24041,11 +24124,16 @@ mod tests {
     }
 
     #[test]
-    fn http_signing_sign_and_decline_exact_surface_server_refusal() {
+    fn http_signing_sign_and_decline_exact_surface_refusal() {
         let refused = r#"{"error":{"code":"LEGAL_SIGNING_DISABLED","message":"Signing through ERPX is unavailable in this release. Import the signed original for independent review."}}"#;
         for action in ["signing.sign", "signing.decline"] {
-            let key = signing_action_key(action, "c1", 2, "env1", "0123456789abcdef0123456789abcdef")
-                .expect("action key");
+            let reason = "Terms not agreed";
+            let key = if action == "signing.decline" {
+                signing_decline_key("c1", 2, "env1", reason, "0123456789abcdef0123456789abcdef")
+            } else {
+                signing_action_key(action, "c1", 2, "env1", "0123456789abcdef0123456789abcdef")
+            }
+            .expect("action key");
             let rec = Rec::new(409, refused);
             let result = if action == "signing.sign" {
                 run(port(rec.clone()).signing_sign_exact(
@@ -24053,7 +24141,7 @@ mod tests {
                 ))
             } else {
                 run(port(rec.clone()).signing_decline_exact(
-                    "contract", "c1", "env1", 2, "signing", &key,
+                    "contract", "c1", "env1", reason, 2, "signing", &key,
                 ))
             };
             let err = result.expect_err("signing action must refuse");
@@ -24068,6 +24156,9 @@ mod tests {
             assert_eq!(calls.len(), 1);
             assert!(calls[0].3.contains(&format!(r#""action":"{action}""#)));
             assert!(calls[0].3.contains(r#""envelopeId":"env1""#));
+            if action == "signing.decline" {
+                assert!(calls[0].3.contains(r#""reason":"Terms not agreed""#));
+            }
         }
     }
 
@@ -24121,6 +24212,14 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("record signer consent between 20 and 10000 characters".into())
+        );
+        let decline_key = signing_decline_key("c1", 2, "env1", "no", "0123456789abcdef0123456789abcdef")
+            .expect("decline key");
+        let err = run(http.signing_decline_exact("contract", "c1", "env1", "no", 2, "signing", &decline_key))
+            .expect_err("bad decline reason");
+        assert_eq!(
+            err,
+            LegalError::Invalid("explain the decline in 3 to 4000 characters".into())
         );
         assert!(rec.calls().is_empty());
     }

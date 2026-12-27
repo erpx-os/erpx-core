@@ -15,7 +15,7 @@ use crate::port::{
     feature_editable_state, feature_field_choices, feature_next_states, feature_spec,
     feature_transition_key, feature_update_key, privacy_decision_error,
     LegalCreate, LegalDetail, LegalError, LegalKnowledgeSource, LegalPort, LegalRecord,
-    RecordActivity, RELATIONS, RecordPage, ReleaseEvidence, ReleaseGate, ReleaseStatus,
+    RecordActivity, RecordEvent, RELATIONS, RecordPage, ReleaseEvidence, ReleaseGate, ReleaseStatus,
     ReportAccess, ReportCost, ReportInvitation, ReportJob, ReportRegister, ReportUpcoming,
     ReportWorkflowRow, RetentionPolicy, RetentionState, RuntimeHealth, THAILAND_PACK_VERSION,
     THAILAND_REVIEW_PACK, THAILAND_TEMPLATES, assign_key, assignable_state, checked_basis,
@@ -37,7 +37,7 @@ use crate::port::{
     executed_checks_complete, executed_review_key, valid_executed_decision,
     approval_decide_key, approval_decision_state, approval_open_key, approval_openable_state,
     approval_reroute_key, checked_approval_people, valid_approval_decision,
-    checked_signing_consent, share_revoke_key, signing_action_key, signing_send_key, signing_view_key,
+    checked_signing_consent, share_revoke_key, signing_action_key, signing_decline_key, signing_send_key, signing_view_key,
     thailand_commit_key, thailand_want_count, transition_key, valid_citation_date, valid_relation,
     IntakeFormField, authority_create_key, authority_decide_key, authority_decidable,
     authority_kind_applies, checked_authority_dates, checked_currency, checked_escalation_owner,
@@ -12045,6 +12045,7 @@ struct SigningRequest {
     envelope_id: String,
     expires_at: i64,
     consent: String,
+    reason: String,
     expected_version: i64,
     expected_state: String,
     key: String,
@@ -12086,6 +12087,7 @@ fn signing_request_matches(
     envelope_id: &str,
     expires_at: i64,
     consent: &str,
+    reason: &str,
     expected_version: i64,
     expected_state: &str,
 ) -> bool {
@@ -12095,21 +12097,42 @@ fn signing_request_matches(
         && held.envelope_id == envelope_id
         && held.expires_at == expires_at
         && held.consent == consent
+        && held.reason == reason
         && held.expected_version == expected_version
         && held.expected_state == expected_state
 }
 
-#[component]
-fn SigningSection(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
-    signing_section(port.0, detail, on_saved)
+fn signing_declined_history(activity: &RecordActivity) -> Vec<RecordEvent> {
+    activity
+        .events
+        .iter()
+        .filter(|event| event.action == "signing.decline")
+        .cloned()
+        .collect()
 }
 
-fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+#[component]
+fn SigningSection(
+    port: FormPort,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+    on_saved: Callback<()>,
+) -> Element {
+    signing_section(port.0, detail, activity, on_saved)
+}
+
+fn signing_section(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+    on_saved: Callback<()>,
+) -> Element {
     let mut open = use_signal(|| false);
     let mut picked_action = use_signal(|| "signing.view".to_owned());
     let mut envelope = use_signal(String::new);
     let mut expiry = use_signal(String::new);
     let mut consent = use_signal(String::new);
+    let mut decline_reason = use_signal(String::new);
     let mut validation = use_signal(|| None::<String>);
     let mut intent = use_signal(|| None::<SigningRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
@@ -12157,6 +12180,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                 &request.kind,
                                 &request.id,
                                 &request.envelope_id,
+                                &request.reason,
                                 request.expected_version,
                                 &request.expected_state,
                                 &request.key,
@@ -12225,6 +12249,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
     let envelope_now = envelope.read().clone();
     let expiry_now = expiry.read().clone();
     let consent_now = consent.read().clone();
+    let decline_reason_now = decline_reason.read().clone();
     let validation_now = validation.read().clone();
     let facts_current = match &facts_now {
         Some(facts) if facts.id == record.id && facts.state == record.state => {
@@ -12254,6 +12279,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
         envelope.set(String::new());
         expiry.set(String::new());
         consent.set(String::new());
+        decline_reason.set(String::new());
         want_facts.set(None);
         open.set(false);
         let mut s = submit;
@@ -12267,10 +12293,28 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
     let held_intent = intent_now.clone();
     let held_facts = facts_current.clone();
     let locked = submitting || uncertain;
+    let declined = match &activity {
+        Some(act) if act.id == record.id => signing_declined_history(act),
+        _ => Vec::new(),
+    };
     rsx! {
         div { class: "leg-transition", aria_label: "Signing envelope actions",
             h3 { class: "leg-h3", "Signing" }
-            p { class: "leg-muted", "Send a signing envelope for this record, or record that you viewed, signed or declined the envelope assigned to you. Your role must include Legal sign permission to send, and the server checks your permission and envelope assignment again when the action is recorded. The server refuses send, sign and decline in this release; import the signed original for independent review." }
+            p { class: "leg-muted", "Send a signing envelope for this record, or record that you viewed, signed or declined the envelope assigned to you. Your role must include Legal sign permission to send, and the server checks your permission and envelope assignment again when the action is recorded. The server refuses send and sign in this release; import the signed original for independent review. Declining records your reason with this record." }
+            if !declined.is_empty() {
+                p { class: "leg-muted", "Declined envelopes" }
+                div { class: "leg-rows",
+                    for event in &declined {
+                        div { class: "leg-row", key: "{event.id}",
+                            span {
+                                span { class: "leg-row-title", "{signing_action_label(&event.action)}" }
+                                span { class: "leg-row-sub", "{join_bits(&[&event.actor_id, &event.note])}" }
+                            }
+                            span { class: "leg-row-amount", "v{event.version}" }
+                        }
+                    }
+                }
+            }
             if receipt.is_none() && !open_now {
                 p { class: "leg-muted", "Sending creates a new envelope. Viewing, signing and declining use the envelope ID from your signing invitation, checked against your assignment when the action is recorded." }
                 button {
@@ -12388,6 +12432,19 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                             }
                         }
                     }
+                    if action_now == "signing.decline" {
+                        label { class: "leg-form-label",
+                            "Reason for declining"
+                            textarea {
+                                class: "leg-input",
+                                rows: 3,
+                                value: "{decline_reason_now}",
+                                disabled: locked,
+                                oninput: move |event| decline_reason.set(event.value()),
+                            }
+                        }
+                        p { class: "leg-muted", "Record why this envelope is being declined (3 to 4000 characters). The server checks it again when the decline is recorded with this record." }
+                    }
                     if let Some(message) = &validation_now {
                         p { class: "leg-error", role: "alert", "{message}" }
                     }
@@ -12404,7 +12461,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                     ));
                                     return;
                                 }
-                                let (clean_envelope, clean_expires, clean_consent) =
+                                let (clean_envelope, clean_expires, clean_consent, clean_reason) =
                                     if picked == "signing.send" {
                                         let Some(clean_expires) =
                                             checked_share_expiry(&expiry.read().clone())
@@ -12424,7 +12481,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                             ));
                                             return;
                                         };
-                                        (String::new(), clean_expires, clean_consent)
+                                        (String::new(), clean_expires, clean_consent, String::new())
                                     } else {
                                         let Some(clean_envelope) =
                                             checked_envelope_id(&envelope.read().clone())
@@ -12435,10 +12492,24 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                             ));
                                             return;
                                         };
-                                        (clean_envelope, 0, String::new())
+                                        let clean_reason = if picked == "signing.decline" {
+                                            let Some(clean_reason) =
+                                                checked_reason(&decline_reason.read().clone())
+                                            else {
+                                                validation.set(Some(
+                                                    "Explain the decline in 3 to 4000 characters."
+                                                        .to_owned(),
+                                                ));
+                                                return;
+                                            };
+                                            clean_reason
+                                        } else {
+                                            String::new()
+                                        };
+                                        (clean_envelope, 0, String::new(), clean_reason)
                                     };
                                 if uncertain
-                                    && matches!(&held_intent, Some(held) if held.kind != submit_kind || held.id != submit_id || !signing_request_matches(held, &submit_kind, &submit_id, &picked, &clean_envelope, clean_expires, &clean_consent, held.expected_version, &held.expected_state))
+                                    && matches!(&held_intent, Some(held) if held.kind != submit_kind || held.id != submit_id || !signing_request_matches(held, &submit_kind, &submit_id, &picked, &clean_envelope, clean_expires, &clean_consent, &clean_reason, held.expected_version, &held.expected_state))
                                 {
                                     validation.set(Some(
                                         "Try again with the same signing details, or refresh the record."
@@ -12451,8 +12522,8 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                         "Check this record before trying again.".to_owned(),
                                     )),
                                     Some(facts) => {
-                                        let held_same = uncertain && matches!(&held_intent, Some(held) if signing_request_matches(held, &submit_kind, &submit_id, &picked, &clean_envelope, clean_expires, &clean_consent, facts.version, &facts.state));
-                                        let held_payload = uncertain && matches!(&held_intent, Some(held) if held.kind == submit_kind && held.id == submit_id && held.action == picked && held.envelope_id == clean_envelope && held.expires_at == clean_expires && held.consent == clean_consent);
+                                        let held_same = uncertain && matches!(&held_intent, Some(held) if signing_request_matches(held, &submit_kind, &submit_id, &picked, &clean_envelope, clean_expires, &clean_consent, &clean_reason, facts.version, &facts.state));
+                                        let held_payload = uncertain && matches!(&held_intent, Some(held) if held.kind == submit_kind && held.id == submit_id && held.action == picked && held.envelope_id == clean_envelope && held.expires_at == clean_expires && held.consent == clean_consent && held.reason == clean_reason);
                                         if held_same {
                                             validation.set(None);
                                             let mut s = submit;
@@ -12471,15 +12542,20 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                                         &clean_consent,
                                                         &nonce,
                                                     ),
-                                                    "signing.sign" | "signing.decline" => {
-                                                        signing_action_key(
-                                                            &picked,
-                                                            &submit_id,
-                                                            facts.version,
-                                                            &clean_envelope,
-                                                            &nonce,
-                                                        )
-                                                    }
+                                                    "signing.sign" => signing_action_key(
+                                                        &picked,
+                                                        &submit_id,
+                                                        facts.version,
+                                                        &clean_envelope,
+                                                        &nonce,
+                                                    ),
+                                                    "signing.decline" => signing_decline_key(
+                                                        &submit_id,
+                                                        facts.version,
+                                                        &clean_envelope,
+                                                        &clean_reason,
+                                                        &nonce,
+                                                    ),
                                                     _ => signing_view_key(
                                                         &submit_id,
                                                         facts.version,
@@ -12498,6 +12574,7 @@ fn signing_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Call
                                                         envelope_id: clean_envelope.clone(),
                                                         expires_at: clean_expires,
                                                         consent: clean_consent.clone(),
+                                                        reason: clean_reason.clone(),
                                                         expected_version: facts.version,
                                                         expected_state: facts.state.clone(),
                                                         key,
@@ -14605,6 +14682,7 @@ fn record_actions_in(
             SigningSection {
                 port: FormPort(port.clone()),
                 detail: detail.clone(),
+                activity: activity.clone(),
                 on_saved,
             }
             ExecutedSection {
@@ -25748,6 +25826,26 @@ mod tests {
     }
 
     #[test]
+    fn signing_declined_history_keeps_only_declines() {
+        let mut activity = sample_activity();
+        activity.events.push(RecordEvent {
+            id: "e2".to_owned(),
+            action: "signing.decline".to_owned(),
+            actor_id: "u9".to_owned(),
+            note: "Terms not agreed".to_owned(),
+            version: 5,
+            created_at: 2,
+        });
+        let declined = signing_declined_history(&activity);
+        assert_eq!(declined.len(), 1);
+        assert_eq!(declined[0].id, "e2");
+        assert_eq!(declined[0].actor_id, "u9");
+        assert_eq!(declined[0].note, "Terms not agreed");
+        assert_eq!(declined[0].version, 5);
+        assert!(signing_declined_history(&sample_activity()).is_empty());
+    }
+
+    #[test]
     fn signing_request_matches_requires_same_payload() {
         let consent = "I consent to sign this record electronically.".to_owned();
         let held = SigningRequest {
@@ -25757,6 +25855,7 @@ mod tests {
             envelope_id: String::new(),
             expires_at: 1767225600000,
             consent: consent.clone(),
+            reason: String::new(),
             expected_version: 2,
             expected_state: "pending_signature".to_owned(),
             key: "held-key".to_owned(),
@@ -25769,6 +25868,7 @@ mod tests {
             "",
             1767225600000,
             &consent,
+            "",
             2,
             "pending_signature"
         ));
@@ -25780,6 +25880,7 @@ mod tests {
             "",
             1767225600000,
             &consent,
+            "",
             2,
             "pending_signature"
         ));
@@ -25791,6 +25892,7 @@ mod tests {
             "",
             1767225600000,
             &consent,
+            "",
             2,
             "pending_signature"
         ));
@@ -25802,6 +25904,7 @@ mod tests {
             "",
             1767225600000,
             &consent,
+            "",
             2,
             "pending_signature"
         ));
@@ -25813,6 +25916,7 @@ mod tests {
             "env1",
             1767225600000,
             &consent,
+            "",
             2,
             "pending_signature"
         ));
@@ -25824,6 +25928,7 @@ mod tests {
             "",
             1767312000000,
             &consent,
+            "",
             2,
             "pending_signature"
         ));
@@ -25835,6 +25940,7 @@ mod tests {
             "",
             1767225600000,
             "short",
+            "",
             2,
             "pending_signature"
         ));
@@ -25846,6 +25952,7 @@ mod tests {
             "",
             1767225600000,
             &consent,
+            "",
             3,
             "pending_signature"
         ));
@@ -25857,8 +25964,21 @@ mod tests {
             "",
             1767225600000,
             &consent,
+            "",
             2,
             "active"
+        ));
+        assert!(!signing_request_matches(
+            &held,
+            "contract",
+            "c1",
+            "signing.send",
+            "",
+            1767225600000,
+            &consent,
+            "Terms not agreed",
+            2,
+            "pending_signature"
         ));
     }
 

@@ -2,13 +2,14 @@
 //!
 //! Faithful port of the retained application
 //! (`modules/legal/server/src/application/signing.ts`). This release accepts
-//! externally signed originals under independent review, so `signing.send`,
-//! `signing.sign` and `signing.decline` refuse with the retained
+//! externally signed originals under independent review, so `signing.send`
+//! and `signing.sign` refuse with the retained
 //! `LEGAL_SIGNING_DISABLED` conflict after their retained access checks;
-//! only `signing.view` (recording that the assigned signer viewed the
-//! envelope) writes, through the same serializable receipt/audit/outbox
-//! unit as the other Legal command families.
-use crate::domain::auxiliary::LegalAuxiliaryActor;
+//! `signing.view` (recording that the assigned signer viewed the
+//! envelope) and `signing.decline` (recording the assigned signer's
+//! rejection reason) write, through the same serializable
+//! receipt/audit/outbox unit as the other Legal command families.
+use crate::domain::auxiliary::{LegalAuxiliaryActor, validate_reason};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
     BusinessError, CommandKey, FailureKind, IdentifierSource,
@@ -35,6 +36,7 @@ pub struct SigningCommand {
     pub id: String,
     pub expected_version: i64,
     pub envelope_id: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -105,9 +107,15 @@ pub trait LegalSigningPorts {
         user_id: &'a str,
         viewed_at: i64,
     ) -> SigningFuture<'a, ()>;
+    fn signer_decline<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        declined_at: i64,
+    ) -> SigningFuture<'a, ()>;
     /// Writes receipt, audit, outbox, the item version advance
     /// (compare-and-swap on the expected version) and the
-    /// `signing.view` event (note: the envelope document hash) in the
+    /// signing event (view: document hash; decline: rejection reason) in the
     /// caller's transaction.
     #[allow(clippy::too_many_arguments)]
     fn commit<'a>(
@@ -155,6 +163,8 @@ struct SigningWire {
     consent: Option<String>,
     #[serde(default)]
     envelope_id: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
 }
 
 /// Parse one signing command body against the retained zod schemas
@@ -190,17 +200,24 @@ pub fn parse_signing_command(raw: &Value) -> Result<SigningCommand, BusinessErro
             id,
             expected_version,
             envelope_id: None,
+            reason: None,
         });
     }
     let envelope_id = wire
         .envelope_id
         .clone()
         .ok_or_else(|| invalid("Supply every required Legal signing field."))?;
+    let reason = if kind == SigningKind::Decline {
+        Some(validate_reason(wire.reason.as_deref().unwrap_or_default())?)
+    } else {
+        None
+    };
     Ok(SigningCommand {
         kind,
         id,
         expected_version,
         envelope_id: Some(envelope_id),
+        reason,
     })
 }
 
@@ -249,8 +266,13 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
             ports.require_purchased_read(actor, &item.kind).await?;
             Err(refused().into())
         }
-        SigningKind::Sign | SigningKind::Decline => Err(refused().into()),
-        SigningKind::View => {
+        SigningKind::Sign => Err(refused().into()),
+        SigningKind::View | SigningKind::Decline => {
+            let operation = if command.kind == SigningKind::Decline {
+                "legal.signing.decline"
+            } else {
+                "legal.signing.view"
+            };
             if !actor.can("legal.read") {
                 return Err(forbidden("Your selected role cannot read Legal records.").into());
             }
@@ -272,7 +294,7 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
                 .into());
             };
             if let Some(prior) = ports
-                .replay(actor, key, request_hash, "legal.signing.view", &item_id, raw)
+                .replay(actor, key, request_hash, operation, &item_id, raw)
                 .await?
             {
                 return Ok(prior);
@@ -292,23 +314,34 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
                 .guard_changes(actor, &item_id, command.expected_version)
                 .await?;
             ports.envelope_guard(&envelope.id, now).await?;
-            ports
-                .signer_view(&envelope.id, actor.user_id.as_str(), now)
-                .await?;
+            if command.kind == SigningKind::Decline {
+                ports
+                    .signer_decline(&envelope.id, actor.user_id.as_str(), now)
+                    .await?;
+            } else {
+                ports
+                    .signer_view(&envelope.id, actor.user_id.as_str(), now)
+                    .await?;
+            }
             let version = item.version + 1;
             let result = json!({"id": item_id, "version": version, "state": item.state});
             let event_id = identifiers.next().as_str().to_owned();
+            let note = if command.kind == SigningKind::Decline {
+                command.reason.as_deref().unwrap_or_default()
+            } else {
+                envelope.document_hash.as_str()
+            };
             ports
                 .commit(
                     actor,
                     key,
                     request_hash,
-                    "legal.signing.view",
+                    operation,
                     &item_id,
                     version,
                     command.expected_version,
                     &event_id,
-                    &envelope.document_hash,
+                    note,
                     result,
                     now,
                 )
@@ -365,6 +398,7 @@ mod tests {
         enabled: bool,
         envelope: Option<SigningEnvelopeRow>,
         viewed: bool,
+        declined: bool,
         committed: Option<Value>,
     }
 
@@ -462,6 +496,15 @@ mod tests {
             _v: i64,
         ) -> SigningFuture<'a, ()> {
             self.viewed = true;
+            ok!(())
+        }
+        fn signer_decline<'a>(
+            &'a mut self,
+            _e: &'a str,
+            _u: &'a str,
+            _d: i64,
+        ) -> SigningFuture<'a, ()> {
+            self.declined = true;
             ok!(())
         }
         #[allow(clippy::too_many_arguments)]
@@ -564,16 +607,38 @@ mod tests {
     }
 
     #[test]
-    fn sign_and_decline_refuse_before_access() {
-        let mut fake = Fake::default();
-        for action in ["signing.sign", "signing.decline"] {
-            let raw = json!({
-                "action":action,"id":"item-one","expectedVersion":2,
-                "envelopeId":"envelope-one"
-            });
-            let error = run(&mut fake, &actor(&[]), raw).unwrap_err();
-            assert_eq!(error.code, "LEGAL_SIGNING_DISABLED", "{action}");
-        }
+    fn sign_refuses_and_decline_records_reason() {
+        let mut fake = Fake {
+            item: Some(sent_item()),
+            envelope: Some(sent_envelope()),
+            ..Fake::default()
+        };
+        let sign = json!({
+            "action":"signing.sign","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one"
+        });
+        let error = run(&mut fake, &actor(&[]), sign).unwrap_err();
+        assert_eq!(error.code, "LEGAL_SIGNING_DISABLED");
+        let decline = json!({
+            "action":"signing.decline","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one","reason":"Terms not agreed"
+        });
+        let error = run(&mut fake, &actor(&[]), decline.clone()).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        let out = run(&mut fake, &actor(&["legal.read"]), decline).unwrap();
+        assert!(fake.declined);
+        assert!(!fake.viewed);
+        assert_eq!(out["version"], 3);
+        assert_eq!(
+            fake.committed_op,
+            Some(("legal.signing.decline".to_owned(), "item-one".to_owned()))
+        );
+        let short = json!({
+            "action":"signing.decline","id":"item-one","expectedVersion":2,
+            "envelopeId":"envelope-one","reason":"no"
+        });
+        let error = run(&mut fake, &actor(&["legal.read"]), short).unwrap_err();
+        assert_eq!(error.code, "LEGAL_REASON_REQUIRED");
     }
 
     #[test]

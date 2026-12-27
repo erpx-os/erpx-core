@@ -1,10 +1,11 @@
 //! PostgreSQL adapter for the native Legal signing commands.
 //!
-//! One caller-supplied serializable Holding transaction. Only the signer
-//! view writes: the adapter re-checks the retained item guards and the
-//! signing-envelope guard, records the signer view, and writes receipt,
-//! audit, outbox, item version advance and event in that same unit. The
-//! send/sign/decline refusals are application decisions with no writes.
+//! One caller-supplied serializable Holding transaction. The signer
+//! view and decline write: the adapter re-checks the retained item guards
+//! and the signing-envelope guard, records the signer view or decline,
+//! and writes receipt, audit, outbox, item version advance and event in
+//! that same unit. The send/sign refusals are application decisions with
+//! no writes.
 use crate::adapters::native_read_plan::{
     LEGAL_RD_PURCHASE_RELEASED_ITEM, LEGAL_RD_PURCHASE_RELEASED_ITEM_HOLDING_MANAGER,
     plan_legal_read,
@@ -176,6 +177,7 @@ fn holding_manager(actor: &LegalAuxiliaryActor) -> bool {
 fn event_action(operation: &str) -> &str {
     match operation {
         "legal.signing.view" => "signing.view",
+        "legal.signing.decline" => "signing.decline",
         other => other,
     }
 }
@@ -477,6 +479,25 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
                 "UPDATE legal_signers SET viewed_at=$1 WHERE envelope_id=$2 AND user_id=$3",
             )
             .bind(viewed_at)
+            .bind(envelope_id)
+            .bind(user_id)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+
+    fn signer_decline<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        _declined_at: i64,
+    ) -> SigningFuture<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            sqlx::query(
+                "UPDATE legal_signers SET state='declined' WHERE envelope_id=$1 AND user_id=$2",
+            )
             .bind(envelope_id)
             .bind(user_id)
             .execute(&mut *self.connection)
