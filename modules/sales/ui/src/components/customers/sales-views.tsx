@@ -13,7 +13,7 @@ import { AnalyticsReport } from "@erpx/platform-runtime-ui/components/executive/
 import { OrderEditor } from "@erpx/commerce-ui/components/lazy-order-editor";
 import { queryValue, type HubQuery } from "@erpx/sales-server/public/rules/navigation";
 import { hasPermission } from "@erpx/identity-access-ui/lib/permissions";
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import {commerceSalesDocuments} from '@erpx/commerce-server/public/commerce-pages';
 import {workOrderRows} from '@erpx/commerce-server/public/commerce';
 import {getOrder} from '@erpx/commerce-server/public/commerce-order-read';
@@ -34,10 +34,9 @@ import { nativeCrmPipeline } from "@erpx/sales-ui/public/native-crm-pipeline-pag
 import { HubEmpty, HubPagination, HubSegments } from "@erpx/sales-ui/components/customers/hub-shell";
 import { HubCreate, HubCursor, HubFilters, HubTable, hubPage } from "@erpx/sales-ui/components/customers/hub-list";
 import styles from "@erpx/sales-ui/components/customers/hub.module.css";
-import { headers } from "next/headers";
 
 export async function SalesTodayView({ actor, base, query }: { actor: WorkContext; base: string; query: HubQuery }) {
-  const incoming = await headers(), cookie = incoming.get("cookie");
+  const { requestHeaders: incoming } = await currentSession(), cookie = incoming.get("cookie");
   // An order-linked CTA bypasses the CRM pipeline hub gate: the follow-up
   // owner port has already scoped this actual quotation or Sales order.
   const orderId = queryValue(query, "orderId");
@@ -149,7 +148,7 @@ export async function SalesReportsView({ actor, base, query }: { actor: WorkCont
     ownerId: queryValue(query, "ownerId") || undefined,
   };
   const [report, options] = oasisDemoStagingEnabled(process.env)
-    ? await nativeCrmReport(actor, filters, await headers()).then(result => [result.data, result.options] as const)
+    ? await nativeCrmReport(actor, filters, (await currentSession()).requestHeaders).then(result => [result.data, result.options] as const)
     : await Promise.all([crmAnalytics(actor, legacyCrmReportFilters(filters)), analyticsOptions(actor)]);
   return <section className={styles.section}><AnalyticsReport kind="crm" base={base} report={report} options={options} workspaceHref={canonicalUiHref(`${base}/sales?view=reports`)} /></section>;
 }

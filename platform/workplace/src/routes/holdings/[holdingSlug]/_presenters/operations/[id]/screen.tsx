@@ -1,4 +1,3 @@
-import {headers} from 'next/headers';
 import {hasModuleAccess} from '@erpx/platform-catalogue/module-access';
 import {nativeFieldOperations,nativeFieldOperationsDetail,nativeActorContext,NativePartsSetupError} from '@erpx/field-service-ui/public/native-parts-setup';
 import {validFieldOperationsWorkspace,validFieldOperationsDetailRead} from '@erpx/operations-ui/lib/operations-work-model';
@@ -6,7 +5,7 @@ import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
 import {TimeText} from "@erpx/people-payroll-ui/components/time/time-preference-context";
-import {requireWorkContext,publicScope} from "@erpx/identity-access-server/public/authorization";
+import {currentSession,requireWorkContext,publicScope} from "@erpx/identity-access-server/public/authorization";
 import {workspaceBase} from "@erpx/work-projection-ui/lib/workspace";
 import {pageError} from "@erpx/work-projection-server/public/page-error";
 import {nativeOperationsAvailable,nativeOperationsDetail,nativeOperationsFailure} from "@erpx/platform-workplace/lib/native-operations";
@@ -26,7 +25,7 @@ export default async function Page({params}:{params:Promise<{holdingSlug:string;
  }catch(error){
   const failure=nativeOperationsFailure(error);
   if(failure?.status!==404||!hasModuleAccess(a.modules,'field_service'))await pageError(failure?new ApiError(failure.status,failure.code,failure.message):error,holdingSlug);
-  const incoming=await headers(),context=nativeActorContext(a);
+  const incoming=(await currentSession()).requestHeaders,context=nativeActorContext(a);
   const workspace=await nativeFieldOperations(incoming,holdingSlug,context,'GET').catch(e=>pageError(fieldFailure(e),holdingSlug));
   const record=await nativeFieldOperationsDetail(incoming,holdingSlug,context,id).catch(e=>pageError(fieldFailure(e),holdingSlug));
   if(!validFieldOperationsWorkspace(workspace,a.companyId)||!validFieldOperationsDetailRead(record,a.companyId,id))throw new ApiError(503,'NATIVE_FIELD_OPERATIONS_RESPONSE_INVALID','Field operations is unavailable.');

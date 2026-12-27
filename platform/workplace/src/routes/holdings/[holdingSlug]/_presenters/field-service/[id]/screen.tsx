@@ -1,4 +1,3 @@
-import {headers} from 'next/headers';
 import {AttachmentFeatureProvider} from '@erpx/files-ui/components/attachment-feature-context';
 import {nativeFieldFamilyVisible} from '../../../../../../lib/native-field-family';
 import {serviceDetailRouteId} from '@erpx/field-service-ui/lib/workspace';
@@ -6,7 +5,7 @@ import {nativeServiceDetail,NativeServiceWorkspaceError} from '@erpx/field-servi
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { FieldServiceConsole } from "@erpx/records-ui/components/loaders/modules--field-service-console";
@@ -30,13 +29,13 @@ export default async function Page({
     assignmentId:a.assignmentId,assignmentVersion:a.authority.assignmentVersion,revision:a.authority.revision,
     role:a.role,assignmentScopeKind:a.assignmentScope,modules:[...a.modules],permissions:[...a.iam.permissions],
   }:undefined;
-  const data=await (async()=>await nativeServiceDetail(await headers(),holdingSlug,id,context)??(()=>{throw new ApiError(503,"NATIVE_SERVICE_UNAVAILABLE","The native Service workspace is unavailable.");})())().catch(e=>{
+  const data=await (async()=>await nativeServiceDetail((await currentSession()).requestHeaders,holdingSlug,id,context)??(()=>{throw new ApiError(503,"NATIVE_SERVICE_UNAVAILABLE","The native Service workspace is unavailable.");})())().catch(e=>{
     if(e instanceof NativeServiceWorkspaceError && [401,403,404,409].includes(e.status??0))return pageError(new ApiError(e.status!,e.code,'The Service order is unavailable.'),holdingSlug);
     if(e instanceof NativeServiceWorkspaceError)throw e;
     return pageError(e,holdingSlug);
   });
   const x=data.order;
-  const nativeFiles=nativeFieldFamilyVisible(holdingSlug,a.holdingId,(await headers()).get('host'));
+  const nativeFiles=nativeFieldFamilyVisible(holdingSlug,a.holdingId,((await currentSession()).requestHeaders).get('host'));
   const panel=(<RecordDocumentPanel appearance="standard"
         base={base}
         targetType="field_service_visit"

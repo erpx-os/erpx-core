@@ -94,7 +94,7 @@ it('malformed/foreign native receipts keep the staff key and reject newer comman
 it('initial stale work refuses a staff POST and no-data workspace decoding refuses malformed/foreign owners',async()=>{const c=supportPortalBrowser(),fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);c.node.dataset.workStale='true';const commands=createSupportPortalCommands(()=>c.source);await expect(commands.submit({kind:'prepare',body:portalPrepare})).rejects.toThrow('account, Company or role');expect(fetcher).not.toHaveBeenCalled();expect(commands.pending()).toBe(false);expect(validSupportPortalWorkspace(portalView(),'another-company')).toBe(false);expect(validSupportPortalWorkspace({...portalView(),bindings:[{...portalView().bindings[0],version:'1'}]},'company')).toBe(false);expect(validSupportPortalWorkspace({...portalView(),available:false},'company')).toBe(false);});
 it('staff current-owner reads recheck after delayed original JSON before publishing current bindings',async()=>{const c=supportPortalBrowser();let start!:()=>void,release!:()=>void;const reading=new Promise<void>(resolve=>{start=resolve;}),ready=new Promise<void>(resolve=>{release=resolve;});class OriginalBody extends Response{override async json(){start();await ready;return super.json();}}vi.stubGlobal('fetch',async()=>new OriginalBody(JSON.stringify({data:portalView()})));const read=readSupportPortal(()=>c.source,{bindingId:'binding'}),rejected=expect(read).rejects.toThrow();try{await reading;c.source.companyId='other';release();await rejected;}finally{release();}expect(c.events).toEqual([]);});
 async function supportRoute(file:string,ports:Record<string,unknown>){const {readFile}=await import('node:fs/promises'),ts=await import('typescript'),source=await readFile(new URL('../../../'+file,import.meta.url),'utf8'),tree=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),body=tree.statements.filter(node=>!ts.isImportDeclaration(node)).map(node=>node.getText(tree)).join('\n'),emitted=ts.transpileModule(body,{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React}}).outputText,exports:Record<string,unknown>={};new Function('exports',...Object.keys(ports),emitted)(exports,...Object.values(ports));return exports;}
-function nativeSupportPagePorts(data:unknown,evidence:unknown={items:[]}){vi.stubEnv('ERPX_NATIVE_SUPPORT_READ_CONFIG','test-support-read');class TestApiError extends Error{readonly status:number;readonly code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;}}return{ApiError:TestApiError,headers:async()=>new Headers(),createNativeSupportReader:()=>({detail:async()=>data,evidence:async()=>evidence})};}
+function nativeSupportPagePorts(data:unknown,evidence:unknown={items:[]}){vi.stubEnv('ERPX_NATIVE_SUPPORT_READ_CONFIG','test-support-read');class TestApiError extends Error{readonly status:number;readonly code:string;constructor(status:number,code:string,message:string){super(message);this.status=status;this.code=code;}}return{ApiError:TestApiError,headers:async()=>new Headers(),currentSession:async()=>({requestHeaders:new Headers()}),createNativeSupportReader:()=>({detail:async()=>data,evidence:async()=>evidence})};}
 afterEach(()=>vi.unstubAllEnvs());
 it('dedicated staff pages use only the native ticket-portal SSR read and exact empty parallel slots',async()=>{
     const view=portalView();
@@ -176,8 +176,15 @@ it('the Support landing presenter reads only the native workspace and preserves 
         canCreateOrder: true,
         ownReportsOnly: false,
     };
-    const read = vi.fn(async () => workspace),
-        recipients = vi.fn(async () => [{ id: 'agent', name: 'Support Agent' }]),
+    const requestHeaders = new Headers({host: 'acme.jesadakorn.com'}),
+        read = vi.fn(async (incoming: Headers) => {
+            expect(incoming).toBe(requestHeaders);
+            return workspace;
+        }),
+        recipients = vi.fn(async (incoming: Headers) => {
+            expect(incoming).toBe(requestHeaders);
+            return [{ id: 'agent', name: 'Support Agent' }];
+        }),
         typed = { kind: 'asset' as const, id: 'asset-1', version: 3, label: 'Asset · Boiler', href: '/assets/asset-1' },
         source = vi.fn(async () => typed),
         rendered: Record<string, unknown>[] = [],
@@ -191,7 +198,7 @@ it('the Support landing presenter reads only the native workspace and preserves 
             readSourceRecord: source,
             SupportWorkspaceView: (props: Record<string, unknown>) => { rendered.push(props); return React.createElement('div', {}, 'native support workspace'); },
             ApiError: class TestApiError extends Error { readonly status: number; readonly code: string; constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; } },
-            headers: async () => new Headers(),
+            currentSession: async () => ({ requestHeaders }),
             PageContent: (props: { children?: React.ReactNode }) => React.createElement('main', {}, props.children),
         }),
         Page = route.default as (props: { params: Promise<{ holdingSlug: string }>; searchParams: Promise<Record<string, string>> }) => Promise<React.ReactNode>;

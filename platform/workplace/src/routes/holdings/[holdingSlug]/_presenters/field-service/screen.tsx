@@ -1,4 +1,3 @@
-import {headers} from 'next/headers';
 import {requiredNativePartsEntry,requiredNativeServiceCustomerPreparation,NativePartsSetupError} from '@erpx/field-service-ui/public/native-parts-setup';
 import {nativeServiceWorkspace,NativeServiceWorkspaceError} from '@erpx/field-service-ui/public/native-workspace';
 import {ApiError} from '@erpx/platform-runtime-server/public/http';
@@ -7,7 +6,7 @@ import {hasPermission} from "@erpx/identity-access-ui/lib/permissions";
 import {ServicePartsEntryLink} from "@erpx/field-service-ui/components/parts-entry-link";
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { FieldServiceConsole } from "@erpx/field-service-ui/components/field-service-console";
@@ -27,14 +26,14 @@ export default async function Page({
     assignmentId:a.assignmentId,assignmentVersion:a.authority.assignmentVersion,revision:a.authority.revision,
     role:a.role,assignmentScopeKind:a.assignmentScope,modules:[...a.modules],permissions:[...a.iam.permissions],
   }:undefined;
-  const data=await (async()=>await nativeServiceWorkspace(await headers(),holdingSlug,context)??(()=>{throw new ApiError(503,"NATIVE_SERVICE_UNAVAILABLE","The native Service workspace is unavailable.");})())().catch(e=>{
+  const data=await (async()=>await nativeServiceWorkspace((await currentSession()).requestHeaders,holdingSlug,context)??(()=>{throw new ApiError(503,"NATIVE_SERVICE_UNAVAILABLE","The native Service workspace is unavailable.");})())().catch(e=>{
     if(e instanceof NativeServiceWorkspaceError && [401,403,404,409].includes(e.status??0))return pageError(new ApiError(e.status!,e.code,'The Service workspace is unavailable.'),holdingSlug);
     if(e instanceof NativeServiceWorkspaceError)throw e;
     return pageError(e,holdingSlug);
   });
   const stockRole=!a.beta&&!a.departmentId&&hasPermission(a,"inventory.read")&&hasPermission(a,"inventory.prepare"),financeRole=!a.beta&&a.scope.kind==="holding"&&!a.branchId&&!a.departmentId&&hasPermission(a,"finance.read")&&["finance.write","finance.approve"].some(permission=>hasPermission(a,permission));
-  const partsSetupAvailable=stockRole||financeRole?await requiredNativePartsEntry(await headers(),holdingSlug,context,stockRole?'stock':'finance').catch(e=>pageError(e instanceof NativePartsSetupError?new ApiError(e.status,e.code,'Service parts preparation is unavailable.'):e,holdingSlug)):false;
-  const customers=await requiredNativeServiceCustomerPreparation(await headers(),holdingSlug,context).catch(e=>pageError(e instanceof NativePartsSetupError?new ApiError(e.status,e.code,'Customer preparation is unavailable.'):e,holdingSlug));
+  const partsSetupAvailable=stockRole||financeRole?await requiredNativePartsEntry((await currentSession()).requestHeaders,holdingSlug,context,stockRole?'stock':'finance').catch(e=>pageError(e instanceof NativePartsSetupError?new ApiError(e.status,e.code,'Service parts preparation is unavailable.'):e,holdingSlug)):false;
+  const customers=await requiredNativeServiceCustomerPreparation((await currentSession()).requestHeaders,holdingSlug,context).catch(e=>pageError(e instanceof NativePartsSetupError?new ApiError(e.status,e.code,'Customer preparation is unavailable.'):e,holdingSlug));
   return (
     <PageContent as="div" className="ui-page-content">
       <Link href={canonicalUiHref(`${base}/work`)}>Work</Link>
