@@ -61,15 +61,22 @@ function reconciliation(value: unknown): Reconciliation {
   return { systemUserId, systemAssignmentId, kinds: [...seen] };
 }
 function disposableReconciliationEnvironment(): boolean {
-  return process.env.NODE_ENV === 'development'
+  const shared = process.env.NODE_ENV === 'development'
     && process.env.ERPX_ENVIRONMENT === 'local'
-    && process.env.ERPX_PROCESS_ROLE === 'app'
     && process.env.ERPX_ATTACHMENTS_V2 === 'false'
     && process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE === 'true'
-    && process.env.ERPX_PUBLIC_ORIGIN === 'http://localhost:3100'
     && Boolean(process.env.ERPX_DATABASE_MANIFEST)
     && Boolean(process.env.ERPX_DATA_DIR)
     && Boolean(process.env.ERPX_REPOSITORY_ROOT);
+  if (!shared) return false;
+  if (process.env.ERPX_PROCESS_ROLE === 'app' && process.env.ERPX_PUBLIC_ORIGIN === 'http://localhost:3100') return true;
+  const run = process.env.ERPX_BROWSER_SIMULATION_RUN_ID ?? '';
+  const port = process.env.ERPX_BROWSER_SIMULATION_PORT ?? '';
+  return (process.env.ERPX_PROCESS_ROLE === undefined || process.env.ERPX_PROCESS_ROLE === 'app')
+    && /^[a-f0-9]{12}$/.test(run)
+    && (port === '3102' || port === '3104')
+    && process.env.ERPX_PUBLIC_ORIGIN === `http://127.0.0.1:${port}`
+    && (process.env.ERPX_DATA_DIR ?? '').endsWith(`/.runtime/browser/${run}`);
 }
 type Statement = Readonly<{ sql: string; values: unknown[] }>;
 type StatementResponse = { data?: Statement; error?: { code?: string; message?: string } };

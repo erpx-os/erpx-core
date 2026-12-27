@@ -7,7 +7,7 @@ import {productIds,type ProductId} from "@erpx/platform-contracts/product-regist
  * ERPX_BROWSER_SIMULATION_PORT=3104 ERPX_BROWSER_SIMULATION_RELEASE_DIR=<release> bun run demo:start <run-id>
  * ERPX_BROWSER_SIMULATION_PORT=3104 bun run demo:destroy <run-id>
  */
-import {mkdir,readFile,writeFile,chmod,open,rm,realpath,readdir} from 'node:fs/promises';
+import {mkdir,readFile,writeFile,chmod,open,rm,realpath,readdir,stat} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {resolve,join,dirname} from 'node:path';
 import {createHash,randomBytes} from 'node:crypto';
@@ -17,7 +17,7 @@ import {createServer} from 'node:net';
 import {createServer as createHttpServer,request as httpRequest} from 'node:http';
 import {Pool} from 'pg';
 import {PostgresDatabase} from "@erpx/platform-runtime-server/adapters/runtime/postgres";
-import {migrateDatabase} from "@erpx/platform-runtime-server/adapters/runtime/migrations";
+import {inspectMigrations,migrateDatabase} from "@erpx/platform-runtime-server/adapters/runtime/migrations";
 import {generalCompanyDemoGuide} from "../../fixtures/shared/builders/general-company-demo";
 import {placeScopedBrowserEmployee} from "../../fixtures/people_payroll/builders/scoped-browser-staff";
 import {runtimeSourceFingerprint,runtimeSourceManifest} from './source-fingerprint';
@@ -158,6 +158,61 @@ function assertCohortManifest(value:{version:number;databases:Record<string,stri
  for(const id of ['h001','h002','h003']){const slot=value.slots.filter(item=>item.id===id),prefix=id.toUpperCase();if(slot.length!==1||slot[0].write!==`${prefix}_DB`||slot[0].read!==`${prefix}_READ_DB`||slot[0].files!==`${prefix}_FILES`||id==='h003'&&slot[0].internal!==true)throw new Error('COHORT_SLOT_IDENTITY_CHANGED');}
 }
 async function assertDomBundle(){const bundleDir=process.env.ERPX_BROWSER_DOM_BUNDLE_DIR;if(!bundleDir||resolve(bundleDir)!==bundleDir||!existsSync(join(bundleDir,'dom/index.html'))||!(await readFile(join(bundleDir,'dom/index.html'),'utf8')).includes('/dom/assets/'))throw new Error('DOM_BUNDLE_REQUIRED');return bundleDir;}
+const reconcileStages=['source-identity','gate','scope','files-backfill','files-scan','files-reconcile','billing-bindings','billing-config','billing-drain','runtime-readiness','billing-reconcile','billing-readiness','adjudication','final-insert','receipt'] as const;
+const reconcileCodes=['RECONCILIATION_SOURCE_IDENTITY_MISMATCH','FINAL_RECONCILIATION_REQUIRES_GATE_DISABLED','FINAL_RECONCILIATION_REQUIRES_APPLY_CHECKSUM_AND_UPLOAD_FREEZE','OFFLINE_SCAN_REQUIRES_APPLY_AND_UPLOAD_FREEZE','HOLDING_SLUG_AMBIGUOUS','HOLDING_SLUG_UNRESOLVED','BILLING_DRAIN_CONFIG_MALFORMED','BILLING_DRAIN_TARGET_MISMATCH','BILLING_DRAIN_TARGET_UNRESOLVED','BILLING_DRAIN_UNAVAILABLE','BILLING_DRAIN_CONFIGURATION_INVALID','BILLING_DRAIN_REQUEST_INVALID','BILLING_DRAIN_RESPONSE_INVALID','BILLING_DRAIN_OWNER_REJECTED','BILLING_DRAIN_UNKNOWN_FAILURE','RECONCILE_UNKNOWN_FAILURE'] as const;
+type ReconcileStage=typeof reconcileStages[number];
+type ReconcileCode=typeof reconcileCodes[number];
+type ReconcileEvent={stage:ReconcileStage;code:ReconcileCode};
+function safeReconcileEvent(value:unknown):ReconcileEvent|null{
+ if(!value||typeof value!=='object')return null;
+ const candidate=value as Record<string,unknown>;
+ if(Object.keys(candidate).length!==4)return null;
+ if(candidate.event!=='attachment_reconcile_failed'||candidate.schemaVersion!==1)return null;
+ if(!reconcileStages.includes(candidate.stage as ReconcileStage))return null;
+ if(!reconcileCodes.includes(candidate.code as ReconcileCode))return null;
+ return {stage:candidate.stage as ReconcileStage,code:candidate.code as ReconcileCode};
+}
+function parseReconcileFailure(text:string):ReconcileEvent|null{
+ for(const line of text.split('\n')){
+  const trimmed=line.trim();
+  if(!trimmed.startsWith('{"event":"attachment_reconcile_failed"'))continue;
+  let parsed:unknown;
+  try{parsed=JSON.parse(trimmed);}catch{return null;}
+  return safeReconcileEvent(parsed);
+ }
+ return null;
+}
+async function readReconcileFailure(path:string):Promise<ReconcileEvent|null>{
+ try{return parseReconcileFailure(await readFile(path,'utf8'));}catch{return null;}
+}
+const baselineStages=['scope','config','spawn','receipt','verify'] as const;
+const baselineCategories=['scope-query-failed','config-invalid','spawn-failed','child-exit','receipt-invalid','gate-not-ready','scope-mismatch','unknown','invalid-evidence'] as const;
+const baselineErrorCodes=['BROWSER_BASELINE_SCOPE_QUERY_FAILED','BROWSER_BASELINE_CONFIG_INVALID','BROWSER_BASELINE_SPAWN_FAILED','BROWSER_BASELINE_RECONCILIATION_FAILED','BROWSER_BASELINE_RECEIPT_UNPARSEABLE','BROWSER_BASELINE_ATTACHMENT_GATE_NOT_READY','BROWSER_BASELINE_RECONCILIATION_SCOPE_MISMATCH','BROWSER_BASELINE_UNKNOWN_FAILURE','BROWSER_BASELINE_EVIDENCE_INVALID'] as const;
+type BaselineStage=typeof baselineStages[number];
+type BaselineCategory=typeof baselineCategories[number];
+type BaselineErrorCode=typeof baselineErrorCodes[number];
+const baselineConfigReasons=['files-config-invalid','connection-port-invalid','lease-config-invalid','pos-seed-invalid','seed-native-stop-failed','seed-native-not-ready'] as const;
+type BaselineConfigReason=typeof baselineConfigReasons[number];
+type BaselineFailure={schemaVersion:1;stage:BaselineStage;category:BaselineCategory;childExit:number|null;errorCode:BaselineErrorCode;configReason:BaselineConfigReason|null;resultBytes:number|null;errorBytes:number|null;innerStage:ReconcileStage|null;innerCode:ReconcileCode|null};
+const baselineFailureFallback:BaselineFailure={schemaVersion:1,stage:'receipt',category:'invalid-evidence',childExit:null,errorCode:'BROWSER_BASELINE_EVIDENCE_INVALID',configReason:null,resultBytes:null,errorBytes:null,innerStage:null,innerCode:null};
+function safeBaselineFailure(value:unknown):BaselineFailure{
+ if(!value||typeof value!=='object')return baselineFailureFallback;
+ const candidate=value as Record<string,unknown>;
+ const size=(entry:unknown)=>typeof entry==='number'&&Number.isSafeInteger(entry)&&entry>=0?entry:null;
+ if(candidate.schemaVersion!==1)return baselineFailureFallback;
+ if(!baselineStages.includes(candidate.stage as BaselineStage))return baselineFailureFallback;
+ if(!baselineCategories.includes(candidate.category as BaselineCategory))return baselineFailureFallback;
+ if(!baselineErrorCodes.includes(candidate.errorCode as BaselineErrorCode))return baselineFailureFallback;
+ const inner=safeReconcileEvent({event:'attachment_reconcile_failed',schemaVersion:1,stage:candidate.innerStage,code:candidate.innerCode});
+ return {schemaVersion:1,stage:candidate.stage as BaselineStage,category:candidate.category as BaselineCategory,childExit:typeof candidate.childExit==='number'&&Number.isSafeInteger(candidate.childExit)?candidate.childExit:null,errorCode:candidate.errorCode as BaselineErrorCode,configReason:candidate.category==='config-invalid'&&candidate.errorCode==='BROWSER_BASELINE_CONFIG_INVALID'&&baselineConfigReasons.includes(candidate.configReason as BaselineConfigReason)?candidate.configReason as BaselineConfigReason:null,resultBytes:size(candidate.resultBytes),errorBytes:size(candidate.errorBytes),innerStage:inner?.stage??null,innerCode:inner?.code??null};
+}
+async function reportPreservedBaselineFailure(runDirectory:string){
+ const failurePath=join(runDirectory,'attachment-baseline-failure.json');
+ if(!existsSync(failurePath))return;
+ let failure:BaselineFailure;
+ try{failure=safeBaselineFailure(JSON.parse(await readFile(failurePath,'utf8')));}catch{failure=baselineFailureFallback;}
+ console.log(JSON.stringify({event:'browser_baseline_failure_preserved',...failure}));
+}
 async function freePort(){const server=createServer();await new Promise<void>((ok,no)=>{server.once('error',no);server.listen(port,'127.0.0.1',()=>server.close(error=>error?no(error):ok()));});}
 if(mode==='prepare'||diagnostic){
  if(diagnostic&&port!==3104)throw new Error('SEED_DIAGNOSTIC_REQUIRES_ISOLATED_3104');
@@ -227,7 +282,7 @@ if(mode==='prepare'||diagnostic){
   if(template)await cloneSchemaTemplate(admin,{database:name,slot:binding as DatabaseSlot},template);
   else await admin.query(`CREATE DATABASE "${name}" TEMPLATE template0`);
   const url=new URL(adminUrl);url.pathname=name;urls[binding]=url.href;
-  if(!template){const db=new PostgresDatabase({connectionString:url.href,max:1});try{await migrateDatabase(db,track);}finally{await db.close();}}
+  const db=new PostgresDatabase({connectionString:url.href,max:1});try{await migrateDatabase(db,track,join(root,'migrations/postgres'));const status=await inspectMigrations(db,track,join(root,'migrations/postgres'));if(status.pending.length)throw new Error(`BROWSER_FIXTURE_SCHEMA_INCOMPLETE:${binding}:${status.pending[0]}`);}finally{await db.close();}
  }}finally{await admin.end();}
  await writePrivate(manifestPath,{version:1,databases:urls,slots:[{id:'h001',write:'H001_DB',read:'H001_READ_DB',files:'H001_FILES'},{id:'h002',write:'H002_DB',read:'H002_READ_DB',files:'H002_FILES'},{id:'h003',write:'H003_DB',read:'H003_READ_DB',files:'H003_FILES',internal:true}]});
  // This is the same restricted disposable owner, never a development or
@@ -263,15 +318,23 @@ if(mode==='prepare'||diagnostic){
  if(workspaceDom)await env.CONTROL_DB.prepare("UPDATE holding_bindings SET slug='acme' WHERE holding_id='h001'").run();
  await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h002','riverside-lantern','Riverside Lantern Hotel & Kitchen','H002_DB','H002_READ_DB','H002_FILES','active')").run();
  await env.CONTROL_DB.prepare("INSERT INTO holding_bindings(holding_id,slug,display_name,write_binding,read_binding,files_binding,status) VALUES('h003','erpx','ERPX browser realm','H003_DB','H003_READ_DB','H003_FILES','active') ON CONFLICT(holding_id) DO UPDATE SET slug=excluded.slug,display_name=excluded.display_name,write_binding=excluded.write_binding,read_binding=excluded.read_binding,files_binding=excluded.files_binding,status='active'").run();
+ const billingOwnerSecret=randomBytes(32).toString('hex');
+ const billingEvidenceSecret=randomBytes(32).toString('hex');
+ process.env.ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET=billingOwnerSecret;
+ process.env.ERPX_BILLING_EVIDENCE_SYSTEM_SECRET=billingEvidenceSecret;
  let seedNativeStderr='';
- const seedNativeChild=spawn(seedNativeBin,['private-api','--development-config',seedConfigPath],{cwd:root,env:{...process.env,ERPX_PROCESS_ROLE:'app',ERPX_BROWSER_SIMULATION_RUN_ID:run},stdio:['ignore','ignore','pipe']});
- seedNativeChild.stderr.on('data',chunk=>{seedNativeStderr=(seedNativeStderr+String(chunk)).slice(-16384);});
+ let seedNativeChild!: ReturnType<typeof spawn>;
+ let seedNativeStop:Promise<void>|null=null;
+ const spawnSeedNative=(frozen:boolean)=>{seedNativeStderr='';seedNativeStop=null;const child=spawn(seedNativeBin,['private-api','--development-config',seedConfigPath],{cwd:root,env:{...seedNativeBaseEnv,ERPX_PROCESS_ROLE:'app',ERPX_BROWSER_SIMULATION_RUN_ID:run,ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET:billingOwnerSecret,ERPX_BILLING_EVIDENCE_SYSTEM_SECRET:billingEvidenceSecret,ERPX_NATIVE_BILLING_CONFIG:JSON.stringify({privateBaseUrl:`http://127.0.0.1:${seedNativePort}`,timeoutMs:10000,holdings:seedHoldings.map(holding=>({holdingId:holding.holdingId,holdingSlug:holding.holdingSlug,host:holding.host,origin:`https://${holding.host}`}))}),ERPX_NATIVE_BILLING_EVIDENCE_CONFIG:JSON.stringify({privateBaseUrl:`http://127.0.0.1:${seedNativePort}`,timeoutMs:10000}),...(frozen?{ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'}:{})},stdio:['ignore','ignore','pipe']});child.stderr.on('data',chunk=>{if(seedNativeChild===child)seedNativeStderr=(seedNativeStderr+String(chunk)).slice(-16384);});return child;};
+ const seedNativeBaseEnv={...process.env};seedNativeChild=spawnSeedNative(false);
  const seedProxyPort=await ephemeralPort();
  const seedProxy=createHttpServer((incoming,outgoing)=>{void(async()=>{try{const target=new URL(incoming.url??'/',`http://127.0.0.1:${seedNativePort}`),headers={...incoming.headers};if(target.pathname.includes('/workflow/wave3-command')||target.pathname.includes('/workflow/wave3-execute')||target.pathname.includes('/finance/owner-write')||target.pathname.includes('/finance/native-lane-4')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';}if(target.pathname.includes('/commerce/read-execute')||target.pathname.includes('/commerce/owner-write')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-company']??=seedCompanies[0];}if(target.pathname.includes('/pos/owner-write')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';}if(target.pathname.includes('/crm/leads')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-company']??=seedCompanies[0];headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';headers['x-erpx-context-revision']??='1';headers['x-erpx-context-assignment-version']??='1';}if(target.pathname.includes('/inventory/command-plan')||target.pathname.includes('/inventory/guard-plan')||target.pathname.includes('/inventory/lock-plan')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';headers['x-erpx-context-revision']??='1';headers['x-erpx-context-assignment-version']??='1';headers['x-erpx-context-permissions']??='inventory.read,inventory.write,inventory.prepare';headers['x-erpx-context-modules']??='inventory';}if(target.pathname.includes('/files/command-plan')||target.pathname.includes('/files/commands')){headers['x-erpx-context-user']??=process.env.ERPX_TEST_CONTEXT_USER??'user-1';headers['x-erpx-context-assignment']??=process.env.ERPX_TEST_CONTEXT_ASSIGNMENT??'assignment-1';}if(headers.host===`127.0.0.1:${seedProxyPort}`){let originHost:string|undefined;try{originHost=new URL(String(headers.origin)).host;}catch{}headers.host=originHost??`127.0.0.1:${seedNativePort}`;}const upstream=httpRequest(target,{method:incoming.method,headers},response=>{outgoing.writeHead(response.statusCode??502,response.headers);response.pipe(outgoing);});upstream.once('error',()=>{if(!outgoing.headersSent)outgoing.writeHead(503,{'content-type':'application/json'});outgoing.end(JSON.stringify({error:{code:'BROWSER_SEED_NATIVE_UNAVAILABLE',message:'The native seed service is unavailable.'}}));});incoming.pipe(upstream);}catch{if(!outgoing.headersSent)outgoing.writeHead(503,{'content-type':'application/json'});outgoing.end(JSON.stringify({error:{code:'BROWSER_SEED_NATIVE_UNAVAILABLE',message:'The native seed service is unavailable.'}}));}})();});
  await new Promise<void>((ok,no)=>{seedProxy.once('error',no);seedProxy.listen(seedProxyPort,'127.0.0.1',()=>ok());});
- stopSeedNative=async()=>{await new Promise<void>(done=>seedProxy.close(()=>done()));if(seedNativeChild.exitCode===null){seedNativeChild.kill('SIGTERM');await new Promise<void>(done=>{const timer=setTimeout(()=>{seedNativeChild.kill('SIGKILL');done();},5000);seedNativeChild.once('exit',()=>{clearTimeout(timer);done();});});}};
+ const waitSeedNativeExit=(child:typeof seedNativeChild,timeoutMs:number)=>new Promise<boolean>(done=>{if(child.exitCode!==null||child.signalCode!==null)return done(true);const onExit=()=>{clearTimeout(timer);done(true);};const timer=setTimeout(()=>{child.removeListener('exit',onExit);done(false);},timeoutMs);child.once('exit',onExit);});
+ const stopSeedNativeChild=()=>{if(seedNativeStop)return seedNativeStop;const child=seedNativeChild;seedNativeStop=(async()=>{if(child.exitCode===null&&child.signalCode===null){try{child.kill('SIGTERM');}catch{}if(!await waitSeedNativeExit(child,5000)){try{child.kill('SIGKILL');}catch{}if(!await waitSeedNativeExit(child,5000))throw new Error('BROWSER_SEED_NATIVE_SERVER_UNREADY');}}child.stderr?.removeAllListeners('data');})();return seedNativeStop;};
+ stopSeedNative=async()=>{await new Promise<void>(done=>seedProxy.close(()=>done()));await stopSeedNativeChild();};
  let seedNativeReady=false;
- for(let attempt=0;attempt<300&&!seedNativeReady;attempt++){if(seedNativeChild.exitCode!==null)break;try{const response=await fetch(`http://127.0.0.1:${seedNativePort}/api/health`,{redirect:'manual',signal:AbortSignal.timeout(2000)});void response;seedNativeReady=true;}catch{await new Promise(done=>setTimeout(done,100));}}
+ for(let attempt=0;attempt<300&&!seedNativeReady;attempt++){if(seedNativeChild.exitCode!==null||seedNativeChild.signalCode!==null)break;try{const response=await fetch(`http://127.0.0.1:${seedNativePort}/api/health`,{redirect:'manual',signal:AbortSignal.timeout(2000)});void response;seedNativeReady=true;}catch{await new Promise(done=>setTimeout(done,100));}}
  if(!seedNativeReady){const detail=seedNativeStderr.split('\n')[0]??'';await stopSeedNative();throw new Error(`BROWSER_SEED_NATIVE_SERVER_UNREADY:${detail}`);}
  const seedBase=`http://127.0.0.1:${seedProxyPort}`;
  const seedRows=seedHoldings.map(holding=>({holdingId:holding.holdingId,holdingSlug:holding.holdingSlug,host:holding.host,origin:`https://${holding.host}`}));
@@ -334,6 +397,8 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  ERPX_NATIVE_MANUFACTURING_WAVE3_CONFIG:JSON.stringify({baseUrl:seedBase,host:seedLead.host,origin:seedLead.origin,timeoutMs:10000}),
  ERPX_NATIVE_SUPPORT_READ_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,production:false,holdings:seedRows}),
  ERPX_NATIVE_SUPPORT_PLAN_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedCompanyRows}),
+ ERPX_NATIVE_BILLING_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,holdings:seedRows}),
+ ERPX_NATIVE_BILLING_EVIDENCE_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000}),
  });
  try{
   if(['local-seed','staff-work','expense','work-cards','messaging','services','executive-work','booking'].includes(profile)){
@@ -635,29 +700,76 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  if(localAttachmentMode&&!diagnostic){
   const baselineHoldingIds=profile==='booking'?['h001']:['h001','h002','h003'];
   const baselineCompanyIds:Record<string,string[]>={};
-  for(const [holdingId,db] of [['h001',env.H001_DB],['h002',env.H002_DB],['h003',env.H003_DB]] as const){
-   if(!baselineHoldingIds.includes(holdingId))continue;
-   baselineCompanyIds[holdingId]=[seedCompanyRows.find(row=>row.holdingId===holdingId)!.companyId];
-   const rows=(await db.prepare("SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id").all<{id:string}>()).results;
-   for(const row of rows)if(typeof row.id==='string'&&row.id&&!baselineCompanyIds[holdingId]!.includes(row.id))baselineCompanyIds[holdingId]!.push(row.id);
-  }
-  const baselineFilesConfig=validatedOfflineFilesConfig(process.env.ERPX_NATIVE_FILES_CONFIG,baselineCompanyIds,{allowEphemeralStub:true});
+  const baselineFailurePath=join(directory,'attachment-baseline-failure.json');
+  let baselineChildExit:number|null=null;
+  const baselineFail=async(stage:BaselineStage,category:BaselineCategory,errorCode:BaselineErrorCode,configReason:BaselineConfigReason|null=null,childExit:number|null=baselineChildExit):Promise<never>=>{
+   let resultBytes:number|null=null,errorBytes:number|null=null;
+   try{resultBytes=(await stat(join(directory,'attachment-baseline.json'))).size;}catch{}
+   try{errorBytes=(await stat(join(directory,'attachment-baseline-error.log'))).size;}catch{}
+   const inner=await readReconcileFailure(join(directory,'attachment-baseline-error.log'));
+   const failure=safeBaselineFailure({schemaVersion:1,stage,category,childExit,errorCode,configReason,resultBytes,errorBytes,innerStage:inner?.stage??null,innerCode:inner?.code??null});
+   try{await writePrivate(baselineFailurePath,failure);}catch{}
+   console.error(JSON.stringify({event:'browser_baseline_failed',...failure}));
+   throw new Error(errorCode);
+  };
+  try{
+   for(const [holdingId,db] of [['h001',env.H001_DB],['h002',env.H002_DB],['h003',env.H003_DB]] as const){
+    if(!baselineHoldingIds.includes(holdingId))continue;
+    baselineCompanyIds[holdingId]=[seedCompanyRows.find(row=>row.holdingId===holdingId)!.companyId];
+    const rows=(await db.prepare("SELECT id FROM organization_nodes WHERE kind='company' ORDER BY id").all<{id:string}>()).results;
+    for(const row of rows)if(typeof row.id==='string'&&row.id&&!baselineCompanyIds[holdingId]!.includes(row.id))baselineCompanyIds[holdingId]!.push(row.id);
+   }
+  }catch{await baselineFail('scope','scope-query-failed','BROWSER_BASELINE_SCOPE_QUERY_FAILED');}
+  let baselineFilesConfig='';
+  try{baselineFilesConfig=validatedOfflineFilesConfig(process.env.ERPX_NATIVE_FILES_CONFIG,baselineCompanyIds,{allowEphemeralStub:true});}catch{await baselineFail('config','config-invalid','BROWSER_BASELINE_CONFIG_INVALID','files-config-invalid');}
   // Establish actual scanner/checksum/quota receipts once before freezing the
   // template. Each isolated case inherits only this prerequisite evidence.
   // The baseline runs while the seed native service is alive and uses the
   // same validated enrolled scope as the offline path; it never inherits an
   // ambient Files config bound to another Holding.
+  if(connection.port!=='49152')await baselineFail('config','config-invalid','BROWSER_BASELINE_CONFIG_INVALID','connection-port-invalid');
+  try{
+   const leaseManifest=JSON.parse(await readFile(manifestPath,'utf8')) as {version:number;databases:Record<string,string>;slots:Array<{id:string;write:string;read:string;files:string;internal?:boolean}>};
+   assertCohortManifest(leaseManifest);
+   for(const [binding,value] of Object.entries(leaseManifest.databases)){const url=new URL(value);if(url.hostname!=='127.0.0.1'||url.port!=='49152'||url.username!=='erpx_test_admin'||url.pathname!==`/erpx_browser_${run}_${binding.toLowerCase()}`)throw new Error('lease');}
+   const leaseAdmin=new Pool({connectionString:adminUrl,max:1});
+   try{
+    await assertAdmin(leaseAdmin);
+    for(const name of [`erpx_browser_${run}_control_db`,`erpx_browser_${run}_h001_db`]){const owner=(await leaseAdmin.query('SELECT pg_get_userbyid(datdba) owner FROM pg_database WHERE datname=$1',[name])).rows[0];if(owner?.owner!=='erpx_test_admin')throw new Error('lease');}
+   }finally{await leaseAdmin.end();}
+  }catch{await baselineFail('config','config-invalid','BROWSER_BASELINE_CONFIG_INVALID','lease-config-invalid');}
+  const posSystemActorSuffix=randomBytes(16).toString('hex');
+  const posSystemActor={systemUserId:`pos-system-${posSystemActorSuffix}`,systemAssignmentId:`pos-system-assignment-${posSystemActorSuffix}`};
+  try{
+   const posSystemActorNow=Date.now();
+   await env.CONTROL_DB.prepare(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES(?,'POS System Reconciliation',?,1,?,?)`).bind(posSystemActor.systemUserId,`${posSystemActor.systemUserId}@test.invalid`,posSystemActorNow,posSystemActorNow).run();
+   await env.H001_DB.prepare(`INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','pos_reconciliation','POS Reconciliation',false,1,'active') ON CONFLICT (company_id,id) DO NOTHING`).run();
+   await env.H001_DB.prepare(`INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','pos_reconciliation',1,'["pos.read"]','[]','["holding"]','system',?) ON CONFLICT (company_id,role_id,revision) DO NOTHING`).bind(posSystemActorNow).run();
+   await env.H001_DB.prepare(`INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES('acme-co',?,?,'active','local',1)`).bind(posSystemActor.systemUserId,`local:${posSystemActor.systemUserId}`).run();
+   await env.H001_DB.prepare(`INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,scope_kind) VALUES(?,?,'pos_reconciliation','["pos"]','acme-co',0,9999999999999,'holding')`).bind(posSystemActor.systemAssignmentId,posSystemActor.systemUserId).run();
+   const verified=(await env.H001_DB.prepare(`SELECT a.role,a.modules_json,a.company_id,a.revoked_at,m.status AS member_status,iam_assignment_active(a.id,floor(extract(epoch from clock_timestamp())*1000)::bigint) AS active FROM assignments a JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id WHERE a.id=? AND a.user_id=?`).bind(posSystemActor.systemAssignmentId,posSystemActor.systemUserId).all<{role:string;modules_json:string;company_id:string;revoked_at:number|null;member_status:string;active:boolean}>()).results;
+   const row=verified[0];
+   if(verified.length!==1||row.role!=='pos_reconciliation'||row.modules_json!=='["pos"]'||row.company_id!=='acme-co'||row.revoked_at!==null||row.member_status!=='active'||row.active!==true)throw new Error('seed');
+  }catch{await baselineFail('config','config-invalid','BROWSER_BASELINE_CONFIG_INVALID','pos-seed-invalid');}
+  try{await stopSeedNativeChild();}catch{await baselineFail('config','config-invalid','BROWSER_BASELINE_CONFIG_INVALID','seed-native-stop-failed',seedNativeChild.exitCode);}
+  seedNativeChild=spawnSeedNative(true);
+  let frozenSeedNativeReady=false;
+  for(let attempt=0;attempt<300&&!frozenSeedNativeReady;attempt++){if(seedNativeChild.exitCode!==null||seedNativeChild.signalCode!==null)break;try{const response=await fetch(`http://127.0.0.1:${seedNativePort}/api/health`,{redirect:'manual',signal:AbortSignal.timeout(2000)});void response;frozenSeedNativeReady=true;}catch{await new Promise(done=>setTimeout(done,100));}}
+  if(!frozenSeedNativeReady)await baselineFail('config','config-invalid','BROWSER_BASELINE_CONFIG_INVALID','seed-native-not-ready',seedNativeChild.exitCode);
   const resultLog=await open(join(directory,'attachment-baseline.json'),'w',0o600),errorLog=await open(join(directory,'attachment-baseline-error.log'),'w',0o600);
   try{
    const reconciliation=Bun.spawn([process.execPath,'--env-file=/dev/null',join(root,'scripts/local/run-server-script.ts'),join(root,'scripts/local/reconcile-attachments.ts'),'--apply','--checksum','--scan','--final',`--holdings=${baselineHoldingIds.join(',')}`],{
-    cwd:root,env:{...process.env,...safeEnv(secret),ERPX_NATIVE_FILES_CONFIG:baselineFilesConfig,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true'},stdout:resultLog.fd,stderr:errorLog.fd,
+    cwd:root,env:{...Object.fromEntries(Object.entries(process.env).filter(([name])=>!/^(?:ERPX_MINIO_|MINIO_)/.test(name))),...safeEnv(secret),ERPX_NATIVE_FILES_CONFIG:baselineFilesConfig,ERPX_ATTACHMENTS_V2:'false',ERPX_ATTACHMENT_UPLOAD_FREEZE:'true',ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:10000,testReconciliation:{systemUserId:posSystemActor.systemUserId,systemAssignmentId:posSystemActor.systemAssignmentId,kinds:['pos_read_attachment_backfill_images','attach_stagebackfillspecializedattachmentseffect13_5']}})},stdout:resultLog.fd,stderr:errorLog.fd,
    });
-   if(await reconciliation.exited!==0)throw new Error('BROWSER_BASELINE_RECONCILIATION_FAILED');
-  }finally{await resultLog.close();await errorLog.close();}
-  const receipt=JSON.parse(await readFile(join(directory,'attachment-baseline.json'),'utf8'));
-  if(receipt.gateReady!==true||receipt.sourceFingerprint!==sourceFingerprint)throw new Error('BROWSER_BASELINE_ATTACHMENT_GATE_NOT_READY');
-  const baselineResultIds=[...new Set((receipt.results as Array<{holdingId:string}>).map(result=>result.holdingId))].sort();
-  if(JSON.stringify(baselineResultIds)!==JSON.stringify([...baselineHoldingIds].sort()))throw new Error('BROWSER_BASELINE_RECONCILIATION_SCOPE_MISMATCH');
+   baselineChildExit=await reconciliation.exited;
+  }catch{await baselineFail('spawn','spawn-failed','BROWSER_BASELINE_SPAWN_FAILED');}finally{await resultLog.close();await errorLog.close();}
+  if(baselineChildExit!==0)await baselineFail('spawn','child-exit','BROWSER_BASELINE_RECONCILIATION_FAILED');
+  let receipt:{gateReady?:unknown;sourceFingerprint?:unknown;results?:unknown}={};
+  try{receipt=JSON.parse(await readFile(join(directory,'attachment-baseline.json'),'utf8')) as typeof receipt;}catch{await baselineFail('receipt','receipt-invalid','BROWSER_BASELINE_RECEIPT_UNPARSEABLE');}
+  if(receipt.gateReady!==true||receipt.sourceFingerprint!==sourceFingerprint)await baselineFail('verify','gate-not-ready','BROWSER_BASELINE_ATTACHMENT_GATE_NOT_READY');
+  let baselineResultIds:string[]=[];
+  try{baselineResultIds=[...new Set((receipt.results as Array<{holdingId:string}>).map(result=>result.holdingId))].sort();}catch{await baselineFail('verify','scope-mismatch','BROWSER_BASELINE_RECONCILIATION_SCOPE_MISMATCH');}
+  if(JSON.stringify(baselineResultIds)!==JSON.stringify([...baselineHoldingIds].sort()))await baselineFail('verify','scope-mismatch','BROWSER_BASELINE_RECONCILIATION_SCOPE_MISMATCH');
  }
  }finally{await closeRuntime();await stopSeedNative();}
  // Fixture diagnostics never become a runnable cohort or release evidence.
@@ -809,6 +921,15 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  }
  // The preload validates persisted release identity before either process executes.
  await writePrivate(statePath,state);
+ if(pmsProviderFixtureEnabled)environment.NODE_OPTIONS+=` --import=${join(workingDirectory,'tools/pms-provider-fixture.mjs')}`;
+ const spawnJobsWorker=async()=>{
+  const jobsNativeBin=process.env.ERPX_BROWSER_NATIVE_ACCOUNT_BIN??process.env.ERPX_NATIVE_SERVER_BIN??join(root,'target/debug/erpx-server');
+  if(!existsSync(jobsBundle)||!existsSync(jobsNativeBin))throw new Error('BROWSER_SIMULATION_JOBS_WORKER_REQUIRED');
+  const jobsLog=await open(join(directory,'jobs.log'),'a',0o600);
+  const worker=spawn(node,[jobsBundle],{cwd:workingDirectory,env:{...environment,ERPX_PROCESS_ROLE:'jobs',ERPX_DATABASE_MANIFEST:manifestPath,ERPX_NATIVE_SERVER_BIN:jobsNativeBin},detached:true,stdio:['ignore',jobsLog.fd,jobsLog.fd]});
+  if(!worker.pid){await jobsLog.close();throw new Error('BROWSER_SIMULATION_JOBS_FAILED');}
+  state.jobsPid=worker.pid;state.jobsStartedAt=Bun.spawnSync(['ps','-p',String(worker.pid),'-o','lstart=']).stdout.toString().trim();state.jobsPaused=false;state.jobsEntrypoint=jobsBundle;await writePrivate(statePath,state);worker.unref();await jobsLog.close();
+ };
  if(process.env.ERPX_NATIVE_BROWSER_ACCOUNT==='1'){
   const templatePath=process.env.ERPX_NATIVE_BROWSER_ACCOUNT_TEMPLATE;
   if(!templatePath)throw new Error('BROWSER_NATIVE_ACCOUNT_TEMPLATE_REQUIRED');
@@ -827,7 +948,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
   if(domNative)template.webBundleDir=await assertDomBundle();
   const domFixtureCompany=domNative?String(state.fixture?.companyId??''):'';if(domNative&&!/^[a-z0-9][a-z0-9_-]{0,127}$/.test(domFixtureCompany))throw new Error('DOM_FIXTURE_COMPANY_REQUIRED');
   const domExtensionField=process.env.ERPX_DOM_EXTENSION_FIELD??'shift.note';if(domNative&&!/^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/.test(domExtensionField))throw new Error('DOM_EXTENSION_FIELD_INVALID');
-  template.financeJournalReads=[{holdingId:'h001',companyId:domNative?domFixtureCompany:'acme-co'}];template.posCompanies=[];template.crmCompanies=[];template.operationsCompanies=domNative?[{holdingId:'h001',companyId:domFixtureCompany}]:[];template.commerceCompanies=[];template.assetsCompanies=[];template.platformAdministrationCompanies=[];template.maintenanceCompanies=[];
+  template.financeJournalReads=[{holdingId:'h001',companyId:domNative?domFixtureCompany:'acme-co'}];template.posCompanies=domNative?[{holdingId:'h001',companyId:domFixtureCompany}]:[];template.crmCompanies=[];template.operationsCompanies=domNative?[{holdingId:'h001',companyId:domFixtureCompany}]:[];template.commerceCompanies=[];template.assetsCompanies=[];template.platformAdministrationCompanies=[];template.maintenanceCompanies=[];
   if(domNative)template.supplementaryMenuExtensionFields=[{holdingId:'h001',companyId:domFixtureCompany,extensionFields:[domExtensionField]}];
   template.fieldServiceReads=[{holdingId:'h001',companyId:'acme-co'}];
   // The native browser runtime requires exactly three declared Holdings. The
@@ -847,15 +968,40 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
    if(nativeHash.status!==0||!nativeHash.stdout.trim().startsWith('$argon2id$'))throw new Error('BROWSER_NATIVE_PASSWORD_HASH_FAILED');
    await controlDb.prepare('UPDATE account SET password=? WHERE "userId" IN (SELECT id FROM "user" WHERE email=?)').bind(nativeHash.stdout.trim(),'mali@erpx.dev').run();
   }finally{await controlDb.close();}
-  const nativeLog=await open(`/tmp/erpx-browser-native-${run}.log`,'a',0o600);
+  const readiness:{attempts:number;transport:number;timeout:number;http:number;unparseable:number;lastOutcome:string;lastStatus:number|null;firstResponseAttempt:number|null;lastResponseAttempt:number|null;pidAlive:boolean|null;nativeLogBytes:number|null;health:null|{status:string|null;schemaVersion:number|null;schemaMin:number|null;schemaMax:number|null;writesAllowed:boolean|null;migrationReady:boolean|null;pendingHoldings:number|null;billingReady:boolean|null;billingScanReady:boolean|null;billingReconciliationReady:boolean|null;jobsReady:boolean|null;jobsAttachmentReady:boolean|null;heartbeatPresent:boolean|null;scannerReady:boolean|null;previewReady:boolean|null}}={attempts:0,transport:0,timeout:0,http:0,unparseable:0,lastOutcome:'transport',lastStatus:null,firstResponseAttempt:null,lastResponseAttempt:null,pidAlive:null,nativeLogBytes:null,health:null};
+  const safeInt=(value:unknown)=>typeof value==='number'&&Number.isSafeInteger(value)?value:null;
+  const nativeLogPath=`/tmp/erpx-browser-native-${run}.log`;
+  const nativeLog=await open(nativeLogPath,'a',0o600);
   const nativeBinary=process.env.ERPX_BROWSER_NATIVE_ACCOUNT_BIN??join(root,'target/debug/erpx-server');
- const native=spawn(nativeBinary,['private-api','--development-config',configPath],{cwd:root,env:{...process.env,ERPX_BROWSER_SIMULATION_RUN_ID:run},detached:true,stdio:['ignore',nativeLog.fd,nativeLog.fd]});
+ const native=spawn(nativeBinary,['private-api','--development-config',configPath],{cwd:root,env:{...(Object.fromEntries(Object.entries(process.env).filter(([name])=>!(/^(?:ERPX_MINIO_|MINIO_)/.test(name)||(!suppliedRelease&&/^(?:ERPX_NATIVE_BILLING_CONFIG|ERPX_NATIVE_BILLING_EVIDENCE_CONFIG|ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET|ERPX_BILLING_EVIDENCE_SYSTEM_SECRET)$/.test(name))))) as NodeJS.ProcessEnv),ERPX_DATABASE_MANIFEST:manifestPath,ERPX_DATA_DIR:directory,ERPX_BROWSER_SIMULATION_RUN_ID:run},detached:true,stdio:['ignore',nativeLog.fd,nativeLog.fd]});
   native.unref();await nativeLog.close();
   if(!native.pid)throw new Error('BROWSER_NATIVE_ACCOUNT_FAILED');
   state.nativeAccount={pid:native.pid,port:servicePort,bin:nativeBinary,authority:[account.accountOrigin,...account.holdingOrigins]};await writePrivate(statePath,state);
+  if(localJobsEnabled)await spawnJobsWorker();
   let ready=false;
-  for(let attempt=0;attempt<300;attempt++){try{const response=await fetch(`http://127.0.0.1:${servicePort}/api/health`);if(response.status===200){ready=true;break;}}catch{}await new Promise(resolve=>setTimeout(resolve,100));}
-  if(!ready)throw new Error('BROWSER_NATIVE_ACCOUNT_NOT_READY');
+  const safeBool=(value:unknown)=>typeof value==='boolean'?value:null;
+  for(let attempt=0;attempt<300;attempt++){
+   readiness.attempts=attempt+1;
+   try{
+    const response=await fetch(`http://127.0.0.1:${servicePort}/api/health`,{signal:AbortSignal.timeout(2000)});
+    readiness.lastOutcome='http';readiness.lastStatus=response.status;readiness.http++;readiness.firstResponseAttempt??=attempt+1;readiness.lastResponseAttempt=attempt+1;
+    if(response.status===200){ready=true;break;}
+    let parsed:any=null;
+    try{parsed=JSON.parse(await response.text());}catch{readiness.unparseable++;readiness.lastOutcome='unparseable';}
+    const jobs=parsed?.attachments?.jobs;
+    readiness.health={status:parsed?.status==='ok'||parsed?.status==='degraded'?parsed.status:null,schemaVersion:safeInt(parsed?.client?.schemaVersion),schemaMin:safeInt(parsed?.client?.schemaMin),schemaMax:safeInt(parsed?.client?.schemaMax),writesAllowed:safeBool(parsed?.client?.writesAllowed),migrationReady:safeBool(parsed?.attachments?.migration?.ready),pendingHoldings:safeInt(parsed?.attachments?.migration?.pendingHoldings),billingReady:safeBool(parsed?.attachments?.billing?.ready),billingScanReady:safeBool(parsed?.attachments?.billing?.scanReady),billingReconciliationReady:safeBool(parsed?.attachments?.billing?.reconciliationReady),jobsReady:safeBool(jobs?.ready),jobsAttachmentReady:safeBool(jobs?.attachmentReady),heartbeatPresent:jobs&&typeof jobs==='object'?typeof jobs.heartbeatAt==='number':null,scannerReady:safeBool(parsed?.attachments?.scanner?.ready),previewReady:safeBool(parsed?.attachments?.preview?.ready)};
+   }catch(error){
+    if((error as {name?:unknown})?.name==='TimeoutError'||(error as {name?:unknown})?.name==='AbortError'){readiness.timeout++;readiness.lastOutcome='timeout';}else{readiness.transport++;readiness.lastOutcome='transport';}
+   }
+   await new Promise(resolve=>setTimeout(resolve,100));
+  }
+  if(!ready){
+   try{process.kill(native.pid!,0);readiness.pidAlive=true;}catch{readiness.pidAlive=false;}
+   try{readiness.nativeLogBytes=(await stat(nativeLogPath)).size;}catch{readiness.nativeLogBytes=null;}
+   console.error(`BROWSER_NATIVE_READINESS_STATUS ${JSON.stringify(readiness)}`);
+   try{await writePrivate(join(directory,'native-readiness.json'),readiness);}catch{}
+   throw new Error('BROWSER_NATIVE_ACCOUNT_NOT_READY');
+  }
   if(!workspaceApps){
    const output=join(workingDirectory,'.runtime/browser-sso-gateway');await mkdir(output,{recursive:true});
    const bundle=await Bun.build({entrypoints:[join(app,'scripts/local/browser-sso-gateway.ts')],outdir:output,target:'node',format:'esm',naming:'gateway.mjs',env:'disable'});
@@ -863,7 +1009,6 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
    webEntrypoint=join(output,'gateway.mjs');webArgs=[webEntrypoint,...webArgs];
   }
  }
- if(pmsProviderFixtureEnabled)environment.NODE_OPTIONS+=` --import=${join(workingDirectory,'tools/pms-provider-fixture.mjs')}`;
   if(suppliedRelease){
   const readinessBin=join(workingDirectory,'tools/erpx-operator-readiness');
   if(existsSync(readinessBin)){
@@ -887,12 +1032,7 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  }
   const log=await open(join(directory,'server.log'),'a',0o600);
  const child=spawn(node,webArgs,{cwd:workingDirectory,env:environment,detached:true,stdio:['ignore',log.fd,log.fd]});if(!child.pid)throw new Error('BROWSER_SERVER_FAILED');state.pid=child.pid;state.applicationPoolMax=Number(environment.ERPX_APP_PG_POOL_MAX??1);state.controlPoolMax=Number(environment.ERPX_CONTROL_PG_POOL_MAX??5);state.webEntrypoint=webEntrypoint;await writePrivate(statePath,state);child.unref();await log.close();
- if(localJobsEnabled){
-  const jobsLog=await open(join(directory,'jobs.log'),'a',0o600);
-  const worker=spawn(node,[jobsBundle],{cwd:workingDirectory,env:{...environment,ERPX_PROCESS_ROLE:'jobs',ERPX_DATABASE_MANIFEST:manifestPath},detached:true,stdio:['ignore',jobsLog.fd,jobsLog.fd]});
-  if(!worker.pid){await jobsLog.close();throw new Error('BROWSER_SIMULATION_JOBS_FAILED');}
-  state.jobsPid=worker.pid;state.jobsStartedAt=Bun.spawnSync(['ps','-p',String(worker.pid),'-o','lstart=']).stdout.toString().trim();state.jobsPaused=false;state.jobsEntrypoint=jobsBundle;await writePrivate(statePath,state);worker.unref();await jobsLog.close();
- }
+ if(localJobsEnabled&&!state.jobsPid)await spawnJobsWorker();
  console.log(JSON.stringify({run,pid:state.pid,...(state.jobsPid?{jobsPid:state.jobsPid}:{}),origin,runtime:workspaceApps?'workspace-development':suppliedRelease?'standalone-release':useWebpack?'webpack':'turbopack',softwareVersion:state.softwareVersion}));
 }else if(mode==='pause-jobs'||mode==='resume-jobs'){
  const state=JSON.parse(await readFile(statePath,'utf8')) as State,workingDirectory=state.release?join(directory,'release'):app,entrypoint=state.release?join(workingDirectory,'tools/jobs.mjs'):join(app,'.runtime/jobs/jobs.mjs');
@@ -966,5 +1106,5 @@ ERPX_NATIVE_POS_OWNER_CONFIG:JSON.stringify({privateBaseUrl:seedBase,timeoutMs:1
  if(stopped){console.log('Stopped only the owned browser simulation and worker process groups. Run destroy again after they exit.');await writePrivate(statePath,state);process.exit(0);}
  await freePort();const admin=new Pool({connectionString:adminUrl,max:1});try{await assertAdmin(admin);for(const binding of Object.keys(tracks)){const name=`${state.prefix}_${binding.toLowerCase()}`,owner=(await admin.query('SELECT pg_get_userbyid(datdba) owner FROM pg_database WHERE datname=$1',[name])).rows[0];if(!owner)continue;if(owner.owner!=='erpx_test_admin')throw new Error('BROWSER_DATABASE_OWNER_CHANGED');await admin.query(`DROP DATABASE "${name}"`);}}finally{await admin.end();}
  // Keep evidence/credentials private until the owned data has been dropped, then remove this exact run only.
- await rm(directory,{recursive:true,force:false});console.log(JSON.stringify({run,destroyed:true}));
+ await reportPreservedBaselineFailure(directory);await rm(directory,{recursive:true,force:false});console.log(JSON.stringify({run,destroyed:true}));
 }else throw new Error('Use prepare, start <run-id>, pause-jobs <run-id>, resume-jobs <run-id>, or destroy <run-id>.');

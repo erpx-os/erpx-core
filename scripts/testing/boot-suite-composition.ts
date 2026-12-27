@@ -35,20 +35,21 @@
  */
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { randomBytes, createHash } from 'node:crypto';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createServer as createHttpServer, request as httpRequest } from 'node:http';
 import { createServer } from 'node:net';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDirectory, '../..');
 
-const SUPPORTED_SUITES = ['inventory.transit.integration', 'commercial.provider-legacy-grants.integration', 'shared.work.native-snapshot.integration'] as const;
+const SUPPORTED_SUITES = ['inventory.transit.integration', 'commercial.provider-legacy-grants.integration', 'shared.work.native-snapshot.integration', 'files.rust-attachment-scan-postgres.integration'] as const;
 const COMMERCIAL_SUITE = 'commercial.provider-legacy-grants.integration';
 const TRANSIT_SUITE = 'inventory.transit.integration';
 const WORK_SNAPSHOT_SUITE = 'shared.work.native-snapshot.integration';
+const FILES_SCAN_SUITE = 'files.rust-attachment-scan-postgres.integration';
 const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 const FIRST_PROBE_PORT = 3310;
 const HEALTH_TIMEOUT_MS = 60_000;
@@ -95,11 +96,57 @@ function adminUrl(): string {
   fail('ERPX_TEST_ADMIN_URL_REQUIRED');
 }
 
+const HEALTH_ENV_NAMES = ['ERPX_CLAMD_SOCKET', 'ERPX_CLAMAV_DATABASE_DIR', 'ERPX_CLAMAV_VERSION', 'ERPX_FILES_PREVIEW_BIN', 'ERPX_HEIF_CONVERT', 'ERPX_PDFTOPPM_BIN', 'ERPX_CLAMAV_MAX_DEFINITION_AGE_MS'] as const;
+
+function stripMinioEnv(env: Record<string, string | undefined>): void {
+  for (const name of Object.keys(env)) {
+    if (name.startsWith('ERPX_MINIO_')) delete env[name];
+  }
+}
+
+const ownedDataDirs = new Set<string>();
+
+function freshDataDir(scratch: string, suite: string): string {
+  const dir = resolve(mkdtempSync(join(scratch, `boot-suite-${suite}.${process.pid}.files-`)));
+  chmodSync(dir, 0o700);
+  ownedDataDirs.add(dir);
+  return dir;
+}
+
+function removeOwnedDataDir(dirPath: string, suite: string): void {
+  const dir = resolve(dirPath);
+  const prefix = `boot-suite-${suite}.${process.pid}.files-`;
+  const base = basename(dir);
+  if (!ownedDataDirs.has(dir) || dirname(dir) !== resolve(join(root, '.scratch/dev')) || !base.startsWith(prefix) || !/^[A-Za-z0-9]+$/.test(base.slice(prefix.length))) fail('BOOT_SUITE_JOBS_DATA_DIR_UNOWNED', base);
+  const info = lstatSync(dir);
+  if (!info.isDirectory() || info.isSymbolicLink()) fail('BOOT_SUITE_JOBS_DATA_DIR_UNOWNED', base);
+  rmSync(dir, { recursive: true, force: true });
+  ownedDataDirs.delete(dir);
+}
+
+function localHealthEnv(): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const name of HEALTH_ENV_NAMES) {
+    if (process.env[name] !== undefined) continue;
+    for (const file of ['.env.test.local', '.env.test', '.env.local']) {
+      const path = join(root, file);
+      if (!existsSync(path)) continue;
+      const value = readFileSync(path, 'utf8').match(new RegExp(`^\\s*(?:export\\s+)?${name}\\s*=\\s*(.*?)\\s*$`, 'm'))?.[1];
+      if (value) {
+        out[name] = value.replace(/^(["'])(.*)\1$/, '$2');
+        break;
+      }
+    }
+  }
+  return out;
+}
+
 /** Endpoint guard mirrors the asserts in tests/support/rust-postgres.rs. */
 function assertAdminEndpoint(url: string): { password: string } {
   const endpoint = new URL(url);
+  if (!['postgres:', 'postgresql:'].includes(endpoint.protocol)) fail('BOOT_SUITE_ADMIN_PROTOCOL_INVALID');
   if (endpoint.hostname !== '127.0.0.1') fail('BOOT_SUITE_ADMIN_HOST_INVALID');
-  if (endpoint.port !== '5432') fail('BOOT_SUITE_ADMIN_PORT_INVALID');
+  if (!['5432', '49152'].includes(endpoint.port)) fail('BOOT_SUITE_ADMIN_PORT_INVALID');
   if (endpoint.pathname !== '/postgres') fail('BOOT_SUITE_ADMIN_DATABASE_INVALID');
   if (decodeURIComponent(endpoint.username) !== 'erpx_test_admin') fail('BOOT_SUITE_ADMIN_ROLE_INVALID');
   if (!endpoint.password) fail('BOOT_SUITE_ADMIN_PASSWORD_REQUIRED');
@@ -158,7 +205,7 @@ async function dropLeasedDatabase(admin: Client, lease: Lease): Promise<void> {
   }
 }
 
-function migrationFiles(track: 'control' | 'holding-write'): { name: string; sql: string; checksum: string }[] {
+function migrationFiles(track: 'control' | 'control-read' | 'holding-read' | 'holding-write'): { name: string; sql: string; checksum: string }[] {
   const directory = join(root, 'migrations/postgres', track);
   const files = readdirSync(directory, { withFileTypes: true })
     .filter(entry => entry.isFile() && entry.name.endsWith('.sql'))
@@ -176,7 +223,7 @@ function migrationFiles(track: 'control' | 'holding-write'): { name: string; sql
  *  platform/runtime/server/src/adapters/postgres/migrations.rs: one advisory
  *  lock, erpx_migrations receipts, whole-file single transactions, then the
  *  HoldingWrite work-cache coverage call. */
-async function migrateDatabase(url: string, track: 'control' | 'holding-write'): Promise<void> {
+async function migrateDatabase(url: string, track: 'control' | 'control-read' | 'holding-read' | 'holding-write'): Promise<void> {
   const files = migrationFiles(track);
   const client = new Client({ connectionString: url });
   await client.connect();
@@ -248,6 +295,156 @@ async function seedControlBindings(controlUrl: string, holdings: { id: string; w
       if (Date.now() >= deadline) throw error;
       await new Promise(resolveWait => setTimeout(resolveWait, 100));
     }
+  }
+}
+
+type PosSystemActor = { systemUserId: string; systemAssignmentId: string };
+
+const POS_RECONCILIATION_KINDS = ['pos_read_attachment_backfill_images', 'attach_stagebackfillspecializedattachmentseffect13_5'] as const;
+
+function freshPosSystemActor(): PosSystemActor {
+  const suffix = randomBytes(16).toString('hex');
+  if (!/^[0-9a-f]{32}$/.test(suffix)) fail('BOOT_SUITE_POS_SYSTEM_ACTOR_INVALID');
+  return { systemUserId: `pos-system-${suffix}`, systemAssignmentId: `pos-system-assignment-${suffix}` };
+}
+
+async function seedPosSystemActor(controlUrl: string, holdingUrl: string, actor: PosSystemActor): Promise<void> {
+  const now = Date.now();
+  await query(
+    controlUrl,
+    `INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'POS System Reconciliation',$2,1,$3,$3)`,
+    [actor.systemUserId, `${actor.systemUserId}@test.invalid`, now],
+  );
+  await query(
+    holdingUrl,
+    `INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','pos_reconciliation','POS Reconciliation',false,1,'active') ON CONFLICT (company_id,id) DO NOTHING`,
+  );
+  await query(
+    holdingUrl,
+    `INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','pos_reconciliation',1,'["pos.read"]','[]','["holding"]','system',$1) ON CONFLICT (company_id,role_id,revision) DO NOTHING`,
+    [now],
+  );
+  await query(
+    holdingUrl,
+    `INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES('acme-co',$1,$2,'active','local',1)`,
+    [actor.systemUserId, `local:${actor.systemUserId}`],
+  );
+  await query(
+    holdingUrl,
+    `INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,scope_kind) VALUES($1,$2,'pos_reconciliation','["pos"]','acme-co',0,9999999999999,'holding')`,
+    [actor.systemAssignmentId, actor.systemUserId],
+  );
+  const verified = await query(
+    holdingUrl,
+    `SELECT a.role,a.modules_json,a.company_id,a.revoked_at,m.status AS member_status,iam_assignment_active(a.id,floor(extract(epoch from clock_timestamp())*1000)::bigint) AS active FROM assignments a JOIN iam_members m ON m.company_id=a.company_id AND m.user_id=a.user_id WHERE a.id=$1 AND a.user_id=$2`,
+    [actor.systemAssignmentId, actor.systemUserId],
+  );
+  const row = verified.rows[0];
+  if (verified.rows.length !== 1 || row?.role !== 'pos_reconciliation' || row?.modules_json !== '["pos"]' || row?.company_id !== 'acme-co' || row?.revoked_at !== null || row?.member_status !== 'active' || row?.active !== true) {
+    fail('BOOT_SUITE_POS_SYSTEM_SEED_INVALID');
+  }
+  console.log('BOOT_SUITE_POS_SYSTEM_ACTOR:holding=h001:company=acme-co:role=pos_reconciliation:module=pos:active=true');
+}
+
+function binaryLacksJobs(): boolean {
+  if (!existsSync(BINARY)) return true;
+  try {
+    const probe = spawnSync(BINARY, ['jobs', '--once', '--database-manifest', join(root, '.scratch/dev', 'boot-suite-jobs-probe-absent.json')], {
+      cwd: root, encoding: 'utf8', timeout: 15000,
+    });
+    const stderr = probe.stderr ?? '';
+    return stderr.startsWith('Usage:') && !stderr.includes('jobs --');
+  } catch {
+    return true;
+  }
+}
+
+function startJobsLoop(manifestPath: string, dataDir: string, logPath: string): ChildProcess {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  const allowed = new Set(['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'ERPX_CLAMD_COMMAND_TIMEOUT_MS', ...HEALTH_ENV_NAMES]);
+  for (const name of Object.keys(env)) {
+    if (!allowed.has(name)) delete env[name];
+  }
+  Object.assign(env, localHealthEnv());
+  env.ERPX_DATA_DIR = dataDir;
+  env.ERPX_ATTACHMENTS_V2 = 'true';
+  env.ERPX_ATTACHMENT_UPLOAD_FREEZE = 'false';
+  env.ERPX_PROCESS_ROLE = 'jobs';
+  const child: ChildProcess = spawn(BINARY, ['jobs', '--loop', '--database-manifest', manifestPath], {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  const append = (chunk: Buffer | string) => {
+    try {
+      appendFileSync(logPath, String(chunk).slice(-1_000_000), { mode: 0o600 });
+    } catch {
+    }
+  };
+  child.stderr?.on('data', append);
+  child.stdout?.on('data', append);
+  return child;
+}
+
+function heartbeatMs(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  if (typeof value === 'bigint') {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (value instanceof Date) {
+    const parsed = value.getTime();
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const numeric = Number(value);
+    if (Number.isFinite(numeric)) return numeric;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function heartbeatDetails(value: unknown): { attachments?: { ready?: unknown; uploadFrozen?: unknown } } {
+  let parsed: unknown = value;
+  if (typeof value === 'string' || Buffer.isBuffer(value)) {
+    try {
+      parsed = JSON.parse(String(value));
+    } catch {
+      return {};
+    }
+  }
+  return typeof parsed === 'object' && parsed !== null ? parsed as { attachments?: { ready?: unknown; uploadFrozen?: unknown } } : {};
+}
+
+async function waitForRealHeartbeat(controlUrl: string, child: ChildProcess, logPath: string): Promise<void> {
+  const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  let sawFresh = false;
+  for (;;) {
+    if (child.exitCode !== null) {
+      const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-2000) : '';
+      fail('BOOT_SUITE_JOBS_EXITED', tail.replace(/\n/g, ' | ').slice(0, 800));
+    }
+    try {
+      const { rows } = await query(controlUrl, "SELECT heartbeat_at,details_json FROM runtime_health WHERE service='jobs'");
+      if (rows.length) {
+        const heartbeatAt = heartbeatMs(rows[0].heartbeat_at);
+        if (heartbeatAt !== null && heartbeatAt > 0 && Date.now() - heartbeatAt <= 45_000) {
+          const details = heartbeatDetails(rows[0].details_json);
+          if (details.attachments?.ready === true && details.attachments?.uploadFrozen === false) {
+            console.log(`BOOT_SUITE_JOBS_HEARTBEAT_REAL:runtime_health:jobs:heartbeatAt=${heartbeatAt}`);
+            return;
+          }
+          sawFresh = true;
+        }
+      }
+    } catch {
+    }
+    if (Date.now() >= deadline) {
+      const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-2000) : '';
+      fail(sawFresh ? 'BOOT_SUITE_JOBS_HEARTBEAT_NOT_READY' : 'BOOT_SUITE_JOBS_HEARTBEAT_UNAVAILABLE', tail.replace(/\n/g, ' | ').slice(0, 800));
+    }
+    await new Promise(resolveWait => setTimeout(resolveWait, 250));
   }
 }
 
@@ -439,10 +636,15 @@ async function ensureBinary(): Promise<void> {
   console.log('BOOT_SUITE_BUILD_DONE:target/debug/erpx-server');
 }
 
-function startInstance(configurationPath: string, logPath: string, configFlag = '--development-config'): ChildProcess {
+function startInstance(configurationPath: string, logPath: string, configFlag = '--development-config', environment: Record<string, string> = {}, isolatedDataDir?: string): ChildProcess {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...localHealthEnv(), ERPX_PROCESS_ROLE: 'app', ...environment };
+  if (isolatedDataDir !== undefined) {
+    stripMinioEnv(env);
+    env.ERPX_DATA_DIR = isolatedDataDir;
+  }
   const child = spawn(BINARY, ['private-api', configFlag, configurationPath], {
     cwd: root,
-    env: { ...process.env, ERPX_PROCESS_ROLE: 'app' },
+    env,
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   const append = (chunk: Buffer | string) => {
@@ -457,6 +659,218 @@ function startInstance(configurationPath: string, logPath: string, configFlag = 
   };
   child.stderr?.on('data', append);
   return child;
+}
+
+function reconciliationDiagnostics(stderr: string): string {
+  const lines = stderr.split('\n');
+  let errorIndex = -1;
+  lines.forEach((line, index) => {
+    if (line.startsWith('error: ')) errorIndex = index;
+  });
+  let code = 'unknown';
+  let status = 'unknown';
+  const message = errorIndex >= 0 ? lines[errorIndex].slice('error: '.length).trim() : '';
+  const messageCode = message.match(/^[A-Z][A-Z0-9_]{2,}/)?.[0];
+  if (messageCode) code = messageCode.slice(0, 80);
+  let frame = 'unknown';
+  const from = errorIndex >= 0 ? errorIndex : 0;
+  for (let index = from; index < lines.length && (code === 'unknown' || status === 'unknown' || frame === 'unknown'); index++) {
+    const line = lines[index];
+    const property = line.match(/^ {2}(status|code):\s*["']?([0-9]{3}|[A-Z][A-Z0-9_]{2,})/);
+    if (property?.[1] === 'status' && status === 'unknown') status = property[2];
+    if (property?.[1] === 'code' && code === 'unknown') code = property[2].slice(0, 80);
+    if (frame === 'unknown') {
+      const stack = line.match(/^\s+at\s+(?:async\s+)?(?:([A-Za-z_$][A-Za-z0-9_$]*)\s+)?\(?([^()\s]+):(\d+):(\d+)\)?/);
+      if (stack) {
+        const rawPath = stack[2].replaceAll('\\', '/');
+        const path = rawPath.startsWith(`${root}/`) ? rawPath.slice(root.length + 1) : rawPath.split('/').pop();
+        frame = `${stack[1] ?? 'anonymous'}@${path}:${stack[3]}:${stack[4]}`;
+      }
+    }
+  }
+  return `code=${code}:status=${status}:frame=${frame}`;
+}
+
+type PlanCapture = { kind: string; status: number; code: string };
+
+function planCaptureText(capture: PlanCapture | undefined): string {
+  return capture ? `:code=${capture.code}:status=${capture.status}:kind=${capture.kind}` : '';
+}
+
+function captureField(value: unknown, pattern: RegExp): string {
+  return typeof value === 'string' && pattern.test(value) ? value.slice(0, 128) : 'unknown';
+}
+
+async function startPlanCaptureProxy(upstreamPort: number): Promise<{ server: ReturnType<typeof createHttpServer>; port: number; state: { capture: PlanCapture | undefined } }> {
+  const proxyPort = await pickPort();
+  const state: { capture: PlanCapture | undefined } = { capture: undefined };
+  const server = createHttpServer((incoming, outgoing) => {
+    let pathname = '';
+    try { pathname = new URL(incoming.url ?? '/', 'http://127.0.0.1').pathname; } catch { pathname = ''; }
+    const captureRoute = incoming.method === 'POST' && /^\/api\/v1\/holdings\/[^/]+\/files\/command-plan$/.test(pathname);
+    const requestChunks: Buffer[] = [];
+    let requestBytes = 0;
+    const target = new URL(incoming.url ?? '/', `http://127.0.0.1:${upstreamPort}`);
+    const upstream = httpRequest(target, { method: incoming.method, headers: { ...incoming.headers } }, response => {
+      const status = response.statusCode ?? 502;
+      const responseChunks: Buffer[] = [];
+      let responseBytes = 0;
+      outgoing.writeHead(status, response.headers);
+      response.on('data', (chunk: Buffer) => {
+        if (captureRoute && responseBytes + chunk.length <= 65_536) { responseChunks.push(Buffer.from(chunk)); responseBytes += chunk.length; }
+      });
+      response.on('end', () => {
+        if (captureRoute && state.capture === undefined && status !== 200) {
+          let kind: unknown;
+          let code: unknown;
+          try { kind = (JSON.parse(Buffer.concat(requestChunks).toString('utf8')) as { kind?: unknown }).kind; } catch { kind = undefined; }
+          try { code = (JSON.parse(Buffer.concat(responseChunks).toString('utf8')) as { error?: { code?: unknown } }).error?.code; } catch { code = undefined; }
+          state.capture = {
+            kind: captureField(kind, /^[A-Za-z][A-Za-z0-9_]{1,127}$/),
+            status,
+            code: captureField(code, /^[A-Z][A-Z0-9_]{1,127}$/),
+          };
+        }
+      });
+      response.pipe(outgoing);
+    });
+    upstream.once('error', () => {
+      if (!outgoing.headersSent) {
+        outgoing.writeHead(503, { 'content-type': 'application/json' });
+        outgoing.end(JSON.stringify({ error: { code: 'BOOT_SUITE_CAPTURE_UPSTREAM_UNAVAILABLE', message: 'The capture proxy could not reach the native instance.' } }));
+      } else {
+        outgoing.end();
+      }
+    });
+    incoming.on('data', (chunk: Buffer) => {
+      if (captureRoute && requestBytes + chunk.length <= 262_144) { requestChunks.push(Buffer.from(chunk)); requestBytes += chunk.length; }
+    });
+    incoming.pipe(upstream);
+  });
+  await new Promise<void>((resolveListen, rejectListen) => {
+    server.once('error', rejectListen);
+    server.listen(proxyPort, '127.0.0.1', () => resolveListen());
+  }).catch(() => fail('BOOT_SUITE_CAPTURE_UNAVAILABLE'));
+  return { server, port: proxyPort, state };
+}
+
+async function stopPlanCaptureProxy(proxy: { server: ReturnType<typeof createHttpServer> }): Promise<void> {
+  try { (proxy.server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.(); } catch {}
+  await new Promise<void>(resolveClose => proxy.server.close(() => resolveClose()));
+}
+
+async function runFilesReconciliation(manifestPath: string, dataDir: string, port: number, billingOwnerSecret: string, billingEvidenceSecret: string, posSystemActor: PosSystemActor): Promise<void> {
+  const captureProxy = await startPlanCaptureProxy(port);
+  const filesConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${captureProxy.port}`, timeoutMs: 10000, holdings: [{ origin: 'https://acme.jesadakorn.com', host: 'acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company-owned', systemUserId: 'system:attachment-reconciliation', systemAssignmentId: 'system:attachment-reconciliation' }] });
+  const billingConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000, holdings: [{ origin: 'https://acme.jesadakorn.com', host: 'acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+  const billingEvidenceConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000 });
+  const collaborationConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000 });
+  const legalConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000, holdings: [{ origin: 'https://acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+  const posOwnerConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000, testReconciliation: { systemUserId: posSystemActor.systemUserId, systemAssignmentId: posSystemActor.systemAssignmentId, kinds: [...POS_RECONCILIATION_KINDS] } });
+  const peoplePayrollConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000, holdings: [{ origin: 'https://acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'acme-co' }] });
+  const talentConfig = JSON.stringify({ privateBaseUrl: `http://127.0.0.1:${port}`, timeoutMs: 10000, holdings: [{ origin: 'https://acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001' }] });
+  const environment: NodeJS.ProcessEnv = { NODE_ENV: 'development' };
+  for (const name of ['PATH', 'HOME', 'TMPDIR', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ', 'ERPX_NODE_BIN', 'ERPX_CLAMD_COMMAND_TIMEOUT_MS', ...HEALTH_ENV_NAMES]) {
+    const value = process.env[name];
+    if (value !== undefined) environment[name] = value;
+  }
+  Object.assign(environment, localHealthEnv());
+  Object.assign(environment, {
+    ERPX_DATABASE_MANIFEST: manifestPath,
+    ERPX_DATA_DIR: dataDir,
+    ERPX_REPOSITORY_ROOT: root,
+    NODE_ENV: 'development',
+    ERPX_ENVIRONMENT: 'local',
+    ERPX_PUBLIC_ORIGIN: 'http://localhost:3100',
+    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+    ERPX_PROCESS_ROLE: 'app',
+    ERPX_ATTACHMENTS_V2: 'false',
+    ERPX_ATTACHMENT_UPLOAD_FREEZE: 'true',
+    ERPX_NATIVE_FILES_CONFIG: filesConfig,
+    ERPX_NATIVE_BILLING_CONFIG: billingConfig,
+    ERPX_NATIVE_BILLING_EVIDENCE_CONFIG: billingEvidenceConfig,
+    ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET: billingOwnerSecret,
+    ERPX_BILLING_EVIDENCE_SYSTEM_SECRET: billingEvidenceSecret,
+    ERPX_NATIVE_COLLABORATION_CONFIG: collaborationConfig,
+    ERPX_NATIVE_LEGAL_READ_CONFIG: legalConfig,
+    ERPX_NATIVE_POS_OWNER_CONFIG: posOwnerConfig,
+    ERPX_NATIVE_PEOPLE_PAYROLL_CONFIG: peoplePayrollConfig,
+    ERPX_NATIVE_TALENT_READ_CONFIG: talentConfig,
+  });
+  stripMinioEnv(environment);
+  const child = spawn(process.execPath, ['--env-file=/dev/null', join(root, 'scripts/local/run-server-script.ts'), join(root, 'scripts/local/reconcile-attachments.ts'), '--apply', '--scan', '--checksum', '--final'], { cwd: root, env: environment, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stdout = '';
+  let stderr = '';
+  const timer = setTimeout(() => child.kill('SIGTERM'), 180_000);
+  const killTimer = setTimeout(() => child.kill('SIGKILL'), 185_000);
+  child.stdout?.on('data', chunk => {
+    stdout += String(chunk);
+    if (stdout.length > 8_000_000) child.kill('SIGKILL');
+  });
+  child.stderr?.on('data', chunk => {
+    stderr = (stderr + String(chunk)).slice(-200_000);
+  });
+  let exit: number;
+  try {
+    exit = await new Promise<number>((resolveExit, rejectExit) => {
+      child.once('error', rejectExit);
+      child.once('exit', code => resolveExit(code ?? 1));
+    });
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(killTimer);
+    await stopPlanCaptureProxy(captureProxy);
+  }
+  if (exit !== 0) fail('BOOT_SUITE_RECONCILIATION_FAILED', `exit ${exit}:${reconciliationDiagnostics(stderr)}${planCaptureText(captureProxy.state.capture)}`);
+  let snapshot: Record<string, unknown>;
+  try {
+    snapshot = JSON.parse(stdout.trim()) as Record<string, unknown>;
+  } catch {
+    fail('BOOT_SUITE_RECONCILIATION_INVALID', `${reconciliationDiagnostics(stderr)}${planCaptureText(captureProxy.state.capture)}`);
+  }
+  if (snapshot.gateReady !== true) fail('BOOT_SUITE_RECONCILIATION_NOT_READY', `gateReady=${String(snapshot.gateReady)}`);
+  if (typeof snapshot.reconciledAt !== 'number' || snapshot.reconciledAt <= 0) fail('BOOT_SUITE_RECONCILIATION_RECEIPT_INVALID');
+  const billingReconciliation = typeof snapshot.billingReconciliation === 'object' && snapshot.billingReconciliation !== null ? snapshot.billingReconciliation as Record<string, unknown> : {};
+  if (billingReconciliation.ready !== true) fail('BOOT_SUITE_RECONCILIATION_BILLING_UNREADY');
+  const results = Array.isArray(snapshot.results) ? snapshot.results : [];
+  if (results.length !== 1) fail('BOOT_SUITE_RECONCILIATION_RESULTS_UNEXPECTED', String(results.length));
+  const first = results[0] as Record<string, unknown>;
+  if (first.holdingId !== 'h001') fail('BOOT_SUITE_RECONCILIATION_HOLDING_UNEXPECTED', String(first.holdingId));
+  console.log(`BOOT_SUITE_RECONCILIATION_READY:gateReady=true:billingReady=true:holding=h001:scanned=${String(first.scanned)}:billingScanned=${String(snapshot.billingScanned)}:reconciledAt=${snapshot.reconciledAt}`);
+}
+
+async function assertFilesV2Health(port: number, jobs: ChildProcess | undefined): Promise<void> {
+  if (!jobs || jobs.exitCode !== null) fail('BOOT_SUITE_JOBS_EXITED', 'jobs-not-running');
+  const response = await fetch(`http://127.0.0.1:${port}/api/health`, {
+    headers: { host: `127.0.0.1:${port}` },
+    redirect: 'manual',
+    signal: AbortSignal.timeout(15000),
+  });
+  const text = await response.text();
+  if (response.status !== 200) fail('BOOT_SUITE_FILES_V2_GATE_UNREADY', `health:${response.status}:${text.slice(0, 200)}`);
+  const rec = (value: unknown): Record<string, unknown> => (typeof value === 'object' && value !== null ? value as Record<string, unknown> : {});
+  let body: Record<string, unknown>;
+  try {
+    body = rec(JSON.parse(text) as unknown);
+  } catch {
+    fail('BOOT_SUITE_FILES_V2_HEALTH_INVALID', text.slice(0, 200));
+  }
+  if (body.status !== 'ok') fail('BOOT_SUITE_FILES_V2_GATE_UNREADY', `status:${String(body.status)}`);
+  const attachments = rec(body.attachments);
+  const scannerBody = rec(attachments.scanner);
+  const previewBody = rec(attachments.preview);
+  const jobsBody = rec(attachments.jobs);
+  const migrationBody = rec(attachments.migration);
+  const billingBody = rec(attachments.billing);
+  if (attachments.enabled !== true) fail('BOOT_SUITE_FILES_V2_NOT_ENABLED');
+  if (scannerBody.enabled !== true || scannerBody.ready !== true) fail('BOOT_SUITE_FILES_V2_SCANNER_UNREADY');
+  if (previewBody.ready !== true) fail('BOOT_SUITE_FILES_V2_PREVIEW_UNREADY');
+  if (jobsBody.ready !== true || jobsBody.uploadFrozen !== false) fail('BOOT_SUITE_FILES_V2_JOBS_UNREADY');
+  if (typeof jobsBody.heartbeatAt !== 'number' || jobsBody.heartbeatAt <= 0) fail('BOOT_SUITE_FILES_V2_JOBS_HEARTBEAT_INVALID');
+  if (migrationBody.ready !== true || migrationBody.pendingHoldings !== 0) fail('BOOT_SUITE_FILES_V2_MIGRATION_UNREADY');
+  if (billingBody.ready !== true || billingBody.scanReady !== true || billingBody.reconciliationReady !== true) fail('BOOT_SUITE_FILES_V2_BILLING_UNREADY');
+  if (typeof billingBody.reconciledAt !== 'number' || billingBody.reconciledAt <= 0) fail('BOOT_SUITE_FILES_V2_BILLING_RECEIPT_INVALID');
+  console.log(`BOOT_SUITE_FILES_V2_READY:enabled=true:jobs=true:migration=true:billing=true:reconciledAt=${billingBody.reconciledAt}`);
 }
 
 type CommercialProxy = { server: ReturnType<typeof createHttpServer>; port: number };
@@ -511,9 +925,10 @@ async function closeCommercialProxy(proxy: CommercialProxy): Promise<void> {
   console.log(`BOOT_SUITE_PROXY_STOPPED:port=${proxy.port}`);
 }
 
-async function waitForHealth(port: number, child: ChildProcess, logPath: string): Promise<void> {
+async function waitForHealth(port: number, child: ChildProcess, logPath: string, requireReady = true): Promise<void> {
   const baseUrl = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
+  let lastStatus = 0;
   for (;;) {
     if (child.exitCode !== null) {
       const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-2000) : '';
@@ -530,11 +945,17 @@ async function waitForHealth(port: number, child: ChildProcess, logPath: string)
         await response.body?.cancel().catch(() => undefined);
         return;
       }
+      lastStatus = response.status;
       await response.body?.cancel().catch(() => undefined);
+      if (!requireReady) {
+        console.log(`BOOT_SUITE_LISTENING:${baseUrl}/api/health:status=${lastStatus}`);
+        return;
+      }
     } catch {
       // The listener is still starting.
     }
     if (Date.now() >= deadline) {
+      if (lastStatus) console.log(`BOOT_SUITE_HEALTH_LAST_STATUS:${lastStatus}`);
       const tail = existsSync(logPath) ? readFileSync(logPath, 'utf8').slice(-2000) : '';
       fail('BOOT_SUITE_SERVER_UNREADY', tail.replace(/\n/g, ' | ').slice(0, 800));
     }
@@ -579,7 +1000,7 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
   const baseUrl = `http://127.0.0.1:${port}`;
   const acme = { origin: 'https://acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001' };
   const company = { ...acme, companyId: PROBE_COMPANY };
-  if (suite === COMMERCIAL_SUITE || suite === TRANSIT_SUITE || suite === WORK_SNAPSHOT_SUITE) {
+  if (suite === COMMERCIAL_SUITE || suite === TRANSIT_SUITE || suite === WORK_SNAPSHOT_SUITE || suite === FILES_SCAN_SUITE) {
     const companyAcme = { ...acme, companyId: 'acme-co' };
     const matrix: Record<string, unknown> = {
       ERPX_TEST_FIXTURE_PREFIX: fixturePrefix,
@@ -618,7 +1039,7 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
       ERPX_NATIVE_PROJECTS_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }] },
       ERPX_NATIVE_PROCUREMENT_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001', companyId: 'acme-co' }] },
       ERPX_NATIVE_FINANCE_LANE_2_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, host: 'acme.jesadakorn.com', holdingId: 'h001', holdingSlug: 'test' }] },
-      ERPX_NATIVE_FILES_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'test', holdingId: 'h001', companyId: 'acme-co', systemUserId: 'system:attachment-reconciliation', systemAssignmentId: 'system:attachment-reconciliation' }] },
+      ERPX_NATIVE_FILES_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, host: new URL(acme.origin).host, holdingSlug: 'test', holdingId: 'h001', companyId: 'acme-co', systemUserId: 'system:attachment-reconciliation', systemAssignmentId: 'system:attachment-reconciliation' }] },
       ERPX_NATIVE_ACCOUNT_SESSION_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, accountOrigin: ACCOUNT_HOST.startsWith('http') ? ACCOUNT_HOST : `https://${ACCOUNT_HOST}`, holdingOrigins: [acme.origin, 'https://admin-dev-erpx.jesadakorn.com', 'https://apps-dev-erpx.jesadakorn.com', 'https://assets-dev-erpx.jesadakorn.com', 'https://booking-dev-erpx.jesadakorn.com', 'https://console-dev-erpx.jesadakorn.com', 'https://finance-dev-erpx.jesadakorn.com', 'https://forms-dev-erpx.jesadakorn.com', 'https://learn-dev-erpx.jesadakorn.com', 'https://legal-portal-dev-erpx.jesadakorn.com', 'https://people-dev-erpx.jesadakorn.com', 'https://pms-dev-erpx.jesadakorn.com', 'https://portal-dev-erpx.jesadakorn.com', 'https://pos-dev-erpx.jesadakorn.com', 'https://sales-dev-erpx.jesadakorn.com', 'https://shop-dev-erpx.jesadakorn.com', 'https://supply-dev-erpx.jesadakorn.com', 'https://support-dev-erpx.jesadakorn.com'] },
       ERPX_NATIVE_FINANCE_OWNER_WRITE_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ ...acme }] },
       ERPX_NATIVE_MANUFACTURING_POSTING_CONFIG: { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [acme] },
@@ -656,6 +1077,11 @@ function printEnvMatrix(port: number, suite: string, fixturePrefix: string): voi
       // onto the native path.
       matrix.ERPX_NATIVE_WORK_PROJECTION_CONFIG = { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }] };
       matrix.ERPX_NATIVE_WORK_PROJECTION_OWNER_READ_CONFIG = { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }] };
+    }
+    if (suite === FILES_SCAN_SUITE) {
+      matrix.ERPX_NATIVE_FILES_CONFIG = { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, host: 'acme.jesadakorn.com', holdingSlug: 'acme', holdingId: 'h001', companyId: 'company-owned', systemUserId: 'system:attachment-reconciliation', systemAssignmentId: 'system:attachment-reconciliation' }] };
+      matrix.ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG = { privateBaseUrl: baseUrl, timeoutMs: 10000, holdings: [{ origin: acme.origin, holdingSlug: 'acme', holdingId: 'h001' }] };
+      matrix.ERPX_NATIVE_POS_OWNER_CONFIG = { privateBaseUrl: baseUrl, timeoutMs: 10000 };
     }
     console.log('BOOT_SUITE_ENV_MATRIX_BEGIN:test.ts injects these shell exports for the lane');
     for (const [name, value] of Object.entries(matrix)) {
@@ -697,7 +1123,6 @@ async function stopInstance(child: ChildProcess): Promise<void> {
     if (child.exitCode !== null) return resolveStop();
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      resolveStop();
     }, 5000);
     child.once('exit', () => {
       clearTimeout(timer);
@@ -749,7 +1174,7 @@ async function run(): Promise<void> {
   // All composition suites boot the Test profile: its wave3 company
   // allow-default admits each fixture-seeded random company, where the
   // development-profile ephemeral config registers only PROBE_COMPANY.
-  const testProfile = commercial || suite === TRANSIT_SUITE || suite === WORK_SNAPSHOT_SUITE;
+  const testProfile = commercial || suite === TRANSIT_SUITE || suite === WORK_SNAPSHOT_SUITE || suite === FILES_SCAN_SUITE;
   const fixturePrefix = testProfile ? `erpx_test_${randomBytes(5).toString('hex')}` : '';
   const control = testProfile ? suiteLease(admin, `${fixturePrefix}_control_db`) : newLease(admin, 'control_db');
   const controlRead = testProfile ? suiteLease(admin, `${fixturePrefix}_control_read_db`) : control;
@@ -757,13 +1182,22 @@ async function run(): Promise<void> {
     ? { h001: suiteLease(admin, `${fixturePrefix}_h001_db`) }
     : { h001: newLease(admin, 'h001_db'), h002: newLease(admin, 'h002_db') };
   const h001Read = testProfile ? suiteLease(admin, `${fixturePrefix}_h001_read_db`) : holdings.h002;
-  const all = testProfile ? [control, controlRead, holdings.h001, h001Read] : [control, holdings.h001, holdings.h002];
+  const jobsRead = suite === FILES_SCAN_SUITE && testProfile ? newLease(admin, 'h001_jobs_read_db') : undefined;
+  const all = [...(testProfile ? [control, controlRead, holdings.h001, h001Read] : [control, holdings.h001, holdings.h002]), ...(jobsRead ? [jobsRead] : [])];
   const adminClient = new Client({ connectionString: admin });
   await adminClient.connect();
   let child: ChildProcess | undefined;
+  let jobs: ChildProcess | undefined;
+  let jobsOrphanPid: number | undefined;
+  let posSystemActor: PosSystemActor | undefined;
   let proxy: CommercialProxy | undefined;
   let configurationPath = '';
+  let jobsManifestPath = '';
+  let jobsDataDir = '';
   let succeeded = false;
+  let primaryError: unknown = undefined;
+  let hasPrimaryError = false;
+  const cleanupErrors: Error[] = [];
   try {
     const role = await adminClient.query(
       'SELECT current_user::text AS role,rolsuper,rolcreatedb,rolcreaterole FROM pg_roles WHERE rolname=current_user',
@@ -781,6 +1215,8 @@ async function run(): Promise<void> {
       // (transit does not select the slot at all).
       await migrateDatabase(holdings.h001.url, 'holding-write');
       await migrateDatabase(h001Read.url, 'holding-write');
+      if (jobsRead) await migrateDatabase(jobsRead.url, 'holding-read');
+      if (suite === FILES_SCAN_SUITE) await migrateDatabase(controlRead.url, 'control-read');
     } else {
       await migrateDatabase(holdings.h001.url, 'holding-write');
       await migrateDatabase(holdings.h002.url, 'holding-write');
@@ -809,9 +1245,38 @@ async function run(): Promise<void> {
     console.log(`BOOT_SUITE_CONFIG:${configurationPath}`);
     await ensureBinary();
     const logPath = join(scratch, `boot-suite-${suite}.${process.pid}.log`);
-    child = startInstance(configurationPath, logPath, testProfile ? '--test-config' : '--development-config');
+    if (suite === FILES_SCAN_SUITE) {
+      if (!jobsRead) fail('BOOT_SUITE_JOBS_READ_LEASE_REQUIRED');
+      if (binaryLacksJobs()) fail('BOOT_SUITE_JOBS_UNAVAILABLE', 'jobs-subcommand-missing');
+      const billingOwnerSecret = randomBytes(32).toString('hex');
+      const billingEvidenceSecret = randomBytes(32).toString('hex');
+      jobsManifestPath = join(scratch, `boot-suite-${suite}.${process.pid}.jobs-manifest.json`);
+      jobsDataDir = freshDataDir(scratch, suite);
+      writeFileSync(jobsManifestPath, JSON.stringify({ version: 1, databases: { CONTROL_DB: control.url, CONTROL_READ_DB: controlRead.url, H001_DB: holdings.h001.url, H001_READ_DB: jobsRead.url }, slots: [{ id: 'h001', write: 'H001_DB', read: 'H001_READ_DB', files: 'H001_FILES' }] }, null, 2) + '\n', { mode: 0o600 });
+      chmodSync(jobsManifestPath, 0o600);
+      console.log(`BOOT_SUITE_JOBS_MANIFEST:${jobsManifestPath}`);
+      posSystemActor = freshPosSystemActor();
+      await seedPosSystemActor(control.url, holdings.h001.url, posSystemActor);
+      const phaseLogPath = join(scratch, `boot-suite-${suite}.${process.pid}.phase1.log`);
+      child = startInstance(configurationPath, phaseLogPath, '--test-config', { ERPX_ATTACHMENTS_V2: 'false', ERPX_ATTACHMENT_UPLOAD_FREEZE: 'true', ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET: billingOwnerSecret, ERPX_BILLING_EVIDENCE_SYSTEM_SECRET: billingEvidenceSecret, ERPX_TEST_PREREGISTERED_COMPANIES: 'system' }, jobsDataDir);
+      console.log(`BOOT_SUITE_INSTANCE_STARTED:pid=${child.pid}:phase=reconcile`);
+      await waitForHealth(port, child, phaseLogPath, false);
+      await runFilesReconciliation(jobsManifestPath, jobsDataDir, port, billingOwnerSecret, billingEvidenceSecret, posSystemActor);
+      const phasePid = child.pid;
+      await stopInstance(child);
+      child = undefined;
+      await verifyInstanceTeardown(port, phasePid);
+      const jobsLogPath = join(scratch, `boot-suite-${suite}.${process.pid}.jobs.log`);
+      jobs = startJobsLoop(jobsManifestPath, jobsDataDir, jobsLogPath);
+      console.log(`BOOT_SUITE_JOBS_STARTED:pid=${jobs.pid}`);
+      await waitForRealHeartbeat(control.url, jobs, jobsLogPath);
+      child = startInstance(configurationPath, logPath, '--test-config', { ERPX_ATTACHMENTS_V2: 'true', ERPX_ATTACHMENT_UPLOAD_FREEZE: 'false', ERPX_BILLING_OWNER_WRITE_SYSTEM_SECRET: billingOwnerSecret, ERPX_BILLING_EVIDENCE_SYSTEM_SECRET: billingEvidenceSecret }, jobsDataDir);
+    } else {
+      child = startInstance(configurationPath, logPath, testProfile ? '--test-config' : '--development-config');
+    }
     console.log(`BOOT_SUITE_INSTANCE_STARTED:pid=${child.pid}`);
     await waitForHealth(port, child, logPath);
+    if (suite === FILES_SCAN_SUITE) await assertFilesV2Health(port, jobs);
     if (commercial) {
       const probeResponse = await fetch(`http://127.0.0.1:${port}/api/v1/holdings/acme/identity-access/control-read-plan`, {
         method: 'POST',
@@ -872,8 +1337,8 @@ async function run(): Promise<void> {
     }
     if (keep) {
       succeeded = true;
-      console.log(`BOOT_SUITE_KEEP:instance=http://127.0.0.1:${port}:pid=${child?.pid}:config=${configurationPath}:log=${logPath}:proxy=${proxy ? `http://127.0.0.1:${proxy.port}` : 'none'}`);
-      console.log(`BOOT_SUITE_KEEP_CLEANUP:kill ${child?.pid} && bun scripts/testing/boot-suite-composition.ts --suite=${suite}`);
+      console.log(`BOOT_SUITE_KEEP:instance=http://127.0.0.1:${port}:pid=${child?.pid}:config=${configurationPath}:log=${logPath}:proxy=${proxy ? `http://127.0.0.1:${proxy.port}` : 'none'}${jobs ? `:jobsPid=${jobs.pid}:jobsManifest=${jobsManifestPath}` : ''}`);
+      console.log(`BOOT_SUITE_KEEP_CLEANUP:kill ${child?.pid}${jobs ? ` ${jobs.pid}` : ''} && bun scripts/testing/boot-suite-composition.ts --suite=${suite}`);
       return;
     }
     const pid = child.pid;
@@ -881,24 +1346,49 @@ async function run(): Promise<void> {
     child = undefined;
     await verifyInstanceTeardown(port, pid);
     succeeded = true;
+  } catch (error) {
+    hasPrimaryError = true;
+    primaryError = error;
   } finally {
-    if (!(keep && succeeded)) {
-      if (proxy) { await closeCommercialProxy(proxy); proxy = undefined; }
-      if (child && child.exitCode === null) await stopInstance(child);
-      child = undefined;
-      for (const lease of all) {
-        try {
-          await dropLeasedDatabase(adminClient, lease);
-        } catch (error) {
-          console.error(`BOOT_SUITE_DROP_ERROR:${lease.name}:${error instanceof Error ? error.message : error}`);
-          throw error;
-        }
+    const step = async (name: string, action: () => Promise<void> | void): Promise<void> => {
+      try {
+        await action();
+      } catch (error) {
+        const cleaned = error instanceof Error ? error : new Error(String(error));
+        cleanupErrors.push(cleaned);
+        console.error(`BOOT_SUITE_CLEANUP_ERROR:${name}:${cleaned.message.slice(0, 400).replace(/\n/g, ' | ')}`);
       }
-      await verifyDbsGone(admin, all.map(lease => lease.name));
-      if (configurationPath && existsSync(configurationPath)) unlinkSync(configurationPath);
+    };
+    if (!(keep && succeeded)) {
+      if (proxy) {
+        const closing = proxy;
+        proxy = undefined;
+        await step('proxy', () => closeCommercialProxy(closing));
+      }
+      const runningJobs = jobs;
+      if (runningJobs && runningJobs.exitCode === null) await step('jobs-stop', () => stopInstance(runningJobs));
+      const jobsPid = jobs?.pid;
+      jobs = undefined;
+      if (jobsPid !== undefined && processGone(jobsPid)) console.log(`BOOT_SUITE_JOBS_STOPPED:pid=${jobsPid}`);
+      else if (jobsPid !== undefined) jobsOrphanPid = jobsPid;
+      const runningChild = child;
+      if (runningChild && runningChild.exitCode === null) await step('instance-stop', () => stopInstance(runningChild));
+      child = undefined;
+      for (const lease of all) await step(`drop:${lease.name}`, () => dropLeasedDatabase(adminClient, lease));
+      await step('verify-dbs-gone', () => verifyDbsGone(admin, all.map(lease => lease.name)));
+      if (configurationPath) await step('config-unlink', () => { if (existsSync(configurationPath)) unlinkSync(configurationPath); });
+      if (jobsManifestPath) await step('jobs-manifest-unlink', () => { if (existsSync(jobsManifestPath)) unlinkSync(jobsManifestPath); });
+      if (jobsDataDir) await step('jobs-data-rm', () => { removeOwnedDataDir(jobsDataDir, suite); });
     }
-    await adminClient.end();
+    await step('admin-end', () => adminClient.end());
+    if (jobsOrphanPid !== undefined) {
+      const orphan = new Error(`BOOT_SUITE_JOBS_ORPHAN:${jobsOrphanPid}`);
+      cleanupErrors.push(orphan);
+      console.error(`BOOT_SUITE_CLEANUP_ERROR:jobs-orphan:${orphan.message}`);
+    }
   }
+  if (hasPrimaryError) throw primaryError;
+  if (cleanupErrors.length) throw cleanupErrors[0] as Error;
   console.log(`BOOT_SUITE_DONE:${suite}`);
 }
 

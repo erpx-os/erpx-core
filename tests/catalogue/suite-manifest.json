@@ -6133,6 +6133,7 @@
       "files": [
         "tests/unit/billing/native-evidence-read-tail.test.ts",
         "tests/unit/billing/native-billing-scan-limit.test.ts",
+        "tests/unit/billing/native-billing-evidence-system-proof.test.ts",
         "tests/unit/billing/native-billing-owner-write-executed.test.ts",
         "tests/unit/billing/billing-evidence-sources-pages.test.ts"
       ],

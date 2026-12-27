@@ -107,7 +107,7 @@ nativeServiceConfiguration();
 // its printed env matrix so native transports reach the leased databases
 // instead of the shared dev DB, and tears everything down afterwards.
 // Suites outside COMPOSITION_SUITES fail closed rather than running blind.
-const COMPOSITION_SUITES = ["inventory.transit.integration", "commercial.provider-legacy-grants.integration", "shared.work.native-snapshot.integration"];
+const COMPOSITION_SUITES = ["inventory.transit.integration", "commercial.provider-legacy-grants.integration", "shared.work.native-snapshot.integration", "files.rust-attachment-scan-postgres.integration"];
 type CompositionHandle = { child: ReturnType<typeof Bun.spawn>; env: Record<string, string> };
 async function startSuiteComposition(suite: string): Promise<CompositionHandle> {
   const child = Bun.spawn([process.execPath, resolve(root, "scripts/testing/boot-suite-composition.ts"), `--suite=${suite}`, "--serve"], {
@@ -273,9 +273,17 @@ for (const kind of ["unit", "integration", "provider"] as const) {
   }
   if (laneExit !== 0) process.exit(laneExit);
 }
-for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
+const cargoCompositions = new Map<string, CompositionHandle>();
+let cargoExit: number | undefined, cargoError: unknown, teardownError: unknown, hasCargoError = false, hasTeardownError = false;
+try {
+suiteLoop: for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
   if (suite.lane === 'integration') databaseCredentials();
-  const cargoEnvironment=cargoChildEnvironment(suite,env);
+  let composition = cargoCompositions.get(suite.id);
+  if (!composition && env.ERPX_TEST_NATIVE_COMPOSITION === "1" && suite.lane === "integration" && COMPOSITION_SUITES.includes(suite.id)) {
+    composition = await startSuiteComposition(suite.id);
+    cargoCompositions.set(suite.id, composition);
+  }
+  const cargoEnvironment=cargoChildEnvironment(suite,{...env,...(composition?.env ?? {})});
   for (const invocation of cargoTargetInvocations(suite, root, options.forwarded)) {
     const child = Bun.spawn(['cargo', ...invocation.arguments], { cwd: root, env: cargoEnvironment, stdin: 'inherit', stdout: 'pipe', stderr: 'inherit' });
     const onInt = () => child.kill('SIGINT'), onTerm = () => child.kill('SIGTERM');
@@ -295,10 +303,19 @@ for (const suite of suites.filter(suite => suite.framework === 'cargo')) {
     const directory = resolve(root, '.scratch/dev/test-suites/cargo', new Date().toISOString().replace(/[:.]/g, '-'));
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     writeFileSync(resolve(directory, `${suite.id}-${invocation.target}.json`), JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
-    if (exit !== 0) process.exit(exit);
+    if (exit !== 0) { cargoExit = exit; break suiteLoop; }
     if (!receipt.passed) throw new Error(`CARGO_REQUIRED_CASES_NOT_EXECUTED:${suite.id}:${invocation.target}`);
   }
 }
+} catch (error) {
+  cargoError = error; hasCargoError = true;
+}
+for (const handle of [...cargoCompositions.values()].reverse()) {
+  try { await stopSuiteComposition(handle); } catch (error) { if (!hasTeardownError) { teardownError = error; hasTeardownError = true; } }
+}
+if (hasCargoError) throw cargoError;
+if (hasTeardownError) throw teardownError;
+if (cargoExit !== undefined) process.exit(cargoExit);
 const browser = suites.filter(suite => ["e2e", "journeys", "uat"].includes(suite.lane));
 if (browser.length) {
   const exit = await execute([process.execPath, resolve(root, "scripts/testing/browser-runner.ts"), ...browser.flatMap(suite => ["--suite", suite.id]), ...options.forwarded, ...(options.caseSelector ? ["--case", options.caseSelector] : []), ...(options.caseOrder ? ["--case-order", options.caseOrder] : [])], env);
