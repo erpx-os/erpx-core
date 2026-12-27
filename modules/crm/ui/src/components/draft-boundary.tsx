@@ -4,7 +4,7 @@ import {Dialog} from "@erpx/platform-ui/components/dialog";
 import {DraftFormDrawer} from "@erpx/platform-ui/components/draft-form-drawer";
 import {Button,InlineNotice} from "@erpx/platform-ui/components/foundation";
 import {contextIsSwitching,registerUnsavedWork,setContextSwitching} from "@erpx/work-projection-ui/lib/context-switch";
-import {usePathname,useSearchParams} from "next/navigation";
+import {useRawDestination} from "@erpx/platform-shared-ui/lib/destination-search";
 const DraftScope=createContext<string|undefined>(undefined),InsideEditor=createContext(false);
 type Messages={error:string;notice:string;busy:boolean;uncertain:boolean;retry:()=>Promise<void>};
 const MessageContext=createContext<Messages|undefined>(undefined);
@@ -37,7 +37,7 @@ export function useCRMSnapshot<T>(value:T){const root=useRef<HTMLDivElement>(nul
 export function CRMDraftBoundary({children}: {children: ReactNode}) {
   const scope = useId(), forms = useRef(new Set<HTMLFormElement>()), trigger = useRef<HTMLAnchorElement | null>(null);
   const [destination, setDestination] = useState<string | null>(null);
-  const pathname = usePathname(), query = useSearchParams().toString();
+  const { pathname, query } = useRawDestination();
   useEffect(() => {
     const current = forms.current, source = window.location.href, historyState = window.history.state;
     const dirty = () => {for (const form of current) if (!form.isConnected) current.delete(form); return current.size > 0;};

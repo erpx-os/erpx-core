@@ -10,3 +10,9 @@ export function useSearchParams() {
  const detail=target?{...target.args,detailKind:target.kind,detailId:target.id,...(target.kind==='project'?{view:target.args?.section??'overview'}:{}),...(target.kind==='person'?{tab:target.args?.section??'profile'}:{})}:{};
  const merged=new URLSearchParams(query);for(const [key,value] of Object.entries({...selectionForPath(pathname),...detail}))if(typeof value==='string')merged.set(key,value);return merged;},[pathname,query]);
 }
+
+export function useRawDestination() {
+  const pathname = usePathname();
+  const query = useNextSearchParams().toString();
+  return { pathname, query };
+}
