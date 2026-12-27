@@ -3022,6 +3022,63 @@ pub fn link_panel_visible(
     is_owner != Some(false) || linkable_len > 0 || !sources_ready
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskOption {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+    pub version: i64,
+    pub binding_version: i64,
+}
+
+fn task_option(task: &GraphTask) -> Option<TaskOption> {
+    if task.id.is_empty() || task.version < 1 {
+        return None;
+    }
+    let binding_version = task.binding_version.unwrap_or(0);
+    if binding_version < 0 {
+        return None;
+    }
+    Some(TaskOption {
+        id: task.id.clone(),
+        title: task.title.clone(),
+        state: task.state.clone(),
+        version: task.version,
+        binding_version,
+    })
+}
+
+pub fn assign_options(graph: &ProjectGraph, milestone_id: &str) -> Vec<TaskOption> {
+    graph
+        .tasks
+        .iter()
+        .filter(|task| task.milestone_id.as_deref() != Some(milestone_id))
+        .filter_map(task_option)
+        .collect()
+}
+
+pub fn unassign_options(graph: &ProjectGraph, milestone_id: &str) -> Vec<TaskOption> {
+    graph
+        .tasks
+        .iter()
+        .filter(|task| task.milestone_id.as_deref() == Some(milestone_id))
+        .filter_map(task_option)
+        .filter(|option| option.binding_version >= 1)
+        .collect()
+}
+
+pub fn find_task_option<'a>(options: &'a [TaskOption], id: &str) -> Option<&'a TaskOption> {
+    options.iter().find(|option| option.id == id)
+}
+
+pub fn graph_scoped(graph: &ProjectGraph, project_id: &str) -> bool {
+    graph.project.id == project_id
+        && graph
+            .packages
+            .iter()
+            .all(|package| package.milestone.project_id == project_id)
+}
+
 pub fn assign_task_key(nonce: &str) -> String {
     format!("proj-structure-assign-{nonce}")
 }
@@ -3125,6 +3182,44 @@ pub fn unassign_task_draft(
         reason: reason.to_owned(),
         key: key.to_owned(),
     })
+}
+
+pub fn assign_task_option_draft(
+    project_id: &str,
+    expected_version: i64,
+    milestone: &Milestone,
+    option: &TaskOption,
+    reason: &str,
+    key: &str,
+) -> Result<AssignTask, String> {
+    assign_task_draft(
+        project_id,
+        expected_version,
+        milestone,
+        &option.id,
+        &option.version.to_string(),
+        &option.binding_version.to_string(),
+        reason,
+        key,
+    )
+}
+
+pub fn unassign_task_option_draft(
+    project_id: &str,
+    expected_version: i64,
+    option: &TaskOption,
+    reason: &str,
+    key: &str,
+) -> Result<UnassignTask, String> {
+    unassign_task_draft(
+        project_id,
+        expected_version,
+        &option.id,
+        &option.version.to_string(),
+        &option.binding_version.to_string(),
+        reason,
+        key,
+    )
 }
 
 pub fn link_actual_draft(
@@ -7741,6 +7836,8 @@ fn TaskAssignPanel(
     project_state: Option<String>,
     project_version: i64,
     milestone: Milestone,
+    tasks: Vec<TaskOption>,
+    tasks_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
     TaskAssign(
@@ -7749,6 +7846,8 @@ fn TaskAssignPanel(
         project_state,
         project_version,
         milestone,
+        tasks,
+        tasks_ready,
         on_saved,
     )
 }
@@ -7760,11 +7859,15 @@ fn TaskAssign(
     project_state: Option<String>,
     project_version: i64,
     milestone: Milestone,
+    tasks: Vec<TaskOption>,
+    tasks_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    let mut task_id = use_signal(String::new);
-    let mut task_version = use_signal(String::new);
-    let mut binding_version = use_signal(|| "0".to_owned());
+    let seed_task = tasks
+        .first()
+        .map(|option| option.id.clone())
+        .unwrap_or_default();
+    let mut picked_task = use_signal(|| seed_task.clone());
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<AssignTask>);
     let mut validation = use_signal(|| None::<String>);
@@ -7786,13 +7889,12 @@ fn TaskAssign(
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
-    let task_id_now = task_id.read().clone();
-    let task_version_now = task_version.read().clone();
-    let binding_now = binding_version.read().clone();
+    let picked_now = picked_task.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
-    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !tasks_ready || tasks.is_empty() || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -7806,12 +7908,19 @@ fn TaskAssign(
     });
     let draft_project = project_id.clone();
     let draft_milestone = milestone.clone();
+    let draft_tasks = tasks.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Assign task",
             h3 { class: "proj-h3", "Assign task" }
             p { class: "proj-muted", "Only the project owner may assign a task to this work package. The server re-checks owner, project state and task, package and binding versions." }
+            if !tasks_ready {
+                p { class: "proj-muted", role: "status", "Assigning is available once the project tasks have loaded." }
+            }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. Tasks can only be assigned to an active project." }
+            }
+            if tasks_ready && tasks.is_empty() {
+                p { class: "proj-muted", role: "status", "No project task can be assigned to this package yet." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -7837,29 +7946,18 @@ fn TaskAssign(
                 p { class: "proj-error", role: "alert", "{message}" }
             }
             div { class: "proj-form",
-                label { class: "proj-label", r#for: "structure-assign-task-{milestone.id}", "Task" }
-                input {
-                    id: "structure-assign-task-{milestone.id}",
-                    class: "proj-input",
-                    value: "{task_id_now}",
-                    disabled: fields_blocked,
-                    oninput: move |event| task_id.set(event.value()),
-                }
-                label { class: "proj-label", r#for: "structure-assign-version-{milestone.id}", "Task version" }
-                input {
-                    id: "structure-assign-version-{milestone.id}",
-                    class: "proj-input",
-                    value: "{task_version_now}",
-                    disabled: fields_blocked,
-                    oninput: move |event| task_version.set(event.value()),
-                }
-                label { class: "proj-label", r#for: "structure-assign-binding-{milestone.id}", "Binding version" }
-                input {
-                    id: "structure-assign-binding-{milestone.id}",
-                    class: "proj-input",
-                    value: "{binding_now}",
-                    disabled: fields_blocked,
-                    oninput: move |event| binding_version.set(event.value()),
+                span { class: "proj-label", "Task" }
+                div { class: "proj-tabs", role: "group", aria_label: "Project tasks to assign",
+                    for option in tasks.clone() {
+                        button {
+                            key: "{option.id}",
+                            class: if picked_now == option.id { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if picked_now == option.id { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| picked_task.set(option.id.clone()),
+                            "{option.title} · {project_task_state_label(&option.state)}"
+                        }
+                    }
                 }
                 label { class: "proj-label", r#for: "structure-assign-reason-{milestone.id}", "Reason" }
                 textarea {
@@ -7879,16 +7977,19 @@ fn TaskAssign(
                             s.restart();
                             return;
                         }
+                        let chosen = find_task_option(&draft_tasks, &picked_task.read().clone()).cloned();
+                        let Some(option) = chosen else {
+                            validation.set(Some("Choose a task to assign.".to_owned()));
+                            return;
+                        };
                         match transition_nonce() {
                             Some(nonce) => {
                                 let key = assign_task_key(&nonce);
-                                match assign_task_draft(
+                                match assign_task_option_draft(
                                     &draft_project,
                                     project_version,
                                     &draft_milestone,
-                                    &task_id.read().clone(),
-                                    &task_version.read().clone(),
-                                    &binding_version.read().clone(),
+                                    &option,
                                     &reason.read().clone(),
                                     &key,
                                 ) {
@@ -7922,6 +8023,8 @@ fn TaskUnassignPanel(
     project_state: Option<String>,
     project_version: i64,
     milestone: Milestone,
+    tasks: Vec<TaskOption>,
+    tasks_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
     TaskUnassign(
@@ -7930,6 +8033,8 @@ fn TaskUnassignPanel(
         project_state,
         project_version,
         milestone,
+        tasks,
+        tasks_ready,
         on_saved,
     )
 }
@@ -7941,11 +8046,15 @@ fn TaskUnassign(
     project_state: Option<String>,
     project_version: i64,
     milestone: Milestone,
+    tasks: Vec<TaskOption>,
+    tasks_ready: bool,
     on_saved: Callback<()>,
 ) -> Element {
-    let mut task_id = use_signal(String::new);
-    let mut task_version = use_signal(String::new);
-    let mut binding_version = use_signal(String::new);
+    let seed_task = tasks
+        .first()
+        .map(|option| option.id.clone())
+        .unwrap_or_default();
+    let mut picked_task = use_signal(|| seed_task.clone());
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<UnassignTask>);
     let mut validation = use_signal(|| None::<String>);
@@ -7967,13 +8076,12 @@ fn TaskUnassign(
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
-    let task_id_now = task_id.read().clone();
-    let task_version_now = task_version.read().clone();
-    let binding_now = binding_version.read().clone();
+    let picked_now = picked_task.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
-    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let fields_blocked =
+        submitting || held || receipt.is_some() || !tasks_ready || tasks.is_empty() || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -7986,12 +8094,19 @@ fn TaskUnassign(
         on_saved.call(());
     });
     let draft_project = project_id.clone();
+    let draft_tasks = tasks.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Unassign task",
             h3 { class: "proj-h3", "Unassign task" }
             p { class: "proj-muted", "Only the project owner may remove a task from its work package. The server re-checks owner, project state and task and binding versions." }
+            if !tasks_ready {
+                p { class: "proj-muted", role: "status", "Removing is available once the project tasks have loaded." }
+            }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. Tasks can only be removed from an active project." }
+            }
+            if tasks_ready && tasks.is_empty() {
+                p { class: "proj-muted", role: "status", "No task in this package can be removed yet." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -8017,29 +8132,18 @@ fn TaskUnassign(
                 p { class: "proj-error", role: "alert", "{message}" }
             }
             div { class: "proj-form",
-                label { class: "proj-label", r#for: "structure-unassign-task-{milestone.id}", "Task" }
-                input {
-                    id: "structure-unassign-task-{milestone.id}",
-                    class: "proj-input",
-                    value: "{task_id_now}",
-                    disabled: fields_blocked,
-                    oninput: move |event| task_id.set(event.value()),
-                }
-                label { class: "proj-label", r#for: "structure-unassign-version-{milestone.id}", "Task version" }
-                input {
-                    id: "structure-unassign-version-{milestone.id}",
-                    class: "proj-input",
-                    value: "{task_version_now}",
-                    disabled: fields_blocked,
-                    oninput: move |event| task_version.set(event.value()),
-                }
-                label { class: "proj-label", r#for: "structure-unassign-binding-{milestone.id}", "Binding version" }
-                input {
-                    id: "structure-unassign-binding-{milestone.id}",
-                    class: "proj-input",
-                    value: "{binding_now}",
-                    disabled: fields_blocked,
-                    oninput: move |event| binding_version.set(event.value()),
+                span { class: "proj-label", "Task" }
+                div { class: "proj-tabs", role: "group", aria_label: "Project tasks in this package",
+                    for option in tasks.clone() {
+                        button {
+                            key: "{option.id}",
+                            class: if picked_now == option.id { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if picked_now == option.id { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| picked_task.set(option.id.clone()),
+                            "{option.title} · {project_task_state_label(&option.state)}"
+                        }
+                    }
                 }
                 label { class: "proj-label", r#for: "structure-unassign-reason-{milestone.id}", "Reason" }
                 textarea {
@@ -8059,15 +8163,18 @@ fn TaskUnassign(
                             s.restart();
                             return;
                         }
+                        let chosen = find_task_option(&draft_tasks, &picked_task.read().clone()).cloned();
+                        let Some(option) = chosen else {
+                            validation.set(Some("Choose a task to remove.".to_owned()));
+                            return;
+                        };
                         match transition_nonce() {
                             Some(nonce) => {
                                 let key = unassign_task_key(&nonce);
-                                match unassign_task_draft(
+                                match unassign_task_option_draft(
                                     &draft_project,
                                     project_version,
-                                    &task_id.read().clone(),
-                                    &task_version.read().clone(),
-                                    &binding_version.read().clone(),
+                                    &option,
                                     &reason.read().clone(),
                                     &key,
                                 ) {
@@ -12839,6 +12946,20 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
         }
     });
+    let want_graph = project_id.clone();
+    let graph = use_resource(move || {
+        let p = bound.read().clone();
+        let want_graph = want_graph.clone();
+        async move {
+            if want_graph.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project_graph(&want_graph).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -12867,6 +12988,8 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         c.restart();
         let mut a = access;
         a.restart();
+        let mut g = graph;
+        g.restart();
     });
     let got_access = access.read();
     let structure_denied = !owner_write_visible((*got_access).as_ref());
@@ -12937,6 +13060,51 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         None
     };
     let want = if show_milestones { want } else { None };
+    let got_graph = graph.read();
+    let graph_ok = matches!((*got_graph).as_ref(), Some(Ok(Some(found))) if graph_scoped(found, &project_id));
+    let graph_owned = match (*got_graph).as_ref() {
+        Some(Ok(Some(found))) if graph_ok => Some(found.clone()),
+        _ => None,
+    };
+    let picked_id = picked_milestone.as_ref().map(|found| found.id.clone());
+    let assign_opts = match (&graph_owned, &picked_id) {
+        (Some(found), Some(id)) => assign_options(found, id),
+        _ => Vec::new(),
+    };
+    let unassign_opts = match (&graph_owned, &picked_id) {
+        (Some(found), Some(id)) => unassign_options(found, id),
+        _ => Vec::new(),
+    };
+    let tasks_ready = graph_owned.is_some();
+    let graph_error = match (*got_graph).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_graph = Callback::new(move |_: ()| {
+        let mut r = graph;
+        r.restart();
+    });
+    let graph_fail_visible = section_fail_visible((*got_graph).as_ref());
+    let tasks_key = format!(
+        "{}-{}-{}",
+        tasks_ready,
+        assign_opts
+            .iter()
+            .map(|option| format!(
+                "{}:{}:{}:{}",
+                option.id, option.version, option.binding_version, option.state
+            ))
+            .collect::<Vec<String>>()
+            .join(","),
+        unassign_opts
+            .iter()
+            .map(|option| format!(
+                "{}:{}:{}:{}",
+                option.id, option.version, option.binding_version, option.state
+            ))
+            .collect::<Vec<String>>()
+            .join(",")
+    );
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Work packages",
@@ -12990,28 +13158,37 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                         {fail_block(error, retry_costs)}
                                     }
                                 }
+                                if graph_fail_visible {
+                                    if let Some(error) = &graph_error {
+                                        {fail_block(error, retry_graph)}
+                                    }
+                                }
                                 if structure_locked_visible {
                                     p { class: "proj-muted", role: "status", "{STRUCTURE_LOCKED_TEXT}" }
                                 }
                                 if !structure_denied {
                                 TaskAssignPanel {
-                                    key: "structure-assign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}",
+                                    key: "structure-assign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{tasks_key}",
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
                                     project_state: project_state.clone(),
                                     project_version,
                                     milestone: milestone.clone(),
+                                    tasks: assign_opts.clone(),
+                                    tasks_ready,
                                     on_saved: reload_structure,
                                 }
                                 }
                                 if !structure_denied {
                                 TaskUnassignPanel {
-                                    key: "structure-unassign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}",
+                                    key: "structure-unassign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{tasks_key}",
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
                                     project_state: project_state.clone(),
                                     project_version,
                                     milestone: milestone.clone(),
+                                    tasks: unassign_opts.clone(),
+                                    tasks_ready,
                                     on_saved: reload_structure,
                                 }
                                 }
@@ -15507,6 +15684,130 @@ mod tests {
         assert_eq!(member[0].id, "cost-1");
         assert!(linkable_actual_options(&[], Some(false)).is_empty());
         assert!(linkable_actual_options(&[], Some(true)).is_empty());
+    }
+
+    fn gtask(id: &str, version: i64, milestone: Option<&str>, binding: Option<i64>) -> GraphTask {
+        GraphTask {
+            id: id.to_owned(),
+            title: format!("Work {id}"),
+            state: "ready".to_owned(),
+            version,
+            assignee_user_id: "user-2".to_owned(),
+            milestone_id: milestone.map(|found| found.to_owned()),
+            binding_version: binding,
+        }
+    }
+
+    #[test]
+    fn assign_options_follow_graph_binding() {
+        let graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: Vec::new(),
+            tasks: vec![
+                gtask("task-1", 2, None, None),
+                gtask("task-2", 3, Some("ms-2"), Some(2)),
+                gtask("task-3", 1, Some("milestone-1"), Some(1)),
+                gtask("task-4", 1, Some("milestone-1"), None),
+                gtask("", 1, None, None),
+            ],
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        let assign = assign_options(&graph, "milestone-1");
+        assert_eq!(
+            assign
+                .iter()
+                .map(|option| (option.id.as_str(), option.binding_version))
+                .collect::<Vec<_>>(),
+            vec![("task-1", 0), ("task-2", 2)]
+        );
+        assert_eq!(assign[0].version, 2);
+        assert_eq!(assign[1].version, 3);
+        let unassign = unassign_options(&graph, "milestone-1");
+        assert_eq!(
+            unassign
+                .iter()
+                .map(|option| (option.id.as_str(), option.binding_version))
+                .collect::<Vec<_>>(),
+            vec![("task-3", 1)]
+        );
+        assert!(find_task_option(&assign, "task-2").is_some());
+        assert!(find_task_option(&assign, "task-3").is_none());
+        assert!(find_task_option(&unassign, "task-3").is_some());
+        assert!(!graph_scoped(&graph, "project-2"));
+        assert!(graph_scoped(&graph, "project-1"));
+    }
+
+    #[test]
+    fn assign_option_draft_uses_graph_versions_and_rejects_foreign_package() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let package = mile("planned", 2);
+        let option = TaskOption {
+            id: "task-9".to_owned(),
+            title: "Pour slab".to_owned(),
+            state: "ready".to_owned(),
+            version: 4,
+            binding_version: 0,
+        };
+        let draft = assign_task_option_draft(
+            "project-1",
+            5,
+            &package,
+            &option,
+            "Assign the prepared task.",
+            &assign_task_key(nonce),
+        )
+        .expect("assign draft from option");
+        assert_eq!(draft.task_id, "task-9");
+        assert_eq!(draft.task_version, 4);
+        assert_eq!(draft.binding_version, 0);
+        assert_eq!(draft.milestone_id, "milestone-1");
+        assert_eq!(draft.milestone_version, 2);
+        assert_eq!(draft.expected_version, 5);
+        let mut foreign = mile("planned", 2);
+        foreign.project_id = "project-2".to_owned();
+        assert_eq!(
+            assign_task_option_draft(
+                "project-1",
+                5,
+                &foreign,
+                &option,
+                "Assign the prepared task.",
+                &assign_task_key(nonce),
+            )
+            .expect_err("cross-project assign option"),
+            "Reload the work breakdown and try again."
+        );
+        let bound = TaskOption {
+            binding_version: 3,
+            version: 2,
+            ..option.clone()
+        };
+        let removed = unassign_task_option_draft(
+            "project-1",
+            6,
+            &bound,
+            "Remove the finished task.",
+            &unassign_task_key(nonce),
+        )
+        .expect("unassign draft from option");
+        assert_eq!(removed.task_version, 2);
+        assert_eq!(removed.binding_version, 3);
+        assert!(unassign_task_option_draft(
+            "project-1",
+            6,
+            &option,
+            "Remove the finished task.",
+            &unassign_task_key(nonce),
+        )
+        .is_err());
     }
 
     #[test]

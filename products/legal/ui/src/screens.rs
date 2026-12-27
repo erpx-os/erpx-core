@@ -14921,6 +14921,29 @@ pub fn record_full_href(
     }
 }
 
+pub fn knowledge_citation_href(
+    holding_slug: &str,
+    source: &LegalKnowledgeSource,
+    as_of: &str,
+) -> Option<String> {
+    let source_id = if source.kind == "law" {
+        format!("law:{}", source.id)
+    } else {
+        source.source_id.clone()
+    };
+    if !path_segment(holding_slug) || !path_segment(&source_id) {
+        return None;
+    }
+    let base = format!("/holdings/{holding_slug}/services/legal/citations/{source_id}");
+    if as_of.is_empty() {
+        Some(base)
+    } else if valid_citation_date(as_of) {
+        Some(format!("{base}?asOf={as_of}"))
+    } else {
+        None
+    }
+}
+
 fn not_found(title: &str) -> Element {
     rsx! {
         div { class: "leg-empty",
@@ -16713,7 +16736,8 @@ pub fn CitationList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
     }
 }
 
-fn knowledge_block(source: &LegalKnowledgeSource) -> Element {
+fn knowledge_block(source: &LegalKnowledgeSource, holding_slug: &str, as_of: &str) -> Element {
+    let citation_href = knowledge_citation_href(holding_slug, source, as_of);
     let kind_label = if source.kind == "law" { "Law" } else { "Reviewed document" };
     let document_label = if source.name.is_empty() {
         if source.revision_label.is_empty() {
@@ -16743,6 +16767,11 @@ fn knowledge_block(source: &LegalKnowledgeSource) -> Element {
                 div { class: "leg-field", dt { "Citation source" } dd { "{source.source_id}" } }
             }
             blockquote { "{source.excerpt}" }
+            if let Some(href) = &citation_href {
+                p {
+                    a { href: "{href}", "Open citation and original" }
+                }
+            }
             p { class: "leg-muted", "{source.document_id} · SHA-256 {source.checksum}" }
         }
     }
@@ -16855,14 +16884,14 @@ pub fn KnowledgeList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element 
                             }
                             div { class: "leg-rows",
                                 for source in result.sources.clone() {
-                                    {knowledge_block(&source)}
+                                    {knowledge_block(&source, &holding_slug, &result.as_of)}
                                 }
                             }
                             if !result.authored_items.is_empty() {
                                 h3 { class: "leg-h2", "Authored items" }
                                 div { class: "leg-rows",
                                     for source in result.authored_items.clone() {
-                                        {knowledge_block(&source)}
+                                        {knowledge_block(&source, &holding_slug, &result.as_of)}
                                     }
                                 }
                             }
@@ -21023,11 +21052,19 @@ fn report_register_block(row: &ReportRegister) -> Element {
     }
 }
 
-fn report_upcoming_block(row: &ReportUpcoming) -> Element {
+fn report_upcoming_block(row: &ReportUpcoming, holding_slug: &str) -> Element {
+    let record_href = record_full_href(holding_slug, &row.kind, &row.id, None);
     rsx! {
         article {
             dl { class: "leg-fields",
-                div { class: "leg-field", dt { "Title" } dd { "{row.title}" } }
+                div { class: "leg-field", dt { "Title" } dd {
+                    if let Some(href) = &record_href {
+                        a { href: "{href}", "{row.title}" }
+                    }
+                    if record_href.is_none() {
+                        "{row.title}"
+                    }
+                } }
                 div { class: "leg-field", dt { "Register" } dd { "{row.kind}" } }
                 div { class: "leg-field", dt { "Due date" } dd { "{row.due_date}" } }
                 div { class: "leg-field", dt { "Owner" } dd { "{row.owner_id}" } }
@@ -21173,7 +21210,7 @@ pub fn ReportsList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                             h3 { class: "leg-h2", "Due within 90 days" }
                             div { class: "leg-rows",
                                 for row in result.upcoming.clone() {
-                                    {report_upcoming_block(&row)}
+                                    {report_upcoming_block(&row, &holding_slug)}
                                 }
                             }
                         }

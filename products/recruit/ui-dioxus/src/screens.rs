@@ -4228,6 +4228,19 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
     let mut picked_candidate = use_signal(|| None::<String>);
     let mut picked_application = use_signal(|| None::<String>);
     let mut picked_handoff = use_signal(|| None::<String>);
+    let fifth = port.clone();
+    let application_record = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let stamp = flight_stamp(&p);
+            let want = picked_application.read().clone();
+            let outcome = match want {
+                Some(id) => p.get_application_detail(&id).await,
+                None => Ok(None),
+            };
+            stamp_guard(&stamp, &flight_stamp(&p), outcome)
+        }
+    });
     let got_reqs = requisitions.read();
     let (req_value, req_caption) = tile(view((*got_reqs).as_ref()), |page: &RequisitionPage| {
         page.items.len()
@@ -4286,6 +4299,13 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
     let want_candidate = picked_candidate.read().clone();
     let want_application = picked_application.read().clone();
     let want_handoff = picked_handoff.read().clone();
+    let application_record_pending =
+        *application_record.state().read() == UseResourceState::Pending;
+    let got_application_record = application_record.read();
+    let retry_application_record = Callback::new(move |_: ()| {
+        let mut r = application_record;
+        r.restart();
+    });
     let picked_candidate_detail = candidates_now
         .iter()
         .find(|candidate| Some(&candidate.id) == want_candidate.as_ref())
@@ -4396,7 +4416,22 @@ fn recruit_home_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> Elemen
                     }
                 }
                 if let Some(app) = &picked_application_detail {
-                    { home_application_detail(app) }
+                    match application_view(
+                        application_record_pending,
+                        (*got_application_record).as_ref(),
+                        want_application.as_deref(),
+                    ) {
+                        View::Ready(Some(detail)) => rsx! {
+                            { application_detail_full(detail) }
+                        },
+                        View::Fail(error) => rsx! {
+                            { home_application_detail(app) }
+                            { fail_block(error, retry_application_record) }
+                        },
+                        _ => rsx! {
+                            { home_application_detail(app) }
+                        },
+                    }
                 }
             }
             section { class: "rec-card", aria_label: "Consume accepted offers",

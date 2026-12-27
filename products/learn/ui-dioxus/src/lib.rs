@@ -29,6 +29,7 @@ pub use screens::{
     CourseList, CourseRecord, CourseRecordPane, CourseRecordPaneSection, CourseRecordSection, EnrollDraft, LearnAssignmentDraft, LearnCourseDraft, LearnGuard, LearnerRecord, LearnerRecordPane, LearnerRecordPaneSection, LearnerSettings, LearnHome, LearnIndex, MineList, learn_assignment_dirty, learn_course_dirty, learn_learner_dirty,
     RevokeDraft, WorkerCancelDraft, WorkerForm, WorkerMode, WorkerPrepareDraft, WorkerPreviewState,
     WorkerSource, WorkerSubmitDraft, actions_for_purchased, benefit_code_of,
+    benefit_continuation_href,
     can_check_eligibility, can_check_eligibility_purchased, can_consume,
     can_consume_purchased, can_create_course, can_create_course_purchased, can_read_evidence,
     evidence_cursor_for, evidence_line, evidence_lines, next_evidence_cursor,

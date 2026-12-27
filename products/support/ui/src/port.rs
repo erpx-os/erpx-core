@@ -1152,6 +1152,12 @@ pub struct DeskRequestParent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeskHandler {
+    pub user_id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeskRequestDetail {
     pub id: String,
     pub kind: String,
@@ -1159,6 +1165,7 @@ pub struct DeskRequestDetail {
     pub version: i64,
     pub title: String,
     pub actions: Vec<String>,
+    pub handlers: Vec<DeskHandler>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1920,6 +1927,8 @@ pub trait SupportPort: Send + Sync {
         _action: &'a str,
         _expected_version: i64,
         _note: &'a str,
+        _assignee_user_id: &'a str,
+        _purchase_order_id: &'a str,
         key: &'a str,
     ) -> Fut<'a, DeskRequestResult> {
         Box::pin(async move {
@@ -3023,6 +3032,27 @@ fn desk_request_detail_of(
             actions.push(action.to_owned());
         }
     }
+    let handlers = match data.get("handlers") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => {
+            let mut handlers = Vec::with_capacity(rows.len());
+            for row in rows {
+                let user_id = req_text(row, "user_id", "desk request handler")?;
+                let name = req_text(row, "name", "desk request handler")?;
+                if user_id.trim().is_empty() || name.trim().is_empty() {
+                    return Err(malformed("desk request handler"));
+                }
+                if !handlers
+                    .iter()
+                    .any(|listed: &DeskHandler| listed.user_id == user_id)
+                {
+                    handlers.push(DeskHandler { user_id, name });
+                }
+            }
+            handlers
+        }
+        Some(_) => return Err(malformed("desk request detail")),
+    };
     Ok(Some(DeskRequestDetail {
         id,
         kind,
@@ -3030,6 +3060,7 @@ fn desk_request_detail_of(
         version,
         title,
         actions,
+        handlers,
     }))
 }
 
@@ -3037,6 +3068,8 @@ fn desk_request_action_body(
     action: &str,
     expected_version: i64,
     note: &str,
+    assignee_user_id: &str,
+    purchase_order_id: &str,
 ) -> Result<String, SupportError> {
     let action = action.trim();
     if action.is_empty()
@@ -3051,12 +3084,34 @@ fn desk_request_action_body(
     if !bounded(note, 0, 1_000) {
         return Err(invalid("Shorten the action note."));
     }
-    Ok(serde_json::json!({
+    if action == "resolve" && !bounded(note, 2, 1_000) {
+        return Err(invalid(
+            "Add a resolution note of at least 2 characters.",
+        ));
+    }
+    let assignee = assignee_user_id.trim();
+    if action == "assign" && !bounded(assignee, 1, 160) {
+        return Err(invalid("Choose a handler for this request."));
+    }
+    let mut value = serde_json::json!({
         "action": action,
         "expectedVersion": expected_version,
         "note": note.trim(),
-    })
-    .to_string())
+    });
+    if action == "assign" {
+        value["assigneeUserId"] = Value::String(assignee.to_owned());
+    }
+    if action == "link-order" {
+        let order = purchase_order_id.trim();
+        if order.is_empty()
+            || order.chars().count() > 180
+            || order.chars().any(char::is_control)
+        {
+            return Err(invalid("Choose a purchase order."));
+        }
+        value["purchaseOrderId"] = serde_json::json!(order);
+    }
+    Ok(value.to_string())
 }
 
 fn change_body(id: &str, change: &TicketChangeInput) -> Result<String, SupportError> {
@@ -6426,6 +6481,8 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
         action: &'a str,
         expected_version: i64,
         note: &'a str,
+        assignee_user_id: &'a str,
+        purchase_order_id: &'a str,
         key: &'a str,
     ) -> Fut<'a, DeskRequestResult> {
         Box::pin(async move {
@@ -6433,12 +6490,25 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 return Err(invalid("Use a valid Idempotency-Key for this action."));
             }
             history_id(id, "desk request")?;
-            let body = desk_request_action_body(action, expected_version, note)?;
+            let body = desk_request_action_body(
+                action,
+                expected_version,
+                note,
+                assignee_user_id,
+                purchase_order_id,
+            )?;
             let url = self.requests_url(&format!("/{}/actions", escape(id)));
             let reply = self.post_at(&url, &body, Some(key))?;
             let data = data_of(&reply.body)?;
             let done = desk_request_result_of(&data)?;
-            if done.id != id {
+            let action = action.trim();
+            if done.id != id
+                || (action == "assign"
+                    && expected_version.checked_add(1) != Some(done.version))
+                || (action == "resolve"
+                    && (expected_version.checked_add(1) != Some(done.version)
+                        || !matches!(done.state.as_str(), "resolved" | "fulfilled")))
+            {
                 return Err(malformed("desk request result"));
             }
             Ok(done)
@@ -9099,6 +9169,8 @@ mod tests {
             "submit",
             1,
             "",
+            "",
+            "",
             "support-desk-act-001",
         ))
         .expect("submit");
@@ -9121,6 +9193,8 @@ mod tests {
             "{}",
             calls[0].0
         );
+        assert!(!calls[0].0.contains("assigneeUserId"), "{}", calls[0].0);
+        assert!(!calls[0].0.contains("purchaseOrderId"), "{}", calls[0].0);
         let missing = Rec::new(
             404,
             r#"{"error":{"code":"REQUEST_NOT_FOUND","message":"gone"}}"#,
@@ -9142,10 +9216,222 @@ mod tests {
             r#"{"data":{"request":{"id":"req-9","kind":"service","state":"draft","version":1,"title":"Fix pump"},"actions":["submit"]},"context":{}}"#,
         );
         let port = http(rec.clone());
-        let err = run(port.act_desk_request_with_key("req-9", "submit", 1, "", ""))
+        let err = run(port.act_desk_request_with_key("req-9", "submit", 1, "", "", "", ""))
             .expect_err("bad key must fail");
         assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
         assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_desk_request_assign_posts_handler_and_resolve_requires_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"queued","version":2},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        let assigned = run(port.act_desk_request_with_key(
+            "req-9",
+            "assign",
+            1,
+            "",
+            " user-1 ",
+            "",
+            "support-desk-act-002",
+        ))
+        .expect("assign");
+        assert_eq!(assigned.id, "req-9");
+        assert_eq!(assigned.state, "queued");
+        assert_eq!(assigned.version, 2);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/requests/req-9/actions"
+        );
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("support-desk-act-002")
+        );
+        assert!(
+            calls[0].0.contains(r#""assigneeUserId":"user-1""#),
+            "{}",
+            calls[0].0
+        );
+        assert!(!calls[0].0.contains("purchaseOrderId"), "{}", calls[0].0);
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"queued","version":2},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.act_desk_request_with_key(
+            "req-9",
+            "assign",
+            1,
+            "",
+            "  ",
+            "",
+            "support-desk-act-003",
+        ))
+        .expect_err("assign without handler must fail");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty());
+        let stale = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"queued","version":1},"context":{}}"#,
+        );
+        let err = run(http(stale).act_desk_request_with_key(
+            "req-9",
+            "assign",
+            1,
+            "",
+            "user-1",
+            "",
+            "support-desk-act-002",
+        ))
+        .expect_err("stale assign receipt");
+        assert!(matches!(err, SupportError::Unavailable(_)));
+        for state in ["resolved", "fulfilled"] {
+            let body = format!(
+                r#"{{"data":{{"id":"req-9","state":"{state}","version":2}},"context":{{}}}}"#
+            );
+            let rec = Rec::new(200, &body);
+            let port = http(rec.clone());
+            let done = run(port.act_desk_request_with_key(
+                "req-9",
+                "resolve",
+                1,
+                " pump replaced ",
+                "user-ignored",
+                "",
+                "support-desk-act-004",
+            ))
+            .expect("resolve");
+            assert_eq!(done.state, state);
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 1);
+            assert!(
+                !calls[0].0.contains("assigneeUserId"),
+                "{}",
+                calls[0].0
+            );
+            assert!(
+                calls[0].0.contains(r#""note":"pump replaced""#),
+                "{}",
+                calls[0].0
+            );
+        }
+        let plain = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"in_progress","version":2},"context":{}}"#,
+        );
+        let err = run(http(plain).act_desk_request_with_key(
+            "req-9",
+            "resolve",
+            1,
+            "pump replaced",
+            "",
+            "",
+            "support-desk-act-004",
+        ))
+        .expect_err("unresolved receipt must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)));
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"resolved","version":2},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        let err = run(port.act_desk_request_with_key(
+            "req-9",
+            "resolve",
+            1,
+            " x ",
+            "",
+            "",
+            "support-desk-act-004",
+        ))
+        .expect_err("resolve without a note must fail locally");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn http_desk_request_link_order_posts_purchase_order() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"in_progress","version":3},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        let linked = run(port.act_desk_request_with_key(
+            "req-9",
+            "link-order",
+            2,
+            " ",
+            "",
+            " order-7 ",
+            "support-desk-act-005",
+        ))
+        .expect("link order");
+        assert_eq!(linked.state, "in_progress");
+        assert_eq!(linked.version, 3);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].0.contains(r#""purchaseOrderId":"order-7""#),
+            "{}",
+            calls[0].0
+        );
+        assert!(!calls[0].0.contains("assigneeUserId"), "{}", calls[0].0);
+        let err = run(port.act_desk_request_with_key(
+            "req-9",
+            "link-order",
+            2,
+            "",
+            "",
+            " ",
+            "support-desk-act-006",
+        ))
+        .expect_err("link order needs an order");
+        assert!(matches!(err, SupportError::Invalid(_)), "{err:?}");
+        assert_eq!(rec.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_desk_request_detail_reads_deduped_handlers() {
+        let body = r#"{"data":{"request":{"id":"req-9","kind":"service","state":"queued","version":1,"title":"Fix pump"},"actions":["assign"],"handlers":[{"user_id":"user-1","responsibility":"lead","name":"Ada"},{"user_id":"user-1","responsibility":"lead","name":"Ada"},{"user_id":"user-2","responsibility":"member","name":"Ben"}]},"context":{}}"#;
+        let detail = run(http(Rec::new(200, body)).get_desk_request_detail("req-9"))
+            .expect("detail")
+            .expect("row");
+        assert_eq!(detail.handlers.len(), 2);
+        assert_eq!(detail.handlers[0].user_id, "user-1");
+        assert_eq!(detail.handlers[0].name, "Ada");
+        assert_eq!(detail.handlers[1].user_id, "user-2");
+        let absent = run(http(Rec::new(
+            200,
+            r#"{"data":{"request":{"id":"req-9","kind":"service","state":"draft","version":1,"title":"Fix pump"},"actions":["submit"]},"context":{}}"#,
+        ))
+        .get_desk_request_detail("req-9"))
+        .expect("detail")
+        .expect("row");
+        assert!(absent.handlers.is_empty());
+        let detail_with = |handlers: &str| {
+            http(Rec::new(
+                200,
+                &format!(
+                    r#"{{"data":{{"request":{{"id":"req-9","kind":"service","state":"queued","version":1,"title":"Fix pump"}},"actions":["assign"],"handlers":{handlers}}},"context":{{}}}}"#
+                ),
+            ))
+        };
+        for bad in [
+            r#""Ada""#,
+            r#"[{"user_id":"user-1","name":" "}]"#,
+            r#"[{"user_id":" ","name":"Ada"}]"#,
+            r#"[{"name":"Ada"}]"#,
+        ] {
+            assert!(matches!(
+                run(detail_with(bad).get_desk_request_detail("req-9")),
+                Err(SupportError::Unavailable(_))
+            ));
+        }
     }
 
     #[test]
@@ -9266,6 +9552,8 @@ mod tests {
                 "req-9",
                 "submit",
                 1,
+                "",
+                "",
                 "",
                 "support-desk-act-001",
             )),

@@ -8,7 +8,8 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_legal_product_ui::port::{
     Fut, HttpLegalPort, KINDS, RECORD_SECTIONS, LEGAL_RELEASE_SCOPE, LegalDetail, LegalError,
     LegalPort,
-    LegalRecord, RELATIONS, RecordActivity, RecordFacts, RecordHold, RecordPage, RecordReference,
+    LegalKnowledgeSource, LegalRecord, RELATIONS, RecordActivity, RecordFacts, RecordHold,
+    RecordPage, RecordReference,
     ReleaseEvidence,
     THAILAND_PACK_VERSION,
     THAILAND_REVIEW_PACK, THAILAND_TEMPLATES,
@@ -26,7 +27,8 @@ use erpx_legal_product_ui::screens::{
     RuleSectionRecord,
     TemplateRecord, TemplateSectionRecord, View,
     board_kind, error_line,
-    executed_review_locked, kind_title, read_retryable, record_list_href, record_rows, retryable,
+    executed_review_locked, kind_title, knowledge_citation_href, read_retryable, record_list_href,
+    record_rows, retryable,
     text_review_approve_locked, view,
 };
 
@@ -4547,6 +4549,53 @@ fn http_knowledge_replay_is_read_only() {
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert!(calls.iter().all(|call| call.0 == "GET"));
+}
+
+#[test]
+fn knowledge_citation_href_links_document_and_law_sources() {
+    let document = LegalKnowledgeSource {
+        id: "chunk1".to_owned(),
+        source_id: "document:chunk1".to_owned(),
+        kind: "document".to_owned(),
+        item_id: "r1".to_owned(),
+        title: "Review NDA".to_owned(),
+        document_id: "d1".to_owned(),
+        name: "nda.txt".to_owned(),
+        revision_label: String::new(),
+        version: 3,
+        checksum: "abc123".to_owned(),
+        excerpt: "Reviewed passage excerpt".to_owned(),
+        page: None,
+        section: String::new(),
+        effective_from: String::new(),
+    };
+    let mut law = document.clone();
+    law.id = "chunk9".to_owned();
+    law.source_id = "law:chunk9".to_owned();
+    law.kind = "law".to_owned();
+    assert_eq!(
+        knowledge_citation_href("acme", &document, "2024-02-29").as_deref(),
+        Some("/holdings/acme/services/legal/citations/document:chunk1?asOf=2024-02-29")
+    );
+    assert_eq!(
+        knowledge_citation_href("acme", &law, "2024-02-29").as_deref(),
+        Some("/holdings/acme/services/legal/citations/law:chunk9?asOf=2024-02-29")
+    );
+    assert_eq!(
+        knowledge_citation_href("acme", &document, "").as_deref(),
+        Some("/holdings/acme/services/legal/citations/document:chunk1")
+    );
+    let mut raw = document.clone();
+    raw.source_id = "chunk1".to_owned();
+    assert_eq!(
+        knowledge_citation_href("acme", &raw, "2024-02-29").as_deref(),
+        Some("/holdings/acme/services/legal/citations/chunk1?asOf=2024-02-29")
+    );
+    assert_eq!(knowledge_citation_href("", &document, "2024-02-29"), None);
+    assert_eq!(knowledge_citation_href("acme", &document, "2024-02-30"), None);
+    let mut bad = document.clone();
+    bad.source_id = "document/bad".to_owned();
+    assert_eq!(knowledge_citation_href("acme", &bad, "2024-02-29"), None);
 }
 
 #[test]

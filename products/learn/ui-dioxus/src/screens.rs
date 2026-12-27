@@ -1132,6 +1132,28 @@ pub fn benefit_code_of(detail: &AssignmentDetail) -> Option<String> {
         .map(str::to_owned)
 }
 
+pub fn benefit_continuation_href(
+    holding_slug: &str,
+    detail: &AssignmentDetail,
+) -> Option<String> {
+    let slug = holding_slug.trim();
+    if slug.is_empty()
+        || slug.len() > 128
+        || !slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        })
+    {
+        return None;
+    }
+    if detail.handoff.is_none() {
+        return None;
+    }
+    benefit_code_of(detail)?;
+    Some(format!(
+        "/holdings/{slug}/people-organization/benefits/enrollments"
+    ))
+}
+
 pub fn can_check_eligibility(detail: &AssignmentDetail) -> bool {
     detail.version >= 1
         && !detail.learner_id.trim().is_empty()
@@ -2885,7 +2907,7 @@ fn progress_bar(progress: &Progress) -> Element {
     }
 }
 
-fn enrollment_detail(detail: &AssignmentDetail) -> Element {
+fn enrollment_detail(detail: &AssignmentDetail, holding_slug: &str) -> Element {
     let assignment = &detail.assignment;
     let score = match assignment.score_bps {
         Some(_) => score_text(assignment.score_bps),
@@ -2951,6 +2973,10 @@ fn enrollment_detail(detail: &AssignmentDetail) -> Element {
             }
             if let Some(code) = &detail.benefit_code {
                 p { class: "lrn-muted", "Benefit continuation available · {code}" }
+            }
+            if let Some(href) = benefit_continuation_href(holding_slug, detail) {
+                a { class: "lrn-btn lrn-btn-ghost", href: "{href}", "Review your Benefits eligibility" }
+                p { class: "lrn-muted", "Benefits checks the current employee, enrollment window and retained certificate before creating coverage." }
             }
         }
     }
@@ -7557,7 +7583,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, revoke_resumable(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_stale(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, consume_resumable(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), consume_stale(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail, &holding_slug)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, revoke_resumable(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_stale(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, consume_resumable(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), consume_stale(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                         View::Ready(None) => not_found("Assignment not found"),
                     }
                 }
@@ -9066,7 +9092,7 @@ pub fn AssignmentRecord(
                 match scoped_view((*got).as_ref(), &scope_now) {
                     View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(AssignmentRead::Detail(detail))) => rsx! { {enrollment_detail(detail)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, revoke_resumable(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_stale(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, consume_resumable(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), consume_stale(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
+                    View::Ready(Some(AssignmentRead::Detail(detail))) => rsx! { {enrollment_detail(detail, &holding_slug)} {documents_block("Course material", cdoc_effective_page.as_ref(), cdocs_waiting && cdoc_effective_page.is_none(), cdocs_blocked, cdocs_error.as_ref(), retry_cdocs, cdoc_manage, &port)} {documents_block("Completion certificate", doc_effective_page.as_ref(), docs_waiting && doc_effective_page.is_none(), docs_blocked, docs_error.as_ref(), retry_docs, doc_manage, &port)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} {certificate_revoke_block(detail, shown_purchases.as_ref(), &revoke_reason_now, revoke_saving, revoke_resumable(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_stale(&revoke_draft.read().clone(), revoke_error.as_ref(), Some(detail), shown_purchases.as_ref()), revoke_saved.as_ref(), revoke_error.as_ref(), revoke_handlers)} {benefit_block(detail, shown_purchases.as_ref(), &benefit_date_now, &benefit_election_now, checking, shown_facts.as_ref(), facts_missing, consuming, consume_resumable(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), consume_stale(&benefit_draft.read().clone(), benefit_error.as_ref(), Some(detail), shown_purchases.as_ref(), shown_facts.as_ref()), saved_receipt.as_ref(), check_error.as_ref(), benefit_error.as_ref(), benefit_handlers)} },
                     View::Ready(Some(AssignmentRead::Summary(item))) => rsx! { {assignment_summary(item)} },
                     View::Ready(None) => not_found("Assignment not found"),
                 }
@@ -9488,7 +9514,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                     match scoped_view((*got_record).as_ref(), &scope_now) {
                         View::Wait => rsx! { p { class: "lrn-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
-                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
+                        View::Ready(Some(detail)) => rsx! { {enrollment_detail(detail, &holding_slug)} {enrollment_actions(detail, shown_purchases.as_ref(), act_now, &attendance_now, &score_now, &evidence_now, &reason_now, &attach_now, &cert_from_now, &cert_until_now, saving, change_resumable(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), change_stale(&draft.read().clone(), write_error.as_ref(), Some(detail), shown_purchases.as_ref()), saved_detail.as_ref(), write_error.as_ref(), handlers)} },
                         View::Ready(None) => not_found("Enrollment not found"),
                     }
                 }
@@ -11048,7 +11074,7 @@ mod tests {
     use super::*;
     use crate::port::{
         CAP_ASSIGNMENTS, CAP_CERTIFICATES, CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS,
-        Certificate, PurchaseControl, PurchaseControls, WorkerEngagement, WorkerNamed,
+        Certificate, Handoff, PurchaseControl, PurchaseControls, WorkerEngagement, WorkerNamed,
         WorkerPersonRef, WorkerPlacement,
     };
 
@@ -11440,6 +11466,42 @@ mod tests {
             "2026-02-01"
         )
         .is_none());
+    }
+
+    #[test]
+    fn benefit_continuation_href_needs_handoff_code_and_valid_slug() {
+        let mut ready = detail("completed", "", true, false);
+        ready.handoff = Some(Handoff {
+            id: "h1".to_owned(),
+            status: "ready".to_owned(),
+            eligibility_code: "ELIG-7".to_owned(),
+            source_assignment_version: 2,
+        });
+        ready.benefit_code = Some("BENEFIT-9".to_owned());
+        assert_eq!(
+            benefit_continuation_href("acme", &ready),
+            Some("/holdings/acme/people-organization/benefits/enrollments".to_owned())
+        );
+        assert_eq!(
+            benefit_continuation_href(" acme ", &ready),
+            Some("/holdings/acme/people-organization/benefits/enrollments".to_owned())
+        );
+        let mut no_code = ready.clone();
+        no_code.benefit_code = None;
+        assert_eq!(benefit_continuation_href("acme", &no_code), None);
+        let mut blank_code = ready.clone();
+        blank_code.benefit_code = Some("  ".to_owned());
+        assert_eq!(benefit_continuation_href("acme", &blank_code), None);
+        let mut no_handoff = ready.clone();
+        no_handoff.handoff = None;
+        assert_eq!(benefit_continuation_href("acme", &no_handoff), None);
+        for slug in ["", "Acme", "a/b", "a b", "..", "acme!"] {
+            assert_eq!(benefit_continuation_href(slug, &ready), None);
+        }
+        assert_eq!(
+            benefit_continuation_href(&"a".repeat(129), &ready),
+            None
+        );
     }
 
     #[test]

@@ -5,7 +5,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Context, Transport, TransportResponse};
 use erpx_support_product_ui::port::{
     BindEvidence, CreateDeskRequest, CreateIncident, CreatePortalBinding, CreateSession,
-    CreateSlaPolicy, CreateTicket, DeskRequestDetail, DeskRequestItem, DeskRequestResult,
+    CreateSlaPolicy, CreateTicket, DeskHandler, DeskRequestDetail, DeskRequestItem,
+    DeskRequestResult,
     EvidenceItem,
     EvidenceWorkspace, Fut,
     HttpSupportPort, Incident,
@@ -24,7 +25,8 @@ use erpx_support_product_ui::screens::{
     build_create_general, build_revoke_evidence, build_service_team_input, case_tickets,
     CASE_DENIED_TEXT, CaseRecord, DESK_CONFLICT_TEXT, DeskRecord, IncidentRecord, PortalList,
     PortalRecord, SessionRecord,
-    customer_portal_href, desk_fallback_request, desk_request_actions, desk_request_conflict,
+    customer_portal_href, desk_fallback_request, desk_request_action_label,
+    desk_request_actions, desk_request_conflict,
     desk_request_mutating, desk_tickets, error_line,
     evidence_ready, incident_actions, incident_event_row, incident_rows, is_case_ticket,
     is_desk_ticket, key_plan, portal_actions, portal_ready, portal_row, retryable,
@@ -5414,6 +5416,7 @@ fn desk_record_request_id_renders_server_submit_action() {
                 "submit".to_owned(),
                 "cancel".to_owned(),
             ],
+            handlers: Vec::new(),
         }),
         ..Default::default()
     };
@@ -5450,6 +5453,10 @@ fn desk_detail_fixture(actions: Vec<String>) -> DeskRequestDetail {
         version: 1,
         title: "Fix pump".to_owned(),
         actions,
+        handlers: vec![DeskHandler {
+            user_id: "user-1".to_owned(),
+            name: "Ada".to_owned(),
+        }],
     }
 }
 
@@ -5465,19 +5472,71 @@ fn desk_actions_offer_only_mutating_server_actions() {
         "link-order".to_owned(),
         "bogus".to_owned(),
     ]);
-    assert_eq!(desk_request_actions(&detail), vec!["submit", "cancel"]);
+    assert_eq!(
+        desk_request_actions(&detail),
+        vec!["submit", "cancel", "assign", "link-order"]
+    );
     assert!(desk_request_mutating("submit"));
+    assert!(desk_request_mutating("assign"));
     assert!(!desk_request_mutating("edit"));
     assert!(!desk_request_mutating("resource-request"));
-    assert!(build_desk_request_action(&detail, "edit", "").is_err());
-    assert!(build_desk_request_action(&detail, "bogus", "").is_err());
+    assert!(desk_request_mutating("link-order"));
+    assert_eq!(desk_request_action_label("assign"), "Assign handler");
+    assert_eq!(desk_request_action_label("link-order"), "Link purchase order");
+    assert!(build_desk_request_action(&detail, "edit", "", "", "").is_err());
+    assert!(build_desk_request_action(&detail, "bogus", "", "", "").is_err());
     assert_eq!(
-        build_desk_request_action(&detail, "submit", " go ").expect("submit builds"),
-        ("submit".to_owned(), 1, "go".to_owned())
+        build_desk_request_action(&detail, "submit", " go ", "user-1", "order-ignored")
+            .expect("submit builds"),
+        (
+            "submit".to_owned(),
+            1,
+            "go".to_owned(),
+            String::new(),
+            String::new()
+        )
+    );
+    assert!(build_desk_request_action(&detail, "link-order", "", "", " ").is_err());
+    assert!(build_desk_request_action(&detail, "link-order", "", "", &"x".repeat(181)).is_err());
+    assert_eq!(
+        build_desk_request_action(&detail, "link-order", " ", "", " order-7 ").expect("link builds"),
+        (
+            "link-order".to_owned(),
+            1,
+            "".to_owned(),
+            String::new(),
+            "order-7".to_owned()
+        )
     );
     assert!(desk_request_conflict(&SupportError::Conflict("stale".into())));
     assert!(!desk_request_conflict(&SupportError::Unavailable("down".into())));
     assert!(DESK_CONFLICT_TEXT.contains("Reload"));
+}
+
+#[test]
+fn desk_assign_and_resolve_build_only_from_offered_actions() {
+    let detail = desk_detail_fixture(vec!["assign".to_owned(), "resolve".to_owned()]);
+    assert_eq!(
+        build_desk_request_action(&detail, "assign", "", " user-1 ", "").expect("assign builds"),
+        ("assign".to_owned(), 1, String::new(), "user-1".to_owned(), String::new())
+    );
+    assert!(build_desk_request_action(&detail, "assign", "", "", "").is_err());
+    assert!(build_desk_request_action(&detail, "assign", "", "user-9", "").is_err());
+    let submit_only = desk_detail_fixture(vec!["submit".to_owned()]);
+    assert!(build_desk_request_action(&submit_only, "assign", "", "user-1", "").is_err());
+    assert!(build_desk_request_action(&detail, "resolve", "", "", "").is_err());
+    assert!(build_desk_request_action(&detail, "resolve", " x ", "", "").is_err());
+    assert_eq!(
+        build_desk_request_action(&detail, "resolve", " pump replaced ", "user-1", "")
+            .expect("resolve builds"),
+        (
+            "resolve".to_owned(),
+            1,
+            "pump replaced".to_owned(),
+            String::new(),
+            String::new()
+        )
+    );
 }
 
 #[test]
@@ -6643,7 +6702,7 @@ fn ticket_record_failed_resolve_retry_keeps_selection_across_permissions() {
     assert!(!rt_shown(&tree).contains("Change recorded"));
 }
 
-type RtDeskActs = Vec<(String, String, i64, String, String)>;
+type RtDeskActs = Vec<(String, String, i64, String, String, String, String)>;
 
 struct RtDeskStub {
     detail: Arc<Mutex<DeskRequestDetail>>,
@@ -6694,6 +6753,8 @@ impl SupportPort for RtDeskStub {
         action: &'a str,
         expected_version: i64,
         note: &'a str,
+        assignee_user_id: &'a str,
+        purchase_order_id: &'a str,
         key: &'a str,
     ) -> Fut<'a, DeskRequestResult> {
         self.acts.lock().expect("acts lock").push((
@@ -6701,6 +6762,8 @@ impl SupportPort for RtDeskStub {
             action.to_owned(),
             expected_version,
             note.to_owned(),
+            assignee_user_id.to_owned(),
+            purchase_order_id.to_owned(),
             key.to_owned(),
         ));
         let fail = {
@@ -6774,7 +6837,9 @@ fn desk_request_submit_resends_exactly_after_unavailable() {
         assert_eq!(sent[0].1, "submit");
         assert_eq!(sent[0].2, 1);
         assert_eq!(sent[0].3, "");
-        assert!(!sent[0].4.is_empty());
+        assert_eq!(sent[0].4, "");
+        assert_eq!(sent[0].5, "");
+        assert!(!sent[0].6.is_empty());
     }
     assert!(rt_shown(&tree).contains("Outcome unknown"), "{}", rt_shown(&tree));
     rt_fill(&mut dom, &tree, "sup-desk-request-note", "Changed note");
@@ -6799,6 +6864,69 @@ fn desk_request_submit_resends_exactly_after_unavailable() {
     let shown = rt_shown(&tree);
     assert!(shown.contains("Request action recorded"), "{shown}");
     assert!(shown.contains("t1 is submitted (version 2)"), "{shown}");
+}
+
+#[test]
+fn desk_assign_and_resolve_require_handler_and_resolution_note() {
+    let (port, _detail, acts) = rt_desk(
+        desk_detail_fixture(vec!["assign".to_owned(), "resolve".to_owned()]),
+        Vec::new(),
+    );
+    let (mut dom, mut tree) = rt_desk_dom(port);
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Assign handler"), "{shown}");
+    assert!(shown.contains("Resolve request"), "{shown}");
+    assert!(shown.contains("Ada"), "{shown}");
+    rt_click(&mut dom, &tree, "Assign handler");
+    rt_pump(&mut dom, &mut tree);
+    assert!(
+        rt_shown(&tree).contains("Choose a handler for this request."),
+        "{}",
+        rt_shown(&tree)
+    );
+    assert!(acts.lock().expect("acts lock").is_empty());
+    rt_click(&mut dom, &tree, "Resolve request");
+    rt_pump(&mut dom, &mut tree);
+    assert!(
+        rt_shown(&tree).contains("Add a resolution note of at least 2 characters."),
+        "{}",
+        rt_shown(&tree)
+    );
+    assert!(acts.lock().expect("acts lock").is_empty());
+}
+
+#[test]
+fn desk_request_link_order_requires_purchase_order_id() {
+    let mut detail = desk_detail_fixture(vec!["resolve".to_owned(), "link-order".to_owned()]);
+    detail.kind = "purchase".to_owned();
+    detail.state = "in_progress".to_owned();
+    detail.version = 3;
+    let (port, _detail, acts) = rt_desk(detail, Vec::new());
+    let (mut dom, mut tree) = rt_desk_dom(port);
+    let shown = rt_shown(&tree);
+    assert!(shown.contains("Link purchase order"), "{shown}");
+    assert!(shown.contains("Purchase order ID"), "{shown}");
+    rt_click(&mut dom, &tree, "Link purchase order");
+    rt_pump(&mut dom, &mut tree);
+    assert!(acts.lock().expect("acts lock").is_empty());
+    assert!(
+        rt_shown(&tree).contains("Choose a purchase order."),
+        "{}",
+        rt_shown(&tree)
+    );
+    rt_fill(&mut dom, &tree, "sup-desk-request-order", " order-7 ");
+    rt_pump(&mut dom, &mut tree);
+    rt_click(&mut dom, &tree, "Link purchase order");
+    rt_pump(&mut dom, &mut tree);
+    {
+        let sent = acts.lock().expect("acts lock");
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].1, "link-order");
+        assert_eq!(sent[0].2, 3);
+        assert_eq!(sent[0].5, "order-7");
+        assert!(!sent[0].6.is_empty());
+    }
+    assert!(rt_shown(&tree).contains("Request action recorded"), "{}", rt_shown(&tree));
 }
 
 #[test]
@@ -6883,12 +7011,12 @@ fn desk_request_held_intent_stays_with_originating_port() {
     rt_pump(&mut dom, &mut tree);
     rt_click(&mut dom, &tree, "Submit request");
     rt_pump(&mut dom, &mut tree);
-    let first_key = first_acts.lock().expect("acts lock")[0].4.clone();
+    let first_key = first_acts.lock().expect("acts lock")[0].6.clone();
     let resent = second_acts.lock().expect("acts lock");
     assert_eq!(resent.len(), 1);
     assert_eq!(resent[0].0, "t1");
     assert_eq!(resent[0].1, "submit");
     assert_eq!(resent[0].2, 1);
-    assert_ne!(resent[0].4, first_key);
+    assert_ne!(resent[0].6, first_key);
     assert!(rt_shown(&tree).contains("Request action recorded"), "{}", rt_shown(&tree));
 }

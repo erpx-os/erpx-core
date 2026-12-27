@@ -2734,6 +2734,88 @@ impl CitationLive {
     }
 }
 
+struct KnowledgeLive {
+    dom: VirtualDom,
+    tree: Tree,
+}
+
+impl KnowledgeLive {
+    fn start(fake: Fake) -> Self {
+        install();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(knowledge_list_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn settle(&mut self) {
+        let mut idle = 0;
+        for _ in 0..48 {
+            self.dom.process_events();
+            let mutations = self.dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            self.tree.apply(mutations);
+            idle = if done { idle + 1 } else { 0 };
+            if idle == 3 {
+                break;
+            }
+        }
+    }
+
+    fn send(&mut self, name: &str, data: Box<dyn Any>, id: ElementId) {
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(data)) as Rc<dyn Any>,
+            true,
+        );
+        self.dom
+            .runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, name, event, id);
+        self.settle();
+    }
+
+    fn click_submit(&mut self, needle: &str) {
+        let id = self.tree.submit_id(needle);
+        self.send("click", Box::new(Click), id);
+    }
+
+    fn type_label(&mut self, label: &str, value: &str) {
+        let id = self.tree.field_id(label);
+        self.send(
+            "input",
+            Box::new(FormText {
+                value: value.to_owned(),
+            }),
+            id,
+        );
+    }
+
+    fn showing(&self, needle: &str) -> bool {
+        self.tree.text_of(0).contains(needle)
+    }
+}
+
+#[test]
+fn knowledge_list_search_shows_citation_link_for_authorized_sources() {
+    let mut live = KnowledgeLive::start(Fake::sample());
+    assert!(live.showing("Search term"));
+    assert!(!live.showing("Open citation and original"));
+    live.type_label("Search term", "nda");
+    live.click_submit("Search documents and laws");
+    assert!(live.showing("Review NDA"));
+    assert!(live.showing("Labour Act"));
+    assert!(live.showing("Open citation and original"));
+    let mut denied_live = KnowledgeLive::start(Fake::failing(LegalError::Forbidden));
+    denied_live.type_label("Search term", "nda");
+    denied_live.click_submit("Search documents and laws");
+    assert!(denied_live.showing("does not include Legal"));
+    assert!(!denied_live.showing("Open citation and original"));
+    assert!(!denied_live.showing("Review NDA"));
+}
+
 #[test]
 fn citation_list_open_allowed_denied_and_failure_gate_citation_details() {
     let mut allowed = CitationLive::start(Fake::sample());
@@ -3053,6 +3135,7 @@ fn reports_list_renders_report_rows() {
     assert_has(&rendered, "Register status and SLA");
     assert_has(&rendered, "Due within 90 days");
     assert_has(&rendered, "MSA Acme renewal");
+    assert_has(&rendered, "/holdings/acme/services/legal/contract/c1");
     assert_has(&rendered, "2026-03-31");
     assert_has(&rendered, "Workflow status");
     assert_has(&rendered, "case event");

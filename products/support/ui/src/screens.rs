@@ -1974,6 +1974,8 @@ pub fn desk_request_mutating(action: &str) -> bool {
             | "resolve"
             | "confirm"
             | "reopen"
+            | "assign"
+            | "link-order"
     )
 }
 
@@ -2029,13 +2031,15 @@ pub fn desk_request_action_label(action: &str) -> String {
         "resolve" => "Resolve request".to_owned(),
         "confirm" => "Confirm request".to_owned(),
         "reopen" => "Reopen request".to_owned(),
+        "assign" => "Assign handler".to_owned(),
+        "link-order" => "Link purchase order".to_owned(),
         other => other.to_owned(),
     }
 }
 
 pub fn same_desk_request_action(
-    a: &(String, i64, String),
-    b: &(String, i64, String),
+    a: &(String, i64, String, String, String),
+    b: &(String, i64, String, String, String),
 ) -> bool {
     a == b
 }
@@ -2044,7 +2048,9 @@ pub fn build_desk_request_action(
     detail: &DeskRequestDetail,
     action: &str,
     note: &str,
-) -> Result<(String, i64, String), String> {
+    assignee_user_id: &str,
+    purchase_order_id: &str,
+) -> Result<(String, i64, String, String, String), String> {
     let action = action.trim();
     if !desk_request_mutating(action)
         || !desk_request_actions(detail)
@@ -2059,7 +2065,34 @@ pub fn build_desk_request_action(
     if !bounded_text(note, 0, 1_000) {
         return Err("Shorten the action note.".to_owned());
     }
-    Ok((action.to_owned(), detail.version, note.trim().to_owned()))
+    if action == "resolve" && !bounded_text(note, 2, 1_000) {
+        return Err("Add a resolution note of at least 2 characters.".to_owned());
+    }
+    let handler = if action == "assign" {
+        let wanted = assignee_user_id.trim();
+        if !detail.handlers.iter().any(|item| item.user_id == wanted) {
+            return Err("Choose a handler for this request.".to_owned());
+        }
+        wanted.to_owned()
+    } else {
+        String::new()
+    };
+    let order = if action == "link-order" {
+        let trimmed = purchase_order_id.trim();
+        if !bounded_text(trimmed, 1, 180) || trimmed.chars().any(char::is_control) {
+            return Err("Choose a purchase order.".to_owned());
+        }
+        trimmed.to_owned()
+    } else {
+        String::new()
+    };
+    Ok((
+        action.to_owned(),
+        detail.version,
+        note.trim().to_owned(),
+        handler,
+        order,
+    ))
 }
 
 pub fn source_support_href(base: &str, link: &SourceTicketLink) -> String {
@@ -11291,7 +11324,9 @@ fn desk_request_block(
     on_refresh: Callback<()>,
 ) -> Element {
     let mut note = use_signal(String::new);
-    let mut intent = use_signal(|| None::<(String, i64, String)>);
+    let mut handler = use_signal(String::new);
+    let mut purchase_order = use_signal(String::new);
+    let mut intent = use_signal(|| None::<(String, i64, String, String, String)>);
     let mut held_port = use_signal(|| None::<Arc<dyn SupportPort>>);
     let mut key = use_signal(String::new);
     let mut seq = use_signal(|| 0u64);
@@ -11311,11 +11346,17 @@ fn desk_request_block(
             let request_id = request_id.clone();
             let held_input = intent.peek().clone();
             match held_input {
-                Some((action, version, act_note)) => {
+                Some((action, version, act_note, act_handler, act_order)) => {
                     let held = key.peek().clone();
                     let done = p
                         .act_desk_request_with_key(
-                            &request_id, &action, version, &act_note, &held,
+                            &request_id,
+                            &action,
+                            version,
+                            &act_note,
+                            &act_handler,
+                            &act_order,
+                            &held,
                         )
                         .await
                         .map(Some);
@@ -11336,6 +11377,8 @@ fn desk_request_block(
         mutation_in_flight(intent.read().is_some(), receipt.is_some() || submit_error.is_some());
     let held_same_port = held_port_same(&held_port.read().clone(), &live_port.peek());
     let note_now = note.read().clone();
+    let handler_now = handler.read().clone();
+    let order_now = purchase_order.read().clone();
     let validation_now = validation.read().clone();
     let receipt_done = receipt.clone();
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
@@ -11386,6 +11429,8 @@ fn desk_request_block(
                             intent.set(None);
                             key.set(String::new());
                             note.set(String::new());
+                            handler.set(String::new());
+                            purchase_order.set(String::new());
                             validation.set(None);
                             let mut s = submit;
                             s.restart();
@@ -11402,6 +11447,32 @@ fn desk_request_block(
                         class: "sup-input",
                         value: "{note_now}",
                         oninput: move |event| note.set(event.value()),
+                    }
+                }
+                if actions.iter().any(|act| act == "assign") {
+                    label { class: "sup-form-label", for: "sup-desk-request-handler",
+                        "Handler"
+                        select {
+                            id: "sup-desk-request-handler",
+                            class: "sup-input",
+                            value: "{handler_now}",
+                            onchange: move |event| handler.set(event.value()),
+                            option { value: "", "Choose team member" }
+                            for person in request.handlers.clone() {
+                                option { key: "{person.user_id}", value: "{person.user_id}", "{person.name}" }
+                            }
+                        }
+                    }
+                }
+                if actions.iter().any(|act| act == "link-order") {
+                    label { class: "sup-form-label", for: "sup-desk-request-order",
+                        "Purchase order ID"
+                        input {
+                            id: "sup-desk-request-order",
+                            class: "sup-input",
+                            value: "{order_now}",
+                            oninput: move |event| purchase_order.set(event.value()),
+                        }
                     }
                 }
                 if let Some(message) = &validation_now {
@@ -11422,6 +11493,8 @@ fn desk_request_block(
                                     held_port.set(None);
                                     key.set(String::new());
                                     note.set(String::new());
+                                    handler.set(String::new());
+                                    purchase_order.set(String::new());
                                     validation.set(None);
                                     let mut s = submit;
                                     s.restart();
@@ -11453,6 +11526,8 @@ fn desk_request_block(
                                     &detail_for_submit,
                                     &act,
                                     &note.read(),
+                                    &handler.read(),
+                                    &purchase_order.read(),
                                 ) {
                                     Ok(input) => {
                                         validation.set(None);

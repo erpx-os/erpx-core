@@ -1175,6 +1175,15 @@ fn assignment_record_renders_evidence_and_certificate() {
     assert_has(&rendered, "ELIG-7");
     assert_has(&rendered, "Benefit handoff ready · ELIG-7");
     assert_has(&rendered, "Benefit continuation available · BENEFIT-9");
+    assert_has(&rendered, "Review your Benefits eligibility");
+    assert_has(
+        &rendered,
+        "/holdings/acme/people-organization/benefits/enrollments",
+    );
+    assert_has(
+        &rendered,
+        "Benefits checks the current employee, enrollment window and retained certificate before creating coverage.",
+    );
     assert_has(&rendered, "Waive");
     assert_has(&rendered, "Cancel");
     assert_has(&rendered, "Revocation reason");
@@ -1285,6 +1294,11 @@ fn assignment_deep_link_denied_read_no_stale_details_valid_overview() {
     assert_lacks(&denied_record, "Safety basics");
     assert_lacks(&denied_record, "evidence-sheet-42");
     assert_lacks(&denied_record, "cert-evidence-7");
+    assert_lacks(&denied_record, "Review your Benefits eligibility");
+    assert_lacks(
+        &denied_record,
+        "/holdings/acme/people-organization/benefits/enrollments",
+    );
 
     let valid_record = render(assignment_record_root, props(Fake::sample(), "a1"));
     assert_has(&valid_record, "Safety basics");

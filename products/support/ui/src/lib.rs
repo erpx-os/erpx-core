@@ -7,7 +7,7 @@ pub use port::{
     DeskRequestParent, DeskRequestResult,
     CustomerPortalFile, CustomerPortalItem, CustomerPortalWorkspace, PortalAcknowledge,
     PortalAcknowledgementResult,
-    CreateSession, CreateSlaPolicy, CreateTicket, DeskRequestDetail,
+    CreateSession, CreateSlaPolicy, CreateTicket, DeskHandler, DeskRequestDetail,
     EVIDENCE_MAX_BYTES, EvidenceCompletion,
     EvidenceItem, EvidencePurpose, EvidenceReservation, EvidenceScan, EvidenceSet,
     EvidenceSetLink, EvidenceUploadFile, EvidenceWorkspace, FieldSupportRead, Fut,
