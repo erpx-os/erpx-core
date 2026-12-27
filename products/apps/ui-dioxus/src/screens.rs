@@ -569,6 +569,7 @@ pub fn notification_state_line(read: Option<bool>, archived: Option<bool>) -> &'
     match (read, archived) {
         (_, Some(true)) => "Notification archived.",
         (Some(true), _) => "Marked read.",
+        (Some(false), None) => "Marked unread.",
         _ => "Notification updated.",
     }
 }
@@ -3930,6 +3931,14 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                                 onclick: move |_| do_state.call((read_id.clone(), Some(true), None)),
                                 "Mark read"
                             }
+                        } else {
+                            button {
+                                class: "app-btn app-btn-ghost app-reply-btn",
+                                aria_label: "Mark unread: {row.title}",
+                                disabled: submitting || locked || !scoped_now,
+                                onclick: move |_| do_state.call((read_id.clone(), Some(false), None)),
+                                "Mark unread"
+                            }
                         }
                         button {
                             class: "app-btn app-btn-ghost app-reply-btn",
@@ -6150,6 +6159,7 @@ mod comment_tests {
             archived: None,
         };
         assert!(same_notification_intent(&held, "n1", Some(true), None));
+        assert!(!same_notification_intent(&held, "n1", Some(false), None));
         assert!(!same_notification_intent(&held, "n1", None, Some(true)));
         assert!(!same_notification_intent(&held, "n2", Some(true), None));
         let down = AppsError::Unavailable("down".to_owned());
@@ -6168,7 +6178,7 @@ mod comment_tests {
             notification_state_line(None, Some(true)),
             "Notification archived."
         );
-        assert_eq!(notification_state_line(Some(false), None), "Notification updated.");
+        assert_eq!(notification_state_line(Some(false), None), "Marked unread.");
     }
 
     #[test]

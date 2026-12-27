@@ -3695,6 +3695,11 @@ fn mock_notification_filters_and_state_receipts() {
     let receipt = run(mock.set_notification_state("n1", None, Some(true), "key-00000001"))
         .expect("archive receipt");
     assert_eq!(receipt.archived_at, Some(222));
+    let receipt = run(mock.set_notification_state("n1", Some(false), None, "key-00000001"))
+        .expect("unread receipt");
+    assert_eq!(receipt.read_at, None);
+    assert_eq!(receipt.archived_at, None);
+    assert_eq!(notification_state_line(Some(false), None), "Marked unread.");
     assert_eq!(notification_state_line(Some(true), None), "Marked read.");
     assert_eq!(
         notification_state_line(None, Some(true)),
@@ -4662,7 +4667,7 @@ fn write_notification_state_lock_and_intent_matrix() {
     );
     assert_eq!(
         notification_state_line(Some(false), None),
-        "Notification updated."
+        "Marked unread."
     );
     assert_eq!(
         notification_state_line(None, None),

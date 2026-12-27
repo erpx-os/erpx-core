@@ -2586,6 +2586,20 @@ fn notification_list_summary_failure_keeps_rows() {
 }
 
 #[test]
+fn notification_mark_unread_restores_acknowledged_notice() {
+    let mut live = Live::start_notifications(Fake::sample());
+    assert!(live.showing("Gate B closed"));
+    assert!(!live.showing("Mark unread"));
+    live.click_button("All");
+    assert!(live.showing("Road closure"));
+    assert!(live.showing("Mark unread"));
+    live.click_button("Mark unread");
+    assert!(live.showing("Marked unread."));
+    assert!(!live.showing("Mark unread"));
+    assert!(live.showing("Mark read"));
+}
+
+#[test]
 fn menu_form_renders_available_choices() {
     let rendered = render(menu_form_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Published form");
@@ -3472,6 +3486,18 @@ impl Live {
         install_converter();
         let mut live = Self {
             dom: VirtualDom::new_with_props(notice_compose_root, props(fake, "")),
+            tree: Tree::new(),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_notifications(fake: Fake) -> Self {
+        install_converter();
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(notification_root, props(fake, "")),
             tree: Tree::new(),
         };
         let mutations = live.dom.rebuild_to_vec();
