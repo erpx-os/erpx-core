@@ -1,6 +1,5 @@
 import {requestProductOrigin} from '@erpx/platform-runtime-ui/lib/product-hosts';
 import "server-only";
-import {headers} from "next/headers";
 import {productHostForHost,configuredProductOrigin} from "@erpx/platform-runtime-ui/lib/product-hosts";
 
 import { holdingBindingBySlug, holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
@@ -28,8 +27,8 @@ export async function frontScopeFromLocation(...args:Parameters<ReturnType<typeo
 export async function storefrontLogo(...args:Parameters<ReturnType<typeof createFrontAppService>["storefrontLogo"]>){const bound=bind();const result=await bound.service.storefrontLogo(...args);return result;}
 export async function frontWorkspaceHref(...args:Parameters<ReturnType<typeof createFrontAppService>["frontWorkspaceHref"]>){
  const bound=bind(),result=await bound.service.frontWorkspaceHref(...args);
- if(result&&productHostForHost((await headers()).get("host"))===args[1]){
-  const origin=requestProductOrigin(args[1],await headers());
+ if(result&&productHostForHost((await currentSession()).requestHeaders.get("host"))===args[1]){
+  const origin=requestProductOrigin(args[1],(await currentSession()).requestHeaders);
   if(origin){const url=new URL(result,"https://front.invalid");return new URL(url.pathname+url.search+url.hash,origin).toString();}
  }
  return result;

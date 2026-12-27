@@ -3,7 +3,7 @@ import { measureReads } from "@erpx/platform-runtime-server/public/runtime/read-
 import { withPolicyReadSnapshot } from "@erpx/identity-access-server/public/iam-read-snapshot";
 import { enrichFlowWork } from "@erpx/workflow-server/public/flow-work";
 import "server-only";
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { getDomainWork } from "@erpx/work-projection-server/adapters/domain-work";
 import { getWork } from "@erpx/work-projection-server/public/work";
 import { holdingResources } from "../../../../../platform/runtime/server/src/public/runtime";
@@ -11,7 +11,6 @@ import { ApiError } from "@erpx/platform-runtime-server/public/http";
 import { createWorkSnapshot, type WorkSnapshotPorts } from "../application/work-items";
 import { mergeWorkItems, type WorkSnapshot } from "@erpx/work-projection-server/domain/work-items";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
-import { headers } from "next/headers";
 import type { WorkItem } from "@erpx/work-projection-ui/lib/work-item";
 export { mergeWorkItems };
 export type { WorkSnapshot };
@@ -62,8 +61,8 @@ function crmWorkItems(value: unknown): WorkItem[] {
 }
 /** Next throws synchronously outside a request scope, so `.catch` alone
  * never runs; read inside try/catch and treat absence as no headers. */
-async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
-  try { return await headers(); } catch { return null; }
+async function incomingHeaders(): Promise<Headers | null> {
+  try { return (await currentSession()).requestHeaders; } catch { return null; }
 }
 async function nativeCrmWork(actor: WorkContext): Promise<WorkItem[]> {
     const config = nativeCrmWorkConfiguration();
