@@ -40,8 +40,9 @@ use crate::adapters::evidence_transfer_http::{
 use crate::adapters::evidence_transfer_postgres::PgBillingEvidenceTransfer;
 use crate::application::BillingFuture;
 use crate::application::evidence_transfer::{
-    DownloadOutcome, EvidenceByteStore, EvidenceIntakePorts, FailClosedEvidenceIntake,
-    UnavailableEvidenceByteStore, download_evidence, upload_evidence,
+    DownloadOutcome, DownloadPreparation, EvidenceByteStore, EvidenceIntakePorts,
+    FailClosedEvidenceIntake, UnavailableEvidenceByteStore, UploadPreparation, fetch_download,
+    finish_download, prepare_download, prepare_upload, retain_upload, store_upload,
 };
 use crate::domain::actor::BillingActor;
 use crate::domain::command::request_invalid;
@@ -896,18 +897,21 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
             let command = request.command;
             let now = (self.clock)();
             let actor_for_unit = actor.clone();
-            let outcome = unit
+            let store_after = store.clone();
+            let intake_after = intake.clone();
+            let holding_after = holding.clone();
+            let actor_after = actor_for_unit.clone();
+            let command_after = command.clone();
+            let prepared = unit
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let store = store.clone();
                     let intake = intake.clone();
                     let holding = holding.clone();
                     let actor = actor_for_unit.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         let mut repository = PgBillingEvidenceTransfer::new(connection);
-                        upload_evidence(
+                        prepare_upload(
                             &mut repository,
-                            store.as_ref(),
                             intake.as_ref(),
                             &actor,
                             &holding,
@@ -919,6 +923,45 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
                 })
                 .await
                 .map_err(persistence)?;
+            let outcome = match prepared {
+                UploadPreparation::Replay(outcome) => outcome,
+                UploadPreparation::Ready(prepared) => {
+                    store_upload(
+                        store_after.as_ref(),
+                        intake_after.as_ref(),
+                        &prepared,
+                        &command_after,
+                    )
+                    .await?;
+                    let holding = holding_after.clone();
+                    let actor = actor_after.clone();
+                    let command = command_after.clone();
+                    unit.run_once::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let holding = holding.clone();
+                            let actor = actor.clone();
+                            let command = command.clone();
+                            let prepared = prepared.clone();
+                            Box::pin(async move {
+                                let mut repository =
+                                    PgBillingEvidenceTransfer::new(connection);
+                                retain_upload(
+                                    &mut repository,
+                                    &actor,
+                                    &holding,
+                                    &prepared,
+                                    &command,
+                                    now,
+                                )
+                                .await
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(persistence)?
+                }
+            };
             let context = serde_json::to_value(actor.context(&self.holding_id))
                 .map_err(|_| backend_unavailable())?;
             Ok(BillingEvidenceUploadHttpResponse {
@@ -945,18 +988,20 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
             let command = request.command;
             let now = (self.clock)();
             let event_id = access_event_id(&command.evidence_id, now);
-            let downloaded = unit
+            let store_after = store.clone();
+            let holding_after = holding.clone();
+            let actor_after = actor.clone();
+            let event_id_after = event_id.clone();
+            let prepared = unit
                 .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
-                    let store = store.clone();
                     let holding = holding.clone();
                     let actor = actor.clone();
                     let command = command.clone();
                     let event_id = event_id.clone();
                     Box::pin(async move {
                         let mut repository = PgBillingEvidenceTransfer::new(connection);
-                        download_evidence(
+                        prepare_download(
                             &mut repository,
-                            store.as_ref(),
                             &actor,
                             &holding,
                             &command,
@@ -968,6 +1013,39 @@ impl BillingEvidenceTransferHttpBackend for BillingEvidenceTransferBackend {
                 })
                 .await
                 .map_err(persistence)?;
+            let downloaded = match prepared {
+                DownloadPreparation::Denied(outcome) => outcome,
+                DownloadPreparation::Ready(row) => {
+                    let bytes = fetch_download(store_after.as_ref(), &row).await?;
+                    let holding = holding_after.clone();
+                    let actor = actor_after.clone();
+                    let event_id = event_id_after.clone();
+                    unit.run_once::<_, BusinessError, _>(
+                        TransactionOptions::default(),
+                        move |connection| {
+                            let holding = holding.clone();
+                            let actor = actor.clone();
+                            let event_id = event_id.clone();
+                            Box::pin(async move {
+                                let mut repository =
+                                    PgBillingEvidenceTransfer::new(connection);
+                                finish_download(
+                                    &mut repository,
+                                    &actor,
+                                    &holding,
+                                    &row,
+                                    bytes,
+                                    &event_id,
+                                    now,
+                                )
+                                .await
+                            })
+                        },
+                    )
+                    .await
+                    .map_err(persistence)?
+                }
+            };
             download_response(downloaded)
         })
     }

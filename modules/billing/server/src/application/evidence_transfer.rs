@@ -14,7 +14,8 @@ use crate::domain::evidence_transfer::{
     DownloadEvidence, EvidenceSource, UploadEvidence, attachment_upload_freeze,
     attachments_read_only, evidence_account_required, evidence_file_unavailable,
     evidence_key_conflict, evidence_not_available, evidence_not_found,
-    evidence_store_unavailable, invalid_file, quarantine_object_key, scanner_unavailable,
+    ValidatedUpload, evidence_store_unavailable, invalid_file, quarantine_object_key,
+    scanner_unavailable,
 };
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 
@@ -180,18 +181,30 @@ fn access_event(
     }
 }
 
-pub async fn download_evidence<
-    R: BillingEvidenceTransferRepository,
-    S: EvidenceByteStore + ?Sized,
->(
+pub(crate) fn same_source(left: &EvidenceSource, right: &EvidenceSource) -> bool {
+    left.id == right.id
+        && left.holding_id == right.holding_id
+        && left.object_key == right.object_key
+        && left.size == right.size
+        && left.sha256 == right.sha256
+        && left.source_state == right.source_state
+        && left.mime == right.mime
+        && left.filename == right.filename
+}
+
+pub(crate) enum DownloadPreparation {
+    Denied(DownloadOutcome),
+    Ready(EvidenceSource),
+}
+
+pub(crate) async fn prepare_download<R: BillingEvidenceTransferRepository>(
     repository: &mut R,
-    store: &S,
     actor: &BillingActor,
     target: &HoldingId,
     command: &DownloadEvidence,
     event_id: &str,
     now: TimestampMillis,
-) -> Result<DownloadOutcome, R::Error> {
+) -> Result<DownloadPreparation, R::Error> {
     actor.require_evidence_download(target, now)?;
     let evidence_id = command.validate()?;
     let row = repository
@@ -208,9 +221,38 @@ pub async fn download_evidence<
                 now,
             )
             .await?;
-        return Ok(DownloadOutcome::Denied(evidence_not_available()));
+        return Ok(DownloadPreparation::Denied(DownloadOutcome::Denied(
+            evidence_not_available(),
+        )));
     }
-    let bytes = store.get(&row.stored_key()).await.map_err(R::Error::from)?;
+    Ok(DownloadPreparation::Ready(row))
+}
+
+pub(crate) async fn fetch_download<S: EvidenceByteStore + ?Sized>(
+    store: &S,
+    row: &EvidenceSource,
+) -> Result<Option<Vec<u8>>, BusinessError> {
+    store.get(&row.stored_key()).await
+}
+
+pub(crate) async fn finish_download<R: BillingEvidenceTransferRepository>(
+    repository: &mut R,
+    actor: &BillingActor,
+    target: &HoldingId,
+    row: &EvidenceSource,
+    bytes: Option<Vec<u8>>,
+    event_id: &str,
+    now: TimestampMillis,
+) -> Result<DownloadOutcome, R::Error> {
+    actor.require_evidence_download(target, now)?;
+    let fresh = repository
+        .scoped_evidence(&row.id, target)
+        .await?
+        .filter(|fresh| fresh.holding_id == target.as_str())
+        .ok_or_else(evidence_not_found)?;
+    if !same_source(&fresh, row) {
+        return Err(evidence_not_available().into());
+    }
     let Some(bytes) = bytes else {
         repository
             .append_access(
@@ -232,24 +274,78 @@ pub async fn download_evidence<
         .await?;
     Ok(DownloadOutcome::Allowed(DownloadedEvidence {
         bytes,
-        mime: row.mime,
-        filename: row.filename,
+        mime: row.mime.clone(),
+        filename: row.filename.clone(),
     }))
 }
 
-pub async fn upload_evidence<
+pub async fn download_evidence<
     R: BillingEvidenceTransferRepository,
     S: EvidenceByteStore + ?Sized,
-    P: EvidenceIntakePorts + ?Sized,
 >(
     repository: &mut R,
     store: &S,
+    actor: &BillingActor,
+    target: &HoldingId,
+    command: &DownloadEvidence,
+    event_id: &str,
+    now: TimestampMillis,
+) -> Result<DownloadOutcome, R::Error> {
+    match prepare_download(repository, actor, target, command, event_id, now).await? {
+        DownloadPreparation::Denied(outcome) => Ok(outcome),
+        DownloadPreparation::Ready(row) => {
+            let bytes = fetch_download(store, &row).await.map_err(R::Error::from)?;
+            finish_download(repository, actor, target, &row, bytes, event_id, now).await
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PreparedUpload {
+    pub id: String,
+    pub sha: String,
+    pub validated: ValidatedUpload,
+    pub object_key: String,
+}
+
+pub(crate) enum UploadPreparation {
+    Replay(UploadOutcome),
+    Ready(PreparedUpload),
+}
+
+fn replay_match(
+    old: &EvidenceSource,
+    target: &HoldingId,
+    sha: &str,
+    validated: &ValidatedUpload,
+    command: &UploadEvidence,
+) -> Result<UploadOutcome, BusinessError> {
+    if old.holding_id != target.as_str()
+        || old.size != i64::try_from(command.bytes.len()).unwrap_or(i64::MAX)
+        || old.sha256 != sha
+        || old.filename != validated.filename
+        || old.mime != validated.mime
+    {
+        return Err(evidence_key_conflict());
+    }
+    Ok(UploadOutcome::Replay {
+        id: old.id.clone(),
+        state: old.source_state.clone(),
+        pending: old.is_pending(),
+    })
+}
+
+pub(crate) async fn prepare_upload<
+    R: BillingEvidenceTransferRepository,
+    P: EvidenceIntakePorts + ?Sized,
+>(
+    repository: &mut R,
     intake: &P,
     actor: &BillingActor,
     target: &HoldingId,
     command: &UploadEvidence,
     now: TimestampMillis,
-) -> Result<UploadOutcome, R::Error> {
+) -> Result<UploadPreparation, R::Error> {
     actor.require_evidence_upload(target, now)?;
     if intake.read_only() {
         return Err(attachments_read_only().into());
@@ -273,57 +369,109 @@ pub async fn upload_evidence<
     let id = repository.digest_text(&identity).await?;
     let sha = repository.digest_bytes(&command.bytes).await?;
     if let Some(old) = repository.existing_evidence(&id).await? {
-        if old.holding_id != target.as_str()
-            || old.size != i64::try_from(command.bytes.len()).unwrap_or(i64::MAX)
-            || old.sha256 != sha
-            || old.filename != validated.filename
-            || old.mime != validated.mime
-        {
-            return Err(evidence_key_conflict().into());
-        }
-        let pending = old.is_pending();
-        let state = old.source_state.clone();
-        return Ok(UploadOutcome::Replay {
-            id: old.id,
-            state,
-            pending,
-        });
+        let outcome = replay_match(&old, target, &sha, &validated, command)
+            .map_err(R::Error::from)?;
+        return Ok(UploadPreparation::Replay(outcome));
     }
     if !repository.billing_account_exists(target).await? {
         return Err(evidence_account_required().into());
     }
-    if !intake.scanner_ready().await.map_err(R::Error::from)? {
-        return Err(scanner_unavailable().into());
-    }
     let object_key = quarantine_object_key(target.as_str(), &id);
+    Ok(UploadPreparation::Ready(PreparedUpload {
+        id,
+        sha,
+        validated,
+        object_key,
+    }))
+}
+
+pub(crate) async fn store_upload<
+    S: EvidenceByteStore + ?Sized,
+    P: EvidenceIntakePorts + ?Sized,
+>(
+    store: &S,
+    intake: &P,
+    prepared: &PreparedUpload,
+    command: &UploadEvidence,
+) -> Result<(), BusinessError> {
+    if !intake.scanner_ready().await? {
+        return Err(scanner_unavailable());
+    }
     let saved = store
-        .put_if_absent(&object_key, &command.bytes, &validated.mime, &sha)
-        .await
-        .map_err(R::Error::from)?;
+        .put_if_absent(
+            &prepared.object_key,
+            &command.bytes,
+            &prepared.validated.mime,
+            &prepared.sha,
+        )
+        .await?;
     if !saved {
-        let existing = store
-            .head_sha(&object_key)
-            .await
-            .map_err(R::Error::from)?;
-        if existing.as_deref() != Some(sha.as_str()) {
-            return Err(evidence_key_conflict().into());
+        let existing = store.head_sha(&prepared.object_key).await?;
+        if existing.as_deref() != Some(prepared.sha.as_str()) {
+            return Err(evidence_key_conflict());
         }
+    }
+    Ok(())
+}
+
+pub(crate) async fn retain_upload<R: BillingEvidenceTransferRepository>(
+    repository: &mut R,
+    actor: &BillingActor,
+    target: &HoldingId,
+    prepared: &PreparedUpload,
+    command: &UploadEvidence,
+    now: TimestampMillis,
+) -> Result<UploadOutcome, R::Error> {
+    actor.require_evidence_upload(target, now)?;
+    if let Some(old) = repository.existing_evidence(&prepared.id).await? {
+        let outcome = replay_match(&old, target, &prepared.sha, &prepared.validated, command)
+            .map_err(R::Error::from)?;
+        return Ok(outcome);
+    }
+    if !repository.billing_account_exists(target).await? {
+        return Err(evidence_account_required().into());
     }
     repository
         .retain_quarantine(&RetainQuarantine {
-            id: &id,
+            id: &prepared.id,
             holding_id: target.as_str(),
-            filename: &validated.filename,
-            mime: &validated.mime,
+            filename: &prepared.validated.filename,
+            mime: &prepared.validated.mime,
             size: i64::try_from(command.bytes.len()).unwrap_or(i64::MAX),
-            sha: &sha,
+            sha: &prepared.sha,
             actor_id: actor.user_id.as_str(),
             now,
-            object_key: &object_key,
-            detected: &validated.mime,
+            object_key: &prepared.object_key,
+            detected: &prepared.validated.mime,
         })
         .await?;
-    Ok(UploadOutcome::Created { id })
+    Ok(UploadOutcome::Created {
+        id: prepared.id.clone(),
+    })
+}
+
+pub async fn upload_evidence<
+    R: BillingEvidenceTransferRepository,
+    S: EvidenceByteStore + ?Sized,
+    P: EvidenceIntakePorts + ?Sized,
+>(
+    repository: &mut R,
+    store: &S,
+    intake: &P,
+    actor: &BillingActor,
+    target: &HoldingId,
+    command: &UploadEvidence,
+    now: TimestampMillis,
+) -> Result<UploadOutcome, R::Error> {
+    match prepare_upload(repository, intake, actor, target, command, now).await? {
+        UploadPreparation::Replay(outcome) => Ok(outcome),
+        UploadPreparation::Ready(prepared) => {
+            store_upload(store, intake, &prepared, command)
+                .await
+                .map_err(R::Error::from)?;
+            retain_upload(repository, actor, target, &prepared, command, now).await
+        }
+    }
 }
 
 #[cfg(test)]
