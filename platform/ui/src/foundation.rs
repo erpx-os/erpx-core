@@ -8947,6 +8947,10 @@ fn project_section(text: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProjectsLink {
     Record(String, &'static str),
+    Wbs(String),
+    Milestones(String),
+    Members(String),
+    Graph(String),
     TaskNew(String, Option<String>),
     Worker {
         account: Option<String>,
@@ -9217,6 +9221,27 @@ fn projects_entry(slug: &str, raw: Option<String>) -> ProjectsEntry {
     };
     if !projects_link_id_ok(&id) {
         return ProjectsEntry::Unavailable;
+    }
+    if parts.len() == 7 && pct_decode(parts[6]).as_deref() == Some("wbs") {
+        return match projects_section_query(&raw) {
+            Ok(None) => ProjectsEntry::Link(ProjectsLink::Wbs(id)),
+            _ => ProjectsEntry::Unavailable,
+        };
+    }
+    if parts.len() == 7 {
+        let seg = pct_decode(parts[6]);
+        let link = match seg.as_deref() {
+            Some("milestones") => Some(ProjectsLink::Milestones(id.clone())),
+            Some("members") => Some(ProjectsLink::Members(id.clone())),
+            Some("graph") => Some(ProjectsLink::Graph(id.clone())),
+            _ => None,
+        };
+        if let Some(link) = link {
+            return match projects_section_query(&raw) {
+                Ok(None) => ProjectsEntry::Link(link),
+                _ => ProjectsEntry::Unavailable,
+            };
+        }
     }
     if parts.len() == 8
         && pct_decode(parts[6]).as_deref() == Some("tasks")
@@ -9598,7 +9623,6 @@ fn projects_entry_fails_closed_on_unscoped_or_malformed_typed_links() {
         "/holdings/%6fther/projects-routines/projects/p1".to_owned(),
         "/holdings//projects-routines/projects/p1".to_owned(),
         format!("{base}/bogus"),
-        format!("{base}/milestones"),
         format!("{base}/Tasks"),
         format!("{base}/"),
         format!("{base}/tasks/extra"),
@@ -9669,6 +9693,35 @@ fn projects_entry_fails_closed_on_unscoped_or_malformed_typed_links() {
 
 #[cfg(test)]
 #[test]
+fn projects_entry_wbs_opens_typed_wbs_in_the_matching_workspace() {
+    for raw in [
+        "/holdings/acme/projects-routines/projects/p1/wbs",
+        "/holdings/acme/@record/projects-routines/projects/p1/wbs",
+        "/holdings/acme/branches/main/projects-routines/projects/p1/wbs",
+        "/holdings/acme/projects-routines/projects/p1/%77bs",
+    ] {
+        assert_eq!(
+            projects_entry("acme", Some(raw.to_owned())),
+            ProjectsEntry::Link(ProjectsLink::Wbs("p1".to_owned())),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/projects-routines/projects/p1/wbs",
+        "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=bogus",
+        "/holdings/acme/projects-routines/projects/p1/wbs/extra",
+    ] {
+        assert_eq!(
+            projects_entry("acme", Some(raw.to_owned())),
+            ProjectsEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn projects_entry_task_new_opens_typed_task_new_in_the_matching_workspace() {
     for (raw, due) in [
         (
@@ -9726,7 +9779,73 @@ fn projects_entry_task_new_opens_typed_task_new_in_the_matching_workspace() {
         "/holdings/acme/projects-routines/projects/p1/tasks/new?recordSection=bogus",
         "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=2026-01-15&recordSection=tasks",
         "/holdings/acme/projects-routines/projects/p1/%zz/new",
-        "/holdings/acme/projects-routines/projects/p1/milestones",
+    ] {
+        assert_eq!(
+            projects_entry("acme", Some(raw.to_owned())),
+            ProjectsEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn projects_entry_milestones_members_graph_open_typed_screens_in_the_matching_workspace() {
+    for (raw, link) in [
+        (
+            "/holdings/acme/projects-routines/projects/p1/milestones",
+            ProjectsLink::Milestones("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/members",
+            ProjectsLink::Members("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/graph",
+            ProjectsLink::Graph("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/@record/projects-routines/projects/p1/milestones",
+            ProjectsLink::Milestones("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/branches/main/projects-routines/projects/p1/members",
+            ProjectsLink::Members("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/branches/main/departments/desk/projects-routines/projects/p1/graph",
+            ProjectsLink::Graph("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/%6dilestones",
+            ProjectsLink::Milestones("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/%6dembers",
+            ProjectsLink::Members("p1".to_owned()),
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/%67raph?other=x",
+            ProjectsLink::Graph("p1".to_owned()),
+        ),
+    ] {
+        assert_eq!(
+            projects_entry("acme", Some(raw.to_owned())),
+            ProjectsEntry::Link(link),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/projects-routines/projects/p1/graph",
+        "/holdings/%6fther/projects-routines/projects/p1/members",
+        "/holdings/acme/projects-routines/projects/p1/milestones?recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/members?recordSection=bogus",
+        "/holdings/acme/projects-routines/projects/p1/graph?recordSection=tasks&recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/milestones/extra",
+        "/holdings/acme/projects-routines/projects/p1/members/extra",
+        "/holdings/acme/projects-routines/projects/p1/%zz",
+        "/holdings/acme/projects-routines/projects/p1/%6demebers",
+        "/holdings/acme/projects-routines/projects/p1/Milestones",
     ] {
         assert_eq!(
             projects_entry("acme", Some(raw.to_owned())),
@@ -9845,9 +9964,21 @@ fn projects_entry_panel_wires_typed_entry_and_back_to_list() {
     assert!(source.contains("section_text.set(String::new());"));
     assert!(source.contains("let mut section_pick: Signal<Option<String>>"));
     assert!(source.contains("linked_record.as_ref().map(|(_, section)| (*section).to_owned())"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Wbs(_)) => ProjectsScreen::Wbs"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Wbs(id)) => {"));
+    assert!(source.contains("now == ProjectsScreen::Wbs && picked_id.is_some()"));
     assert!(source.contains("ProjectsEntry::Link(ProjectsLink::TaskNew(..)) => ProjectsScreen::TaskNew"));
     assert!(source.contains("ProjectsEntry::Link(ProjectsLink::TaskNew(id, due)) => {"));
     assert!(source.contains("now == ProjectsScreen::TaskNew && picked_id.is_some()"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Milestones(_)) => ProjectsScreen::Milestones"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Members(_)) => ProjectsScreen::Members"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Graph(_)) => ProjectsScreen::Graph"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Milestones(id)) => {"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Members(id)) => {"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::Graph(id)) => {"));
+    assert!(source.contains("now == ProjectsScreen::Milestones && picked_id.is_some()"));
+    assert!(source.contains("now == ProjectsScreen::Members && picked_id.is_some()"));
+    assert!(source.contains("now == ProjectsScreen::Graph && picked_id.is_some()"));
     let unavailable_at = source
         .find("entry == ProjectsEntry::Unavailable")
         .expect("unavailable gate");
@@ -10067,6 +10198,10 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     let linked_screen = match &entry {
         ProjectsEntry::List => ProjectsScreen::Projects,
         ProjectsEntry::Link(ProjectsLink::Record(_, _)) => ProjectsScreen::Record,
+        ProjectsEntry::Link(ProjectsLink::Wbs(_)) => ProjectsScreen::Wbs,
+        ProjectsEntry::Link(ProjectsLink::Milestones(_)) => ProjectsScreen::Milestones,
+        ProjectsEntry::Link(ProjectsLink::Members(_)) => ProjectsScreen::Members,
+        ProjectsEntry::Link(ProjectsLink::Graph(_)) => ProjectsScreen::Graph,
         ProjectsEntry::Link(ProjectsLink::TaskNew(..)) => ProjectsScreen::TaskNew,
         ProjectsEntry::Link(ProjectsLink::Worker { .. }) => ProjectsScreen::Workers,
         ProjectsEntry::Nav | ProjectsEntry::Unavailable => ProjectsScreen::Home,
@@ -10077,6 +10212,10 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     };
     let linked_id = match &entry {
         ProjectsEntry::Link(ProjectsLink::Record(id, _)) => Some(id.clone()),
+        ProjectsEntry::Link(ProjectsLink::Wbs(id)) => Some(id.clone()),
+        ProjectsEntry::Link(ProjectsLink::Milestones(id)) => Some(id.clone()),
+        ProjectsEntry::Link(ProjectsLink::Members(id)) => Some(id.clone()),
+        ProjectsEntry::Link(ProjectsLink::Graph(id)) => Some(id.clone()),
         ProjectsEntry::Link(ProjectsLink::TaskNew(id, _)) => Some(id.clone()),
         _ => None,
     };
@@ -10129,6 +10268,34 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     section_text.set(String::new());
                     section_pick.set(Some(section.to_owned()));
                 }
+                ProjectsEntry::Link(ProjectsLink::Wbs(id)) => {
+                    screen.set(ProjectsScreen::Wbs);
+                    text.set(id.clone());
+                    picked.set(Some(id));
+                    section_text.set(String::new());
+                    section_pick.set(None);
+                }
+                ProjectsEntry::Link(ProjectsLink::Milestones(id)) => {
+                    screen.set(ProjectsScreen::Milestones);
+                    text.set(id.clone());
+                    picked.set(Some(id));
+                    section_text.set(String::new());
+                    section_pick.set(None);
+                }
+                ProjectsEntry::Link(ProjectsLink::Members(id)) => {
+                    screen.set(ProjectsScreen::Members);
+                    text.set(id.clone());
+                    picked.set(Some(id));
+                    section_text.set(String::new());
+                    section_pick.set(None);
+                }
+                ProjectsEntry::Link(ProjectsLink::Graph(id)) => {
+                    screen.set(ProjectsScreen::Graph);
+                    text.set(id.clone());
+                    picked.set(Some(id));
+                    section_text.set(String::new());
+                    section_pick.set(None);
+                }
                 ProjectsEntry::Link(ProjectsLink::TaskNew(id, due)) => {
                     screen.set(ProjectsScreen::TaskNew);
                     text.set(id.clone());
@@ -10171,6 +10338,10 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     };
     let back_href = projects_back_href(&slug);
     let back_link = if (now == ProjectsScreen::Record && picked_id.is_some())
+        || (now == ProjectsScreen::Wbs && picked_id.is_some())
+        || (now == ProjectsScreen::Milestones && picked_id.is_some())
+        || (now == ProjectsScreen::Members && picked_id.is_some())
+        || (now == ProjectsScreen::Graph && picked_id.is_some())
         || (now == ProjectsScreen::TaskNew && picked_id.is_some())
         || (now == ProjectsScreen::Workers && worker_picked.is_some())
     {
@@ -12380,6 +12551,7 @@ enum PmsEntry {
     RoomsHotelRecord { id: String, section: String },
     Notifications { company: String, location: String },
     Reservations,
+    GuestAccounts,
     Unavailable,
 }
 
@@ -12434,11 +12606,34 @@ fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
         && parts[1] == "holdings"
         && parts[3] == "pms"
         && pms_segment(&parts, 4).as_deref() == Some("minibar");
+    let holdings_guest_accounts = parts.len() == 5
+        && parts[1] == "holdings"
+        && parts[3] == "pms"
+        && pms_segment(&parts, 4).as_deref() == Some("guest-accounts");
     let department_housekeeping = parts.len() == 8
         && parts[1] == "front"
         && parts[5] == "departments"
         && parts[7] == "housekeeping";
     let front_housekeeping = parts.len() == 6 && parts[1] == "front" && parts[5] == "housekeeping";
+    let front_guest_accounts =
+        parts.len() == 6 && parts[1] == "front" && parts[5] == "guest-accounts";
+    let holding_guest_accounts = parts.len() == 7
+        && parts[1] == "front"
+        && parts[5] == "holding"
+        && parts[6] == "guest-accounts";
+    let branch_guest_accounts = parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "guest-accounts";
+    let department_guest_accounts = parts.len() == 8
+        && parts[1] == "front"
+        && parts[5] == "departments"
+        && parts[7] == "guest-accounts";
+    let branch_department_guest_accounts = parts.len() == 10
+        && parts[1] == "front"
+        && parts[5] == "branches"
+        && parts[7] == "departments"
+        && parts[9] == "guest-accounts";
     let housekeeping_record = (parts.len() == 10
         && parts[1] == "front"
         && parts[5] == "housekeeping"
@@ -12559,6 +12754,12 @@ fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
         && !minibar_hotel_record
         && !front_reservations
         && !housekeeping_record
+        && !holdings_guest_accounts
+        && !front_guest_accounts
+        && !holding_guest_accounts
+        && !branch_guest_accounts
+        && !department_guest_accounts
+        && !branch_department_guest_accounts
     {
         return PmsEntry::Nav;
     }
@@ -12571,17 +12772,17 @@ fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
     if slug.is_empty() {
         return PmsEntry::Unavailable;
     }
-    if front_desk || branch_front_desk || branch_rooms || holding_housekeeping || department_housekeeping || front_housekeeping || department_today || front_notifications || front_reservations || cashier || night_audit || night_audit_record || night_audit_holding_record || cashier_record || housekeeping_record {
+    if front_desk || branch_front_desk || branch_rooms || holding_housekeeping || department_housekeeping || front_housekeeping || department_today || front_notifications || front_reservations || cashier || night_audit || night_audit_record || night_audit_holding_record || cashier_record || housekeeping_record || front_guest_accounts || holding_guest_accounts || branch_guest_accounts || department_guest_accounts || branch_department_guest_accounts {
         if pms_segment(&parts, 2).as_deref() != Some(slug)
             || pms_segment(&parts, 4).as_deref() != Some("pms")
             || pms_clean_segment(&parts, 3).is_none()
         {
             return PmsEntry::Unavailable;
         }
-        if cashier && pms_clean_segment(&parts, 6).is_none() {
+        if (cashier || branch_guest_accounts) && pms_clean_segment(&parts, 6).is_none() {
             return PmsEntry::Unavailable;
         }
-        if (branch_front_desk || branch_rooms || front_reservations)
+        if (branch_front_desk || branch_rooms || front_reservations || branch_department_guest_accounts)
             && (pms_clean_segment(&parts, 6).is_none() || pms_clean_segment(&parts, 8).is_none())
         {
             return PmsEntry::Unavailable;
@@ -12591,7 +12792,7 @@ fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
         {
             return PmsEntry::Unavailable;
         }
-        if (department_housekeeping || department_today) && pms_clean_segment(&parts, 6).is_none() {
+        if (department_housekeeping || department_today || department_guest_accounts) && pms_clean_segment(&parts, 6).is_none() {
             return PmsEntry::Unavailable;
         }
         if housekeeping_record && parts.len() == 12 && pms_clean_segment(&parts, 6).is_none() {
@@ -12695,6 +12896,13 @@ fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
                 },
                 _ => PmsEntry::Unavailable,
             }
+        } else if front_guest_accounts
+            || holding_guest_accounts
+            || branch_guest_accounts
+            || department_guest_accounts
+            || branch_department_guest_accounts
+        {
+            PmsEntry::GuestAccounts
         } else {
             PmsEntry::Cashier
         };
@@ -12710,6 +12918,9 @@ fn pms_entry(slug: &str, raw: Option<String>) -> PmsEntry {
     }
     if holdings_minibar {
         return PmsEntry::Minibar;
+    }
+    if holdings_guest_accounts {
+        return PmsEntry::GuestAccounts;
     }
     let (Some(id), Some(section)) = (pms_clean_segment(&parts, 7), pms_clean_segment(&parts, 8))
     else {
@@ -12780,6 +12991,7 @@ fn PmsPanel(port: PmsPort, slug: String, frontdesk: bool, cashier: bool, rooms: 
         PmsEntry::RoomsHotelRecord { .. } => PmsScreen::RoomsHotelRecord,
         PmsEntry::Notifications { .. } => PmsScreen::Notifications,
         PmsEntry::Reservations => PmsScreen::Reservations,
+        PmsEntry::GuestAccounts => PmsScreen::GuestAccounts,
         PmsEntry::Nav | PmsEntry::Unavailable => PmsScreen::Home,
     };
     let seeded_guest = match &entry {
@@ -17965,6 +18177,10 @@ enum ItScreen {
     Entry,
     Assignments,
     Assignment,
+    Directory,
+    Policies,
+    Resources,
+    Settings,
     Agents,
     Agent,
     AccessSetup,
@@ -18072,6 +18288,26 @@ fn ItAssignmentListView(port: ItPort, slug: String) -> Element {
 #[component]
 fn ItAssignmentRecordView(port: ItPort, slug: String, id: String) -> Element {
     erpx_it_product_ui::AssignmentRecord(port.port, slug, id)
+}
+
+#[component]
+fn ItDirectoryView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::DirectorySection(port.port, slug)
+}
+
+#[component]
+fn ItPoliciesView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::PoliciesSection(port.port, slug)
+}
+
+#[component]
+fn ItResourcesView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::ResourcesSection(port.port, slug)
+}
+
+#[component]
+fn ItSettingsView(port: ItPort, slug: String) -> Element {
+    erpx_it_product_ui::SettingsSection(port.port, slug)
 }
 
 #[component]
@@ -18221,6 +18457,38 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                     aria_label: "Open assignment",
                     onclick: move |_| screen.set(ItScreen::Assignment),
                     span { class: "fx-tile-label", "Assignment" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == ItScreen::Directory { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Directory { "true" } else { "false" },
+                    aria_label: "Open directory",
+                    onclick: move |_| screen.set(ItScreen::Directory),
+                    span { class: "fx-tile-label", "Directory" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == ItScreen::Policies { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Policies { "true" } else { "false" },
+                    aria_label: "Open policies",
+                    onclick: move |_| screen.set(ItScreen::Policies),
+                    span { class: "fx-tile-label", "Policies" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == ItScreen::Resources { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Resources { "true" } else { "false" },
+                    aria_label: "Open resources",
+                    onclick: move |_| screen.set(ItScreen::Resources),
+                    span { class: "fx-tile-label", "Resources" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == ItScreen::Settings { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == ItScreen::Settings { "true" } else { "false" },
+                    aria_label: "Open access settings",
+                    onclick: move |_| screen.set(ItScreen::Settings),
+                    span { class: "fx-tile-label", "Access settings" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -18398,6 +18666,18 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
                         p { class: "fx-muted", "Enter an assignment id to open the assignment." }
                     }
                 },
+                ItScreen::Directory => rsx! {
+                    ItDirectoryView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Policies => rsx! {
+                    ItPoliciesView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Resources => rsx! {
+                    ItResourcesView { port: port.clone(), slug: slug.clone() }
+                },
+                ItScreen::Settings => rsx! {
+                    ItSettingsView { port: port.clone(), slug: slug.clone() }
+                },
                 ItScreen::Agents => rsx! {
                     ItAgentListView { port: port.clone(), slug: slug.clone() }
                 },
@@ -18565,6 +18845,32 @@ fn ItPanel(port: ItPort, slug: String) -> Element {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn it_panel_opens_technology_sections_through_typed_port() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("erpx_it_product_ui::DirectorySection(port.port, slug)"));
+    assert!(source.contains("erpx_it_product_ui::PoliciesSection(port.port, slug)"));
+    assert!(source.contains("erpx_it_product_ui::ResourcesSection(port.port, slug)"));
+    assert!(source.contains("erpx_it_product_ui::SettingsSection(port.port, slug)"));
+    let start = source.find("fn ItPanel").expect("it panel");
+    let rest = &source[start..];
+    let end = rest.find("struct PeoplePort").expect("people port");
+    let panel = &rest[..end];
+    assert!(panel.contains("ItScreen::Directory"));
+    assert!(panel.contains("ItDirectoryView { port: port.clone(), slug: slug.clone() }"));
+    assert!(panel.contains("ItScreen::Policies"));
+    assert!(panel.contains("ItPoliciesView { port: port.clone(), slug: slug.clone() }"));
+    assert!(panel.contains("ItScreen::Resources"));
+    assert!(panel.contains("ItResourcesView { port: port.clone(), slug: slug.clone() }"));
+    assert!(panel.contains("ItScreen::Settings"));
+    assert!(panel.contains("ItSettingsView { port: port.clone(), slug: slug.clone() }"));
+    assert!(panel.contains("Open directory"));
+    assert!(panel.contains("Open policies"));
+    assert!(panel.contains("Open resources"));
+    assert!(panel.contains("Open access settings"));
 }
 
 #[derive(Clone)]
@@ -25149,6 +25455,8 @@ enum RecruitScreen {
     Application,
     Candidate,
     Privacy,
+    Handoffs,
+    Handoff,
     RequisitionPane,
     ApplicationPane,
     CandidatePane,
@@ -25374,6 +25682,29 @@ fn recruit_shell_port_wires_document_transport() {
     assert_eq!(builder.matches(".with_document_transport(bytes)").count(), 1);
 }
 
+#[cfg(test)]
+#[test]
+fn recruit_panel_mounts_hire_handoff_and_privacy_section_through_typed_port() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("erpx_recruit_product_ui::HireHandoffQueue(port.0, slug)"));
+    assert!(source.contains("erpx_recruit_product_ui::HireHandoffRecord(port.0, slug, id)"));
+    assert!(source.contains("erpx_recruit_product_ui::HireHandoffRecordSection(port.0, slug, id, section)"));
+    assert!(source.contains("erpx_recruit_product_ui::CandidatePrivacyRecordSection(port.0, slug, id, section)"));
+    let start = source.find("\nfn RecruitPanel(port: RecruitPort").expect("recruit panel");
+    let panel = &source[start..];
+    let end = panel.find("struct ServicePort").expect("next panel");
+    let panel = &panel[..end];
+    assert!(panel.contains("RecruitScreen::Handoffs"));
+    assert!(panel.contains("RecruitScreen::Handoff"));
+    assert!(panel.contains("RecruitScreen::Privacy"));
+    assert!(panel.contains("RecHireHandoffQueueView"));
+    assert!(panel.contains("RecHireHandoffRecordView"));
+    assert!(panel.contains("RecHireHandoffRecordSectionView"));
+    assert!(panel.contains("RecCandidatePrivacyRecordSectionView"));
+    assert!(panel.contains("RecruitLink::Privacy"));
+    assert!(panel.contains("RecruitLink::Handoff"));
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum RecruitLink {
     Requisition(String, Option<String>),
@@ -25382,6 +25713,8 @@ enum RecruitLink {
     ApplicationPane(String, String),
     Candidate(String, Option<String>),
     CandidatePane(String, String),
+    Privacy(String, Option<String>),
+    Handoff(String, Option<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25418,6 +25751,17 @@ fn app_section(seg: &str) -> Option<&'static str> {
 
 fn cand_section(seg: &str) -> Option<&'static str> {
     (seg == "overview" && erpx_recruit_product_ui::screens::candidate_record_section_ok(seg))
+        .then_some("overview")
+}
+
+fn priv_section(seg: &str) -> Option<&'static str> {
+    (seg == "overview"
+        && erpx_recruit_product_ui::screens::candidate_privacy_record_section_ok(seg))
+        .then_some("overview")
+}
+
+fn hand_section(seg: &str) -> Option<&'static str> {
+    (seg == "overview" && erpx_recruit_product_ui::screens::hire_handoff_record_section_ok(seg))
         .then_some("overview")
 }
 
@@ -25498,6 +25842,20 @@ fn recruit_entry(slug: &str, raw: Option<String>) -> RecruitEntry {
                 Some(_) => RecruitEntry::Unavailable,
                 None => RecruitEntry::Nav,
             },
+            "privacy" => match priv_section(parts[5]) {
+                Some(section) if recruit_query_ok(&raw, Some(section)) => RecruitEntry::Link(
+                    RecruitLink::Privacy(id.to_owned(), Some(section.to_owned())),
+                ),
+                Some(_) => RecruitEntry::Unavailable,
+                None => RecruitEntry::Nav,
+            },
+            "handoff" => match hand_section(parts[5]) {
+                Some(section) if recruit_query_ok(&raw, Some(section)) => RecruitEntry::Link(
+                    RecruitLink::Handoff(id.to_owned(), Some(section.to_owned())),
+                ),
+                Some(_) => RecruitEntry::Unavailable,
+                None => RecruitEntry::Nav,
+            },
             _ => RecruitEntry::Nav,
         };
     }
@@ -25518,7 +25876,15 @@ fn recruit_entry(slug: &str, raw: Option<String>) -> RecruitEntry {
         "candidate" if recruit_query_ok(&raw, None) => {
             RecruitEntry::Link(RecruitLink::Candidate(id.to_owned(), None))
         }
-        "requisition" | "application" | "candidate" => RecruitEntry::Unavailable,
+        "privacy" if recruit_query_ok(&raw, None) => {
+            RecruitEntry::Link(RecruitLink::Privacy(id.to_owned(), None))
+        }
+        "handoff" if recruit_query_ok(&raw, None) => {
+            RecruitEntry::Link(RecruitLink::Handoff(id.to_owned(), None))
+        }
+        "requisition" | "application" | "candidate" | "privacy" | "handoff" => {
+            RecruitEntry::Unavailable
+        }
         _ => RecruitEntry::Nav,
     }
 }
@@ -25605,7 +25971,42 @@ fn recruit_entry_holding(path: &str, slug: &str, raw: &str) -> RecruitEntry {
         });
     }
     if parts.get(base + 2) == Some(&"candidates") {
-        return RecruitEntry::Nav;
+        if parts.len() == base + 3 {
+            return if parts[2] != slug {
+                RecruitEntry::Unavailable
+            } else {
+                RecruitEntry::Nav
+            };
+        }
+        if pane || parts[2] != slug {
+            return RecruitEntry::Unavailable;
+        }
+        if parts.len() != base + 5 && parts.len() != base + 6 {
+            return RecruitEntry::Unavailable;
+        }
+        let id = parts[base + 3];
+        if id.trim() != id || recruit_clean_id(id).is_none() {
+            return RecruitEntry::Unavailable;
+        }
+        if parts[base + 4] != "privacy" {
+            return RecruitEntry::Unavailable;
+        }
+        if parts.len() == base + 5 {
+            return match recruit_query_ok(&raw, None) {
+                true => RecruitEntry::Link(RecruitLink::Privacy(id.to_owned(), None)),
+                false => RecruitEntry::Unavailable,
+            };
+        }
+        let Some(section) = priv_section(parts[base + 5]) else {
+            return RecruitEntry::Unavailable;
+        };
+        if !recruit_query_ok(&raw, Some(section)) {
+            return RecruitEntry::Unavailable;
+        }
+        return RecruitEntry::Link(RecruitLink::Privacy(
+            id.to_owned(),
+            Some(section.to_owned()),
+        ));
     }
     if parts.len() < base + 3 {
         return if parts[2] != slug {
@@ -25700,6 +26101,10 @@ fn recruit_entry_pane_links_open_named_sections() {
     assert_eq!(req_section("history"), None);
     assert_eq!(app_section("overview"), Some("overview"));
     assert_eq!(cand_section("overview"), Some("overview"));
+    assert_eq!(priv_section("overview"), Some("overview"));
+    assert_eq!(priv_section("history"), None);
+    assert_eq!(hand_section("overview"), Some("overview"));
+    assert_eq!(hand_section("history"), None);
     assert_eq!(recruit_entry("acme", None), RecruitEntry::Nav);
     assert_eq!(
         recruit_entry("acme", Some("/recruit/acme".to_owned())),
@@ -25729,6 +26134,55 @@ fn recruit_entry_pane_links_open_named_sections() {
     assert_eq!(
         recruit_entry("acme", Some("/recruit/acme/requisition/req-1".to_owned())),
         RecruitEntry::Link(RecruitLink::Requisition("req-1".to_owned(), None))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/privacy/cand-1/overview".to_owned())),
+        RecruitEntry::Link(RecruitLink::Privacy(
+            "cand-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/privacy/cand-1".to_owned())),
+        RecruitEntry::Link(RecruitLink::Privacy("cand-1".to_owned(), None))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/handoff/hand-1/overview".to_owned())),
+        RecruitEntry::Link(RecruitLink::Handoff(
+            "hand-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/handoff/hand-1".to_owned())),
+        RecruitEntry::Link(RecruitLink::Handoff("hand-1".to_owned(), None))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/candidates/cand-1/privacy/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Privacy(
+            "cand-1".to_owned(),
+            Some("overview".to_owned())
+        ))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/candidates/cand-1/privacy".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Privacy("cand-1".to_owned(), None))
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/branches/main/departments/ops/people-organization/talent/candidates/cand-1/privacy/overview".to_owned())
+        ),
+        RecruitEntry::Link(RecruitLink::Privacy(
+            "cand-1".to_owned(),
+            Some("overview".to_owned())
+        ))
     );
     assert_eq!(
         recruit_entry(
@@ -25880,6 +26334,78 @@ fn recruit_entry_fails_closed_on_wrong_section_or_workspace() {
         recruit_entry("acme", Some("/finance/acme/invoices/inv-1/overview".to_owned())),
         RecruitEntry::Nav
     );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/privacy/cand-1/history".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/acme/handoff/hand-1/history".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/other/privacy/cand-1/overview".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry("acme", Some("/recruit/other/handoff/hand-1/overview".to_owned())),
+        RecruitEntry::Nav
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/recruit/acme/privacy/cand-1/overview?recordSection=history".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/recruit/acme/handoff/hand-1/overview?recordSection=history".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/candidates/cand-1/privacy/history".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/talent/candidates/cand-1/privacy/overview".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/other/people-organization/talent/candidates/cand-1/privacy/overview".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/candidates/cand-1/privacy/overview?recordSection=history".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/candidates/has space/privacy/overview".to_owned())
+        ),
+        RecruitEntry::Unavailable
+    );
+    assert_eq!(
+        recruit_entry(
+            "acme",
+            Some("/holdings/acme/people-organization/talent/candidates".to_owned())
+        ),
+        RecruitEntry::Nav
+    );
 }
 
 #[component]
@@ -25920,6 +26446,11 @@ fn RecCandidateRecordView(port: RecruitPort, slug: String, id: String) -> Elemen
 #[component]
 fn RecCandidatePrivacyRecordView(port: RecruitPort, slug: String, id: String) -> Element {
     erpx_recruit_product_ui::CandidatePrivacyRecord(port.0, slug, id)
+}
+
+#[component]
+fn RecCandidatePrivacyRecordSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::CandidatePrivacyRecordSection(port.0, slug, id, section)
 }
 
 #[component]
@@ -25968,6 +26499,21 @@ fn RecCandidateRecordPaneSectionView(port: RecruitPort, slug: String, id: String
 }
 
 #[component]
+fn RecHireHandoffQueueView(port: RecruitPort, slug: String) -> Element {
+    erpx_recruit_product_ui::HireHandoffQueue(port.0, slug)
+}
+
+#[component]
+fn RecHireHandoffRecordView(port: RecruitPort, slug: String, id: String) -> Element {
+    erpx_recruit_product_ui::HireHandoffRecord(port.0, slug, id)
+}
+
+#[component]
+fn RecHireHandoffRecordSectionView(port: RecruitPort, slug: String, id: String, section: String) -> Element {
+    erpx_recruit_product_ui::HireHandoffRecordSection(port.0, slug, id, section)
+}
+
+#[component]
 fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
     let entry = recruit_entry(&slug, recruit_raw_route());
     let linked_screen = match &entry {
@@ -25977,6 +26523,8 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
         RecruitEntry::Link(RecruitLink::ApplicationPane(..)) => RecruitScreen::ApplicationPane,
         RecruitEntry::Link(RecruitLink::Candidate(..)) => RecruitScreen::Candidate,
         RecruitEntry::Link(RecruitLink::CandidatePane(..)) => RecruitScreen::CandidatePane,
+        RecruitEntry::Link(RecruitLink::Privacy(..)) => RecruitScreen::Privacy,
+        RecruitEntry::Link(RecruitLink::Handoff(..)) => RecruitScreen::Handoff,
         RecruitEntry::Nav | RecruitEntry::Unavailable => RecruitScreen::Home,
     };
     let linked_req = match &entry {
@@ -26009,6 +26557,22 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
         RecruitEntry::Link(RecruitLink::CandidatePane(_, section)) => Some(section.clone()),
         _ => None,
     };
+    let linked_priv = match &entry {
+        RecruitEntry::Link(RecruitLink::Privacy(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_priv_section = match &entry {
+        RecruitEntry::Link(RecruitLink::Privacy(_, section)) => section.clone(),
+        _ => None,
+    };
+    let linked_hand = match &entry {
+        RecruitEntry::Link(RecruitLink::Handoff(id, _)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_hand_section = match &entry {
+        RecruitEntry::Link(RecruitLink::Handoff(_, section)) => section.clone(),
+        _ => None,
+    };
     let port = port.0.clone();
     let mut screen = use_signal(|| linked_screen);
     let mut req_text = use_signal(|| linked_req.clone().unwrap_or_default());
@@ -26020,8 +26584,12 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
     let mut cand_text = use_signal(|| linked_cand.clone().unwrap_or_default());
     let mut cand_id = use_signal(|| linked_cand.clone());
     let mut cand_section = use_signal(|| linked_cand_section.clone());
-    let mut priv_text = use_signal(String::new);
-    let mut priv_id = use_signal(|| None::<String>);
+    let mut priv_text = use_signal(|| linked_priv.clone().unwrap_or_default());
+    let mut priv_id = use_signal(|| linked_priv.clone());
+    let mut priv_section = use_signal(|| linked_priv_section.clone());
+    let mut hand_text = use_signal(|| linked_hand.clone().unwrap_or_default());
+    let mut hand_id = use_signal(|| linked_hand.clone());
+    let mut hand_section = use_signal(|| linked_hand_section.clone());
     let mut seen_slug = use_signal(|| slug.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     if *seen_slug.read() != slug || *seen_entry.read() != entry {
@@ -26037,6 +26605,12 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
         cand_text.set(linked_cand.clone().unwrap_or_default());
         cand_id.set(linked_cand.clone());
         cand_section.set(linked_cand_section.clone());
+        priv_text.set(linked_priv.clone().unwrap_or_default());
+        priv_id.set(linked_priv.clone());
+        priv_section.set(linked_priv_section.clone());
+        hand_text.set(linked_hand.clone().unwrap_or_default());
+        hand_id.set(linked_hand.clone());
+        hand_section.set(linked_hand_section.clone());
     }
     if entry == RecruitEntry::Unavailable {
         return rsx! {
@@ -26057,6 +26631,10 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
     let req_section_value = req_section.read().clone();
     let app_section_value = app_section.read().clone();
     let cand_section_value = cand_section.read().clone();
+    let priv_section_value = priv_section.read().clone();
+    let hand_value = hand_text.read().clone();
+    let hand = hand_id.read().clone();
+    let hand_section_value = hand_section.read().clone();
     let priv_id_value = priv_id.read().clone();
     rsx! {
         section { class: "fx-card", aria_label: "Recruit",
@@ -26123,6 +26701,22 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                     aria_label: "Open candidate privacy",
                     onclick: move |_| screen.set(RecruitScreen::Privacy),
                     span { class: "fx-tile-label", "Candidate privacy" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == RecruitScreen::Handoffs { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == RecruitScreen::Handoffs { "true" } else { "false" },
+                    aria_label: "Open hire handoffs",
+                    onclick: move |_| screen.set(RecruitScreen::Handoffs),
+                    span { class: "fx-tile-label", "Hire handoffs" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == RecruitScreen::Handoff { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == RecruitScreen::Handoff { "true" } else { "false" },
+                    aria_label: "Open hire handoff",
+                    onclick: move |_| screen.set(RecruitScreen::Handoff),
+                    span { class: "fx-tile-label", "Hire handoff" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
                 button {
@@ -26276,16 +26870,59 @@ fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
                             class: "fx-btn",
                             r#type: "button",
                             disabled: recruit_id(&priv_value).is_none(),
-                            onclick: move |_| priv_id.set(recruit_id(&priv_text.read())),
+                            onclick: move |_| {
+                                priv_id.set(recruit_id(&priv_text.read()));
+                                priv_section.set(None);
+                            },
                             "Open candidate privacy"
                         }
                     }
                     if let Some(id) = &priv_id_value {
                         div { key: "rec-privacy-{id}",
-                            RecCandidatePrivacyRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            if let Some(section) = &priv_section_value {
+                                RecCandidatePrivacyRecordSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecCandidatePrivacyRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a candidate ID to open candidate privacy." }
+                    }
+                },
+                RecruitScreen::Handoffs => rsx! {
+                    RecHireHandoffQueueView { port: RecruitPort(port.clone()), slug: slug.clone() }
+                },
+                RecruitScreen::Handoff => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{hand_value}",
+                            placeholder: "Handoff ID",
+                            aria_label: "Handoff ID",
+                            oninput: move |evt| hand_text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: recruit_id(&hand_value).is_none(),
+                            onclick: move |_| {
+                                hand_id.set(recruit_id(&hand_text.read()));
+                                hand_section.set(None);
+                            },
+                            "Open hire handoff"
+                        }
+                    }
+                    if let Some(id) = &hand {
+                        div { key: "rec-handoff-{id}",
+                            if let Some(section) = &hand_section_value {
+                                RecHireHandoffRecordSectionView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone(), section: section.clone() }
+                            } else {
+                                RecHireHandoffRecordView { port: RecruitPort(port.clone()), slug: slug.clone(), id: id.clone() }
+                            }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a handoff ID to open the hire handoff." }
                     }
                 },
                 RecruitScreen::RequisitionPane => rsx! {
@@ -26556,6 +27193,9 @@ fn service_id_trims_and_rejects_empty() {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ServiceRecord {
     Job(String, &'static str),
+    Exception(String),
+    Support(String),
+    InitialCount(String),
 }
 
 fn service_record(row: &Row, slug: &str) -> Option<ServiceRecord> {
@@ -26582,15 +27222,12 @@ fn service_record(row: &Row, slug: &str) -> Option<ServiceRecord> {
         }
         start = scope_at;
     }
+    let mut recorded = false;
     if parts.get(start) == Some(&"@record") {
         start += 1;
+        recorded = true;
     }
     let rest = &parts[start..];
-    let (id, path_section) = match rest.len() {
-        3 if rest[0] == "services" && rest[1] == "field-service" => (rest[2], None),
-        4 if rest[0] == "services" && rest[1] == "field-service" => (rest[2], Some(rest[3])),
-        _ => return None,
-    };
     let mut query_section = None;
     if let Some((_, query)) = href.split('#').next()?.split_once('?') {
         for pair in query.split('&') {
@@ -26608,6 +27245,53 @@ fn service_record(row: &Row, slug: &str) -> Option<ServiceRecord> {
             query_section = Some(pct_decode(value)?);
         }
     }
+    let record_id = |id: &str| -> Option<String> {
+        if id.contains('%') || !record_id_ok(id) {
+            return None;
+        }
+        if row.source_id.as_deref().is_some_and(|source| source != id) {
+            return None;
+        }
+        Some(id.to_owned())
+    };
+    let plain_section_ok = matches!(query_section.as_deref(), None | Some("overview"));
+    if !recorded
+        && rest.len() == 4
+        && rest[0] == "services"
+        && rest[1] == "field-service"
+        && rest[2] == "operations"
+    {
+        if !plain_section_ok {
+            return None;
+        }
+        return record_id(rest[3]).map(ServiceRecord::Exception);
+    }
+    if rest.len() == 4
+        && rest[0] == "services"
+        && rest[1] == "field-service"
+        && rest[2] == "support"
+    {
+        if !plain_section_ok {
+            return None;
+        }
+        return record_id(rest[3]).map(ServiceRecord::Support);
+    }
+    if rest.len() == 5
+        && rest[0] == "services"
+        && rest[1] == "field-service"
+        && rest[2] == "settings"
+        && rest[3] == "initial-stock"
+    {
+        if !plain_section_ok {
+            return None;
+        }
+        return record_id(rest[4]).map(ServiceRecord::InitialCount);
+    }
+    let (id, path_section) = match rest.len() {
+        3 if rest[0] == "services" && rest[1] == "field-service" => (rest[2], None),
+        4 if rest[0] == "services" && rest[1] == "field-service" => (rest[2], Some(rest[3])),
+        _ => return None,
+    };
     let section = match (path_section, query_section.as_deref()) {
         (None, None) => None,
         (Some(section), None) => Some(section),
@@ -26615,7 +27299,13 @@ fn service_record(row: &Row, slug: &str) -> Option<ServiceRecord> {
         _ => return None,
     };
     let section = erpx_service_product_ui::screens::job_record_section_or_default(section)?;
-    if id == "settings" || id.contains('%') || !record_id_ok(id) {
+    if id == "settings"
+        || id == "operations"
+        || id == "support"
+        || id == "collaboration"
+        || id.contains('%')
+        || !record_id_ok(id)
+    {
         return None;
     }
     if row.source_id.as_deref().is_some_and(|source| source != id) {
@@ -27055,6 +27745,21 @@ fn ServicePanel(port: ServicePort, slug: String, record: Option<ServiceRecord>) 
                 Some(ServiceRecord::Job(id, section)) if !(now == ServiceScreen::Job && job.as_ref() == Some(id)) => rsx! {
                     div { key: "service-record-job-{slug}-{id}-{section}",
                         JobRecordSectionView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.to_string() }
+                    }
+                },
+                Some(ServiceRecord::Exception(id)) if !(now == ServiceScreen::Exception && exc.as_ref() == Some(id)) => rsx! {
+                    div { key: "service-record-exception-{slug}-{id}",
+                        ExceptionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(ServiceRecord::Support(id)) if !(now == ServiceScreen::SupportCase && ticket.as_ref() == Some(id)) => rsx! {
+                    div { key: "service-record-support-{slug}-{id}",
+                        SupportRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
+                },
+                Some(ServiceRecord::InitialCount(id)) if !(now == ServiceScreen::InitialCount && count.as_ref() == Some(id)) => rsx! {
+                    div { key: "service-record-initial-count-{slug}-{id}",
+                        InitialCountRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 },
                 _ => rsx! {},
@@ -37138,6 +37843,68 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn pms_entry_opens_guest_accounts_links_in_matching_scope() {
+        for raw in [
+            "/holdings/acme/pms/guest-accounts",
+            "/holdings/acme/pms/guest-accounts?property=prop-1&record=rec-1&guestAccount=ga-1&queue=approval",
+            "/holdings/%61cme/pms/guest-accounts",
+            "/holdings/acme/pms/%67uest-accounts",
+            "/front/acme/co1/pms/guest-accounts",
+            "/front/acme/co1/pms/holding/guest-accounts",
+            "/front/acme/co1/pms/branches/br1/guest-accounts",
+            "/front/acme/co1/pms/branches/br1/guest-accounts?property=prop-1&record=rec-1&guestAccount=ga-1",
+            "/front/acme/co1/pms/departments/dp1/guest-accounts",
+            "/front/acme/co1/pms/branches/br1/departments/dp1/guest-accounts",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::GuestAccounts,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/pms/guest-accounts",
+            "/holdings/acme%2fother/pms/guest-accounts",
+            "/front/other/co1/pms/branches/br1/guest-accounts",
+            "/front/acme/co1/pos/branches/br1/guest-accounts",
+            "/front/acme//pms/branches/br1/guest-accounts",
+            "/front/acme/co%2f1/pms/branches/br1/guest-accounts",
+            "/front/acme/co1/pms/branches/%2e%2e/guest-accounts",
+            "/front/acme/co1/pms/branches/a%2f1/guest-accounts",
+            "/front/acme/co1/pms/departments/%2e%2e/guest-accounts",
+            "/front/acme/co1/pms/branches/br1/departments/a%2f1/guest-accounts",
+        ] {
+            assert_eq!(
+                pms_entry("acme", Some(raw.to_owned())),
+                PmsEntry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            pms_entry("", Some("/holdings/acme/pms/guest-accounts".to_owned())),
+            PmsEntry::Unavailable
+        );
+        assert_eq!(
+            pms_entry("acme", Some("/holdings/acme/pms/guest-accountsx".to_owned())),
+            PmsEntry::Nav
+        );
+        assert_eq!(
+            pms_entry(
+                "acme",
+                Some("/holdings/acme/pms/guest-accounts/records/pms_record/ga-1/overview".to_owned())
+            ),
+            PmsEntry::Nav
+        );
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("PmsEntry::GuestAccounts => PmsScreen::GuestAccounts"));
+        let start = source.find("fn PmsPanel").expect("panel");
+        let rest = &source[start..];
+        let end = rest.find("struct CrmPort").expect("next panel");
+        let panel = &rest[..end];
+        assert!(panel.contains("PmsEntry::GuestAccounts"), "guest accounts must seed PmsPanel");
     }
 
     #[test]
@@ -48148,6 +48915,13 @@ mod tests {
         live.click("Open application");
         live.click("Open candidate");
         live.click("Open candidate privacy");
+        live.click("Open hire handoffs");
+        assert!(live.text().contains("Hire handoffs"));
+        live.click("Open hire handoff");
+        assert!(
+            live.text()
+                .contains("Enter a handoff ID to open the hire handoff.")
+        );
         live.click("Open requisition record pane");
         assert!(
             live.text()
@@ -50571,6 +51345,97 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn service_shell_resolves_exception_support_and_initial_count_links() {
+        let exception = Some(ServiceRecord::Exception("exc1".to_owned()));
+        for href in [
+            "/holdings/acme/services/field-service/operations/exc1",
+            "/holdings/acme/branches/main/services/field-service/operations/exc1",
+            "/holdings/acme/departments/ops/services/field-service/operations/exc1",
+            "/holdings/acme/branches/main/departments/ops/services/field-service/operations/exc1",
+        ] {
+            assert_eq!(service_link(href, Some("exc1")), exception, "{href}");
+        }
+        assert_eq!(
+            service_link("/holdings/acme/services/field-service/operations/exc1", None),
+            exception
+        );
+        assert_eq!(
+            service_link(
+                "/holdings/acme/services/field-service/operations/exc1?recordSection=overview",
+                Some("exc1")
+            ),
+            exception
+        );
+        let support = Some(ServiceRecord::Support("ticket1".to_owned()));
+        for href in [
+            "/holdings/acme/services/field-service/support/ticket1",
+            "/holdings/acme/@record/services/field-service/support/ticket1",
+            "/holdings/acme/branches/main/services/field-service/support/ticket1",
+            "/holdings/acme/branches/main/@record/services/field-service/support/ticket1",
+            "/holdings/acme/departments/ops/@record/services/field-service/support/ticket1?recordSection=overview",
+        ] {
+            assert_eq!(service_link(href, Some("ticket1")), support, "{href}");
+        }
+        let initial = Some(ServiceRecord::InitialCount("count1".to_owned()));
+        for href in [
+            "/holdings/acme/services/field-service/settings/initial-stock/count1",
+            "/holdings/acme/@record/services/field-service/settings/initial-stock/count1",
+            "/holdings/acme/departments/ops/services/field-service/settings/initial-stock/count1",
+            "/holdings/acme/branches/main/departments/ops/@record/services/field-service/settings/initial-stock/count1",
+        ] {
+            assert_eq!(service_link(href, Some("count1")), initial, "{href}");
+        }
+        for href in [
+            "/holdings/acme/@record/services/field-service/operations/exc1",
+            "/holdings/acme/branches/main/@record/services/field-service/operations/exc1",
+            "/holdings/acme/services/field-service/operations",
+            "/holdings/acme/branches/main/services/field-service/operations",
+            "/holdings/acme/services/field-service/support",
+            "/holdings/acme/services/field-service/collaboration",
+            "/holdings/acme/services/field-service/settings/initial-stock",
+            "/holdings/other/services/field-service/operations/exc1",
+            "/holdings/other/branches/main/services/field-service/support/ticket1",
+            "/holdings/acme/services/field-service/operations/exc%31",
+            "/holdings/acme/services/field-service/support/has space",
+            "/holdings/acme/branches/%2E%2E/services/field-service/operations/exc1",
+            "/holdings/acme/services/field-service/operations/exc1?recordSection=bogus",
+            "/holdings/acme/services/field-service/support/ticket1?recordSection=",
+            "/holdings/acme/services/field-service/settings/initial-stock/count1?section=overview&section=overview",
+            "/holdings/acme/services/field-service/operations/exc1/extra",
+        ] {
+            assert_eq!(service_link(href, None), None, "{href}");
+        }
+        assert_eq!(
+            service_link("/holdings/acme/services/field-service/support/ticket1", Some("ticket9")),
+            None
+        );
+        assert_eq!(
+            service_link(
+                "/holdings/acme/branches/main/services/field-service/settings/initial-stock/count1",
+                Some("count9")
+            ),
+            None
+        );
+        let long_ticket = format!("/holdings/acme/services/field-service/support/{}", "x".repeat(101));
+        assert_eq!(service_link(&long_ticket, None), None);
+    }
+
+    #[test]
+    fn service_shell_panel_mounts_linked_exception_support_and_initial_count_records() {
+        let source = include_str!("foundation.rs");
+        let panel_start = source.find("fn ServicePanel(").expect("service panel");
+        let panel = &source[panel_start..];
+        let panel_end = panel.find("\n#[derive(Clone)]\nstruct AppsPort").expect("apps port");
+        let panel_body = &panel[..panel_end];
+        assert!(panel_body.contains("ServiceRecord::Exception(id)"));
+        assert!(panel_body.contains("ExceptionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
+        assert!(panel_body.contains("ServiceRecord::Support(id)"));
+        assert!(panel_body.contains("SupportRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
+        assert!(panel_body.contains("ServiceRecord::InitialCount(id)"));
+        assert!(panel_body.contains("InitialCountRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
     }
 
     #[test]

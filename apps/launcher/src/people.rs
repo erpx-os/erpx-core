@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_people_product_ui::{
     AccessEntry, BenefitRecordSection, BenefitsEnrollmentsList, BenefitsList, ClearanceRecord,
-    EngagementSetup, EvaluationGraph, ExplorerList, HoldingTemplatesList,
+    HireHandoffList, HireHandoffRecord, EngagementSetup, EvaluationGraph, ExplorerList, HoldingTemplatesList,
     HttpPeoplePort, LeaveAdmin,
     LeaveList,
     LifecycleManage, LifecycleOpen, MoveReview, MyBenefitsList, OrgDraftList, OvertimeList,
@@ -63,6 +63,8 @@ enum Screen {
     BenefitPlan,
     Clearances,
     Clearance,
+    HireHandoffs,
+    HireHandoff,
     PayrollMonth,
     PayrollDashboard,
     Recoveries,
@@ -85,7 +87,7 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 42] {
+    fn all() -> [Screen; 44] {
         [
             Screen::Home,
             Screen::People,
@@ -110,6 +112,8 @@ impl Screen {
             Screen::BenefitPlan,
             Screen::Clearances,
             Screen::Clearance,
+            Screen::HireHandoffs,
+            Screen::HireHandoff,
             Screen::PayrollMonth,
             Screen::PayrollDashboard,
             Screen::Recoveries,
@@ -157,6 +161,8 @@ impl Screen {
             Screen::BenefitPlan => "people-benefit-plan",
             Screen::Clearances => "people-clearances",
             Screen::Clearance => "people-clearance",
+            Screen::HireHandoffs => "people-hire-handoffs",
+            Screen::HireHandoff => "people-hire-handoff",
             Screen::PayrollMonth => "people-payroll-month",
             Screen::PayrollDashboard => "people-payroll-dashboard",
             Screen::Recoveries => "people-payroll-recoveries",
@@ -204,6 +210,8 @@ impl Screen {
             Screen::BenefitPlan => "Benefit plan",
             Screen::Clearances => "Clearance checks",
             Screen::Clearance => "Clearance",
+            Screen::HireHandoffs => "Hire handoffs",
+            Screen::HireHandoff => "Hire handoff",
             Screen::PayrollMonth => "Payroll month",
             Screen::PayrollDashboard => "Payroll dashboard",
             Screen::Recoveries => "Payroll recoveries",
@@ -348,6 +356,10 @@ fn person_explorer_query_ok(raw: &str, section: &str) -> bool {
 }
 
 fn clearance_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
+fn hire_handoff_query_ok(raw: &str) -> bool {
     record_section_query_ok(raw, &["overview"])
 }
 
@@ -846,6 +858,7 @@ enum Link {
     Benefit(String, &'static str),
     BenefitPlan(String, &'static str),
     Clearance(String),
+    HireHandoff(String),
     PayrollMonth(String, Option<String>),
     HrSettings(String),
     MoveReview(String, String, String, String),
@@ -1198,6 +1211,10 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if clearance != Entry::Nav {
             return clearance;
         }
+        let hire_handoff = entry_for_holding_hire_handoff(path, slug, &raw);
+        if hire_handoff != Entry::Nav {
+            return hire_handoff;
+        }
         let payslip = entry_for_holding_payslip(path, slug, &raw);
         if payslip != Entry::Nav {
             return payslip;
@@ -1285,6 +1302,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     if parts.len() == 4 && parts[0] == "" && parts[1] == "people" && parts[2] == slug {
         return match parts[3] {
             "clearance" if clearance_query_ok(&raw) => Entry::List(Screen::Clearances),
+            "hire-handoff" if hire_handoff_query_ok(&raw) => Entry::List(Screen::HireHandoffs),
             "roster" if roster_query_ok(&raw) => Entry::List(Screen::Roster),
             "users-access" if users_access_query_ok(&raw) => Entry::List(Screen::AccessLanding),
             _ => Entry::Unavailable,
@@ -1342,6 +1360,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "benefit" if benefit_query_ok(&raw) => Entry::Link(Link::Benefit(id.to_owned(), "overview")),
         "benefit-plan" => Entry::Link(Link::BenefitPlan(id.to_owned(), "overview")),
         "clearance" if clearance_query_ok(&raw) => Entry::Link(Link::Clearance(id.to_owned())),
+        "hire-handoff" if hire_handoff_query_ok(&raw) => Entry::Link(Link::HireHandoff(id.to_owned())),
         "payroll-month" if month_ok(id) && payroll_month_query_ok(&raw) => {
             payroll_month_entry(id.to_owned(), &raw)
         }
@@ -1976,6 +1995,38 @@ fn entry_for_holding_clearance(path: &str, slug: &str, raw: &str) -> Entry {
     }
 }
 
+fn entry_for_holding_hire_handoff(path: &str, slug: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let org = parts
+        .iter()
+        .rposition(|part| *part == "people-organization");
+    let Some(org) = org.filter(|org| *org >= 3) else {
+        return Entry::Nav;
+    };
+    if parts.get(org + 1) != Some(&"people") || parts.get(org + 2) != Some(&"hire-handoffs") {
+        return Entry::Nav;
+    }
+    if parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if !roster_scope_ok(&parts[3..org]) {
+        return Entry::Unavailable;
+    }
+    if !hire_handoff_query_ok(raw) {
+        return Entry::Unavailable;
+    }
+    match &parts[org + 3..] {
+        [] => Entry::List(Screen::HireHandoffs),
+        [id] if id.trim() == *id && id_ok(id) => {
+            Entry::Link(Link::HireHandoff(id.to_string()))
+        }
+        [id, section] if id.trim() == *id && id_ok(id) && *section == "overview" => {
+            Entry::Link(Link::HireHandoff(id.to_string()))
+        }
+        _ => Entry::Unavailable,
+    }
+}
+
 fn entry_for_holding_payslip(path: &str, slug: &str, raw: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     let org = parts
@@ -2302,6 +2353,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::Benefit(..) => Screen::Benefit,
                 Link::BenefitPlan(..) => Screen::BenefitPlan,
                 Link::Clearance(_) => Screen::Clearance,
+                Link::HireHandoff(_) => Screen::HireHandoff,
                 Link::PayrollMonth(..) => Screen::PayrollMonth,
                 Link::HrSettings(_) => Screen::HrSettings,
                 Link::MoveReview(..) => Screen::MoveReview,
@@ -2373,6 +2425,11 @@ fn synthesized_route(slug: &str) -> Option<String> {
         crate::select::setting("ERPX_PEOPLE_CLEARANCE_ID").and_then(|value| clean_id(&value))
     {
         return Some(format!("/people/{slug}/clearance/{id}"));
+    }
+    if let Some(id) =
+        crate::select::setting("ERPX_PEOPLE_HIRE_HANDOFF_ID").and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/people/{slug}/hire-handoff/{id}"));
     }
     crate::select::setting("ERPX_PEOPLE_PAYROLL_MONTH")
         .and_then(|value| clean_id(&value))
@@ -2809,6 +2866,16 @@ fn ClearanceView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn HireHandoffsView(port: Port, slug: String) -> Element {
+    HireHandoffList(port.0, slug)
+}
+
+#[component]
+fn HireHandoffView(port: Port, slug: String, id: String) -> Element {
+    HireHandoffRecord(port.0, slug, id)
+}
+
+#[component]
 fn PayrollMonthView(port: Port, slug: String, id: String, currency: Option<String>) -> Element {
     let inner = port.0.clone();
     let seeded = use_signal(move || -> Arc<dyn PeoplePort> {
@@ -3212,6 +3279,7 @@ pub fn PeopleStandalone() -> Element {
         Entry::Link(Link::Benefit(..)) => Screen::Benefit,
         Entry::Link(Link::BenefitPlan(..)) => Screen::BenefitPlan,
         Entry::Link(Link::Clearance(_)) => Screen::Clearance,
+        Entry::Link(Link::HireHandoff(_)) => Screen::HireHandoff,
         Entry::Link(Link::PayrollMonth(..)) => Screen::PayrollMonth,
         Entry::Link(Link::HrSettings(_)) => Screen::HrSettings,
         Entry::Link(Link::MoveReview(..)) => Screen::MoveReview,
@@ -3287,6 +3355,10 @@ pub fn PeopleStandalone() -> Element {
         Entry::Link(Link::Clearance(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_hire_handoff = match &entry {
+        Entry::Link(Link::HireHandoff(id)) => Some(id.clone()),
+        _ => None,
+    };
     let linked_payroll_month = match &entry {
         Entry::Link(Link::PayrollMonth(id, _)) => Some(id.clone()),
         _ => None,
@@ -3344,6 +3416,8 @@ pub fn PeopleStandalone() -> Element {
     let mut benefit_plan_section = use_signal(|| linked_benefit_plan_section);
     let mut clearance_text = use_signal(|| linked_clearance.clone().unwrap_or_default());
     let mut clearance_id = use_signal(|| linked_clearance.clone());
+    let mut hire_handoff_text = use_signal(|| linked_hire_handoff.clone().unwrap_or_default());
+    let mut hire_handoff_id = use_signal(|| linked_hire_handoff.clone());
     let mut payroll_month_text = use_signal(|| linked_payroll_month.clone().unwrap_or_default());
     let mut payroll_month_id = use_signal(|| linked_payroll_month.clone());
     let mut payroll_currency = use_signal(|| linked_payroll_currency.clone());
@@ -3441,6 +3515,10 @@ pub fn PeopleStandalone() -> Element {
                         clearance_text.set(id.clone());
                         clearance_id.set(Some(id));
                     }
+                    Some(Link::HireHandoff(id)) => {
+                        hire_handoff_text.set(id.clone());
+                        hire_handoff_id.set(Some(id));
+                    }
                     Some(Link::PayrollMonth(id, currency)) => {
                         payroll_month_text.set(id.clone());
                         payroll_month_id.set(Some(id));
@@ -3486,6 +3564,7 @@ pub fn PeopleStandalone() -> Element {
     let open_benefit_plan = benefit_plan_id.read().clone();
     let open_benefit_plan_section = *benefit_plan_section.read();
     let open_clearance = clearance_id.read().clone();
+    let open_hire_handoff = hire_handoff_id.read().clone();
     let open_payroll_month = payroll_month_id.read().clone();
     let open_payroll_currency = payroll_currency.read().clone();
     let open_hr_settings_section = hr_settings_section.read().clone();
@@ -3677,6 +3756,19 @@ pub fn PeopleStandalone() -> Element {
             if let Some(id) = &open_clearance {
                 div { key: "people-clearance-{id}-{tenant}",
                     ClearanceView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::HireHandoffs => rsx! {
+            div { key: "{active.key()}-{tenant}",
+                HireHandoffsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::HireHandoff => rsx! {
+            { lookup("Hire handoff", "Handoff ID", hire_handoff_text, hire_handoff_id, None, id_ok) }
+            if let Some(id) = &open_hire_handoff {
+                div { key: "people-hire-handoff-{id}-{tenant}",
+                    HireHandoffView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
         },
@@ -3902,7 +3994,7 @@ mod tests {
         benefit_plan_segment_id, benefit_query_ok, benefit_segment_id,
         benefit_section, benefit_section_ok, clean_id,
         clearance_query_ok, drafts_query_ok, entry_for, evaluation_cycles_query_ok, follow, gate,
-        hr_settings_query_ok, id_ok,
+        hire_handoff_query_ok, hr_settings_query_ok, id_ok,
         leave_query_ok, level_query_ok, level_section_ok, level_segment_id, lifecycle_query_ok,
         overtime_query_ok,
         move_ok,
@@ -3929,7 +4021,7 @@ mod tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 42);
+        assert_eq!(all.len(), 44);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -4200,7 +4292,7 @@ mod tests {
         assert!(production.contains("fn clearance_query_ok(raw: &str) -> bool"));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            22
+            23
         );
         assert!(production.contains("Entry::List(Screen::Clearances)"));
         assert!(production.contains("ClearanceRecord(port.0, slug, id)"));
@@ -4501,9 +4593,9 @@ mod tests {
         );
         assert!(use_body.contains("bound_value(&cached.0, &current, &cached.1)"));
         assert!(mount.contains("tenant_key(&context, held_user.as_deref())"));
-        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 25);
+        assert_eq!(mount.matches("key: \"{active.key()}-{tenant}\"").count(), 26);
         assert!(mount.contains("people-hr-settings-{open_hr_settings_section}-{tenant}"));
-        assert_eq!(mount.matches("-{tenant}\"").count(), 40);
+        assert_eq!(mount.matches("-{tenant}\"").count(), 42);
         assert!(mount.contains("key: \"{Screen::RoleChoice.key()}-{tenant}-{role_stamp}\""));
     }
 
@@ -7222,7 +7314,7 @@ mod tests {
         assert!(production.contains("\"review\""));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            22
+            23
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -7455,7 +7547,7 @@ mod tests {
         );
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            22
+            23
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -8001,6 +8093,229 @@ mod tests {
             .expect("entry");
         let clearance_at = mount.find("ClearanceView").expect("clearance view");
         assert!(gate_at < port_at && port_at < entry_at && entry_at < clearance_at);
+        assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
+        assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
+    }
+
+    #[test]
+    fn holding_hire_handoff_route_opens_typed_record_and_fails_closed() {
+        assert_eq!(Screen::HireHandoff.key(), "people-hire-handoff");
+        assert_eq!(Screen::HireHandoff.label(), "Hire handoff");
+        assert_ne!(Screen::HireHandoff.key(), Screen::HireHandoffs.key());
+        assert_ne!(Screen::HireHandoff.label(), Screen::HireHandoffs.label());
+        let want = Entry::Link(Link::HireHandoff("handoff-1".to_owned()));
+        let detail = entry_for(
+            "acme",
+            Some("/holdings/acme/people-organization/people/hire-handoffs/handoff-1".to_owned()),
+        );
+        assert_eq!(detail, want);
+        let sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/people-organization/people/hire-handoffs/handoff-1/overview".to_owned()),
+        );
+        let pane = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/people/hire-handoffs/handoff-1".to_owned()),
+        );
+        let pane_sectioned = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/people/hire-handoffs/handoff-1/overview".to_owned()),
+        );
+        let short = entry_for(
+            "acme",
+            Some("/people/acme/hire-handoff/handoff-1".to_owned()),
+        );
+        assert_eq!(sectioned, want);
+        assert_eq!(pane, want);
+        assert_eq!(pane_sectioned, want);
+        assert_eq!(short, want);
+        assert_eq!(follow(&detail, &sectioned), None);
+        assert_eq!(follow(&detail, &pane_sectioned), None);
+        assert_eq!(follow(&detail, &short), None);
+        assert_eq!(
+            follow(&Entry::Nav, &detail),
+            Some((Screen::HireHandoff, Some(Link::HireHandoff("handoff-1".to_owned()))))
+        );
+        assert_eq!(follow(&detail, &detail), None);
+        let root = entry_for("acme", Some("/people/acme".to_owned()));
+        assert_eq!(follow(&detail, &root), Some((Screen::Home, None)));
+        for raw in [
+            "/holdings/acme/branches/main/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/departments/ops/people-organization/people/hire-handoffs/handoff-1/overview",
+            "/holdings/acme/branches/main/departments/ops/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/branches/main/@record/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/departments/ops/@record/people-organization/people/hire-handoffs/handoff-1/overview",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?recordSection=overview",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?%72ecordSection=%6fverview",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1/overview?section=overview#top",
+            "/holdings/acme/@record/people-organization/people/hire-handoffs/handoff-1?view=week",
+            "/people/acme/hire-handoff/handoff-1?recordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        assert!(hire_handoff_query_ok(
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?recordSection=overview"
+        ));
+        let index = entry_for(
+            "acme",
+            Some("/holdings/acme/people-organization/people/hire-handoffs".to_owned()),
+        );
+        assert_eq!(index, Entry::List(Screen::HireHandoffs));
+        for raw in [
+            "/holdings/acme/branches/main/people-organization/people/hire-handoffs",
+            "/holdings/acme/departments/ops/people-organization/people/hire-handoffs",
+            "/holdings/acme/branches/main/departments/ops/people-organization/people/hire-handoffs",
+            "/holdings/acme/@record/people-organization/people/hire-handoffs",
+            "/holdings/acme/branches/main/@record/people-organization/people/hire-handoffs",
+            "/holdings/acme/people-organization/people/hire-handoffs?recordSection=overview",
+            "/holdings/acme/people-organization/people/hire-handoffs?%72ecordSection=%6fverview",
+            "/holdings/acme/people-organization/people/hire-handoffs?section=overview#top",
+            "/holdings/acme/@record/people-organization/people/hire-handoffs?view=week",
+            "/people/acme/hire-handoff",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::List(Screen::HireHandoffs),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &index),
+            Some((Screen::HireHandoffs, None))
+        );
+        assert_eq!(follow(&index, &index), None);
+        assert_eq!(
+            follow(&detail, &index),
+            Some((Screen::HireHandoffs, None))
+        );
+        assert_eq!(
+            follow(&index, &detail),
+            Some((Screen::HireHandoff, Some(Link::HireHandoff("handoff-1".to_owned()))))
+        );
+        for rejected in [
+            "/holdings/other/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/other/@record/people-organization/people/hire-handoffs/handoff-1/overview",
+            "/holdings/other/branches/main/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/ACME/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/people-organization/people/hire-handoffs/",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1/",
+            "/holdings/acme/people-organization/people/hire-handoffs/ handoff-1",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff 1",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1/history",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1/Overview",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1/%6fverview",
+            "/holdings/acme/@record/people-organization/people/hire-handoffs/handoff-1/documents",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1/overview/extra",
+            "/holdings/acme/branches//people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/branches/main%2Fevil/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/departments/ops/branches/main/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/branches/main/branches/other/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/branches/../people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/foo/main/people-organization/people/hire-handoffs/handoff-1",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?recordSection=history",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?%72ecordSection=history",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?section=%68istory",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?recordSection=%zz",
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?recordSection=overview&section=overview",
+            "/holdings/acme/@record/people-organization/people/hire-handoffs/handoff-1?recordSection=history",
+            "/people/acme/hire-handoff/handoff-1/overview",
+            "/people/acme/hire-handoff/handoff-1?recordSection=history",
+            "/people/acme/hire-handoff/handoff-1?recordSection=overview&section=overview",
+            "/people/acme/hire-handoff/handoff-1?recordSection=%zz",
+            "/holdings/other/people-organization/people/hire-handoffs",
+            "/holdings/ACME/people-organization/people/hire-handoffs",
+            "/holdings/other/@record/people-organization/people/hire-handoffs",
+            "/holdings/acme/people-organization/people/hire-handoffs?recordSection=history",
+            "/holdings/acme/people-organization/people/hire-handoffs?%72ecordSection=history",
+            "/holdings/acme/people-organization/people/hire-handoffs?section=%68istory",
+            "/holdings/acme/people-organization/people/hire-handoffs?recordSection=%zz",
+            "/holdings/acme/people-organization/people/hire-handoffs?recordSection=overview&section=overview",
+            "/holdings/acme/branches//people-organization/people/hire-handoffs",
+            "/holdings/acme/branches/main%2Fevil/people-organization/people/hire-handoffs",
+            "/holdings/acme/foo/main/people-organization/people/hire-handoffs",
+            "/holdings/acme/departments/ops/branches/main/people-organization/people/hire-handoffs",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(rejected.to_owned())),
+                Entry::Unavailable,
+                "{rejected}"
+            );
+        }
+        assert!(!hire_handoff_query_ok(
+            "/holdings/acme/people-organization/people/hire-handoffs/handoff-1?recordSection=history"
+        ));
+        assert!(!hire_handoff_query_ok(
+            "/holdings/acme/people-organization/people/hire-handoffs?recordSection=history"
+        ));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/people-organization/people/hire-handoffs/{}",
+                    "x".repeat(181)
+                ))
+            ),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/holdings/acme/people-organization/people/payroll/records/payroll_month/2026-01",
+            "/holdings/acme/people-organization/people/roster",
+            "/holdings/acme/people-organization/people/users-access",
+            "/holdings/acme/people-organization/benefits/records/benefit_plan/plan-1",
+            "/holdings/acme/people-organization/people/hire-handoffs",
+            "/people/acme/hire-handoff",
+        ] {
+            assert_ne!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/people-organization/people/hire-handoffs/handoff-1".to_owned()),
+        );
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&detail, &foreign), None);
+        assert_eq!(
+            follow(&foreign, &detail),
+            Some((Screen::HireHandoff, Some(Link::HireHandoff("handoff-1".to_owned()))))
+        );
+        assert_eq!(follow(&detail, &Entry::Unavailable), None);
+        let source = include_str!("people.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("fn hire_handoff_query_ok(raw: &str) -> bool"));
+        assert!(production.contains("fn entry_for_holding_hire_handoff(path: &str, slug: &str, raw: &str) -> Entry"));
+        assert!(production.contains("entry_for_holding_hire_handoff(path, slug, &raw)"));
+        assert!(production.contains("Some(&\"hire-handoffs\")"));
+        assert_eq!(
+            production.matches("HireHandoffRecord(port.0, slug, id)").count(),
+            1
+        );
+        assert_eq!(
+            production.matches("HireHandoffList(port.0, slug)").count(),
+            1
+        );
+        assert!(production.contains("people-hire-handoff"));
+        assert!(production.contains("\"Hire handoff\""));
+        let start = source.find("pub fn PeopleStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount.find("HttpPeoplePort::new").expect("port");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let hire_at = mount.find("HireHandoffView").expect("hire handoff view");
+        let handoffs_at = mount.find("Screen::HireHandoffs =>").expect("hire handoffs arm");
+        let handoff_at = mount.find("Screen::HireHandoff =>").expect("hire handoff arm");
+        let hire_list_at = mount.find("HireHandoffsView").expect("hire handoffs view");
+        assert!(gate_at < port_at && port_at < entry_at && entry_at < hire_at);
+        assert!(handoffs_at < hire_list_at && hire_list_at < handoff_at);
+        assert!(handoff_at < hire_at);
+        assert_eq!(mount.matches("HireHandoffsView").count(), 1);
+        assert_eq!(mount.matches("HireHandoffView").count(), 1);
         assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
         assert!(mount.contains(".with_context(context)"));
         assert!(mount.contains(".with_context_user(user_id)"));

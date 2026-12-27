@@ -348,6 +348,49 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     }
     if path.starts_with("/holdings/") {
         let parts: Vec<&str> = path.split('/').collect();
+        let scope_at = if parts.get(3) == Some(&"branches")
+            && parts.get(5) == Some(&"departments")
+        {
+            Some(7)
+        } else if matches!(parts.get(3), Some(&"branches" | &"departments")) {
+            Some(5)
+        } else {
+            None
+        };
+        if let Some(at) = scope_at
+            && matches!(parts.get(at), Some(&"services" | &"@record"))
+        {
+            if parts.get(2).copied() != Some(slug) {
+                return Entry::Unavailable;
+            }
+            let branch = parts.get(4).and_then(|seg| link_id(seg));
+            let department = if at == 7 {
+                parts.get(6).and_then(|seg| link_id(seg))
+            } else {
+                Some(String::new())
+            };
+            if branch.as_deref() == Some("@record")
+                || department.as_deref() == Some("@record")
+                || branch.is_none()
+                || (at == 7 && department.is_none())
+            {
+                return Entry::Unavailable;
+            }
+            let suffix = raw
+                .split('#')
+                .next()
+                .unwrap_or_default()
+                .split_once('?')
+                .map(|(_, query)| format!("?{query}"))
+                .unwrap_or_default();
+            return entry_for(
+                slug,
+                Some(format!(
+                    "/holdings/{slug}/{}{suffix}",
+                    parts[at..].join("/")
+                )),
+            );
+        }
         if parts.len() == 7
             && parts[1] == "holdings"
             && parts[3] == "@record"
@@ -2094,6 +2137,112 @@ mod tests {
         let foreign = entry_for("acme", Some("/service/other/exception/exc-1".to_owned()));
         assert_eq!(foreign, Entry::Unavailable);
         assert_eq!(screen_for(&foreign), Screen::Home);
+    }
+
+    #[test]
+    fn scoped_holding_links_open_the_same_field_service_entries() {
+        for (route, entry) in [
+            (
+                "/holdings/acme/branches/main/services/field-service/job-1/overview",
+                Entry::Link(Link::Job("job-1".to_owned(), "overview")),
+            ),
+            (
+                "/holdings/acme/departments/ops/services/field-service/job-1",
+                Entry::Link(Link::Job("job-1".to_owned(), "overview")),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/services/field-service/operations/op-1",
+                Entry::Link(Link::Exception("op-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/support/ticket-1",
+                Entry::Link(Link::Support("ticket-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/settings/initial-stock/count-1",
+                Entry::Link(Link::InitialCount("count-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/settings/parts",
+                Entry::List(Screen::PartsSetup),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/settings/initial-stock",
+                Entry::List(Screen::InitialCounts),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/settings",
+                Entry::List(Screen::Settings),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/collaboration",
+                Entry::List(Screen::Collaboration),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/operations",
+                Entry::List(Screen::Exceptions),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service",
+                Entry::List(Screen::Jobs),
+            ),
+            (
+                "/holdings/acme/branches/main/@record/services/field-service/job-1/overview",
+                Entry::Link(Link::Job("job-1".to_owned(), "overview")),
+            ),
+            (
+                "/holdings/acme/departments/ops/@record/services/field-service/settings/initial-stock/count-1",
+                Entry::Link(Link::InitialCount("count-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/@record/services/field-service/support/ticket-1",
+                Entry::Link(Link::Support("ticket-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/services/field-service/job-1?recordSection=overview",
+                Entry::Link(Link::Job("job-1".to_owned(), "overview")),
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                entry,
+                "{route}"
+            );
+        }
+        for route in [
+            "/holdings/other/branches/main/services/field-service/job-1",
+            "/holdings/acme/branches/%2E%2E/services/field-service/job-1",
+            "/holdings/acme/branches/a%2Fb/services/field-service/job-1",
+            "/holdings/acme/branches/@record/services/field-service/job-1",
+            "/holdings/acme/branches/%40record/services/field-service/job-1",
+            "/holdings/acme/branches//services/field-service/job-1",
+            "/holdings/acme/branches/main/departments/%zz/services/field-service/job-1",
+            "/holdings/acme/branches/main/services/field-service/job-1?recordSection=bogus",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/branches/main".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/branches/main/other".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/branches/main/branches/other/services/field-service/job-1"
+                        .to_owned()
+                )
+            ),
+            Entry::Nav
+        );
     }
 
     #[test]
