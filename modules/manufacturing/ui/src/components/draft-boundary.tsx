@@ -4,7 +4,8 @@ import { Dialog } from "@erpx/platform-ui/components/dialog";
 import { DraftFormDrawer } from "@erpx/platform-ui/components/draft-form-drawer";
 import { Button } from "@erpx/platform-ui/components/foundation";
 import { contextIsSwitching, registerUnsavedWork, setContextSwitching } from "@erpx/work-projection-ui/lib/context-switch";
-import { usePathname, useSearchParams } from "next/navigation";
+import { useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
+import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 const DraftScope = createContext<string | undefined>(undefined);
 
 export function ManufacturingForm({onInputCapture, onChangeCapture, onClickCapture, children, sourceVersion, ...props}: ComponentPropsWithRef<"form"> & {sourceVersion?:number}) {
@@ -68,7 +69,7 @@ export function ManufacturingDisclosure({children, drawerTitle, open, initialOpe
 export function ManufacturingDraftBoundary({children}: {children: ReactNode}) {
   const scope = useId(), forms = useRef(new Set<HTMLFormElement>()), trigger = useRef<HTMLAnchorElement | null>(null);
   const [destination, setDestination] = useState<string | null>(null);
-  const pathname = usePathname(), query = useSearchParams().toString();
+  const pathname = useProductPathname(), query = useSearchParams().toString();
   useEffect(() => {
     const current = forms.current, source = window.location.href, historyState = window.history.state;
     const dirty = () => {for (const form of current) if (!form.isConnected) current.delete(form); return current.size > 0;};
