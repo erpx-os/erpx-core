@@ -432,6 +432,7 @@ pub struct TextReview {
     pub extraction_method: String,
     pub state: String,
     pub version: i64,
+    pub chunks: Vec<LawChunk>,
     pub record_title: String,
 }
 
@@ -7692,6 +7693,42 @@ impl<T: Transport> HttpLegalPort<T> {
                 ));
             }
             reviews.push(review);
+        }
+        let chunk_rows = root
+            .get("chunks")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                LegalError::Unavailable("malformed text reviews in Legal response".into())
+            })?;
+        if chunk_rows.len() > 1000 {
+            return Err(LegalError::Unavailable(
+                "malformed text reviews in Legal response".into(),
+            ));
+        }
+        let mut seen_chunks = BTreeSet::new();
+        for row in chunk_rows {
+            let Some((chunk_id, chunk_item, review_id, document_id, chunk)) =
+                text_chunk_of(row, company_id)
+                    .ok_or_else(|| {
+                        LegalError::Unavailable("malformed text reviews in Legal response".into())
+                    })?
+            else {
+                continue;
+            };
+            if chunk_item != id || !seen_chunks.insert(chunk_id) {
+                return Err(LegalError::Unavailable(
+                    "malformed text reviews in Legal response".into(),
+                ));
+            }
+            let review = reviews.iter_mut().find(|review| review.id == review_id).ok_or_else(|| {
+                LegalError::Unavailable("malformed text reviews in Legal response".into())
+            })?;
+            if review.document_id != document_id {
+                return Err(LegalError::Unavailable(
+                    "malformed text reviews in Legal response".into(),
+                ));
+            }
+            review.chunks.push(chunk);
         }
         Ok(reviews)
     }
@@ -14955,8 +14992,50 @@ fn text_review_of(row: &Value) -> Option<TextReview> {
         extraction_method: method,
         state,
         version: version_of(row)?,
+        chunks: Vec::new(),
         record_title: text_of(row, "record_title")?,
     })
+}
+
+fn text_chunk_of(
+    row: &Value,
+    company_id: Option<&str>,
+) -> Option<Option<(String, String, String, String, LawChunk)>> {
+    if !row.is_object() || !law_company_ok(row, company_id) {
+        return None;
+    }
+    let review_id = match row.get("text_review_id") {
+        None | Some(Value::Null) => return Some(None),
+        Some(_) => nonempty_text(row, "text_review_id")?,
+    };
+    let page = row.get("page")?.as_i64()?;
+    let page_mapping = row.get("page_mapping")?.as_bool()?;
+    let section_value = text_of(row, "section")?;
+    let section = js_trim(&section_value);
+    let text_value = text_of(row, "text")?;
+    let text = js_trim(&text_value);
+    if !(1..=10_000).contains(&page)
+        || section.chars().count() > 200
+        || section.chars().any(char::is_control)
+        || !(1..=12_000).contains(&text.chars().count())
+        || text
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return None;
+    }
+    Some(Some((
+        nonempty_text(row, "id")?,
+        nonempty_text(row, "item_id")?,
+        review_id,
+        nonempty_text(row, "document_id")?,
+        LawChunk {
+            page,
+            page_mapping,
+            section: section.to_owned(),
+            text: text.to_owned(),
+        },
+    )))
 }
 
 fn law_check_of(row: &Value) -> Option<LawCheck> {
@@ -22641,6 +22720,64 @@ mod tests {
         assert_eq!(reviews[0].id, "rev1");
         assert_eq!(reviews[0].state, "pending");
         assert_eq!(reviews[0].record_title, "MSA Acme");
+        assert!(reviews[0].chunks.is_empty());
+        let chunked = r#"{"textReviews":[{"id":"rev1","item_id":"c1","document_id":"doc1","extraction_method":"manual","state":"pending","version":1,"record_title":"MSA Acme"}],"chunks":[{"id":"chunk1","item_id":"c1","text_review_id":"rev1","document_id":"doc1","page":2,"page_mapping":true,"section":"Clause 4","text":"Reviewed passage text"}]}"#;
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(chunked));
+        let reviews = run(http.reviews_kind("contract", "c1")).expect("chunked reviews");
+        assert_eq!(reviews[0].chunks.len(), 1);
+        assert_eq!(reviews[0].chunks[0].page, 2);
+        assert!(reviews[0].chunks[0].page_mapping);
+        assert_eq!(reviews[0].chunks[0].section, "Clause 4");
+        assert_eq!(reviews[0].chunks[0].text, "Reviewed passage text");
+        for bad in [
+            chunked.replace(r#""item_id":"c1","text_review_id""#, r#""item_id":"other","text_review_id""#),
+            chunked.replace(r#""text_review_id":"rev1""#, r#""text_review_id":"rev9""#),
+            chunked.replace(r#""document_id":"doc1","page":2"#, r#""document_id":"doc9","page":2"#),
+            chunked.replace(r#","chunks":["#, r#","chunksX":["#),
+        ] {
+            let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&bad));
+            assert_eq!(
+                run(http.reviews_kind("contract", "c1")).expect_err("malformed chunks"),
+                LegalError::Unavailable("malformed text reviews in Legal response".into())
+            );
+        }
+        let duplicate = chunked.replace(
+            r#""text":"Reviewed passage text"}]"#,
+            r#""text":"Reviewed passage text"},{"id":"chunk1","item_id":"c1","text_review_id":"rev1","document_id":"doc1","page":3,"page_mapping":false,"section":"","text":"Second passage"}]"#,
+        );
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&duplicate));
+        assert_eq!(
+            run(http.reviews_kind("contract", "c1")).expect_err("duplicate chunk"),
+            LegalError::Unavailable("malformed text reviews in Legal response".into())
+        );
+        let multiline =
+            chunked.replace("Reviewed passage text", r"Checked line one\nChecked line two");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&multiline));
+        let reviews = run(http.reviews_kind("contract", "c1")).expect("multiline chunk");
+        assert_eq!(reviews[0].chunks[0].text, "Checked line one\nChecked line two");
+        let bell = chunked.replace("Reviewed passage text", r"Bad\u0007bell");
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&bell));
+        assert_eq!(
+            run(http.reviews_kind("contract", "c1")).expect_err("control chunk"),
+            LegalError::Unavailable("malformed text reviews in Legal response".into())
+        );
+        for revision in [
+            chunked.replace(r#""text_review_id":"rev1","#, ""),
+            chunked.replace(r#""text_review_id":"rev1""#, r#""text_review_id":null"#),
+        ] {
+            let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&revision));
+            let reviews = run(http.reviews_kind("contract", "c1")).expect("revision chunk skipped");
+            assert!(reviews[0].chunks.is_empty());
+        }
+        let foreign = chunked
+            .replace(r#"{"id":"chunk1","#, r#"{"id":"chunk1","company_id":"co2","#)
+            .replace(r#""textReviews":[{"id":"rev1","#, r#""textReviews":[{"id":"rev1","company_id":"co1","#);
+        let http = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&foreign))
+            .with_context(stamp_context());
+        assert_eq!(
+            run(http.reviews_kind("contract", "c1")).expect_err("foreign chunk"),
+            LegalError::Unavailable("malformed text reviews in Legal response".into())
+        );
         assert!(echo.calls()[0].1.ends_with("/legal/laws?ruleId=c1"));
 
         let wrong = LawEcho::new(
@@ -22761,7 +22898,7 @@ mod tests {
         );
         let unscoped = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(&missing));
         assert!(run(unscoped.list_laws("rule1")).is_ok());
-        let reviews = r#"{"textReviews":[{"id":"tr1","company_id":"co1","item_id":"c1","document_id":"d9","extraction_method":"manual","state":"pending","version":1,"record_title":"Rule"}]}"#;
+        let reviews = r#"{"textReviews":[{"id":"tr1","company_id":"co1","item_id":"c1","document_id":"d9","extraction_method":"manual","state":"pending","version":1,"record_title":"Rule"}],"chunks":[]}"#;
         let foreign = HttpLegalPort::new("http://127.0.0.1:4100", "acme", vec![], LawEcho::new(reviews))
             .with_context(Context::new("co2", "as-2", 4, 2, None, None).expect("context"));
         assert_eq!(

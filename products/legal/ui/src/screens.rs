@@ -19453,6 +19453,15 @@ pub fn text_review_current(review: &TextReview, item_id: &str) -> bool {
     review.item_id == item_id
 }
 
+pub fn text_chunk_label(chunk: &LawChunk) -> String {
+    let kind = if chunk.page_mapping { "Page" } else { "Logical segment" };
+    if chunk.section.is_empty() {
+        format!("{kind} {}", chunk.page)
+    } else {
+        format!("{kind} {} \u{00b7} {}", chunk.page, chunk.section)
+    }
+}
+
 pub fn text_review_approve_locked(locked: bool, facts_current: bool, can_edit: bool) -> bool {
     locked || !facts_current || !can_edit
 }
@@ -19539,18 +19548,26 @@ fn knowledge_text_section(
                         }
                     }
                     for review in current_reviews.clone() {
-                        if review.state == "pending" {
-                            div {
-                                p { class: "leg-muted", "Pending text review {review.id} from {review.document_id} ({review.extraction_method})" }
-                                TextReviewApproveForm {
-                                    port: FormPort(port.clone()),
-                                    detail: detail.clone(),
-                                    review: review.clone(),
-                                    on_saved: reload,
+                        div {
+                            for chunk in &review.chunks {
+                                blockquote {
+                                    p { class: "leg-muted", "{text_chunk_label(chunk)}" }
+                                    p { "{chunk.text}" }
                                 }
                             }
-                        } else {
-                            p { class: "leg-muted", "Text review {review.id} from {review.document_id} is approved and searchable." }
+                            if review.state == "pending" {
+                                div {
+                                    p { class: "leg-muted", "Pending text review {review.id} from {review.document_id} ({review.extraction_method})" }
+                                    TextReviewApproveForm {
+                                        port: FormPort(port.clone()),
+                                        detail: detail.clone(),
+                                        review: review.clone(),
+                                        on_saved: reload,
+                                    }
+                                }
+                            } else {
+                                p { class: "leg-muted", "Text review {review.id} from {review.document_id} is approved and searchable." }
+                            }
                         }
                     }
                 },
@@ -25455,6 +25472,12 @@ mod tests {
             extraction_method: "manual".to_owned(),
             state: "pending".to_owned(),
             version: 1,
+            chunks: vec![LawChunk {
+                page: 2,
+                page_mapping: true,
+                section: "Clause 4".to_owned(),
+                text: "Checked passage for review".to_owned(),
+            }],
             record_title: "Review NDA".to_owned(),
         }
     }
@@ -25549,6 +25572,28 @@ mod tests {
     }
 
     #[test]
+    fn text_chunk_label_names_page_and_logical_segment() {
+        assert_eq!(
+            text_chunk_label(&LawChunk {
+                page: 2,
+                page_mapping: true,
+                section: "Clause 4".to_owned(),
+                text: "Passage".to_owned(),
+            }),
+            "Page 2 \u{00b7} Clause 4"
+        );
+        assert_eq!(
+            text_chunk_label(&LawChunk {
+                page: 1,
+                page_mapping: false,
+                section: String::new(),
+                text: "Passage".to_owned(),
+            }),
+            "Logical segment 1"
+        );
+    }
+
+    #[test]
     fn text_review_approve_locked_on_mismatch_or_unauthorized() {
         assert!(text_review_approve_locked(false, false, true));
         assert!(text_review_approve_locked(false, true, false));
@@ -25625,6 +25670,8 @@ mod tests {
             can_edit: true,
         });
         assert_has(&texts, "Review NDA");
+        assert_has(&texts, "Page 2 \u{00b7} Clause 4");
+        assert_has(&texts, "Checked passage for review");
         assert_has(&texts, "Pending text review rev1");
         assert_has(&texts, "Approve this text review…");
         assert_lacks(
