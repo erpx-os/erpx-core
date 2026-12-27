@@ -1,6 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
-import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import { currentSession, type WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { TransferRow } from '@erpx/inventory-server/domain/transfers';
 
@@ -135,7 +134,7 @@ export async function nativeTransferDetail(actor: WorkContext, id: string): Prom
   if (actor.branchId !== null && !identity(actor.branchId)) {
     return fail(409, 'WORK_CONTEXT_CHANGED', 'The work context changed.');
   }
-  const incoming = await headers();
+  const incoming = (await currentSession()).requestHeaders;
   const host = incoming.get('host');
   if (!host || new URL(target.origin).host !== host) {
     return fail(409, 'WORK_CONTEXT_CHANGED', 'The work context changed.');

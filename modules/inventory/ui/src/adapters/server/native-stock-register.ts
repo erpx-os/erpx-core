@@ -1,6 +1,6 @@
 import 'server-only';
 import {Agent, request} from 'node:http';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import {allowedPrivateLoopbackPort} from '@erpx/platform-native-sdk/loopback';
 import type {
   NativeAvailabilityContext,
@@ -727,7 +727,7 @@ export async function nativeInventoryStockRegisterFromHeaders(
   const raw = process.env.ERPX_NATIVE_INVENTORY_STOCK_CONFIG;
   if (raw === undefined) return undefined;
   if (!actor) return fail('NATIVE_INVENTORY_STOCK_CONTEXT_CHANGED');
-  return createNativeInventoryStockRegisterReader(raw)(await headers(), holdingSlug, actor);
+  return createNativeInventoryStockRegisterReader(raw)((await currentSession()).requestHeaders, holdingSlug, actor);
 }
 
 export async function nativeInventoryReceiptFromHeaders(
@@ -738,5 +738,5 @@ export async function nativeInventoryReceiptFromHeaders(
   const raw = process.env.ERPX_NATIVE_INVENTORY_STOCK_CONFIG;
   if (raw === undefined) return undefined;
   if (!actor) return fail('NATIVE_INVENTORY_RECEIPT_CONTEXT_CHANGED');
-  return createNativeInventoryReceiptReader(raw)(await headers(), holdingSlug, actor, orderId);
+  return createNativeInventoryReceiptReader(raw)((await currentSession()).requestHeaders, holdingSlug, actor, orderId);
 }
