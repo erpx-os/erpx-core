@@ -1,13 +1,13 @@
 'use client';
 import {FrontLocalizedTree} from '@erpx/platform-front/components/front-language';
-import { usePathname } from "next/navigation";
+import { useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
 import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 import { usePmsOwnerRouter } from "@erpx/pms-ui/components/pending-command-navigation";
 import {Button,Field,Select,TextInput} from '@erpx/platform-ui/components/foundation';
 import type {pmsWorkspace} from "../../../server/src/public/pms";
 type Meta=NonNullable<NonNullable<Awaited<ReturnType<typeof pmsWorkspace>>['snapshot']>['listMeta']>;
 export function PmsListPagination({meta,roomTypes=[]}:{meta:Meta;roomTypes?:{id:string;name:string}[]}){
- const router=usePmsOwnerRouter(),pathname=usePathname(),params=useSearchParams();
+ const router=usePmsOwnerRouter(),pathname=useProductPathname(),params=useSearchParams();
  const booking=meta.section==='reservations'||meta.section==='front-desk';
  const dated=booking||['cashier','night-audit','inventory'].includes(meta.section);
  const states=meta.kind==='room'?['dirty','clean','inspected']:meta.kind==='guest_account'?['open','closed']:meta.kind==='shift'?['open','closed','reviewed']:meta.kind==='night'?['running','blocked','completed']:[];

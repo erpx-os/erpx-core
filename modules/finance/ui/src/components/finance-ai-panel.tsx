@@ -8,7 +8,7 @@ import { Button, Field, Select, TextArea, TextInput } from "@erpx/platform-ui/co
 
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { usePathname } from "next/navigation";
+import { useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
 import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
 import { useRouter } from "@erpx/platform-shared-ui/lib/destination-router";
 import { ChevronDown, Sparkles } from "lucide-react";
@@ -421,7 +421,7 @@ export function FinanceAiPanel({
   filingMonth?: string;
   initialOpen?: boolean;
 }) {
-  const pathname = usePathname(),
+  const pathname = useProductPathname(),
     query = useSearchParams(),
     router = useRouter(),
     [open, setOpen] = useState(initialOpen),
