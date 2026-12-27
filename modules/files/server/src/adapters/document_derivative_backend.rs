@@ -3,9 +3,9 @@
 //! Mirrors the retained TypeScript composition: the bridge
 //! (`native-document-derivative.ts`) carries the raw JPEG body plus typed
 //! context headers (`x-erpx-context-company/user/assignment`,
-//! `x-erpx-workspace-branch/department`, cookie) and this backend opens one
-//! serializable unit (`run_once`: the byte-store write is an external effect
-//! that must never be replayed by a transaction retry), resolves the current
+//! `x-erpx-workspace-branch/department`, cookie) and this backend opens two
+//! serializable units around one byte-store write between them (an external
+//! effect running outside any transaction, never replayed), resolves the current
 //! actor through the composition resolver port, and runs the application
 //! against the Postgres ports with the in-crate expense authority. The
 //! resolver stays a composition seam (session resolution is not Files-owned);
@@ -20,7 +20,9 @@ use crate::adapters::document_derivative_postgres::{
     ExpenseDerivativeAuthority, PgDocumentDerivativePorts,
 };
 use crate::application::document_derivative::{
-    DocumentDerivativeByteStore, DocumentDerivativePorts, SaveDocumentPage, save_document_page,
+    DocumentDerivativeByteStore, DocumentDerivativePorts, DocumentPageCommitOutcome,
+    PreparedDocumentPageOutcome, SaveDocumentPage, commit_document_page, prepare_document_page,
+    stage_document_page,
 };
 use crate::domain::document_derivative::DerivativeAuthority;
 use erpx_platform_runtime_server::public::http_support::{HeaderName, header};
@@ -201,7 +203,7 @@ impl ExpenseDerivativeAuthority for PooledExpenseDerivativeAuthority {
     }
 }
 
-/// Postgres-backed derivative backend: one serializable unit per save, the
+/// Postgres-backed derivative backend: two serializable units per save, the
 /// in-crate expense authority, and the composition byte store. `holding_id`
 /// is the registered Holding identity used in the derivative object key
 /// (`{holdingId}/document-pages/{id}`), exactly as the retained route built
@@ -365,35 +367,109 @@ impl DocumentDerivativeBackend for PgDocumentDerivativeBackend {
             let page_count = request.page_count;
             let derivative_id = uuid::Uuid::new_v4().to_string();
             let holding_id = self.holding_id.clone();
-            let ports = Arc::clone(&self.ports);
-            let store = Arc::clone(&self.store);
-            unit.run_once::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
-                Box::pin(async move {
-                    let command = SaveDocumentPage {
-                        actor: &actor,
-                        holding_id: &holding_id,
-                        attachment_id: &attachment_id,
-                        page,
-                        page_count,
-                        original_checksum: &original_checksum,
-                        bytes: &bytes,
-                        key: &key,
-                        derivative_id: &derivative_id,
-                        now: now_millis(),
-                    };
-                    let result =
-                        save_document_page(c, ports.as_ref(), store.as_ref(), &command).await?;
-                    Ok(DocumentDerivativeReply {
-                        id: result.id,
-                        page: result.page,
+            let outcome = {
+                let attachment_id = attachment_id.clone();
+                let original_checksum = original_checksum.clone();
+                let key = key.clone();
+                let bytes = bytes.clone();
+                let derivative_id = derivative_id.clone();
+                let holding_id = holding_id.clone();
+                let actor = actor.clone();
+                let ports = Arc::clone(&self.ports);
+                unit.run_once::<_, BusinessError, _>(TransactionOptions::default(), move |c| {
+                    Box::pin(async move {
+                        let command = SaveDocumentPage {
+                            actor: &actor,
+                            holding_id: &holding_id,
+                            attachment_id: &attachment_id,
+                            page,
+                            page_count,
+                            original_checksum: &original_checksum,
+                            bytes: &bytes,
+                            key: &key,
+                            derivative_id: &derivative_id,
+                            now: now_millis(),
+                        };
+                        prepare_document_page(c, ports.as_ref(), &command).await
                     })
                 })
-            })
-            .await
-            .map_err(|error| match error {
+                .await
+            };
+            let outcome = outcome.map_err(|error| match error {
                 PgTransactionError::Business(e) => e,
                 PgTransactionError::Persistence(_) => unavailable(),
-            })
+            })?;
+            match outcome {
+                PreparedDocumentPageOutcome::Completed(prior) => Ok(DocumentDerivativeReply {
+                    id: prior.id,
+                    page: prior.page,
+                }),
+                PreparedDocumentPageOutcome::Ready(prepared) => {
+                    stage_document_page(self.store.as_ref(), &prepared, &bytes).await?;
+                    let committed = {
+                        let attachment_id = attachment_id.clone();
+                        let original_checksum = original_checksum.clone();
+                        let key = key.clone();
+                        let bytes = bytes.clone();
+                        let derivative_id = derivative_id.clone();
+                        let holding_id = holding_id.clone();
+                        let actor = actor.clone();
+                        let ports = Arc::clone(&self.ports);
+                        let prepared = prepared.clone();
+                        unit.run_once::<_, BusinessError, _>(
+                            TransactionOptions::default(),
+                            move |c| {
+                                Box::pin(async move {
+                                    let command = SaveDocumentPage {
+                                        actor: &actor,
+                                        holding_id: &holding_id,
+                                        attachment_id: &attachment_id,
+                                        page,
+                                        page_count,
+                                        original_checksum: &original_checksum,
+                                        bytes: &bytes,
+                                        key: &key,
+                                        derivative_id: &derivative_id,
+                                        now: now_millis(),
+                                    };
+                                    commit_document_page(c, ports.as_ref(), &prepared, &command)
+                                        .await
+                                })
+                            },
+                        )
+                        .await
+                    };
+                    match committed {
+                        Ok(DocumentPageCommitOutcome::Committed(result)) => {
+                            Ok(DocumentDerivativeReply {
+                                id: result.id,
+                                page: result.page,
+                            })
+                        }
+                        Ok(DocumentPageCommitOutcome::AlreadyCompleted(prior)) => {
+                            let _ = self.store.delete(&prepared.object_key).await;
+                            Ok(DocumentDerivativeReply {
+                                id: prior.id,
+                                page: prior.page,
+                            })
+                        }
+                        Err(error) => {
+                            let ambiguous = matches!(
+                                &error,
+                                PgTransactionError::Persistence(e)
+                                    if e.code == "TRANSACTION_COMMIT_AMBIGUOUS"
+                            );
+                            if !ambiguous {
+                                let _ = self.store.delete(&prepared.object_key).await;
+                            }
+                            Err(match error {
+                                PgTransactionError::Business(e) => e,
+                                PgTransactionError::Persistence(_) => unavailable(),
+                            })
+                        }
+                    }
+                }
+            }
         })
     }
 }
@@ -499,8 +575,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn same_underlying_pool_selects_shared_authority() {
+    #[tokio::test]
+    async fn same_underlying_pool_selects_shared_authority() {
         use erpx_platform_runtime_server::public::postgres::{
             DatabaseConfig, PoolLimits, connect_pool_lazy,
         };

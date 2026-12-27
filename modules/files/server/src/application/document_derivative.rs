@@ -148,18 +148,35 @@ pub trait DocumentDerivativeByteStore: Send + Sync {
     }
 }
 
-/// Prepare and commit one rendered page. Authority and every gate precede the
-/// byte store; a replayed key or an existing derivative never writes bytes.
-pub async fn save_document_page<C, P, S>(
+#[derive(Clone, Debug)]
+pub struct PreparedDocumentPage {
+    pub authority: DerivativeAuthority,
+    pub fingerprint: String,
+    pub checksum: String,
+    pub object_key: String,
+    pub result: DocumentDerivativeResult,
+}
+
+#[derive(Clone, Debug)]
+pub enum PreparedDocumentPageOutcome {
+    Ready(PreparedDocumentPage),
+    Completed(DocumentDerivativeResult),
+}
+
+#[derive(Clone, Debug)]
+pub enum DocumentPageCommitOutcome {
+    Committed(DocumentDerivativeResult),
+    AlreadyCompleted(DocumentDerivativeResult),
+}
+
+pub async fn prepare_document_page<C, P>(
     c: &mut C,
     ports: &P,
-    store: &S,
     command: &SaveDocumentPage<'_>,
-) -> Result<DocumentDerivativeResult, Error>
+) -> Result<PreparedDocumentPageOutcome, Error>
 where
     C: Send,
     P: DocumentDerivativePorts<C>,
-    S: DocumentDerivativeByteStore + ?Sized,
 {
     if ports.read_only() {
         return Err(unavailable(
@@ -239,7 +256,7 @@ where
         .replay(c, command.actor, command.key, &fingerprint)
         .await?
     {
-        return Ok(prior);
+        return Ok(PreparedDocumentPageOutcome::Completed(prior));
     }
     if let Some(existing) = ports
         .existing(
@@ -251,53 +268,130 @@ where
         )
         .await?
     {
-        return Ok(existing);
+        return Ok(PreparedDocumentPageOutcome::Completed(existing));
     }
     let object_key = format!(
         "{}/document-pages/{}",
         command.holding_id, command.derivative_id
     );
-    store.put(&object_key, command.bytes, &checksum).await?;
-    // The staged object must stat back exactly what was put before any row
-    // commits; a missing, mismatched or unverifiable object is deleted and
-    // fails closed, never committed on the put alone.
-    match store.stat(&object_key).await {
-        Ok(Some(stat)) if stat_matches(&stat, command.bytes.len(), &checksum) => {}
-        Ok(_) => {
-            let _ = store.delete(&object_key).await;
-            return Err(unavailable(
-                "DOCUMENT_DERIVATIVE_STORE_UNAVAILABLE",
-                "The native document writer is unavailable.",
-            )
-            .into());
-        }
-        Err(error) => {
-            let _ = store.delete(&object_key).await;
-            return Err(error.into());
-        }
-    }
     let result = DocumentDerivativeResult {
         id: command.derivative_id.to_owned(),
         page: command.page,
     };
+    Ok(PreparedDocumentPageOutcome::Ready(PreparedDocumentPage {
+        authority,
+        fingerprint,
+        checksum,
+        object_key,
+        result,
+    }))
+}
+
+pub async fn stage_document_page<S>(
+    store: &S,
+    prepared: &PreparedDocumentPage,
+    bytes: &[u8],
+) -> Result<(), BusinessError>
+where
+    S: DocumentDerivativeByteStore + ?Sized,
+{
+    store
+        .put(&prepared.object_key, bytes, &prepared.checksum)
+        .await?;
+    match store.stat(&prepared.object_key).await {
+        Ok(Some(stat)) if stat_matches(&stat, bytes.len(), &prepared.checksum) => {}
+        Ok(_) => {
+            let _ = store.delete(&prepared.object_key).await;
+            return Err(unavailable(
+                "DOCUMENT_DERIVATIVE_STORE_UNAVAILABLE",
+                "The native document writer is unavailable.",
+            ));
+        }
+        Err(error) => {
+            let _ = store.delete(&prepared.object_key).await;
+            return Err(error);
+        }
+    }
+    Ok(())
+}
+
+pub async fn commit_document_page<C, P>(
+    c: &mut C,
+    ports: &P,
+    prepared: &PreparedDocumentPage,
+    command: &SaveDocumentPage<'_>,
+) -> Result<DocumentPageCommitOutcome, Error>
+where
+    C: Send,
+    P: DocumentDerivativePorts<C>,
+{
+    match prepare_document_page(c, ports, command).await? {
+        PreparedDocumentPageOutcome::Completed(prior) => {
+            Ok(DocumentPageCommitOutcome::AlreadyCompleted(prior))
+        }
+        PreparedDocumentPageOutcome::Ready(fresh) => {
+            if fresh.fingerprint != prepared.fingerprint
+                || fresh.checksum != prepared.checksum
+                || fresh.object_key != prepared.object_key
+                || fresh.authority != prepared.authority
+            {
+                return Err(not_found().into());
+            }
+            ports
+                .commit(
+                    c,
+                    command.actor,
+                    &fresh.authority,
+                    CommitDerivative {
+                        fingerprint: &fresh.fingerprint,
+                        result: &fresh.result,
+                        object_key: &fresh.object_key,
+                        command,
+                        now: command.now,
+                    },
+                )
+                .await?;
+            Ok(DocumentPageCommitOutcome::Committed(fresh.result))
+        }
+    }
+}
+
+/// Prepare and commit one rendered page. Authority and every gate precede the
+/// byte store; a replayed key or an existing derivative never writes bytes.
+pub async fn save_document_page<C, P, S>(
+    c: &mut C,
+    ports: &P,
+    store: &S,
+    command: &SaveDocumentPage<'_>,
+) -> Result<DocumentDerivativeResult, Error>
+where
+    C: Send,
+    P: DocumentDerivativePorts<C>,
+    S: DocumentDerivativeByteStore + ?Sized,
+{
+    let prepared = match prepare_document_page(c, ports, command).await? {
+        PreparedDocumentPageOutcome::Completed(prior) => return Ok(prior),
+        PreparedDocumentPageOutcome::Ready(prepared) => prepared,
+    };
+    stage_document_page(store, &prepared, command.bytes).await?;
     match ports
         .commit(
             c,
             command.actor,
-            &authority,
+            &prepared.authority,
             CommitDerivative {
-                fingerprint: &fingerprint,
-                result: &result,
-                object_key: &object_key,
+                fingerprint: &prepared.fingerprint,
+                result: &prepared.result,
+                object_key: &prepared.object_key,
                 command,
                 now: command.now,
             },
         )
         .await
     {
-        Ok(()) => Ok(result),
+        Ok(()) => Ok(prepared.result),
         Err(error) => {
-            let _ = store.delete(&object_key).await;
+            let _ = store.delete(&prepared.object_key).await;
             Err(error)
         }
     }
@@ -720,5 +814,81 @@ mod tests {
             *ports.reads.lock().unwrap(),
             vec!["authority:claim-1:-", "replay"]
         );
+    }
+
+    #[tokio::test]
+    async fn commit_rechecks_replay_before_retaining_the_staged_page() {
+        let mut ports = FakePorts::ok();
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let store = fake_store(writes.clone());
+        let actor = actor();
+        let checksum = "a".repeat(64);
+        let command = command(&actor, &checksum);
+        let prepared = match prepare_document_page(&mut (), &ports, &command)
+            .await
+            .unwrap()
+        {
+            PreparedDocumentPageOutcome::Ready(prepared) => prepared,
+            PreparedDocumentPageOutcome::Completed(_) => panic!("expected ready"),
+        };
+        stage_document_page(&store, &prepared, command.bytes)
+            .await
+            .unwrap();
+        ports.prior = Some(DocumentDerivativeResult {
+            id: "prior".into(),
+            page: 1,
+        });
+        let outcome = commit_document_page(&mut (), &ports, &prepared, &command)
+            .await
+            .unwrap();
+        match outcome {
+            DocumentPageCommitOutcome::AlreadyCompleted(prior) => {
+                assert_eq!(prior.id, "prior");
+            }
+            DocumentPageCommitOutcome::Committed(_) => panic!("expected already completed"),
+        }
+        assert_eq!(
+            *ports.reads.lock().unwrap(),
+            vec![
+                "authority:claim-1:-",
+                "replay",
+                "authority:claim-1:-",
+                "replay"
+            ]
+        );
+        assert_eq!(
+            *writes.lock().unwrap(),
+            vec!["put:acme/document-pages/derivative-1"]
+        );
+    }
+
+    #[tokio::test]
+    async fn commit_rejects_authority_drift_after_staging() {
+        let mut ports = FakePorts::ok();
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let store = fake_store(writes.clone());
+        let actor = actor();
+        let checksum = "a".repeat(64);
+        let command = command(&actor, &checksum);
+        let prepared = match prepare_document_page(&mut (), &ports, &command)
+            .await
+            .unwrap()
+        {
+            PreparedDocumentPageOutcome::Ready(prepared) => prepared,
+            PreparedDocumentPageOutcome::Completed(_) => panic!("expected ready"),
+        };
+        stage_document_page(&store, &prepared, command.bytes)
+            .await
+            .unwrap();
+        ports.authority.version = 2;
+        let error = commit_document_page(&mut (), &ports, &prepared, &command)
+            .await
+            .unwrap_err();
+        match error {
+            PgTransactionError::Business(e) => {
+                assert_eq!(e.code, "DOCUMENT_NOT_FOUND");
+            }
+            other => panic!("expected business 404, got {other:?}"),
+        }
     }
 }
