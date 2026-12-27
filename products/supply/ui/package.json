@@ -77,8 +77,7 @@
     "./routes/holdings/[holdingSlug]/@record/purchasing/orders/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/purchasing/orders/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/purchasing/orders/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/purchasing/orders/[id]/page.tsx",
     "./routes/api/v1/holdings/[holdingSlug]/stock-transit/[[...path]]/route": "./src/routes/api/v1/holdings/[holdingSlug]/stock-transit/[[...path]]/route.ts",
-    "./lib/native-stock-transit": "./src/lib/native-stock-transit.ts",
-    "./lib/native-inventory-command": "./src/lib/native-inventory-command.ts"
+    "./lib/native-stock-transit": "./src/lib/native-stock-transit.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
