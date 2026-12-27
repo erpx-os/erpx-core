@@ -244,6 +244,19 @@ it("reads signed work and cost actuals with the selected scope and exact rows", 
     await expect(read(scoped, "project-1", new Headers({ host: "acme.jesadakorn.com" }), env, transport))
       .rejects.toMatchObject({ status: 401, code: "SESSION_REQUIRED" });
     expect(transport).toHaveBeenCalledTimes(3);
+    const previous = { ...nextHeaders };
+    try {
+      nextHeaders.value = headers;
+      nextHeaders.fail = false;
+      transport.mockResolvedValueOnce(reply([row]));
+      await expect(read(scoped, "project-1", undefined, env, transport)).resolves.toEqual([row]);
+      expect(transport.mock.calls[3]).toEqual(transport.mock.calls[0]);
+      nextHeaders.fail = true;
+      await expect(read(scoped, "project-1", undefined, env, transport)).rejects.toThrow("outside request scope");
+      expect(transport).toHaveBeenCalledTimes(4);
+    } finally {
+      Object.assign(nextHeaders, previous);
+    }
   }
 });
 

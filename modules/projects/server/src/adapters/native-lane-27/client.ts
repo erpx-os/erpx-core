@@ -568,10 +568,11 @@ async function readSelectedProjectRows(
   actor: WorkContext,
   projectId: string,
   route: "work-logs" | "cost-allocations" | "cost-sources",
-  incoming: Pick<Headers, "get">,
+  supplied: Pick<Headers, "get"> | undefined,
   environment: Readonly<Record<string, string | undefined>>,
   transport: ActualsTransport,
 ): Promise<unknown[]> {
+  const incoming = supplied === undefined ? await headers() : supplied;
   if (!identifier(projectId)) return unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
   const config = configuration(environment[ENV]);
   const holding = selectHolding(config, actor, incoming, true);
@@ -631,7 +632,7 @@ async function readProjectCostSources(
 export async function readSelectedProjectWorkLogs(
   actor: WorkContext,
   projectId: string,
-  incoming: Pick<Headers, "get">,
+  incoming?: Pick<Headers, "get">,
   environment: Readonly<Record<string, string | undefined>> = process.env,
   transport: ActualsTransport = requestTransport,
 ): Promise<ProjectWorkLogRow[]> {
@@ -646,7 +647,7 @@ export async function readSelectedProjectWorkLogs(
 export async function readSelectedProjectCostAllocations(
   actor: WorkContext,
   projectId: string,
-  incoming: Pick<Headers, "get">,
+  incoming?: Pick<Headers, "get">,
   environment: Readonly<Record<string, string | undefined>> = process.env,
   transport: ActualsTransport = requestTransport,
 ): Promise<ProjectCostAllocationRow[]> {
