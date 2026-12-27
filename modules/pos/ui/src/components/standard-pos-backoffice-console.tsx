@@ -8,7 +8,7 @@ import { RecordDrawer } from "@erpx/records-ui/components/record-drawer";
 import { Badge, Button as UiButton, Card, Field, TextInput } from "@erpx/platform-ui/components/foundation";
 import { PageHeader } from "@erpx/platform-ui/components/primitives";
 import { FormDisclosure } from "@erpx/platform-ui/components/form-disclosure";
-import { usePathname } from "next/navigation";
+import { useProductNavigationScope, useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
 import { WidgetGrid } from "@erpx/platform-shared-ui/components/features/feature-page";
 import { usePosController } from "@erpx/pos-ui/components/pos-controller";
 import type { PosInitialRead } from "@erpx/pos-ui/lib/pos-read-identity";
@@ -167,7 +167,7 @@ function useBackofficePosConsoleState({
   financeMode?: boolean;
   initialRead?: PosInitialRead;
 }) {
-  const pathname = usePathname();
+  const pathname = useProductPathname(), holdingSlug = useProductNavigationScope().holdingSlug;
   const {online, language, tr, searchParams, tab, setTab, data, loadedTab, registerId, setRegisterId, error, setError, notice, busy, search, setSearch, category, setCategory, product, setProduct, printing, setPrinting, kitchenStation, setKitchenStation, paymentMethod, setPaymentMethod, setSelected, pendingCommand, cursor, historyQuery, api, currency, money, saleMoney, refresh, send} = usePosController({initial, base, initialTab, frontMode, commandScopeKey, financeMode, initialRead, recordOnly});
   const widgetPageKey = posWidgetPageKey(tab, searchParams.get("queue"));
   const currentTabLoaded = loadedTab === tab;
@@ -214,7 +214,7 @@ function useBackofficePosConsoleState({
       </Button>
     </div>
   );
-  const receiptDrawer = searchParams.get("detailKind") === "pos_sale" && searchParams.get("detailId") ? <RecordDrawer title={data.sale ? s(data.sale,"number") : "Receipt"} fullHref={posReceiptHref(pathname+(searchParams.size?"?"+searchParams:""),searchParams.get("detailId")!)}>
+  const receiptDrawer = searchParams.get("detailKind") === "pos_sale" && searchParams.get("detailId") ? <RecordDrawer title={data.sale ? s(data.sale,"number") : "Receipt"} fullHref={posReceiptHref(pathname+(searchParams.size?"?"+searchParams:""),searchParams.get("detailId")!,holdingSlug)}>
     {recovery}
     {error && <p role="alert">{error}<Button onClick={()=>void refresh().catch(()=>{})}>Retry</Button></p>}
     {data.sale && s(data.sale,"id") === searchParams.get("detailId") ? <PosRecordDetail key={s(data.sale,"id")} canEdit={can("pos.sell")} canVerifyTransfer={!frontMode && can("finance.approve")} online={online} data={data} api={api} erpBase={erpBase} busy={busy} send={send} registerId={registerId} setRegisterId={setRegisterId} pickSale={pickSale} openShifts={()=>setTab("shifts")}/> : <p role="status">Loading receipt…</p>}

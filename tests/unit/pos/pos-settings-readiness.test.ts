@@ -44,6 +44,7 @@ function render(standard:boolean,data:PosWorkspace,loadedTab='settings'){
    return ()=>null;
   }};
   if(path==='next/navigation')return {usePathname:()=>'/pos/settings'};
+  if(path.endsWith('/product-link-context'))return {useProductPathname:()=>'/pos/settings',useProductNavigationScope:()=>({holdingSlug:undefined})};
   if(path.endsWith('/pos-controller'))return {usePosController:()=>controller};
   if(path.endsWith('/destination-registry'))return {canonicalUiHref:(v:string)=>v};
   if(path.endsWith('/receipt-route'))return {posReceiptHref:()=>'/receipt'};
