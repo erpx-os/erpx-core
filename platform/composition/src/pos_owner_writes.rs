@@ -594,7 +594,7 @@ fn select_executor_pool<'a>(
     if let Some(pool) = companies.get(company) {
         return Some(pool);
     }
-    if company == "system" || companies.is_empty() || legacy {
+    if company == "system" || company == "pos-system" || companies.is_empty() || legacy {
         return Some(holding);
     }
     None
@@ -847,6 +847,35 @@ mod tests {
         assert!(std::ptr::eq(
             hit,
             registered.companies.get("system").unwrap()
+        ));
+    }
+
+    #[tokio::test]
+    async fn pos_system_placeholder_resolves_to_holding_pool_without_legacy_fallback() {
+        let executor = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("co-1".to_owned(), pool())].into_iter().collect());
+        let placeholder = select_executor_pool(
+            &executor.companies,
+            &executor.holding,
+            executor.legacy,
+            "pos-system",
+        )
+        .unwrap();
+        assert!(std::ptr::eq(placeholder, &executor.holding));
+        assert!(executor.pool("pos-system").is_some());
+        assert!(executor.pool("co-2").is_none());
+        let registered = PosOwnerWriteCompanyExecutor::new(pool())
+            .with_companies([("pos-system".to_owned(), pool())].into_iter().collect());
+        let hit = select_executor_pool(
+            &registered.companies,
+            &registered.holding,
+            registered.legacy,
+            "pos-system",
+        )
+        .unwrap();
+        assert!(std::ptr::eq(
+            hit,
+            registered.companies.get("pos-system").unwrap()
         ));
     }
 

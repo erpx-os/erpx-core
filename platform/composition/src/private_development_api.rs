@@ -18011,8 +18011,12 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: Arc::new(crate::pos_owner_writes::PosOwnerWriteBackendImpl::new(
-                            Arc::new(crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
-                                pos_pool.clone(),
+                            Arc::new(crate::native_lane_mounts::PosReconciliationGuardExecutor::new(
+                                Arc::new(
+                                    crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
+                                        pos_pool.clone(),
+                                    ),
+                                ),
                             )),
                         )),
                     },
@@ -27479,9 +27483,20 @@ if !finance_payment_export_stub_targets.is_empty() {
                 matches!(config.profile, Profile::Test),
                 std::env::var_os("ERPX_BROWSER_SIMULATION_RUN_ID").is_some(),
             ) {
-                Arc::new(crate::native_lane_mounts::DevelopmentPosActorContextPort::new(
-                    pos_company_holdings,
-                ))
+                let mut port =
+                    crate::native_lane_mounts::DevelopmentPosActorContextPort::new(
+                        pos_company_holdings,
+                    );
+                if let Some(index) = config.holdings.iter().position(|holding| {
+                    holding.registration.holding_id.as_str() == "h001"
+                }) {
+                    if let (Some(control_pool), Some(holding_pool)) =
+                        (pools.first(), pools.get(index + 1))
+                    {
+                        port = port.with_iam_pools(control_pool.clone(), holding_pool.clone());
+                    }
+                }
+                Arc::new(port)
             } else {
                 Arc::new(crate::pos_owner_writes::SessionPosActorContextPort::new(
                     config.policy.clone(),
@@ -27501,16 +27516,18 @@ if !finance_payment_export_stub_targets.is_empty() {
                 };
                 router = router.merge(
                     crate::pos_owner_writes::pos_owner_write_company_backend_router_with_default(
-                        Arc::new(
-                            crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
-                                pos_default_pool,
-                            )
-                            .with_companies(pos_owner_write_company_pools.clone()),
-                        ),
+                        Arc::new(crate::native_lane_mounts::PosReconciliationGuardExecutor::new(
+                            Arc::new(
+                                crate::pos_owner_writes::PosOwnerWriteCompanyExecutor::new(
+                                    pos_default_pool,
+                                )
+                                .with_companies(pos_owner_write_company_pools.clone()),
+                            ),
+                        )),
                         pos_owner_write_company_pools
                             .keys()
                             .cloned()
-                            .chain(std::iter::once("system".to_owned()))
+                            .chain(["system".to_owned(), "pos-system".to_owned()])
                             .collect(),
                         matches!(config.profile, Profile::Test),
                         pos_actor.clone(),

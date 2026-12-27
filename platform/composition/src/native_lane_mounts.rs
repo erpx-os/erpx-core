@@ -2365,13 +2365,204 @@ pub(crate) fn pos_development_actor_enabled(is_test: bool, simulation: bool) -> 
     is_test || simulation
 }
 
+const POS_RECON_READ_KIND: &str = "pos_read_attachment_backfill_images";
+const POS_RECON_WRITE_KIND: &str = "attach_stagebackfillspecializedattachmentseffect13_5";
+
+fn pos_recon_pair(user: &str, assignment: &str) -> bool {
+    let Some(suffix) = user.strip_prefix("pos-system-") else {
+        return false;
+    };
+    let Some(assigned) = assignment.strip_prefix("pos-system-assignment-") else {
+        return false;
+    };
+    suffix.len() == 32
+        && suffix == assigned
+        && suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn pos_recon_modules(modules_json: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(modules_json)
+        .ok()
+        .and_then(|value| value.as_array().cloned())
+        .is_some_and(|modules| {
+            modules
+                .iter()
+                .any(|module| module.as_str() == Some("pos"))
+        })
+}
+
+fn pos_drain_ok(company_id: &str, kind: &str) -> bool {
+    company_id == "system" && matches!(kind, POS_RECON_READ_KIND | POS_RECON_WRITE_KIND)
+}
+
+fn pos_scope_fenced(company_id: &str, kind: &str) -> bool {
+    (company_id == "system" && !pos_drain_ok(company_id, kind))
+        || (company_id == "pos-system"
+            && matches!(kind, POS_RECON_READ_KIND | POS_RECON_WRITE_KIND))
+}
+
+fn pos_recon_unavailable() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "POS_ACTOR_UNAVAILABLE",
+        "The native POS actor is unavailable.",
+    )
+}
+
+pub(crate) struct PosReconciliationGuardExecutor {
+    inner: Arc<dyn crate::pos_owner_writes::PosOwnerWriteExecutor>,
+}
+
+impl PosReconciliationGuardExecutor {
+    pub(crate) fn new(inner: Arc<dyn crate::pos_owner_writes::PosOwnerWriteExecutor>) -> Self {
+        Self { inner }
+    }
+}
+
+impl crate::pos_owner_writes::PosOwnerWriteExecutor for PosReconciliationGuardExecutor {
+    fn execute<'a>(
+        &'a self,
+        company_id: &'a str,
+        kind: &'a str,
+        values: &'a [serde_json::Value],
+        key: &'a str,
+    ) -> erpx_pos_server::public::owner_writes_http::PosOwnerWriteFuture<'a> {
+        Box::pin(async move {
+            if pos_scope_fenced(company_id, kind) {
+                return Err(erpx_pos_server::public::actor_context::scope_mismatch());
+            }
+            self.inner.execute(company_id, kind, values, key).await
+        })
+    }
+
+    fn execute_plan<'a>(
+        &'a self,
+        company_id: &'a str,
+        kind: &'a str,
+        values: &'a [serde_json::Value],
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<serde_json::Value, BusinessError>> + Send + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            if pos_scope_fenced(company_id, kind) {
+                return Err(erpx_pos_server::public::actor_context::scope_mismatch());
+            }
+            self.inner.execute_plan(company_id, kind, values).await
+        })
+    }
+}
+
 pub(crate) struct DevelopmentPosActorContextPort {
     company_holdings: BTreeMap<String, HoldingId>,
+    control_pool: Option<DatabasePool>,
+    reconciliation_pool: Option<DatabasePool>,
 }
 
 impl DevelopmentPosActorContextPort {
     pub(crate) fn new(company_holdings: BTreeMap<String, HoldingId>) -> Self {
-        Self { company_holdings }
+        Self {
+            company_holdings,
+            control_pool: None,
+            reconciliation_pool: None,
+        }
+    }
+
+    pub(crate) fn with_iam_pools(
+        mut self,
+        control_pool: DatabasePool,
+        reconciliation_pool: DatabasePool,
+    ) -> Self {
+        self.control_pool = Some(control_pool);
+        self.reconciliation_pool = Some(reconciliation_pool);
+        self
+    }
+
+    async fn pos_recon_actor(
+        &self,
+        company: &str,
+        headers: &HeaderMap,
+    ) -> Result<erpx_pos_server::public::actor_context::PosActorContext, BusinessError> {
+        use sqlx::Row;
+        if company != "system" {
+            return Err(erpx_pos_server::public::actor_context::session_required());
+        }
+        let user = pos_context_header(headers, "x-erpx-context-user")?;
+        let assignment = pos_context_header(headers, "x-erpx-context-assignment")?;
+        if pos_context_header_optional(headers, "x-erpx-context-branch")?.is_some()
+            || pos_context_header_optional(headers, "x-erpx-context-department")?.is_some()
+            || !pos_recon_pair(&user, &assignment)
+        {
+            return Err(erpx_pos_server::public::actor_context::session_required());
+        }
+        let holding_id = HoldingId::new("h001").map_err(|_| pos_recon_unavailable())?;
+        if self.company_holdings.get("acme-co") != Some(&holding_id) {
+            return Err(pos_recon_unavailable());
+        }
+        let (Some(control_pool), Some(reconciliation_pool)) =
+            (&self.control_pool, &self.reconciliation_pool)
+        else {
+            return Err(pos_recon_unavailable());
+        };
+        let principal = sqlx::query("SELECT id FROM \"user\" WHERE id=$1")
+            .bind(&user)
+            .fetch_optional(control_pool.raw())
+            .await
+            .map_err(|_| pos_recon_unavailable())?;
+        if principal.is_none() {
+            return Err(erpx_pos_server::public::actor_context::session_required());
+        }
+        let now = lws_now_ms();
+        let row = sqlx::query(
+            "SELECT user_id,role,modules_json,company_id,scope_kind,revoked_at,valid_from,valid_until,iam_assignment_active(id,$2) AS active FROM assignments WHERE id=$1",
+        )
+        .bind(&assignment)
+        .bind(now)
+        .fetch_optional(reconciliation_pool.raw())
+        .await
+        .map_err(|_| pos_recon_unavailable())?;
+        let Some(row) = row else {
+            return Err(erpx_pos_server::public::actor_context::session_required());
+        };
+        let text = |column: &str| row.try_get::<String, _>(column).ok();
+        let revoked = row.try_get::<Option<i64>, _>("revoked_at").unwrap_or(Some(-1));
+        let valid_from = row.try_get::<i64, _>("valid_from").unwrap_or(i64::MAX);
+        let valid_until = row.try_get::<i64, _>("valid_until").unwrap_or(i64::MIN);
+        let active = row.try_get::<bool, _>("active").unwrap_or(false);
+        let modules_ok = text("modules_json").is_some_and(|value| pos_recon_modules(&value));
+        if text("user_id").as_deref() != Some(user.as_str())
+            || text("role").as_deref() != Some("pos_reconciliation")
+            || text("company_id").as_deref() != Some("acme-co")
+            || text("scope_kind").as_deref() != Some("holding")
+            || revoked.is_some()
+            || valid_from > now
+            || now >= valid_until
+            || !active
+            || !modules_ok
+        {
+            return Err(erpx_pos_server::public::actor_context::session_required());
+        }
+        use crate::pos_owner_writes::PosPackageAccessPort as _;
+        let company_id = CompanyId::new(company)?;
+        let (enforced, history, settle_existing) =
+            crate::pos_owner_writes::UnboundPosPackageAccess
+                .decide(&holding_id, &company_id)
+                .await?;
+        Ok(erpx_pos_server::public::actor_context::PosActorContext::new(
+            &user,
+            &assignment,
+            company,
+            None,
+            None,
+            vec!["pos.read".to_owned(), "pos.write".to_owned()],
+            Vec::new(),
+            enforced,
+            history,
+            settle_existing,
+        ))
     }
 }
 
@@ -2426,13 +2617,27 @@ impl erpx_pos_server::public::actor_context::PosActorContextPort
             if host.is_empty() && !holding_slug.is_empty() && holding_slug != company {
                 return Err(erpx_pos_server::public::actor_context::scope_mismatch());
             }
+            if company == "system" {
+                return self.pos_recon_actor(&company, headers).await;
+            }
+            if company == "pos-system" {
+                let pair_user = pos_context_header_optional(headers, "x-erpx-context-user")?;
+                let pair_assignment =
+                    pos_context_header_optional(headers, "x-erpx-context-assignment")?;
+                if matches!(
+                    (pair_user.as_deref(), pair_assignment.as_deref()),
+                    (Some(user), Some(assignment)) if pos_recon_pair(user, assignment)
+                ) {
+                    return Err(erpx_pos_server::public::actor_context::session_required());
+                }
+            }
             let user = pos_context_header(headers, "x-erpx-context-user")?;
             let assignment = pos_context_header(headers, "x-erpx-context-assignment")?;
             let branch = pos_context_header_optional(headers, "x-erpx-context-branch")?;
             let department =
                 pos_context_header_optional(headers, "x-erpx-context-department")?;
             let holding = self.company_holdings.get(&company).or_else(|| {
-                if company == "system" || company == "pos-system" {
+                if company == "pos-system" {
                     self.company_holdings.values().next()
                 } else {
                     None
@@ -7135,8 +7340,9 @@ pub fn mount_people_org_readiness(
 #[cfg(test)]
 mod tests {
     use super::{
-        DevelopmentPosActorContextPort, LearnerPageTarget, learning_learner_pages_router,
-        operations_read_exec_router, pms_owner_write_enabled, pos_development_actor_enabled,
+        DevelopmentPosActorContextPort, LearnerPageTarget, PosReconciliationGuardExecutor,
+        learning_learner_pages_router, operations_read_exec_router, pms_owner_write_enabled,
+        pos_development_actor_enabled, pos_drain_ok, pos_recon_modules, pos_recon_pair,
     };
     use axum::Router;
     use axum::body::{Body, to_bytes};
@@ -7199,6 +7405,301 @@ mod tests {
             axum::http::HeaderValue::from_static("riverside-co"),
         );
         assert!(port.resolve("127.0.0.1:1", "riverside-co", &bare).await.is_err());
+    }
+
+    #[test]
+    fn pos_recon_pair_requires_matching_32hex_suffix() {
+        let suffix = "0123456789abcdef0123456789abcdef";
+        assert!(pos_recon_pair(
+            &format!("pos-system-{suffix}"),
+            &format!("pos-system-assignment-{suffix}")
+        ));
+        assert!(!pos_recon_pair(
+            &format!("pos-system-{suffix}"),
+            "pos-system-assignment-fedcba9876543210fedcba9876543210"
+        ));
+        assert!(!pos_recon_pair(
+            "pos-system-0123456789abcdef",
+            "pos-system-assignment-0123456789abcdef"
+        ));
+        assert!(!pos_recon_pair(
+            "pos-system-0123456789ABCDEF0123456789ABCDEF",
+            "pos-system-assignment-0123456789ABCDEF0123456789ABCDEF"
+        ));
+        assert!(!pos_recon_pair(
+            "pos-system-0123456789abcdef0123456789abcdeg",
+            "pos-system-assignment-0123456789abcdef0123456789abcdeg"
+        ));
+        assert!(!pos_recon_pair("user-1", "assignment-1"));
+        assert!(!pos_recon_pair(
+            "pos-system-testuser",
+            "pos-system-testassignment"
+        ));
+        assert!(!pos_recon_pair(
+            "system:attachment-reconciliation",
+            "system:attachment-reconciliation"
+        ));
+    }
+
+    #[test]
+    fn pos_recon_modules_requires_pos_entry() {
+        assert!(pos_recon_modules("[\"pos\"]"));
+        assert!(pos_recon_modules("[\"finance\",\"pos\"]"));
+        assert!(!pos_recon_modules("[]"));
+        assert!(!pos_recon_modules("[\"finance\"]"));
+        assert!(!pos_recon_modules("{\"pos\":true}"));
+        assert!(!pos_recon_modules("not-json"));
+    }
+
+    #[test]
+    fn pos_drain_pairs_are_exact_system_pairs() {
+        assert!(pos_drain_ok(
+            "system",
+            "pos_read_attachment_backfill_images"
+        ));
+        assert!(pos_drain_ok(
+            "system",
+            "attach_stagebackfillspecializedattachmentseffect13_5"
+        ));
+        assert!(!pos_drain_ok("system", "core_writeposjobs3_468"));
+        assert!(!pos_drain_ok(
+            "pos-system",
+            "pos_read_attachment_backfill_images"
+        ));
+        assert!(!pos_drain_ok(
+            "pos-system",
+            "attach_stagebackfillspecializedattachmentseffect13_5"
+        ));
+        assert!(!pos_drain_ok(
+            "acme-co",
+            "pos_read_attachment_backfill_images"
+        ));
+    }
+
+    struct StubPosExecutor {
+        plans: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        runs: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::pos_owner_writes::PosOwnerWriteExecutor for StubPosExecutor {
+        fn execute<'a>(
+            &'a self,
+            _company_id: &'a str,
+            _kind: &'a str,
+            _values: &'a [serde_json::Value],
+            _key: &'a str,
+        ) -> erpx_pos_server::public::owner_writes_http::PosOwnerWriteFuture<'a> {
+            self.runs
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move {
+                Ok(erpx_pos_server::public::owner_writes_http::PosOwnerStatement {
+                    sql: "SELECT 1".to_owned(),
+                    values: Vec::new(),
+                })
+            })
+        }
+
+        fn execute_plan<'a>(
+            &'a self,
+            _company_id: &'a str,
+            _kind: &'a str,
+            _values: &'a [serde_json::Value],
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<
+                            serde_json::Value,
+                            erpx_platform_shared_server::public::BusinessError,
+                        >,
+                    > + Send
+                    + 'a,
+            >,
+        > {
+            self.plans
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async move { Ok(serde_json::json!({"affected": 1})) })
+        }
+    }
+
+    #[tokio::test]
+    async fn pos_recon_executor_delegates_only_system_drain_pairs() {
+        use crate::pos_owner_writes::PosOwnerWriteExecutor as _;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let plans = Arc::new(AtomicUsize::new(0));
+        let runs = Arc::new(AtomicUsize::new(0));
+        let guard = PosReconciliationGuardExecutor::new(Arc::new(StubPosExecutor {
+            plans: plans.clone(),
+            runs: runs.clone(),
+        }));
+        assert!(guard
+            .execute_plan("system", "pos_read_attachment_backfill_images", &[])
+            .await
+            .is_ok());
+        assert!(guard
+            .execute_plan(
+                "system",
+                "attach_stagebackfillspecializedattachmentseffect13_5",
+                &[]
+            )
+            .await
+            .is_ok());
+        let denied = guard
+            .execute_plan("system", "core_writeposjobs3_468", &[])
+            .await
+            .unwrap_err();
+        assert_eq!(denied.code, "POS_ACTOR_SCOPE_MISMATCH");
+        assert!(guard
+            .execute_plan(
+                "pos-system",
+                "attach_stagebackfillspecializedattachmentseffect13_5",
+                &[]
+            )
+            .await
+            .is_err());
+        assert!(guard
+            .execute_plan("pos-system", "pos_read_attachment_backfill_images", &[])
+            .await
+            .is_err());
+        assert!(guard
+            .execute("system", "core_writeposjobs3_468", &[], "key-1")
+            .await
+            .is_err());
+        assert!(guard
+            .execute_plan("acme-co", "core_writeposjobs3_468", &[])
+            .await
+            .is_ok());
+        assert!(guard
+            .execute_plan("pos-system", "core_writeposjobs3_468", &[])
+            .await
+            .is_ok());
+        assert_eq!(plans.load(Ordering::SeqCst), 4);
+        assert_eq!(runs.load(Ordering::SeqCst), 0);
+    }
+
+    fn pos_recon_headers(company: &str, user: &str, assignment: &str) -> axum::http::HeaderMap {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(
+            "x-erpx-context-company",
+            axum::http::HeaderValue::from_str(company).unwrap(),
+        );
+        headers.insert(
+            "x-erpx-context-user",
+            axum::http::HeaderValue::from_str(user).unwrap(),
+        );
+        headers.insert(
+            "x-erpx-context-assignment",
+            axum::http::HeaderValue::from_str(assignment).unwrap(),
+        );
+        headers
+    }
+
+    #[tokio::test]
+    async fn pos_recon_actor_fails_closed_without_leased_iam_seed() {
+        use erpx_platform_shared_server::public::HoldingId;
+        use erpx_pos_server::public::actor_context::PosActorContextPort as _;
+        let suffix = "0123456789abcdef0123456789abcdef";
+        let user = format!("pos-system-{suffix}");
+        let assignment = format!("pos-system-assignment-{suffix}");
+        let port = DevelopmentPosActorContextPort::new(
+            [("acme-co".to_owned(), HoldingId::new("h001").unwrap())].into(),
+        );
+        let headers = pos_recon_headers("system", &user, &assignment);
+        let error = port
+            .resolve("127.0.0.1:1", "system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_UNAVAILABLE");
+        let headers = pos_recon_headers("system", "user-1", "assignment-1");
+        let error = port
+            .resolve("127.0.0.1:1", "system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        let headers = pos_recon_headers("pos-system", &user, &assignment);
+        let error = port
+            .resolve("127.0.0.1:1", "pos-system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        let mut scoped = pos_recon_headers("system", &user, &assignment);
+        scoped.insert(
+            "x-erpx-context-branch",
+            axum::http::HeaderValue::from_static("branch-1"),
+        );
+        assert!(port
+            .resolve("127.0.0.1:1", "system", &scoped)
+            .await
+            .is_err());
+        let wrong_holding = DevelopmentPosActorContextPort::new(
+            [("acme-co".to_owned(), HoldingId::new("h002").unwrap())].into(),
+        );
+        let headers = pos_recon_headers("system", &user, &assignment);
+        let error = wrong_holding
+            .resolve("127.0.0.1:1", "system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_UNAVAILABLE");
+        let unregistered = DevelopmentPosActorContextPort::new(
+            [("other-co".to_owned(), HoldingId::new("h001").unwrap())].into(),
+        );
+        assert!(unregistered
+            .resolve("127.0.0.1:1", "system", &headers)
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn pos_system_placeholder_resolves_only_as_strict_ordinary_context() {
+        use erpx_platform_shared_server::public::HoldingId;
+        use erpx_pos_server::public::actor_context::PosActorContextPort as _;
+        let suffix = "0123456789abcdef0123456789abcdef";
+        let pair_user = format!("pos-system-{suffix}");
+        let pair_assignment = format!("pos-system-assignment-{suffix}");
+        let port = DevelopmentPosActorContextPort::new(
+            [("acme-co".to_owned(), HoldingId::new("h001").unwrap())].into(),
+        );
+        let headers = pos_recon_headers("pos-system", "user-1", "assignment-1");
+        let actor = port
+            .resolve("127.0.0.1:1", "pos-system", &headers)
+            .await
+            .unwrap();
+        assert_eq!(actor.company_id, "pos-system");
+        assert_eq!(actor.user_id, "user-1");
+        assert_eq!(actor.assignment_id, "assignment-1");
+        assert_eq!(
+            actor.permissions,
+            vec!["pos.read".to_owned(), "pos.write".to_owned()]
+        );
+        let mut bare = axum::http::HeaderMap::new();
+        bare.insert(
+            "x-erpx-context-company",
+            axum::http::HeaderValue::from_static("pos-system"),
+        );
+        let error = port
+            .resolve("127.0.0.1:1", "pos-system", &bare)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        let headers = pos_recon_headers("pos-system", &pair_user, &pair_assignment);
+        let error = port
+            .resolve("127.0.0.1:1", "pos-system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        let headers = pos_recon_headers("system", "user-1", "assignment-1");
+        let error = port
+            .resolve("127.0.0.1:1", "system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_SESSION_REQUIRED");
+        let empty = DevelopmentPosActorContextPort::new(std::collections::BTreeMap::new());
+        let headers = pos_recon_headers("pos-system", "user-1", "assignment-1");
+        let error = empty
+            .resolve("127.0.0.1:1", "pos-system", &headers)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_ACTOR_UNAVAILABLE");
     }
 
     fn pool() -> DatabasePool {

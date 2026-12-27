@@ -24,7 +24,53 @@ import { assertionPlan } from '@erpx/workflow-server/public/command-assertions';
  * permission checks stay in the TypeScript application and transport never
  * substitutes for the check.
  */
-type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number }>;
+type Reconciliation = Readonly<{ systemUserId: string; systemAssignmentId: string; kinds: readonly string[] }>;
+type Settings = Readonly<{ privateBaseUrl: string; timeoutMs: number; testReconciliation?: Reconciliation }>;
+
+const reconciliationScopes: Readonly<Record<string, string>> = {
+  pos_read_attachment_backfill_images: 'system',
+  attach_stagebackfillspecializedattachmentseffect13_5: 'system',
+};
+const reservedPorts = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
+
+function validActorId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 200 && /^[A-Za-z0-9\-_.:]+$/.test(value);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function reconciliation(value: unknown): Reconciliation {
+  if (!isRecord(value) || Object.keys(value).length !== 3 || !Object.hasOwn(value, 'systemUserId') || !Object.hasOwn(value, 'systemAssignmentId') || !Object.hasOwn(value, 'kinds'))
+    throw new Error('invalid');
+  const { systemUserId, systemAssignmentId, kinds } = value;
+  if (
+    !validActorId(systemUserId) ||
+    !validActorId(systemAssignmentId) ||
+    (systemUserId === 'system:attachment-reconciliation' && systemAssignmentId === 'system:attachment-reconciliation') ||
+    !Array.isArray(kinds) ||
+    kinds.length === 0
+  )
+    throw new Error('invalid');
+  const seen = new Set<string>();
+  for (const kind of kinds) {
+    if (typeof kind !== 'string' || !Object.hasOwn(reconciliationScopes, kind) || seen.has(kind)) throw new Error('invalid');
+    seen.add(kind);
+  }
+  return { systemUserId, systemAssignmentId, kinds: [...seen] };
+}
+function disposableReconciliationEnvironment(): boolean {
+  return process.env.NODE_ENV === 'development'
+    && process.env.ERPX_ENVIRONMENT === 'local'
+    && process.env.ERPX_PROCESS_ROLE === 'app'
+    && process.env.ERPX_ATTACHMENTS_V2 === 'false'
+    && process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE === 'true'
+    && process.env.ERPX_PUBLIC_ORIGIN === 'http://localhost:3100'
+    && Boolean(process.env.ERPX_DATABASE_MANIFEST)
+    && Boolean(process.env.ERPX_DATA_DIR)
+    && Boolean(process.env.ERPX_REPOSITORY_ROOT);
+}
 type Statement = Readonly<{ sql: string; values: unknown[] }>;
 type StatementResponse = { data?: Statement; error?: { code?: string; message?: string } };
 type ErrorResponse = { error?: { code?: string; message?: string } };
@@ -41,21 +87,42 @@ function configuration(): Settings {
   if (!raw)
     throw new ApiError(503, 'NATIVE_POS_OWNER_UNAVAILABLE', 'The native POS owner service is unavailable.');
   try {
-    const value = JSON.parse(raw) as Partial<Settings>;
-    const base = new URL(String(value.privateBaseUrl ?? ''));
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed) || Object.keys(parsed).some((key) => key !== 'privateBaseUrl' && key !== 'timeoutMs' && key !== 'testReconciliation'))
+      throw new Error('invalid');
+    const base = new URL(String(parsed.privateBaseUrl ?? ''));
+    const port = Number(base.port);
     if (
       base.protocol !== 'http:' ||
-      !['127.0.0.1', '[::1]', 'localhost'].includes(base.hostname) ||
+      !['127.0.0.1', '::1', '[::1]', 'localhost'].includes(base.hostname) ||
       !base.port ||
-      typeof value.timeoutMs !== 'number' ||
-      value.timeoutMs < 250 ||
-      value.timeoutMs > 30_000
+      base.username ||
+      base.password ||
+      parsed.privateBaseUrl !== base.origin ||
+      reservedPorts.has(port) ||
+      (port >= 3200 && port <= 3299) ||
+      typeof parsed.timeoutMs !== 'number' ||
+      !Number.isSafeInteger(parsed.timeoutMs) ||
+      parsed.timeoutMs < 250 ||
+      parsed.timeoutMs > 30_000
     )
       throw new Error('invalid');
-    return { privateBaseUrl: base.origin, timeoutMs: value.timeoutMs };
+    const optedIn = Object.hasOwn(parsed, 'testReconciliation') ? reconciliation(parsed.testReconciliation) : undefined;
+    if (optedIn && !disposableReconciliationEnvironment()) throw new Error('invalid');
+    return {
+      privateBaseUrl: base.origin,
+      timeoutMs: parsed.timeoutMs,
+      ...(optedIn ? { testReconciliation: optedIn } : {}),
+    };
   } catch {
     throw new ApiError(503, 'NATIVE_POS_OWNER_CONFIGURATION_INVALID', 'Native POS owner transport is misconfigured.');
   }
+}
+
+function systemActorHeaders(config: Settings, scope: string, kind: string): Record<string, string> {
+  const optedIn = config.testReconciliation;
+  if (!optedIn || !Object.hasOwn(reconciliationScopes, kind) || reconciliationScopes[kind] !== scope || !optedIn.kinds.includes(kind)) return {};
+  return { 'x-erpx-context-user': optedIn.systemUserId, 'x-erpx-context-assignment': optedIn.systemAssignmentId };
 }
 
 /** Fetch the authoritative owner SQL/values for a typed kind. The SQL is
@@ -63,9 +130,9 @@ function configuration(): Settings {
 export async function nativePosPlan(company: string, kind: string, values: unknown[]): Promise<Statement> {
   const config = configuration();
   // Company-free POS drains (companyId null) still need a transport scope. The
-  // owner statement registry ignores the Company, so the explicit `system`
-  // scope selects the same owner plan without inventing a real Company.
-  const scope = company || 'system';
+  // owner statement registry ignores the Company: recon kinds use `system`,
+  // ordinary kinds use `pos-system`, neither inventing a real Company.
+  const scope = company || (Object.hasOwn(reconciliationScopes, kind) ? 'system' : 'pos-system');
   let response: Response;
   try {
     response = await nativeRequest(
@@ -76,6 +143,7 @@ export async function nativePosPlan(company: string, kind: string, values: unkno
           'content-type': 'application/json',
           'idempotency-key': randomUUID(),
           'x-erpx-context-company': scope,
+          ...systemActorHeaders(config, scope, kind),
         },
         body: JSON.stringify({ company: scope, kind, values }),
       },
@@ -242,7 +310,7 @@ export function nativePosWrite(kind: string, values: unknown[]): PosNativeWrite 
       // the caller's Holding write database, so a stable system Company label
       // is sufficient for the private route's Company-keyed backend lookup.
       const context = {
-        companyId: supplied?.companyId || 'pos-system',
+        companyId: supplied?.companyId || (Object.hasOwn(reconciliationScopes, kind) ? 'system' : 'pos-system'),
         key: supplied?.key || 'pos-owner-' + randomUUID(),
         now: supplied?.now || Date.now(),
       };
@@ -256,6 +324,7 @@ export function nativePosWrite(kind: string, values: unknown[]): PosNativeWrite 
               'content-type': 'application/json',
               'idempotency-key': context.key,
               'x-erpx-context-company': context.companyId,
+              ...systemActorHeaders(config, context.companyId, kind),
             },
             body: JSON.stringify({ company: context.companyId, kind, values, now: context.now }),
             cache: 'no-store',
