@@ -284,8 +284,7 @@ async fn require_production_modules(
 /// `INVENTORY_RD_COUNT_SCOPE_ALLOWED` plan with the same binds as
 /// `require_count_current` — the plan reads the database clock, so
 /// `now` is composition context only — then the production-module
-/// probes. A department actor never satisfies the plan's holding/
-/// branch scope CTE, so it fails closed here as well.
+/// probes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PgMarkedCountAuthorityPort;
 
@@ -304,6 +303,9 @@ impl MarkedCountAuthorityPort for PgMarkedCountAuthorityPort {
         _now: TimestampMillis,
     ) -> PgWorkFuture<'a, (), BusinessError> {
         Box::pin(async move {
+            if actor.department_id.is_some() {
+                return Err(queued_authority_changed().into());
+            }
             let allowed: bool = sqlx::query_scalar(AssertSqlSafe(
                 statement_sql(INVENTORY_RD_COUNT_SCOPE_ALLOWED).as_str(),
             ))
