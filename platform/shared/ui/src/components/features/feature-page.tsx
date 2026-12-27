@@ -7,8 +7,7 @@ import {
   type HTMLAttributes,
 } from "react";
 import Link from "@erpx/platform-workplace/components/workspace-link";
-import { usePathname } from "next/navigation";
-import { useSearchParams } from "@erpx/platform-shared-ui/lib/destination-search";
+import { useDestinationSelection } from "@erpx/platform-shared-ui/lib/destination-search";
 import { destinationForPath, workspacePathParts } from "@erpx/work-projection-ui/lib/destination-registry";
 import { workEntryRoots } from "@erpx/work-projection-ui/lib/navigation-presentation";
 import { Settings2 } from "lucide-react";
@@ -24,8 +23,7 @@ import { FeatureNavigationContext as Environment } from "@erpx/platform-shared-u
 export function FeatureTabs({ appearance = "legacy" }: { appearance?: UiAppearance } = {}) {
   const navigation = useContext(Environment),
     drawer = useContext(PageDrawer),
-    pathname = usePathname(),
-    search = useSearchParams();
+    { pathname, search } = useDestinationSelection();
   const feature = featureLocation(navigation, pathname, new URLSearchParams(search));
   const collection = workspacePathParts(pathname)?.path;
   if (collection && (destinationForPath(collection) || Object.hasOwn(workEntryRoots, collection))) return null;
@@ -82,8 +80,7 @@ export function WidgetGrid({
   ...props
 }: HTMLAttributes<HTMLDivElement> & { pageKey?: string }) {
   const navigation = useContext(Environment),
-    pathname = usePathname(),
-    search = useSearchParams();
+    { pathname, search } = useDestinationSelection();
   const parent = useContext(GridLocation);
   const feature = featureLocation(navigation, pathname, new URLSearchParams(search));
   const pageKey = explicit ?? feature.pageKey;
