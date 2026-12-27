@@ -30,8 +30,11 @@ describe("product registry", () => {
     expect(configuredProductHandoff("apps", "https://elsewhere.test", enabled)).toBe("https://apps-dev-erpx.jesadakorn.com/sso/start?next=%2F");
     expect(configuredProductHandoff("apps", "/", { ...enabled, routing: false })).toBeNull();
   });
-  it("maps all 33 original modules and 22 exact hosts without granting provider authority", () => {
-    expect(moduleRegistry).toHaveLength(33);
+  it("maps the 33 original modules, shared catalogue and 21 exact hosts without granting provider authority", () => {
+    expect(moduleRegistry).toHaveLength(34);
+    expect(moduleRegistry.filter(module => module.id !== "catalogue")).toHaveLength(33);
+    expect(modulePlacement.catalogue).toBe("shared");
+    expect(moduleRegistry.find(module => module.id === "catalogue")?.sections.every(section => !section.capability)).toBe(true);
     expect(validateProductRegistry(moduleRegistry.map(module => module.id))).toEqual([]);
     expect([...productIds, ...sharedHostKeys]).toHaveLength(21);
     expect(modulePlacement.platform_administration).toBe("provider");
