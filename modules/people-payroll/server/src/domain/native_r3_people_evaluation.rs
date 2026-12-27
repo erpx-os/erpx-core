@@ -955,6 +955,153 @@ pub fn transition_next(action: &str, current: &str) -> Option<&'static str> {
     }
 }
 
+fn ai_text(value: &Value, max_chars: usize) -> bool {
+    value
+        .as_str()
+        .is_some_and(|text| text.chars().count() <= max_chars)
+}
+
+fn ai_str_list(value: &Value, max_items: usize, max_chars: usize) -> bool {
+    value.as_array().is_some_and(|items| {
+        items.len() <= max_items
+            && items
+                .iter()
+                .all(|item| item.as_str().is_some_and(|text| text.chars().count() <= max_chars))
+    })
+}
+
+fn ai_citation_ok(evidence: &[Value], id: &str, engagement_id: &str) -> bool {
+    evidence.iter().any(|item| {
+        item["id"].as_str() == Some(id) && item["engagementId"].as_str() == Some(engagement_id)
+    })
+}
+
+pub fn validate_evaluation_ai_result(
+    raw: &Value,
+    facts: &Value,
+) -> Result<Value, BusinessError> {
+    if !exact_keys(raw, &["people"]) {
+        return Err(validation());
+    }
+    let people = raw["people"].as_array().ok_or_else(validation)?;
+    if !(1..=30).contains(&people.len()) {
+        return Err(validation());
+    }
+    for person in people {
+        let suggestions_ok = person["suggestions"].as_array().is_some_and(|items| {
+            items.len() <= 20
+                && items.iter().all(|item| {
+                    exact_keys(item, &["kind", "text", "evidenceIds"])
+                        && matches!(
+                            text_of(item, "kind"),
+                            Some("development" | "compensation_review" | "role_review")
+                        )
+                        && ai_text(&item["text"], 2000)
+                        && item["evidenceIds"].as_array().is_some_and(|ids| {
+                            (1..=50).contains(&ids.len())
+                                && ids.iter().all(|id| id.as_str().is_some())
+                        })
+                })
+        });
+        if !exact_keys(
+            person,
+            &[
+                "engagementId",
+                "summary",
+                "supportingEvidenceIds",
+                "contradictions",
+                "unknowns",
+                "suggestions",
+            ],
+        ) || person["engagementId"].as_str().is_none()
+            || !person["summary"]
+                .as_str()
+                .is_some_and(|text| (1..=2000).contains(&text.chars().count()))
+            || !ai_str_list(&person["supportingEvidenceIds"], 100, usize::MAX)
+            || !ai_str_list(&person["contradictions"], 20, 1000)
+            || !ai_str_list(&person["unknowns"], 20, 1000)
+            || !suggestions_ok
+        {
+            return Err(validation());
+        }
+    }
+    let rows = facts["rows"].as_array().cloned().unwrap_or_default();
+    let evidence = facts["evidence"].as_array().cloned().unwrap_or_default();
+    let can_compensation = facts["canCompensation"].as_bool().unwrap_or(false);
+    let row_ids: Vec<&str> = rows
+        .iter()
+        .map(|row| row["employee"]["id"].as_str().unwrap_or_default())
+        .collect();
+    let mut seen: Vec<&str> = Vec::new();
+    for person in people {
+        let engagement_id = person["engagementId"].as_str().unwrap_or_default();
+        if seen.contains(&engagement_id) || !row_ids.contains(&engagement_id) {
+            return Err(invalid(
+                "EVALUATION_AI_INVALID_CITATION",
+                "AI referenced an unavailable employee.",
+            ));
+        }
+        seen.push(engagement_id);
+        for id in person["supportingEvidenceIds"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if !ai_citation_ok(&evidence, id.as_str().unwrap_or_default(), engagement_id) {
+                return Err(invalid(
+                    "EVALUATION_AI_INVALID_CITATION",
+                    "AI referenced evidence that does not support this employee.",
+                ));
+            }
+        }
+        let suggestions = person["suggestions"].as_array().cloned().unwrap_or_default();
+        for suggestion in &suggestions {
+            for id in suggestion["evidenceIds"].as_array().cloned().unwrap_or_default() {
+                if !ai_citation_ok(&evidence, id.as_str().unwrap_or_default(), engagement_id) {
+                    return Err(invalid(
+                        "EVALUATION_AI_INVALID_CITATION",
+                        "AI referenced evidence that does not support this employee.",
+                    ));
+                }
+            }
+        }
+        if !can_compensation
+            && suggestions
+                .iter()
+                .any(|item| item["kind"].as_str() == Some("compensation_review"))
+        {
+            return Err(invalid(
+                "EVALUATION_AI_PAY_FORBIDDEN",
+                "This proposal cannot include compensation.",
+            ));
+        }
+        if suggestions.iter().any(|item| {
+            item["kind"].as_str() == Some("compensation_review")
+                && item["text"]
+                    .as_str()
+                    .is_some_and(|text| text.bytes().any(|byte| byte.is_ascii_digit()))
+        }) {
+            return Err(invalid(
+                "EVALUATION_AI_PAY_AMOUNT",
+                "Pay proposals require a separate human-entered policy-approved draft.",
+            ));
+        }
+    }
+    let mut distinct_rows: Vec<&str> = Vec::new();
+    for id in &row_ids {
+        if !distinct_rows.contains(id) {
+            distinct_rows.push(id);
+        }
+    }
+    if seen.len() != distinct_rows.len() {
+        return Err(invalid(
+            "EVALUATION_AI_INCOMPLETE",
+            "AI must identify unknowns for every selected employee.",
+        ));
+    }
+    Ok(raw.clone())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1068,5 +1215,135 @@ mod tests {
         );
         assert_eq!(value, Some(3_000_000.0));
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn evaluation_ai_result_citation_rules_match() {
+        let facts = json!({
+            "rows": [{"employee": {"id": "emp-1"}}, {"employee": {"id": "emp-2"}}],
+            "evidence": [
+                {"id": "ev-1", "engagementId": "emp-1"},
+                {"id": "ev-2", "engagementId": "emp-2"}
+            ],
+            "canCompensation": false
+        });
+        let person = |id: &str, evidence: Vec<&str>, suggestions: Value| {
+            json!({
+                "engagementId": id,
+                "summary": "Ready",
+                "supportingEvidenceIds": evidence,
+                "contradictions": [],
+                "unknowns": ["gap"],
+                "suggestions": suggestions
+            })
+        };
+        let valid = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "development", "text": "Coach", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(validate_evaluation_ai_result(&valid, &facts).unwrap(), valid);
+        let duplicate = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([])),
+            person("emp-1", vec!["ev-1"], json!([]))
+        ]});
+        let err = validate_evaluation_ai_result(&duplicate, &facts).unwrap_err();
+        assert_eq!(err.code, "EVALUATION_AI_INVALID_CITATION");
+        assert_eq!(err.message, "AI referenced an unavailable employee.");
+        let unknown = json!({"people": [
+            person("emp-9", vec![], json!([])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&unknown, &facts).unwrap_err().code,
+            "EVALUATION_AI_INVALID_CITATION"
+        );
+        let wrong_evidence = json!({"people": [
+            person("emp-1", vec!["ev-2"], json!([])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        let err = validate_evaluation_ai_result(&wrong_evidence, &facts).unwrap_err();
+        assert_eq!(err.code, "EVALUATION_AI_INVALID_CITATION");
+        assert_eq!(
+            err.message,
+            "AI referenced evidence that does not support this employee."
+        );
+        let wrong_suggestion_evidence = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "role_review", "text": "Review", "evidenceIds": ["ev-2"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&wrong_suggestion_evidence, &facts)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_INVALID_CITATION"
+        );
+        let pay_forbidden = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "compensation_review", "text": "Review", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&pay_forbidden, &facts)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_PAY_FORBIDDEN"
+        );
+        let facts_pay = json!({
+            "rows": [{"employee": {"id": "emp-1"}}, {"employee": {"id": "emp-2"}}],
+            "evidence": [
+                {"id": "ev-1", "engagementId": "emp-1"},
+                {"id": "ev-2", "engagementId": "emp-2"}
+            ],
+            "canCompensation": true
+        });
+        let pay_amount = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "compensation_review", "text": "Raise 5000", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert_eq!(
+            validate_evaluation_ai_result(&pay_amount, &facts_pay)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_PAY_AMOUNT"
+        );
+        let pay_without_amount = json!({"people": [
+            person("emp-1", vec!["ev-1"], json!([{"kind": "compensation_review", "text": "Review soon", "evidenceIds": ["ev-1"]}])),
+            person("emp-2", vec!["ev-2"], json!([]))
+        ]});
+        assert!(validate_evaluation_ai_result(&pay_without_amount, &facts_pay).is_ok());
+        let incomplete = json!({"people": [person("emp-1", vec!["ev-1"], json!([]))]});
+        assert_eq!(
+            validate_evaluation_ai_result(&incomplete, &facts)
+                .unwrap_err()
+                .code,
+            "EVALUATION_AI_INCOMPLETE"
+        );
+        let mut extra = valid.clone();
+        extra["extra"] = json!(true);
+        assert_eq!(
+            validate_evaluation_ai_result(&extra, &facts).unwrap_err().code,
+            "VALIDATION_FAILED"
+        );
+        assert_eq!(
+            validate_evaluation_ai_result(&json!({"people": []}), &facts)
+                .unwrap_err()
+                .code,
+            "VALIDATION_FAILED"
+        );
+        let mut blank_summary = valid.clone();
+        blank_summary["people"][0]["summary"] = json!("");
+        assert_eq!(
+            validate_evaluation_ai_result(&blank_summary, &facts)
+                .unwrap_err()
+                .code,
+            "VALIDATION_FAILED"
+        );
+        let mut empty_evidence = valid.clone();
+        empty_evidence["people"][0]["suggestions"][0]["evidenceIds"] = json!([]);
+        assert_eq!(
+            validate_evaluation_ai_result(&empty_evidence, &facts)
+                .unwrap_err()
+                .code,
+            "VALIDATION_FAILED"
+        );
     }
 }

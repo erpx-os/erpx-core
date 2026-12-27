@@ -14,7 +14,8 @@
 use crate::domain::native_r3_people_evaluation::{
     add_days, compensation_metrics, default_policy, empty_assessment, err, evaluation_metrics,
     monthly_fte_pay, transition_next, utc_year, valid_assessment_content, valid_basis, valid_date,
-    valid_definition, valid_id, valid_reason, validation, EvaluationActor, EvaluationCommandKind,
+    valid_definition, valid_id, valid_reason, validation, validate_evaluation_ai_result,
+    EvaluationActor, EvaluationCommandKind,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{json, Value};
@@ -3323,7 +3324,7 @@ impl EvaluationService {
         self.authority(&original, "people.manage").await?;
         let stored_input = parse_json(job["query_json"].as_str().unwrap_or_default())?;
         let input = parse_ai_input(&stored_input)?;
-        let (_facts, current_hash) = self.ai_source(actor, &input).await?;
+        let (facts, current_hash) = self.ai_source(actor, &input).await?;
         let stale = current_hash != job["source_hash"].as_str().unwrap_or_default();
         let state = if stale {
             "stale"
@@ -3338,14 +3339,7 @@ impl EvaluationService {
         let result =
             if !stale && job["state"].as_str() == Some("ready") && !job["result_json"].is_null() {
                 let parsed = parse_json(job["result_json"].as_str().unwrap_or_default())?;
-                if parsed["people"]
-                    .as_array()
-                    .is_none_or(|items| !(1..=30).contains(&items.len()))
-                    || parsed.as_object().is_none_or(|map| map.len() != 1)
-                {
-                    return Err(validation());
-                }
-                parsed
+                validate_evaluation_ai_result(&parsed, &facts)?
             } else {
                 Value::Null
             };

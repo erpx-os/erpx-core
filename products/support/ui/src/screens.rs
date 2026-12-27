@@ -3183,6 +3183,17 @@ pub fn portal_case_href(holding_slug: &str, ticket: &PortalTicket) -> Option<Str
     ))
 }
 
+pub fn portal_record_href(holding_slug: &str, binding_id: &str) -> Option<String> {
+    if binding_id.trim().is_empty() {
+        return None;
+    }
+    let base = service_href(holding_slug, "portal")?;
+    Some(format!(
+        "{base}/{}",
+        erpx_client::wire::escape(binding_id.trim())
+    ))
+}
+
 pub fn service_href(slug: &str, child: &str) -> Option<String> {
     if !slug_ok(slug)
         || !matches!(child, "cases" | "incidents" | "sessions" | "sla" | "portal")
@@ -5494,11 +5505,13 @@ fn PortalBindingPanels(
         PortalDecisionPanel {
             port: port.clone(),
             binding: binding.clone(),
+            holding_slug: holding_slug.clone(),
             on_refresh: on_refresh.clone(),
         }
         PortalRespondPanel {
             port: port,
             binding: binding.clone(),
+            holding_slug: holding_slug.clone(),
             on_refresh: on_refresh,
         }
     }
@@ -5508,14 +5521,16 @@ fn PortalBindingPanels(
 fn PortalDecisionPanel(
     port: TicketPort,
     binding: PortalBinding,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
-    portal_decision_panel(port.0, binding, on_refresh)
+    portal_decision_panel(port.0, binding, holding_slug, on_refresh)
 }
 
 fn portal_decision_panel(
     port: Arc<dyn SupportPort>,
     binding: PortalBinding,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
     let decisions: Vec<PortalAction> = portal_actions(&binding)
@@ -5585,6 +5600,9 @@ fn portal_decision_panel(
         }
     });
     let binding_for_submit = binding.clone();
+    let saved_href = receipt_done
+        .as_ref()
+        .and_then(|done| portal_record_href(&holding_slug, &done.id));
     let decision_id = format!("sup-portal-decision-{}", binding.id);
     let reason_id = format!("sup-portal-reason-{}", binding.id);
     rsx! {
@@ -5626,6 +5644,11 @@ fn portal_decision_panel(
                     div { class: "sup-done", role: "status",
                         p { class: "sup-empty-title", "Customer access decision recorded" }
                         p { class: "sup-muted", "Access status {done.status} · revision {done.version}." }
+                        if let Some(href) = saved_href.as_ref() {
+                            p {
+                                a { href: "{href}", "Open saved customer access" }
+                            }
+                        }
                         button {
                             class: "sup-btn sup-btn-ghost",
                             type: "button",
@@ -5722,14 +5745,16 @@ fn portal_decision_panel(
 fn PortalRespondPanel(
     port: TicketPort,
     binding: PortalBinding,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
-    portal_respond_panel(port.0, binding, on_refresh)
+    portal_respond_panel(port.0, binding, holding_slug, on_refresh)
 }
 
 fn portal_respond_panel(
     port: Arc<dyn SupportPort>,
     binding: PortalBinding,
+    holding_slug: String,
     on_refresh: Callback<()>,
 ) -> Element {
     let mut message = use_signal(String::new);
@@ -5794,6 +5819,7 @@ fn portal_respond_panel(
         }
     });
     let binding_for_submit = binding.clone();
+    let saved_href = portal_record_href(&holding_slug, &binding.id);
     let message_id = format!("sup-portal-response-{}", binding.id);
     let reason_id = format!("sup-portal-response-reason-{}", binding.id);
     let can_respond = binding.can_respond;
@@ -5834,6 +5860,11 @@ fn portal_respond_panel(
                     div { class: "sup-done", role: "status",
                         p { class: "sup-empty-title", "Customer response published" }
                         p { class: "sup-muted", "Response version {done.version}." }
+                        if let Some(href) = saved_href.as_ref() {
+                            p {
+                                a { href: "{href}", "Open saved customer access" }
+                            }
+                        }
                         button {
                             class: "sup-btn sup-btn-ghost",
                             type: "button",
@@ -6032,6 +6063,13 @@ fn portal_panel(
         let mut r = load;
         r.restart();
     });
+    let reload_status = Callback::new(move |_: ()| {
+        let mut l = load;
+        l.restart();
+    });
+    let saved_href = receipt_done
+        .as_ref()
+        .and_then(|done| portal_record_href(&holding_slug, &done.id));
     let workspace_for_submit = workspace.clone().unwrap_or(PortalWorkspace {
         schema_available: false,
         available: false,
@@ -6136,6 +6174,11 @@ fn portal_panel(
                                 div { class: "sup-done", role: "status",
                                     p { class: "sup-empty-title", "Customer access prepared" }
                                     p { class: "sup-muted", "Access status {done.status} · revision {done.version}. Another Support manager must review it." }
+                                    if let Some(href) = saved_href.as_ref() {
+                                        p {
+                                            a { href: "{href}", "Open saved customer access" }
+                                        }
+                                    }
                                     button {
                                         class: "sup-btn sup-btn-ghost",
                                         type: "button",
@@ -6236,6 +6279,13 @@ fn portal_panel(
                                         }
                                     },
                                     "Prepare customer access"
+                                }
+                                button {
+                                    class: "sup-btn sup-btn-ghost",
+                                    type: "button",
+                                    disabled: submitting || held_uncertain,
+                                    onclick: move |_| reload_status.call(()),
+                                    "Reload owner status and keep draft"
                                 }
                             }
                         } else {
@@ -15478,6 +15528,23 @@ mod tests {
         for bad in ["..", ".", "Acme", "a/b", "", &"a".repeat(129)] {
             assert_eq!(customer_portal_href(bad, &approved), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn portal_record_href_links_saved_access_and_fails_closed() {
+        assert_eq!(
+            portal_record_href("acme", "p2").as_deref(),
+            Some("/holdings/acme/customers-sales/customers/service/portal/p2")
+        );
+        assert_eq!(portal_record_href("acme", "  "), None);
+        assert_eq!(portal_record_href("acme", ""), None);
+        for bad in ["..", ".", "Acme", "a/b", "", &"a".repeat(129)] {
+            assert_eq!(portal_record_href(bad, "p2"), None, "{bad}");
+        }
+        assert_eq!(
+            portal_record_href("acme", "a/b").as_deref(),
+            Some("/holdings/acme/customers-sales/customers/service/portal/a%2Fb")
+        );
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub use screens::{
     filter_tickets, incident_actions, incident_statuses, is_case_ticket, is_desk_ticket,
     customer_portal_can_acknowledge, customer_portal_ready, customer_portal_row,
     find_customer_portal_item, incident_event_row, now_ms, owner_label, portal_actions,
-    portal_count, portal_ready, portal_row,
+    portal_count, portal_ready, portal_record_href, portal_row,
     portal_statuses, queue_page,
     queue_window, same_bind_evidence, same_create_sla_policy, same_portal_acknowledge,
     same_portal_decision,
