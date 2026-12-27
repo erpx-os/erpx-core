@@ -57,6 +57,32 @@ export function isPmsRecordShellPath(url: string, holdingSlug: string | null | u
   return !!holdingSlug && pmsRecordPathSlug(url) === holdingSlug;
 }
 
+const SUPPORT_KINDS = new Set(["ticket", "desk", "case", "incident", "session", "portal"]);
+const SUPPORT_SEGMENT_FORBIDDEN = /[\p{Cc}\p{White_Space}]/u;
+const SUPPORT_SEGMENT_EDGE = /[\p{White_Space}\u200e\u200f]/u;
+function supportSegment(segment: string | undefined, max: number): boolean {
+  if (!segment || segment === "." || segment === "..") return false;
+  const chars = [...segment];
+  return chars.length <= max
+    && !SUPPORT_SEGMENT_FORBIDDEN.test(segment)
+    && !SUPPORT_SEGMENT_EDGE.test(chars[0]!)
+    && !SUPPORT_SEGMENT_EDGE.test(chars[chars.length - 1]!)
+    && !segment.includes("/")
+    && !segment.includes("\\")
+    && !segment.includes("%");
+}
+export function supportPathSlug(url: string): string | null {
+  const parts = url.split("?", 1)[0]!.split("/").slice(1);
+  if (parts[0] !== "support" || !supportSegment(parts[1], 100)) return null;
+  if (parts.length === 2 || (parts.length === 3 && parts[2] === "")) return parts[1]!;
+  if (parts.length === 3 && parts[2] === "desk-new") return parts[1]!;
+  return parts.length === 4 && SUPPORT_KINDS.has(parts[2]!)
+    && supportSegment(parts[3], 200) ? parts[1]! : null;
+}
+export function isSupportShellPath(url: string, holdingSlug: string | null | undefined): boolean {
+  return !!holdingSlug && supportPathSlug(url) === holdingSlug;
+}
+
 export function respondToShellBundleMethod(res: ServerResponse, method: string | undefined): boolean {
   if (method === "GET" || method === "HEAD") return false;
   res.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "private, no-store" });

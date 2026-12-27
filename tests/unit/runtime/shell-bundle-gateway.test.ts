@@ -2,7 +2,7 @@ import { createServer, request, type IncomingMessage } from "node:http";
 import { readFileSync } from "node:fs";
 import { connect, type AddressInfo } from "node:net";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { isPmsRecordShellPath, isShellBundlePath, pmsRecordPathSlug, proxyShellBundle, respondToShellBundleMethod } from "../../../scripts/local/native-api-proxy";
+import { isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, pmsRecordPathSlug, proxyShellBundle, respondToShellBundleMethod, supportPathSlug } from "../../../scripts/local/native-api-proxy";
 
 describe("shell bundle path matcher", () => {
   it("matches dom and blitz indexes and assets with queries", () => {
@@ -187,6 +187,104 @@ describe("pms record shell path matcher", () => {
   });
 });
 
+describe("support shell path matcher", () => {
+  it("permits the bare slug, trailing slash and desk-new shapes with queries", () => {
+    for (const url of ["/support/acme", "/support/acme/", "/support/acme?x=1", "/support/acme/desk-new", "/support/acme/desk-new?kind=service"]) {
+      expect(isSupportShellPath(url, "acme"), url).toBe(true);
+      expect(isShellBundlePath(url), url).toBe(false);
+    }
+  });
+
+  it("permits every native support kind with a bounded id", () => {
+    for (const kind of ["ticket", "desk", "case", "incident", "session", "portal"]) {
+      const url = `/support/acme/${kind}/t1`;
+      expect(isSupportShellPath(url, "acme"), url).toBe(true);
+    }
+    expect(isSupportShellPath("/support/acme/ticket/t-1_2.3?tab=overview", "acme")).toBe(true);
+    expect(isSupportShellPath(`/support/acme/ticket/${"a".repeat(200)}`, "acme")).toBe(true);
+  });
+
+  it("rejects every support link when the holding slug gate is disabled", () => {
+    for (const slug of [null, undefined, ""] as const) {
+      expect(isSupportShellPath("/support/acme", slug), String(slug)).toBe(false);
+      expect(isSupportShellPath("/support/acme/ticket/t1", slug), String(slug)).toBe(false);
+    }
+  });
+
+  it("rejects wrong scope, kind, section and shape", () => {
+    for (const url of [
+      "/support/northstar",
+      "/support/ACME",
+      "/SUPPORT/acme",
+      "/support/acme/Ticket/t1",
+      "/support/acme/unknown/t1",
+      "/support/acme/sla/p1",
+      "/support/acme/service-teams/team-1",
+      "/support/acme/ticket/t1/overview",
+      "/support/acme/ticket/t1/extra",
+      "/support/acme/ticket/",
+      "/support/acme/ticket//",
+      "/support/acme//",
+      "/support//ticket/t1",
+      "/support",
+      "/support/",
+      "/supportx/acme",
+      "/dom/support/acme",
+      "/holdings/acme/support",
+      "/",
+    ]) {
+      expect(isSupportShellPath(url, "acme"), url).toBe(false);
+    }
+  });
+
+  it("rejects malformed slug and id segments", () => {
+    for (const url of [
+      "/support/ac%2fme",
+      "/support/%2e%2e/ticket/t1",
+      "/support/acme/ticket/%2e%2e",
+      "/support/acme/ticket/a%2f1",
+      "/support/acme/ticket/%74%31",
+      "/support/acme/ticket/ t1",
+      "/support/acme/ticket/t1 ",
+      "/support/acme/ticket/t\t1",
+      "/support/acme/ticket/a\\b",
+      `/support/${"a".repeat(101)}`,
+      `/support/acme/ticket/${"a".repeat(201)}`,
+      "/support/acme/ticket/\u200et1",
+      "/support/acme/ticket/t1\u200f",
+    ]) {
+      expect(isSupportShellPath(url, "acme"), url).toBe(false);
+    }
+  });
+
+  it("extracts the path slug for the gateway host guard without applying it", () => {
+    expect(supportPathSlug("/support/northstar")).toBe("northstar");
+    expect(supportPathSlug("/support/ACME/ticket/t1?x=1")).toBe("ACME");
+    expect(supportPathSlug("/support/acme/")).toBe("acme");
+    for (const url of [
+      "/support/acme/ticket/t1/overview",
+      "/support/acme/sla/p1",
+      "/support/acme/unknown/t1",
+      "/support/acme/ticket/%2e%2e",
+      `/support/acme/ticket/${"a".repeat(201)}`,
+      "/dom/",
+      "/",
+    ]) {
+      expect(supportPathSlug(url), url).toBeNull();
+    }
+  });
+
+  it("routes support links through the shell bundle branch in the workspace gateway", () => {
+    const source = readFileSync(new URL("../../../scripts/local/workspace-gateway-runtime.ts", import.meta.url), "utf8");
+    expect(source).toContain("isSupportShellPath, marketingPublicRoute");
+    expect(source).toContain("supportPathSlug");
+    expect(source).toContain("isSupportShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)");
+    expect(source).toContain("holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== supportSlug");
+    expect(source.indexOf("holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== supportSlug"))
+      .toBeLessThan(source.indexOf("proxyShellBundle({ base: nativeBase"));
+  });
+});
+
 describe("shell bundle method gate", () => {
   it("admits GET and HEAD without responding", () => {
     for (const method of ["GET", "HEAD"]) {
@@ -233,10 +331,12 @@ function gatewayWith(base: URL) {
   return createServer((req: IncomingMessage, res) => {
     void (async () => {
       const pmsSlug = pmsRecordPathSlug(req.url ?? "/");
+      const supportSlug = supportPathSlug(req.url ?? "/");
       const hostSlug = HOLDING_SLUGS[req.headers.host ?? ""];
       const hostCount = req.rawHeaders.filter((value, index) => index % 2 === 0 && value.toLowerCase() === "host").length;
       if (pmsSlug !== null && (hostCount !== 1 || hostSlug !== pmsSlug)) { res.writeHead(404); res.end(); return; }
-      if (!isShellBundlePath(req.url ?? "/") && !isPmsRecordShellPath(req.url ?? "/", hostSlug)) { res.writeHead(404); res.end(); return; }
+      if (supportSlug !== null && (hostCount !== 1 || hostSlug !== supportSlug)) { res.writeHead(404); res.end(); return; }
+      if (!isShellBundlePath(req.url ?? "/") && !isPmsRecordShellPath(req.url ?? "/", hostSlug) && !isSupportShellPath(req.url ?? "/", hostSlug)) { res.writeHead(404); res.end(); return; }
       if (respondToShellBundleMethod(res, req.method)) return;
       await proxyShellBundle({ base, req, res, url: req.url ?? "/" });
     })();
@@ -465,5 +565,87 @@ describe("shell bundle proxy", () => {
     expect(seen).toMatchObject({ method: "GET", url, host: "acme.jesadakorn.com" });
     expect(seen.forwardedHost).toBeUndefined();
     expect(seen.forged).toBeUndefined();
+  });
+
+  it("proxies a permitted support link preserving host, path, query and cookie", async () => {
+    seen.method = undefined;
+    seen.url = undefined;
+    const res = await callGateway("/support/acme?x=1");
+    expect(res.status).toBe(200);
+    expect(res.body).toBe("<html>dom</html>");
+    expect(seen).toMatchObject({ method: "GET", url: "/support/acme?x=1", host: "acme.jesadakorn.com", cookie: "session=synthetic-test" });
+    expect(seen.forged).toBeUndefined();
+  });
+
+  it("proxies support desk-new and kind links and HEAD without a body", async () => {
+    for (const url of ["/support/acme/desk-new?kind=service", "/support/acme/ticket/t1", "/support/acme/portal/por-1"]) {
+      seen.method = undefined;
+      seen.url = undefined;
+      const get = await callGateway(url);
+      expect(get.status, url).toBe(200);
+      expect(seen.url, url).toBe(url);
+    }
+    const head = await callGateway("/support/acme", "HEAD");
+    expect(head.status).toBe(200);
+    expect(head.body).toBe("");
+    expect(seen.method).toBe("HEAD");
+    expect(seen.url).toBe("/support/acme");
+  });
+
+  it("gates POST on a support link before any upstream call", async () => {
+    seen.method = undefined;
+    const res = await callGateway("/support/acme", "POST");
+    expect(res.status).toBe(405);
+    expect(res.headers.allow).toBe("GET, HEAD");
+    expect(seen.method).toBeUndefined();
+  });
+
+  it("does not proxy disabled or malformed support links", async () => {
+    for (const url of [
+      "/support/northstar",
+      "/support/acme/unknown/t1",
+      "/support/acme/sla/p1",
+      "/support/acme/ticket/t1/overview",
+      "/support/acme/ticket/%2e%2e",
+      "/support/local",
+    ]) {
+      seen.method = undefined;
+      seen.url = undefined;
+      const res = await callGateway(url);
+      expect(res.status, url).toBe(404);
+      expect(seen.method, url).toBeUndefined();
+      expect(seen.url, url).toBeUndefined();
+    }
+  });
+
+  it("proxies a northstar support link only on the northstar host", async () => {
+    seen.method = undefined;
+    seen.url = undefined;
+    const res = await callGateway("/support/northstar", "GET", "northstar.jesadakorn.com");
+    expect(res.status).toBe(200);
+    expect(seen).toMatchObject({ method: "GET", url: "/support/northstar", host: "northstar.jesadakorn.com" });
+  });
+
+  it("fails closed on cross-holding and invalid hosts for a support link", async () => {
+    for (const method of ["GET", "HEAD", "POST"]) {
+      seen.method = undefined;
+      seen.url = undefined;
+      const cross = await callGateway("/support/acme", method, "northstar.jesadakorn.com");
+      expect(cross.status, `${method} cross`).toBe(404);
+      expect(seen.method, `${method} cross`).toBeUndefined();
+      expect(seen.url, `${method} cross`).toBeUndefined();
+    }
+    for (const host of ["unknown.example.test", "ACME.jesadakorn.com", "acme.jesadakorn.com:443", `127.0.0.1:${gatewayPort}`]) {
+      seen.method = undefined;
+      seen.url = undefined;
+      const res = await callGateway("/support/acme", "GET", host);
+      expect(res.status, host).toBe(404);
+      expect(seen.method, host).toBeUndefined();
+      expect(seen.url, host).toBeUndefined();
+    }
+    seen.method = undefined;
+    const missing = await callGateway("/support/acme", "GET", null);
+    expect([400, 404]).toContain(missing.status);
+    expect(seen.method).toBeUndefined();
   });
 });

@@ -206355,7 +206355,8 @@
         "admin"
       ],
       "packages": [
-        "@erpx/platform-contracts"
+        "@erpx/platform-contracts",
+        "@erpx/platform-runtime-ui"
       ]
     },
     {

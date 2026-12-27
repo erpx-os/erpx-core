@@ -5010,18 +5010,21 @@ fn local_web_bundle_router(
     let dom_dir = Arc::new(root.join("dom"));
     let support = Router::new()
         .route(
-            "/support/local",
-            axum::routing::get(local_web_bundle_index),
+            "/support/{slug}",
+            axum::routing::get(local_web_bundle_support_index),
         )
         .route(
-            "/support/local/",
-            axum::routing::get(local_web_bundle_index),
+            "/support/{slug}/",
+            axum::routing::get(local_web_bundle_support_index),
         )
         .route(
-            "/support/local/{*path}",
+            "/support/{slug}/{*path}",
             axum::routing::get(local_web_bundle_support_file),
         )
-        .with_state(Arc::clone(&dom_dir));
+        .with_state(Arc::new(LocalWebBundleFormsState {
+            dir: (*dom_dir).clone(),
+            hosts: forms_hosts.to_vec(),
+        }));
     router = router.merge(support);
     let forms = Router::new()
         .route(
@@ -5071,15 +5074,39 @@ async fn local_web_bundle_file(
     local_web_bundle_serve(&dir, &path).await
 }
 
-async fn local_web_bundle_support_file(
-    axum::extract::State(dir): axum::extract::State<Arc<std::path::PathBuf>>,
-    axum::extract::Path(path): axum::extract::Path<String>,
+async fn local_web_bundle_support_index(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(slug): axum::extract::Path<String>,
 ) -> Response {
-    if local_web_bundle_support_entry(&path) {
-        local_web_bundle_serve(&dir, "").await
+    if local_web_bundle_support_slug(&state.hosts, &headers, &slug) {
+        local_web_bundle_serve(&state.dir, "").await
     } else {
-        local_web_bundle_serve(&dir, &path).await
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
     }
+}
+
+async fn local_web_bundle_support_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path((slug, path)): axum::extract::Path<(String, String)>,
+) -> Response {
+    if !local_web_bundle_support_slug(&state.hosts, &headers, &slug) {
+        return (StatusCode::NOT_FOUND, "Not Found").into_response();
+    }
+    if local_web_bundle_support_entry(&path) {
+        local_web_bundle_serve(&state.dir, "").await
+    } else {
+        local_web_bundle_serve(&state.dir, &path).await
+    }
+}
+
+fn local_web_bundle_support_slug(
+    hosts: &[(String, String)],
+    headers: &axum::http::HeaderMap,
+    slug: &str,
+) -> bool {
+    slug == "local" || local_web_bundle_registered_host_entry(hosts, headers, slug)
 }
 
 async fn local_web_bundle_forms_file(
@@ -47711,6 +47738,87 @@ mod local_web_bundle_tests {
                 axum::http::Request::builder()
                     .method("POST")
                     .uri(record)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_serves_support_document_only_on_exact_registered_host() {
+        let root = bundle_root();
+        let hosts: Vec<(String, String)> = [
+            ("acme.jesadakorn.com", "acme"),
+            ("northstar.jesadakorn.com", "northstar"),
+            ("amb.example.test", "acme"),
+            ("amb.example.test", "northstar"),
+        ]
+        .iter()
+        .map(|(host, slug)| (host.to_string(), slug.to_string()))
+        .collect();
+        let router = local_web_bundle_router(root.clone(), &hosts).unwrap();
+        for uri in [
+            "/support/acme",
+            "/support/acme/",
+            "/support/acme/desk-new?kind=service",
+            "/support/acme/ticket/t1",
+            "/support/acme/desk/req-1",
+            "/support/acme/case/case-1",
+            "/support/acme/incident/inc-1",
+            "/support/acme/session/ses-1",
+            "/support/acme/portal/por-1",
+        ] {
+            let (status, content_type, body) =
+                get_with_hosts(&router, uri, &["acme.jesadakorn.com"]).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {body}");
+        }
+        let (status, _, body) =
+            get_with_hosts(&router, "/support/northstar", &["northstar.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        for (uri, present) in [
+            ("/support/acme", vec![]),
+            ("/support/acme", vec!["northstar.jesadakorn.com"]),
+            ("/support/northstar", vec!["acme.jesadakorn.com"]),
+            ("/support/acme/ticket/t1", vec!["northstar.jesadakorn.com"]),
+            ("/support/other/ticket/req-1", vec!["acme.jesadakorn.com"]),
+            ("/support/acme", vec!["unknown.example.test"]),
+            ("/support/acme", vec!["ACME.jesadakorn.com"]),
+            ("/support/acme", vec!["acme.jesadakorn.com:443"]),
+            (
+                "/support/acme",
+                vec!["acme.jesadakorn.com", "northstar.jesadakorn.com"],
+            ),
+            ("/support/acme", vec!["amb.example.test"]),
+            ("/support/ACME", vec!["acme.jesadakorn.com"]),
+            (
+                "/support/acme/ticket/t1/overview",
+                vec!["acme.jesadakorn.com"],
+            ),
+            ("/support/acme/unknown-thing", vec!["acme.jesadakorn.com"]),
+            ("/support/acme/ticket/", vec!["acme.jesadakorn.com"]),
+        ] {
+            let (status, _, _) = get_with_hosts(&router, uri, &present).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {present:?}");
+        }
+        let unscoped = local_web_bundle_router(root.clone(), &[]).unwrap();
+        let (status, _, _) =
+            get_with_hosts(&unscoped, "/support/acme", &["acme.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, body) = get_with_hosts(&unscoped, "/support/local", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/support/acme")
                     .header("host", "acme.jesadakorn.com")
                     .body(axum::body::Body::empty())
                     .unwrap(),
