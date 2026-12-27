@@ -27,7 +27,16 @@ pub struct Shift {
     pub counted_minor: Option<i64>,
     pub expected_minor: Option<i64>,
     pub variance_minor: Option<i64>,
+    pub cash_expected_minor: Option<i64>,
+    pub tender_totals: Vec<ShiftTender>,
     pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShiftTender {
+    pub method: String,
+    pub received_minor: i64,
+    pub returned_minor: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3810,7 +3819,27 @@ fn shift_of(row: &Value) -> Option<Shift> {
             .or_else(|| opt_minor_of(row, "expectedMinor")),
         variance_minor: opt_minor_of(row, "variance_minor")
             .or_else(|| opt_minor_of(row, "varianceMinor")),
+        cash_expected_minor: opt_minor_of(row, "cash_expected_minor")
+            .or_else(|| opt_minor_of(row, "cashExpectedMinor")),
+        tender_totals: row
+            .get("tender_totals")
+            .or_else(|| row.get("tenderTotals"))
+            .and_then(Value::as_array)
+            .map(|rows| rows.iter().filter_map(tender_of).collect())
+            .unwrap_or_default(),
         version: minor_of(row, &["version"]),
+    })
+}
+
+fn tender_of(row: &Value) -> Option<ShiftTender> {
+    let method = text_of(row, &["method"]);
+    if method.is_empty() {
+        return None;
+    }
+    Some(ShiftTender {
+        method,
+        received_minor: present_minor(row, &["received_minor", "receivedMinor"])?,
+        returned_minor: present_minor(row, &["returned_minor", "returnedMinor"])?,
     })
 }
 
@@ -10213,6 +10242,32 @@ mod tests {
         );
         let no_opening = json!({"id": "sh-1", "state": "open"});
         assert!(shift_of(&no_opening).is_none());
+    }
+
+    #[test]
+    fn shift_tender_totals_and_cash_expected_parse() {
+        let shift = json!({
+            "id": "sh-1", "state": "open", "opening_minor": 10000,
+            "cash_expected_minor": 45000,
+            "tender_totals": [
+                {"method": "cash", "received_minor": 40000, "returned_minor": 5000},
+                {"method": "transfer", "receivedMinor": 8000, "returnedMinor": 0},
+                {"method": "", "received_minor": 1, "returned_minor": 0},
+                {"method": "edc", "returned_minor": 0}
+            ]
+        });
+        let parsed = shift_of(&shift).expect("complete shift parses");
+        assert_eq!(parsed.cash_expected_minor, Some(45000));
+        assert_eq!(parsed.tender_totals.len(), 2);
+        assert_eq!(parsed.tender_totals[0].method, "cash");
+        assert_eq!(parsed.tender_totals[0].received_minor, 40000);
+        assert_eq!(parsed.tender_totals[0].returned_minor, 5000);
+        assert_eq!(parsed.tender_totals[1].method, "transfer");
+        assert_eq!(parsed.tender_totals[1].received_minor, 8000);
+        let bare = json!({"id": "sh-2", "state": "open", "opening_minor": 1});
+        let parsed = shift_of(&bare).expect("shift without tender totals parses");
+        assert_eq!(parsed.cash_expected_minor, None);
+        assert!(parsed.tender_totals.is_empty());
     }
 
     #[test]

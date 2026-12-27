@@ -71,6 +71,7 @@ fn shift() -> PosShiftRow {
         closed_at: None,
         version: 2,
         cash_expected_minor: 150_000,
+        tender_totals: Vec::new(),
     }
 }
 

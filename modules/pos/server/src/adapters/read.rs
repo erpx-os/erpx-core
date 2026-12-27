@@ -11,7 +11,7 @@ use crate::application::read::{PosReadFuture, PosWorkspaceRepository};
 use crate::domain::read::{
     MAX_CASH_MOVEMENTS, MAX_LINES, MAX_PAYMENTS, MAX_REGISTERS, MAX_SHIFTS, PosCashMovementRow,
     PosCashSummary, PosDayCloseRow, PosLineRow, PosPaymentRow, PosReadActor, PosRegisterRow,
-    PosSaleRow, PosSalesCursor, PosSettingsRow, PosShiftRow, PosWorkspaceQuery,
+    PosSaleRow, PosSalesCursor, PosSettingsRow, PosShiftRow, PosShiftTenderRow, PosWorkspaceQuery,
     PosWorkspaceSource, SALES_PAGE_SIZE, decode_sales_cursor, sales_page_scope,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -52,6 +52,37 @@ pub(crate) async fn company_business_date(
     .fetch_optional(connection)
     .await?
     .ok_or_else(|| BusinessError::invalid("POS_TIMEZONE_INVALID", "Choose a valid IANA timezone.").into())
+}
+
+fn tender_totals_of(text: String) -> Result<Vec<PosShiftTenderRow>, Error> {
+    let invalid: fn() -> Error =
+        || PersistenceError::new("POS_WORKSPACE_SHIFT_TENDER_INVALID").into();
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|_| invalid())?;
+    let rows = value
+        .as_array()
+        .ok_or_else(invalid)?;
+    let mut totals = Vec::new();
+    for row in rows {
+        let method = row
+            .get("method")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(invalid)?;
+        let received_minor = row
+            .get("received_minor")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(invalid)?;
+        let returned_minor = row
+            .get("returned_minor")
+            .and_then(serde_json::Value::as_i64)
+            .ok_or_else(invalid)?;
+        totals.push(PosShiftTenderRow {
+            method: method.to_owned(),
+            received_minor,
+            returned_minor,
+        });
+    }
+    Ok(totals)
 }
 
 pub struct PgPosWorkspaceRead<'c> {
@@ -128,7 +159,12 @@ impl<'c> PgPosWorkspaceRead<'c> {
                JOIN pos_payments p ON p.id=rp.payment_id \
                WHERE rf.payout_shift_id=s.id AND p.method='cash' AND rp.state='succeeded'),0) \
              +COALESCE((SELECT SUM(m.amount_minor) FROM pos_cash_movements m \
-               WHERE m.shift_id=s.id AND m.approved_by IS NOT NULL),0))::bigint cash_expected_minor \
+               WHERE m.shift_id=s.id AND m.approved_by IS NOT NULL),0))::bigint cash_expected_minor,\
+             COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.method) FROM (\
+               SELECT p.method AS method,SUM(p.amount_minor)::bigint AS received_minor,\
+               SUM(COALESCE((SELECT SUM(rp.amount_minor) FROM pos_refund_payments rp WHERE rp.payment_id=p.id AND rp.state='succeeded'),0))::bigint AS returned_minor \
+               FROM pos_payments p JOIN pos_sales b ON b.id=p.sale_id \
+               WHERE b.shift_id=s.id AND p.state='succeeded' GROUP BY p.method) t),'[]'::jsonb)::text AS tender_totals_text \
              FROM pos_shifts s JOIN pos_registers r ON r.id=s.register_id \
              WHERE s.company_id=$1 AND ($2::text IS NULL OR s.branch_id=$2) \
              ORDER BY s.opened_at DESC,s.id LIMIT $3",
@@ -158,6 +194,7 @@ impl<'c> PgPosWorkspaceRead<'c> {
                     closed_at: row.try_get("closed_at")?,
                     version: row.try_get("version")?,
                     cash_expected_minor: row.try_get("cash_expected_minor")?,
+                    tender_totals: tender_totals_of(row.try_get("tender_totals_text")?)?,
                 })
             })
             .collect()
@@ -181,7 +218,12 @@ impl<'c> PgPosWorkspaceRead<'c> {
                JOIN pos_payments p ON p.id=rp.payment_id \
                WHERE rf.payout_shift_id=s.id AND p.method='cash' AND rp.state='succeeded'),0) \
              +COALESCE((SELECT SUM(m.amount_minor) FROM pos_cash_movements m \
-               WHERE m.shift_id=s.id AND m.approved_by IS NOT NULL),0))::bigint cash_expected_minor \
+               WHERE m.shift_id=s.id AND m.approved_by IS NOT NULL),0))::bigint cash_expected_minor,\
+             COALESCE((SELECT jsonb_agg(to_jsonb(t) ORDER BY t.method) FROM (\
+               SELECT p.method AS method,SUM(p.amount_minor)::bigint AS received_minor,\
+               SUM(COALESCE((SELECT SUM(rp.amount_minor) FROM pos_refund_payments rp WHERE rp.payment_id=p.id AND rp.state='succeeded'),0))::bigint AS returned_minor \
+               FROM pos_payments p JOIN pos_sales b ON b.id=p.sale_id \
+               WHERE b.shift_id=s.id AND p.state='succeeded' GROUP BY p.method) t),'[]'::jsonb)::text AS tender_totals_text \
              FROM pos_shifts s JOIN pos_registers r ON r.id=s.register_id \
              WHERE s.id=$1 AND s.company_id=$2 AND ($3::text IS NULL OR s.branch_id=$3) LIMIT 2",
         )
@@ -214,6 +256,7 @@ impl<'c> PgPosWorkspaceRead<'c> {
                     closed_at: row.try_get("closed_at")?,
                     version: row.try_get("version")?,
                     cash_expected_minor: row.try_get("cash_expected_minor")?,
+                    tender_totals: tender_totals_of(row.try_get("tender_totals_text")?)?,
                 })
             })
             .transpose()

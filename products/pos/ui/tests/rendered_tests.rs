@@ -436,6 +436,8 @@ impl Fake {
                 counted_minor: None,
                 expected_minor: None,
                 variance_minor: None,
+                tender_totals: Vec::new(),
+                cash_expected_minor: None,
                 version: 1,
             }],
             registers: vec![Register {
@@ -656,6 +658,8 @@ fn open_ticket() -> Ticket {
             counted_minor: None,
             expected_minor: None,
             variance_minor: None,
+            tender_totals: Vec::new(),
+            cash_expected_minor: None,
             version: 1,
         }],
         version: 1,
@@ -1455,6 +1459,8 @@ fn shift_rec_renders_populated_details() {
         counted_minor: Some(9_900),
         expected_minor: Some(10_000),
         variance_minor: Some(-100),
+        tender_totals: Vec::new(),
+        cash_expected_minor: None,
         version: 2,
     }];
     let texts = render(fake.port(), shift_rec);
@@ -2662,6 +2668,8 @@ impl PosPort for ReadyStub {
                     counted_minor: None,
                     expected_minor: None,
                     variance_minor: None,
+                    tender_totals: Vec::new(),
+                    cash_expected_minor: None,
                     version: 1,
                 }],
                 next_cursor: None,
@@ -2941,6 +2949,8 @@ fn shift_record_clears_after_holding_switch_denial_and_recovers_on_retry() {
         counted_minor: Some(19_800),
         expected_minor: Some(20_000),
         variance_minor: Some(-200),
+        tender_totals: Vec::new(),
+        cash_expected_minor: None,
         version: 3,
     }];
     *new.shift_fail.lock().expect("shift fail lock") = Some(PosError::Forbidden);

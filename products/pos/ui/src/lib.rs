@@ -12,7 +12,8 @@ pub use port::{
     ProviderConnectionPage, ProviderJob, ReceiptLine, ReceiptPay, ReceiptSnapshot, Refund,
     Register, RoomChargeReceipt, RoomChargeReview, RoomChargeSubmit, RoomChargeSubmitReply, Sale,
     SalePage, SeatTable, ServicePolicy, SettlementPage,
-    SettlementRow, SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupAccount,
+    SettlementRow, SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, ShiftTender,
+    StartupAccount,
     StartupChart, StartupMapping, StartupPage, StartupPeriod, StartupPrereq, StartupProduct,
     StartupRate, StartupWarehouse, StartupWorkspace, Ticket,
 };

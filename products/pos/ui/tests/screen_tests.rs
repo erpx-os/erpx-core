@@ -251,6 +251,8 @@ impl Mock {
                 counted_minor: None,
                 expected_minor: None,
                 variance_minor: None,
+                tender_totals: Vec::new(),
+                cash_expected_minor: None,
                 version: 1,
             }],
             fail: None,
@@ -2633,6 +2635,8 @@ fn make_shift(state: &str, version: i64) -> Shift {
         counted_minor: None,
         expected_minor: None,
         variance_minor: None,
+        tender_totals: Vec::new(),
+        cash_expected_minor: None,
         version,
     }
 }

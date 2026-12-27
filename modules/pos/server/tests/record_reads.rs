@@ -7,6 +7,7 @@ use erpx_platform_shared_server::public::{
 use erpx_pos_server::public::read::{
     POS_PERMISSION_NAMES, PosCashMovementRow, PosCashSummary, PosLineRow, PosPaymentRow,
     PosReadActor, PosReadFuture, PosRegisterRow, PosSaleRow, PosSettingsRow, PosShiftRow,
+    PosShiftTenderRow,
     PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceRepository, PosWorkspaceSource,
     PosWorkspaceTab, pos_workspace,
 };
@@ -75,6 +76,18 @@ fn shift() -> PosShiftRow {
         closed_at: Some(1_700_003_600_000),
         version: 2,
         cash_expected_minor: 150_000,
+        tender_totals: vec![
+            PosShiftTenderRow {
+                method: "cash".into(),
+                received_minor: 200_000,
+                returned_minor: 50_000,
+            },
+            PosShiftTenderRow {
+                method: "transfer".into(),
+                received_minor: 80_000,
+                returned_minor: 0,
+            },
+        ],
     }
 }
 
@@ -171,6 +184,12 @@ async fn shift_by_id_returns_the_full_record() {
     assert_eq!(row["expected_minor"], 150_000);
     assert_eq!(row["variance_minor"], -10_000);
     assert_eq!(row["cash_expected_minor"], 150_000);
+    assert_eq!(row["tender_totals"][0]["method"], "cash");
+    assert_eq!(row["tender_totals"][0]["received_minor"], 200_000);
+    assert_eq!(row["tender_totals"][0]["returned_minor"], 50_000);
+    assert_eq!(row["tender_totals"][1]["method"], "transfer");
+    assert_eq!(row["tender_totals"][1]["received_minor"], 80_000);
+    assert_eq!(row["tender_totals"][1]["returned_minor"], 0);
     assert_eq!(row["version"], 2);
     assert_eq!(wire["cashMovements"][0]["id"], "movement");
 }

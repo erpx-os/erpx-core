@@ -686,6 +686,14 @@ pub struct PosShiftRow {
     pub closed_at: Option<i64>,
     pub version: i64,
     pub cash_expected_minor: i64,
+    pub tender_totals: Vec<PosShiftTenderRow>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PosShiftTenderRow {
+    pub method: String,
+    pub received_minor: i64,
+    pub returned_minor: i64,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -922,6 +930,13 @@ fn valid_shift(shift: &PosShiftRow, actor: &PosReadActor, registers: &BTreeSet<&
         && shift.closed_at.is_none_or(nonnegative)
         && positive(shift.version)
         && signed(shift.cash_expected_minor)
+        && shift.tender_totals.len() <= PAYMENT_METHODS.len()
+        && shift.tender_totals.iter().all(|tender| {
+            PAYMENT_METHODS.contains(&tender.method.as_str())
+                && nonnegative(tender.received_minor)
+                && nonnegative(tender.returned_minor)
+                && tender.returned_minor <= tender.received_minor
+        })
         && text(&shift.register_name, 200)
 }
 
@@ -1317,6 +1332,21 @@ impl PosShiftRow {
             "closed_at": option_number(self.closed_at),
             "version": self.version,
             "cash_expected_minor": self.cash_expected_minor,
+            "tender_totals": self
+                .tender_totals
+                .iter()
+                .map(PosShiftTenderRow::to_wire)
+                .collect::<Vec<_>>(),
+        })
+    }
+}
+
+impl PosShiftTenderRow {
+    fn to_wire(&self) -> Value {
+        json!({
+            "method": self.method,
+            "received_minor": self.received_minor,
+            "returned_minor": self.returned_minor,
         })
     }
 }

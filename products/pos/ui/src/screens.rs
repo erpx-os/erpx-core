@@ -12,7 +12,8 @@ use crate::port::{
     PosError, PosPort,
     ProviderConnectionPage, ProviderJob, PushSettings, ReceiptPay, ReceiptSnapshot, Refund, RoomChargeReview, RoomChargeSubmit,
     RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
-    SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, StartupPage, Ticket,
+    SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, ShiftTender, StartupPage,
+    Ticket,
     SETTINGS_ACCOUNT_KEYS, customer_email_ok,
 };
 
@@ -130,7 +131,7 @@ pub fn shift_row(shift: &Shift) -> Row {
         title,
         sub: join_bits(&[&shift.business_date, &shift.state]),
         amount: money(
-            shift.expected_minor.unwrap_or(shift.opening_minor),
+            shift_cash_expected(shift),
             "",
         ),
     }
@@ -1301,6 +1302,31 @@ pub fn shift_can_review(page: &ShiftPage, shift: &Shift) -> bool {
     page.can_approve && shift.version >= 1 && shift.state == "closed"
 }
 
+pub fn shift_cash_expected(shift: &Shift) -> i64 {
+    shift
+        .expected_minor
+        .or(shift.cash_expected_minor)
+        .unwrap_or(shift.opening_minor)
+}
+
+pub fn shift_variance_preview(shift: &Shift, counted_minor: i64) -> i64 {
+    counted_minor.saturating_sub(shift_cash_expected(shift))
+}
+
+pub fn shift_discrepancy_label(variance_minor_value: i64) -> &'static str {
+    if variance_minor_value > 0 {
+        "Over"
+    } else if variance_minor_value < 0 {
+        "Short"
+    } else {
+        "Balanced"
+    }
+}
+
+pub fn tender_net_minor(tender: &ShiftTender) -> i64 {
+    tender.received_minor.saturating_sub(tender.returned_minor)
+}
+
 pub fn movement_can_approve(page: &ShiftPage, shift: &Shift, movement: &CashMovement) -> bool {
     page.can_approve && shift.state == "open" && !movement.approved
 }
@@ -2191,14 +2217,10 @@ fn shift_detail(shift: &Shift) -> Element {
         .counted_minor
         .map(|value| money(value, ""))
         .unwrap_or_else(|| "—".to_owned());
-    let expected = shift
-        .expected_minor
-        .map(|value| money(value, ""))
-        .unwrap_or_else(|| "—".to_owned());
+    let expected = money(shift_cash_expected(shift), "");
     let variance = shift
         .variance_minor
-        .map(|value| money(value, ""))
-        .unwrap_or_else(|| "—".to_owned());
+        .map(|value| (money(value, ""), shift_discrepancy_label(value)));
     rsx! {
         dl { class: "pos-fields",
             div { class: "pos-field", dt { "Register" } dd { "{shift.register_name}" } }
@@ -2207,7 +2229,23 @@ fn shift_detail(shift: &Shift) -> Element {
             div { class: "pos-field", dt { "Opening" } dd { "{money(shift.opening_minor, \"\")}" } }
             div { class: "pos-field", dt { "Counted" } dd { "{counted}" } }
             div { class: "pos-field", dt { "Expected" } dd { "{expected}" } }
-            div { class: "pos-field", dt { "Variance" } dd { "{variance}" } }
+            div { class: "pos-field", dt { "Variance" }
+                dd {
+                    if let Some((amount, label)) = &variance {
+                        span { "{amount}" }
+                        " · "
+                        span { "{label}" }
+                    }
+                    if variance.is_none() {
+                        "—"
+                    }
+                }
+            }
+            for tender in shift.tender_totals.clone() {
+                div { class: "pos-field", key: "received-{tender.method}", dt { "Received · {tender.method}" } dd { "{money(tender.received_minor, \"\")}" } }
+                div { class: "pos-field", key: "returned-{tender.method}", dt { "Returned · {tender.method}" } dd { "{money(tender.returned_minor, \"\")}" } }
+                div { class: "pos-field", key: "net-{tender.method}", dt { "Net · {tender.method}" } dd { "{money(tender_net_minor(&tender), \"\")}" } }
+            }
         }
     }
 }
@@ -6839,6 +6877,10 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                     }
                     if let Some(shift) = &selected {
                         if shift_can_close(page_ready.as_ref().unwrap(), shift) {
+                            p { class: "pos-muted", "Expected cash {money(shift_cash_expected(shift), \"\")}" }
+                            if let Some(counted) = counted_minor {
+                                p { class: "pos-muted", "Variance {money(shift_variance_preview(shift, counted), \"\")} · {shift_discrepancy_label(shift_variance_preview(shift, counted))}" }
+                            }
                             div { class: "pos-field",
                                 span { "Counted cash" }
                                 input {
@@ -15014,6 +15056,41 @@ mod tests {
     }
 
     #[test]
+    fn shift_reconciliation_helpers_follow_authoritative_totals() {
+        let tender = ShiftTender {
+            method: "cash".to_owned(),
+            received_minor: 40_000,
+            returned_minor: 5_000,
+        };
+        assert_eq!(tender_net_minor(&tender), 35_000);
+        let mut shift = Shift {
+            id: "sh-1".to_owned(),
+            register_id: "reg-a".to_owned(),
+            register_name: "Bar".to_owned(),
+            business_date: "2026-12-18".to_owned(),
+            state: "open".to_owned(),
+            opening_minor: 10_000,
+            counted_minor: None,
+            expected_minor: None,
+            variance_minor: None,
+            cash_expected_minor: Some(45_000),
+            tender_totals: vec![tender],
+            version: 2,
+        };
+        assert_eq!(shift_cash_expected(&shift), 45_000);
+        assert_eq!(shift_variance_preview(&shift, 44_000), -1_000);
+        assert_eq!(shift_discrepancy_label(-1_000), "Short");
+        assert_eq!(shift_discrepancy_label(1), "Over");
+        assert_eq!(shift_discrepancy_label(0), "Balanced");
+        shift.expected_minor = Some(46_000);
+        assert_eq!(shift_cash_expected(&shift), 46_000);
+        assert_eq!(shift_variance_preview(&shift, 46_000), 0);
+        shift.expected_minor = None;
+        shift.cash_expected_minor = None;
+        assert_eq!(shift_cash_expected(&shift), 10_000);
+    }
+
+    #[test]
     fn seat_ready_requires_open_shift_at_register() {
         let shift = Shift {
             id: "sh-1".to_owned(),
@@ -15025,6 +15102,8 @@ mod tests {
             counted_minor: None,
             expected_minor: None,
             variance_minor: None,
+            tender_totals: Vec::new(),
+            cash_expected_minor: None,
             version: 1,
         };
         let page = ShiftPage {
@@ -16894,6 +16973,8 @@ mod tests {
             counted_minor: None,
             expected_minor: None,
             variance_minor: None,
+            tender_totals: Vec::new(),
+            cash_expected_minor: None,
             version: 1,
         };
         assert!(front_desk_shift_ok(&shift, "sh-1"));

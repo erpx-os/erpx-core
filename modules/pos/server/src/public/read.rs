@@ -8,7 +8,8 @@ pub use crate::domain::read::{
     MAX_SALES, MAX_SHIFTS, PERMISSION_FINANCE_READ, PERMISSION_POS_READ, POS_PERMISSION_NAMES,
     PosCashMovementRow, PosCashSummary, PosDay, PosDayCloseRow, PosLineRow, PosPaymentRow,
     PosReadActor, PosRegisterRow, PosSaleRow, PosSalesCursor, PosSalesPage, PosSettingsRow,
-    PosShiftRow, PosWorkspace, PosWorkspaceEntitlements, PosWorkspaceQuery, PosWorkspaceSource,
+    PosShiftRow, PosShiftTenderRow, PosWorkspace, PosWorkspaceEntitlements, PosWorkspaceQuery,
+    PosWorkspaceSource,
     PosWorkspaceTab, SALES_PAGE_SIZE, SEARCH_MAX_CHARS, WORKSPACE_KEYS, assemble, business_date,
     decode_sales_cursor, encode_sales_cursor, sales_page_scope,
 };
