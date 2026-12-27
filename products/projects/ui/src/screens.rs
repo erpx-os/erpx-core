@@ -10,7 +10,8 @@ use crate::port::{
     GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
     MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
     ProjectGraph,
-    ProjectMember, ProjectPage, ProjectTask, ProjectTaskDetail, ProjectTaskPage, ProjectsError,
+    ProjectMember, ProjectPage, ProjectTask, ProjectTaskApprovalStep, ProjectTaskDetail,
+    ProjectTaskPage, ProjectsError,
     TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
     TaskCreationPersonOption, TaskCreationWorkspace,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
@@ -1768,6 +1769,125 @@ pub fn create_project_task_draft(
         completion_approvers,
         key: key.to_owned(),
     })
+}
+
+pub fn task_approval_visible(detail: &ProjectTaskDetail) -> bool {
+    !detail.approval_steps.is_empty()
+        || detail.approval_blocked_reason.is_some()
+        || !matches!(detail.approval_state.as_str(), "not_required" | "none")
+}
+
+pub fn approval_state_line(detail: &ProjectTaskDetail) -> Option<String> {
+    if !task_approval_visible(detail) {
+        return None;
+    }
+    match &detail.approval_phase {
+        Some(phase) => Some(format!(
+            "{} \u{b7} {} approval",
+            detail.approval_state, phase
+        )),
+        None => Some(detail.approval_state.clone()),
+    }
+}
+
+pub fn approval_step_source(snapshot: Option<&str>) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(snapshot?).ok()?;
+    let object = value.as_object()?;
+    if let Some(version) = object
+        .get("departmentPolicyVersion")
+        .and_then(serde_json::Value::as_i64)
+    {
+        let head = if object
+            .get("departmentPolicyId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|found| !found.is_empty())
+        {
+            format!("Department flow v{version}")
+        } else {
+            "Appointed department head".to_owned()
+        };
+        let kind = object
+            .get("selector")
+            .and_then(serde_json::Value::as_object)
+            .and_then(|selector| selector.get("kind"))
+            .and_then(serde_json::Value::as_str);
+        let kind = if kind == Some("position") {
+            "position"
+        } else {
+            "person"
+        };
+        let rerouted = object
+            .get("rerouted")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false);
+        return Some(if rerouted {
+            format!("{head} \u{b7} {kind} \u{b7} approver changed")
+        } else {
+            format!("{head} \u{b7} {kind}")
+        });
+    }
+    if object.get("appointmentKind").and_then(serde_json::Value::as_str) == Some("hr") {
+        let appointed = object
+            .get("appointedPersonId")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|found| !found.is_empty());
+        return Some(
+            if appointed {
+                "Appointed HR reviewer".to_owned()
+            } else {
+                "HR role".to_owned()
+            },
+        );
+    }
+    None
+}
+
+pub fn approval_step_line(step: &ProjectTaskApprovalStep) -> String {
+    let approver = step
+        .approver_name
+        .as_deref()
+        .filter(|found| !found.is_empty())
+        .unwrap_or(step.approver_user_id.as_str());
+    let kind = if step.authority == "hr_admin" {
+        "HR"
+    } else if step.stage.as_deref() == Some("department_approval") {
+        "Department approver"
+    } else {
+        "Named approver"
+    };
+    let mut line = format!("{} \u{b7} {} \u{b7} {}", approver, kind, step.state);
+    if let Some(source) = approval_step_source(step.route_snapshot_json.as_deref()) {
+        line.push_str(" \u{b7} ");
+        line.push_str(&source);
+    }
+    line
+}
+
+pub fn approval_step_decision_line(step: &ProjectTaskApprovalStep) -> Option<String> {
+    let decision = step.decision.as_ref()?;
+    let label = match decision.action.as_str() {
+        "override" => "Decision on behalf of assigned approver",
+        "reroute" => "Approver changed",
+        action => action,
+    };
+    let actor = decision
+        .actor_name
+        .as_deref()
+        .filter(|found| !found.is_empty())
+        .unwrap_or(decision.actor_user_id.as_str());
+    let reason = js_trim(&decision.reason);
+    let reason = if reason.is_empty() {
+        "No additional note"
+    } else {
+        reason
+    };
+    Some(format!(
+        "{} by {} at {}: {}",
+        label,
+        actor,
+        day_text(decision.created_at),
+        reason
+    ))
 }
 
 pub fn project_task_detail_row(detail: &ProjectTaskDetail) -> Row {
@@ -7468,6 +7588,23 @@ fn TaskRecord(
                     {project_task_detail(&found.task)}
                     if let Some(blocked) = &found.blocked_reason {
                         p { class: "proj-muted", role: "status", "Blocked: {blocked}" }
+                    }
+                    if task_approval_visible(found) {
+                        div { class: "proj-editor", aria_label: "Approval",
+                            h3 { class: "proj-h3", "Approval" }
+                            if let Some(line) = approval_state_line(found) {
+                                p { class: "proj-muted", "{line}" }
+                            }
+                            for step in &found.approval_steps {
+                                p { key: "task-approval-step-{step.id}", class: "proj-muted", "{approval_step_line(step)}" }
+                                if let Some(line) = approval_step_decision_line(step) {
+                                    p { key: "task-approval-decision-{step.id}", class: "proj-muted", "{line}" }
+                                }
+                            }
+                            if found.approval_steps.is_empty() {
+                                p { class: "proj-muted", "The route is captured when submitted." }
+                            }
+                        }
                     }
                     if let Some(delegation) = &found.active_delegation {
                         p { class: "proj-muted", role: "status", "Delegated to {delegation.delegate_user_id} until {day_text(delegation.expires_at)}." }
@@ -17959,6 +18096,108 @@ mod tests {
         );
     }
 
+    #[test]
+    fn task_approval_lines_follow_legacy_rules() {
+        let plain = task_detail(&["complete"]);
+        assert!(!task_approval_visible(&plain));
+        assert_eq!(approval_state_line(&plain), None);
+        let mut reviewed = task_detail(&["approve"]);
+        reviewed.approval_state = "pending".to_owned();
+        reviewed.approval_phase = Some("start".to_owned());
+        reviewed.approval_steps = vec![
+            crate::port::ProjectTaskApprovalStep {
+                id: "approval-1-0".to_owned(),
+                ordinal: 0,
+                approver_user_id: "user-3".to_owned(),
+                approver_name: Some("Bee".to_owned()),
+                authority: "named".to_owned(),
+                state: "approved".to_owned(),
+                required_role: None,
+                stage: None,
+                route_snapshot_json: Some(
+                    r#"{"departmentPolicyVersion":2,"departmentPolicyId":"dept-1","selector":{"kind":"position"},"rerouted":true}"#
+                        .to_owned(),
+                ),
+                decided_at: Some(1_769_000_000_000),
+                decision: Some(crate::port::ProjectTaskApprovalDecision {
+                    action: "override".to_owned(),
+                    actor_user_id: "user-5".to_owned(),
+                    actor_name: Some("Cid".to_owned()),
+                    reason: "Covered for Bee".to_owned(),
+                    created_at: 1_769_000_000_000,
+                }),
+            },
+            crate::port::ProjectTaskApprovalStep {
+                id: "approval-1-1".to_owned(),
+                ordinal: 1,
+                approver_user_id: "user-9".to_owned(),
+                approver_name: None,
+                authority: "hr_admin".to_owned(),
+                state: "pending".to_owned(),
+                required_role: Some("hr".to_owned()),
+                stage: None,
+                route_snapshot_json: None,
+                decided_at: None,
+                decision: None,
+            },
+        ];
+        assert!(task_approval_visible(&reviewed));
+        assert_eq!(
+            approval_state_line(&reviewed).as_deref(),
+            Some("pending \u{b7} start approval")
+        );
+        assert_eq!(
+            approval_step_line(&reviewed.approval_steps[0]),
+            "Bee \u{b7} Named approver \u{b7} approved \u{b7} Department flow v2 \u{b7} position \u{b7} approver changed"
+        );
+        assert_eq!(
+            approval_step_decision_line(&reviewed.approval_steps[0]).as_deref(),
+            Some(
+                "Decision on behalf of assigned approver by Cid at 2026-01-21: Covered for Bee"
+            )
+        );
+        assert_eq!(
+            approval_step_line(&reviewed.approval_steps[1]),
+            "user-9 \u{b7} HR \u{b7} pending"
+        );
+        assert_eq!(approval_step_decision_line(&reviewed.approval_steps[1]), None);
+        assert_eq!(
+            approval_step_source(Some(
+                r#"{"appointmentKind":"hr","appointedPersonId":"user-5"}"#
+            ))
+            .as_deref(),
+            Some("Appointed HR reviewer")
+        );
+        assert_eq!(
+            approval_step_source(Some(
+                r#"{"appointmentKind":"hr","appointedPersonId":null}"#
+            ))
+            .as_deref(),
+            Some("HR role")
+        );
+        assert_eq!(approval_step_source(Some("not json")), None);
+        assert_eq!(approval_step_source(None), None);
+        let mut rerouted = reviewed.approval_steps[1].clone();
+        rerouted.decision = Some(crate::port::ProjectTaskApprovalDecision {
+            action: "reroute".to_owned(),
+            actor_user_id: "user-6".to_owned(),
+            actor_name: None,
+            reason: String::new(),
+            created_at: 1_769_000_000_000,
+        });
+        assert_eq!(
+            approval_step_decision_line(&rerouted).as_deref(),
+            Some("Approver changed by user-6 at 2026-01-21: No additional note")
+        );
+        let mut dept = reviewed.approval_steps[1].clone();
+        dept.authority = "department".to_owned();
+        dept.stage = Some("department_approval".to_owned());
+        assert_eq!(
+            approval_step_line(&dept),
+            "user-9 \u{b7} Department approver \u{b7} pending"
+        );
+    }
+
     fn task_detail(sample_permitted: &[&str]) -> ProjectTaskDetail {
         ProjectTaskDetail {
             task: ProjectTask {
@@ -17977,6 +18216,10 @@ mod tests {
             permitted_actions: sample_permitted.iter().map(|seen| seen.to_string()).collect(),
             blocked_reason: None,
             can_decide: false,
+            approval_state: "not_required".to_owned(),
+            approval_phase: None,
+            approval_blocked_reason: None,
+            approval_steps: Vec::new(),
             has_start_approvers: false,
             has_completion_approvers: false,
             start_approvers: Vec::new(),

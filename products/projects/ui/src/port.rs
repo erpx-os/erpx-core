@@ -440,6 +440,30 @@ pub struct TaskCreationWorkspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTaskApprovalDecision {
+    pub action: String,
+    pub actor_user_id: String,
+    pub actor_name: Option<String>,
+    pub reason: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectTaskApprovalStep {
+    pub id: String,
+    pub ordinal: i64,
+    pub approver_user_id: String,
+    pub approver_name: Option<String>,
+    pub authority: String,
+    pub state: String,
+    pub required_role: Option<String>,
+    pub stage: Option<String>,
+    pub route_snapshot_json: Option<String>,
+    pub decided_at: Option<i64>,
+    pub decision: Option<ProjectTaskApprovalDecision>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectTaskDelegation {
     pub id: String,
     pub delegate_user_id: String,
@@ -453,6 +477,10 @@ pub struct ProjectTaskDetail {
     pub permitted_actions: Vec<String>,
     pub blocked_reason: Option<String>,
     pub can_decide: bool,
+    pub approval_state: String,
+    pub approval_phase: Option<String>,
+    pub approval_blocked_reason: Option<String>,
+    pub approval_steps: Vec<ProjectTaskApprovalStep>,
     pub has_start_approvers: bool,
     pub has_completion_approvers: bool,
     pub start_approvers: Vec<String>,
@@ -4328,6 +4356,14 @@ fn project_task_detail_of(
         .get("can_decide")
         .and_then(Value::as_bool)
         .ok_or_else(|| malformed("project task"))?;
+    let approval_state = req_nonempty(approval, "state", "project task")?;
+    let approval_phase = approval_opt_text(approval, "phase", "project task")?;
+    if approval_phase.as_deref() == Some("") {
+        return Err(malformed("project task"));
+    }
+    let approval_blocked_reason =
+        approval_opt_text(approval, "blocked_reason", "project task")?;
+    let approval_steps = approval_steps_of(approval)?;
     let active_delegation = match data.get("delegation") {
         Some(Value::Null) => None,
         Some(found) => {
@@ -4353,6 +4389,10 @@ fn project_task_detail_of(
         permitted_actions,
         blocked_reason,
         can_decide,
+        approval_state,
+        approval_phase,
+        approval_blocked_reason,
+        approval_steps,
         has_start_approvers,
         has_completion_approvers,
         start_approvers,
@@ -4360,6 +4400,83 @@ fn project_task_detail_of(
         active_delegation,
         options,
     })
+}
+
+fn approval_opt_text(
+    row: &Value,
+    key: &str,
+    kind: &str,
+) -> Result<Option<String>, ProjectsError> {
+    match row.get(key) {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(found)) => Ok(Some(found.clone())),
+        _ => Err(malformed(kind)),
+    }
+}
+
+fn approval_steps_of(
+    approval: &Value,
+) -> Result<Vec<ProjectTaskApprovalStep>, ProjectsError> {
+    let kind = "project task";
+    let rows = approval
+        .get("steps")
+        .and_then(Value::as_array)
+        .ok_or_else(|| malformed(kind))?;
+    if rows.len() > 100 {
+        return Err(malformed(kind));
+    }
+    let mut steps = Vec::new();
+    let mut ids = std::collections::BTreeSet::new();
+    let mut ordinals = std::collections::BTreeSet::new();
+    for row in rows {
+        let ordinal = req_num(row, "ordinal", kind)?;
+        let decided_at = match row.get("decidedAt") {
+            Some(Value::Null) => None,
+            Some(found) => Some(
+                found
+                    .as_i64()
+                    .filter(|value| *value >= 0)
+                    .ok_or_else(|| malformed(kind))?,
+            ),
+            None => return Err(malformed(kind)),
+        };
+        let decision = match row.get("decision") {
+            Some(Value::Null) => None,
+            Some(found) => Some(ProjectTaskApprovalDecision {
+                action: req_nonempty(found, "action", kind)?,
+                actor_user_id: req_nonempty(found, "actorUserId", kind)?,
+                actor_name: approval_opt_text(found, "actorName", kind)?,
+                reason: req_text(found, "reason", kind)?,
+                created_at: req_num(found, "createdAt", kind)?,
+            }),
+            None => return Err(malformed(kind)),
+        };
+        if let Some(decision) = &decision {
+            if decision.created_at < 0 || decided_at != Some(decision.created_at) {
+                return Err(malformed(kind));
+            }
+        } else if decided_at.is_some() {
+            return Err(malformed(kind));
+        }
+        let step = ProjectTaskApprovalStep {
+            id: req_nonempty(row, "id", kind)?,
+            ordinal,
+            approver_user_id: req_nonempty(row, "approverUserId", kind)?,
+            approver_name: approval_opt_text(row, "approverName", kind)?,
+            authority: req_nonempty(row, "authority", kind)?,
+            state: req_nonempty(row, "state", kind)?,
+            required_role: approval_opt_text(row, "requiredRole", kind)?,
+            stage: approval_opt_text(row, "stage", kind)?,
+            route_snapshot_json: approval_opt_text(row, "routeSnapshotJson", kind)?,
+            decided_at,
+            decision,
+        };
+        if ordinal < 0 || !ids.insert(step.id.clone()) || !ordinals.insert(step.ordinal) {
+            return Err(malformed(kind));
+        }
+        steps.push(step);
+    }
+    Ok(steps)
 }
 
 pub fn handoff_next_state(action: &str) -> Option<&'static str> {
@@ -11105,10 +11222,136 @@ mod tests {
         assert_eq!(got.options, empty_creation_options());
     }
 
+    #[test]
+    fn get_project_task_parses_approval_steps() {
+        let steps = r#"[{"id":"approval-1-0","ordinal":0,"approverUserId":"user-3","approverName":"Bee","authority":"named","state":"approved","requiredRole":null,"stage":null,"routeSnapshotJson":"{\"departmentPolicyVersion\":2}","decidedAt":1769000000000,"decision":{"action":"approve","actorUserId":"user-3","actorName":"Bee","reason":"Looks good","createdAt":1769000000000}},{"id":"approval-1-1","ordinal":1,"approverUserId":"user-9","approverName":null,"authority":"hr_admin","state":"pending","requiredRole":"hr","stage":null,"routeSnapshotJson":null,"decidedAt":null,"decision":null}]"#;
+        let body = task_detail_body(r#"["approve"]"#, "null").replace(
+            r#""state":"none","phase":null,"can_decide":false,"blocked_reason":null,"steps":[]"#,
+            &format!(
+                r#""state":"pending","phase":"start","can_decide":true,"blocked_reason":null,"steps":{steps}"#
+            ),
+        );
+        let got = run(http(mk_rec(200, &body)).get_project_task("task-1"))
+            .expect("detail with approval steps")
+            .expect("some detail");
+        assert_eq!(got.approval_state, "pending");
+        assert_eq!(got.approval_phase.as_deref(), Some("start"));
+        assert_eq!(got.approval_blocked_reason, None);
+        assert_eq!(
+            got.approval_steps,
+            vec![
+                ProjectTaskApprovalStep {
+                    id: "approval-1-0".to_owned(),
+                    ordinal: 0,
+                    approver_user_id: "user-3".to_owned(),
+                    approver_name: Some("Bee".to_owned()),
+                    authority: "named".to_owned(),
+                    state: "approved".to_owned(),
+                    required_role: None,
+                    stage: None,
+                    route_snapshot_json: Some("{\"departmentPolicyVersion\":2}".to_owned()),
+                    decided_at: Some(1_769_000_000_000),
+                    decision: Some(ProjectTaskApprovalDecision {
+                        action: "approve".to_owned(),
+                        actor_user_id: "user-3".to_owned(),
+                        actor_name: Some("Bee".to_owned()),
+                        reason: "Looks good".to_owned(),
+                        created_at: 1_769_000_000_000,
+                    }),
+                },
+                ProjectTaskApprovalStep {
+                    id: "approval-1-1".to_owned(),
+                    ordinal: 1,
+                    approver_user_id: "user-9".to_owned(),
+                    approver_name: None,
+                    authority: "hr_admin".to_owned(),
+                    state: "pending".to_owned(),
+                    required_role: Some("hr".to_owned()),
+                    stage: None,
+                    route_snapshot_json: None,
+                    decided_at: None,
+                    decision: None,
+                },
+            ]
+        );
+        let plain = run(http(mk_rec(
+            200,
+            &task_detail_body(r#"["complete"]"#, "null"),
+        ))
+        .get_project_task("task-1"))
+        .expect("ordinary detail")
+        .expect("some detail");
+        assert_eq!(plain.approval_state, "none");
+        assert!(plain.approval_steps.is_empty());
+    }
+
+    #[test]
+    fn get_project_task_approval_steps_malformed_never_fake() {
+        let bad = ProjectsError::Unavailable(
+            "malformed project task row in projects response".to_owned(),
+        );
+        let pending = r#"{"id":"approval-1-0","ordinal":0,"approverUserId":"user-3","approverName":"Bee","authority":"named","state":"pending","requiredRole":null,"stage":null,"routeSnapshotJson":null,"decidedAt":null,"decision":null}"#;
+        let with_steps = |steps: &str| {
+            task_detail_body(r#"["approve"]"#, "null").replace(
+                r#""state":"none","phase":null,"can_decide":false,"blocked_reason":null,"steps":[]"#,
+                &format!(
+                    r#""state":"pending","phase":"start","can_decide":true,"blocked_reason":null,"steps":{steps}"#
+                ),
+            )
+        };
+        let decided_step = pending.replace(
+            r#""decidedAt":null,"decision":null"#,
+            r#""decidedAt":1769000000000,"decision":{"action":"approve","actorUserId":"user-3","actorName":"Bee","reason":"Looks good","createdAt":1769000000000}"#,
+        );
+        let twin = pending.replace("approval-1-0", "approval-1-1");
+        for body in [
+            with_steps("{}"),
+            with_steps(&format!(
+                "[{}]",
+                pending.replace(r#""approverName":"Bee","#, "")
+            )),
+            with_steps(&format!("[{pending},{pending}]")),
+            with_steps(&format!("[{pending},{twin}]")),
+            with_steps(&format!(
+                "[{}]",
+                pending.replace(r#""ordinal":0"#, r#""ordinal":-1"#)
+            )),
+            with_steps(&format!(
+                "[{}]",
+                pending.replace(r#""requiredRole":null"#, r#""requiredRole":7"#)
+            )),
+            with_steps(&format!(
+                "[{}]",
+                pending.replace(r#""decidedAt":null,"#, "")
+            )),
+            with_steps(&format!(
+                "[{}]",
+                decided_step.replace("1769000000000,\"decision\"", "1769000000001,\"decision\"")
+            )),
+            with_steps(&format!(
+                "[{}]",
+                decided_step.replace(r#""reason":"Looks good","#, "")
+            )),
+            with_steps(&format!(
+                "[{}]",
+                pending.replace(
+                    r#""decidedAt":null,"decision":null"#,
+                    r#""decision":{"action":"approve","actorUserId":"user-3","actorName":"Bee","reason":"Looks good","createdAt":1769000000000}"#
+                )
+            )),
+            task_detail_body(r#"["approve"]"#, "null").replace(r#""state":"none","#, ""),
+            task_detail_body(r#"["approve"]"#, "null").replace(r#","steps":[]"#, ""),
+        ] {
+            let err = run(http(mk_rec(200, &body)).get_project_task("task-1"))
+                .expect_err("malformed approval steps must fail");
+            assert_eq!(err, bad, "{body}");
+        }
+    }
+
     fn task_detail_options_body(permitted: &str, options: &str) -> String {
         let task = project_task_json("task-1", "in_progress", "null", "\"project-1\"");
         format!(
-            r#"{{"data":{{"task":{task},"approval":{{"can_decide":false}},"permitted_actions":{permitted},"blocked_reason":null,"delegation":null,"options":{options}}}}}"#
+            r#"{{"data":{{"task":{task},"approval":{{"state":"pending","phase":"start","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":{permitted},"blocked_reason":null,"delegation":null,"options":{options}}}}}"#
         )
     }
 
