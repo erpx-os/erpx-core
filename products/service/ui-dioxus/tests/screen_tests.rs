@@ -3504,6 +3504,7 @@ fn w_job(status: &str, version: i64) -> String {
 }
 
 const W_EXC: &str = r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1","policy_id":"pol1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"},"context":{}}"#;
+const W_ACK_EXC: (u16, &str) = (200, r#"{"data":{"id":"exc1","status":"acknowledged","version":4},"context":{}}"#);
 const W_REOPEN_ACK: (u16, &str) = (200, r#"{"data":{"id":"exc1","status":"in_progress","version":6},"context":{}}"#);
 const W_REOPEN_EXC: &str = r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"in_progress","priority":"high","area":"field","source_id":"job1","version":6,"owner_id":"user1","policy_id":"pol1"},"history":[{"id":"operations-event-kexc-reopen-1","exception_id":"exc1","version":6,"action":"reopen","actor_id":"user1","reason":"Visit still blocked","status":"in_progress"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":true,"actorId":"user1"},"context":{}}"#;
 
@@ -4253,7 +4254,7 @@ fn http_reserve_part_result_unknown_on_receipt_mismatch() {
 
 #[test]
 fn http_exception_action_posts_then_rereads() {
-    let seq = SeqB::new(&[W_ACK, (200, W_EXC)]);
+    let seq = SeqB::new(&[W_ACK_EXC, (200, W_EXC)]);
     let port = seq_http(seq.clone());
     let exc = run(port.exception_action(
         "exc1",
@@ -4406,7 +4407,7 @@ fn http_exception_action_forbidden_stops_after_post() {
 
 #[test]
 fn http_exception_action_result_unknown_when_reread_missing() {
-    let seq = SeqB::new(&[W_ACK, W_GONE_EXC]);
+    let seq = SeqB::new(&[W_ACK_EXC, W_GONE_EXC]);
     let port = seq_http(seq.clone());
     let err = run(port.exception_action(
         "exc1",
@@ -4428,6 +4429,35 @@ fn http_exception_action_result_unknown_when_reread_missing() {
     );
     assert!(retryable(&err));
     assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_acknowledge_exception_wrong_receipt_holds_without_readback() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"exc1","status":"open","version":4},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Acknowledge,
+        3,
+        None,
+        None,
+        None,
+        "Seen now",
+        "kexcact-ack-wrong-1",
+    ))
+    .expect_err("wrong receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
 }
 
 #[test]

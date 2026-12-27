@@ -2015,6 +2015,16 @@ pub fn desk_request_conflict(error: &SupportError) -> bool {
     matches!(error, SupportError::Conflict(_))
 }
 
+pub fn portal_decision_conflict(error: &SupportError, change: &PortalDecisionInput) -> bool {
+    matches!(error, SupportError::Conflict(_))
+        && matches!(
+            change,
+            PortalDecisionInput::Approve { .. }
+                | PortalDecisionInput::Reject { .. }
+                | PortalDecisionInput::Revoke { .. }
+        )
+}
+
 pub fn ticket_owner_conflict(error: &SupportError, change: &TicketChangeInput) -> bool {
     matches!(error, SupportError::Conflict(_))
         && matches!(
@@ -5716,6 +5726,11 @@ fn portal_decision_panel(
             refresh_for_retry.call(());
         }
     });
+    let decision_conflict = submit_error
+        .as_ref()
+        .zip(intent.read().clone())
+        .is_some_and(|(error, change)| portal_decision_conflict(error, &change));
+    let conflict_refresh = on_refresh.clone();
     let binding_for_submit = binding.clone();
     let saved_href = receipt_done
         .as_ref()
@@ -5755,7 +5770,29 @@ fn portal_decision_panel(
                     {outcome_unknown_block()}
                 }
                 if let Some(error) = &submit_error {
-                    {fail_block(error, retry_submit)}
+                    if decision_conflict {
+                        div { class: "sup-load-error",
+                            p { class: "sup-error", role: "alert", "{error_line(error)}" }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    intent.set(None);
+                                    picked.set(None);
+                                    held_port.set(None);
+                                    key.set(String::new());
+                                    reason.set(String::new());
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                    conflict_refresh.call(());
+                                },
+                                "Reload customer access"
+                            }
+                        }
+                    } else {
+                        {fail_block(error, retry_submit)}
+                    }
                 }
                 if let Some(done) = &receipt_done {
                     div { class: "sup-done", role: "status",
@@ -5785,9 +5822,9 @@ fn portal_decision_panel(
                     button {
                         class: "sup-btn",
                         type: "button",
-                        disabled: submitting,
+                        disabled: submitting || decision_conflict,
                         onclick: move |_| {
-                            if pending_now {
+                            if pending_now || decision_conflict {
                                 return;
                             }
                             let action = picked.read().clone().unwrap_or_default();
@@ -14798,6 +14835,39 @@ mod tests {
         assert!(!mutation_in_flight(true, true));
         assert!(!mutation_in_flight(false, false));
         assert!(!mutation_in_flight(false, true));
+    }
+
+    #[test]
+    fn portal_decision_conflict_only_for_decisions_in_conflict() {
+        let approve = PortalDecisionInput::Approve {
+            expected_version: 1,
+            reason: "reviewed the summary".to_owned(),
+        };
+        let reject = PortalDecisionInput::Reject {
+            expected_version: 1,
+            reason: "summary is not safe to share".to_owned(),
+        };
+        let revoke = PortalDecisionInput::Revoke {
+            expected_version: 1,
+            reason: "customer access no longer needed".to_owned(),
+        };
+        let conflict =
+            SupportError::Conflict("Reload the current customer access.".to_owned());
+        assert!(portal_decision_conflict(&conflict, &approve));
+        assert!(portal_decision_conflict(&conflict, &reject));
+        assert!(portal_decision_conflict(&conflict, &revoke));
+        assert!(!portal_decision_conflict(
+            &SupportError::Unavailable("down".to_owned()),
+            &approve
+        ));
+        assert!(!portal_decision_conflict(
+            &SupportError::Denied("no".to_owned()),
+            &approve
+        ));
+        assert!(!portal_decision_conflict(
+            &SupportError::Invalid("bad".to_owned()),
+            &approve
+        ));
     }
 
     #[test]

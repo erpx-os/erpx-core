@@ -10119,6 +10119,15 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 reason,
             )?;
             let reply = self.post(&format!("/operations/{}", escape(id)), &body, key.trim())?;
+            if action == ExceptionAction::Acknowledge {
+                check_job_receipt(&reply.body, id, "acknowledged", expected_version + 1)
+                    .map_err(|_| {
+                        ServiceError::Unavailable(
+                            "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                                .into(),
+                        )
+                    })?;
+            }
             if action == ExceptionAction::Reopen {
                 check_job_receipt(&reply.body, id, "in_progress", expected_version + 1)
                     .map_err(|_| {
@@ -12491,8 +12500,15 @@ mod tests {
 
     #[test]
     fn exception_action_posts_then_rereads() {
-        let stub = Stub::new(200, exception_body_text());
-        let exc = run(port(stub.clone()).exception_action(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"exc1","status":"acknowledged","version":4},"context":{}}"#,
+            ),
+            (200, exception_body_text()),
+            (200, exception_body_text()),
+        ]);
+        let exc = run(seq_port(stub.clone()).exception_action(
             "exc1",
             ExceptionAction::Acknowledge,
             3,
@@ -12524,7 +12540,10 @@ mod tests {
     #[test]
     fn exception_action_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, exception_body_text()),
+            (
+                200,
+                r#"{"data":{"id":"exc1","status":"acknowledged","version":4},"context":{}}"#,
+            ),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Denied."}}"#,
@@ -12549,6 +12568,36 @@ mod tests {
             )
         );
         assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn acknowledge_exception_rejects_wrong_receipt_without_readback() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"exc1","status":"open","version":4},"context":{}}"#,
+            ),
+            (200, exception_body_text()),
+        ]);
+        let err = run(seq_port(stub.clone()).exception_action(
+            "exc1",
+            ExceptionAction::Acknowledge,
+            3,
+            None,
+            None,
+            None,
+            "Seen now",
+            "key-ack-1",
+        ))
+        .expect_err("wrong receipt");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
     }
 
     #[test]
