@@ -11,7 +11,7 @@ use crate::port::{
     MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
     ProjectGraph,
     ProjectMember, ProjectPage, ProjectTask, ProjectTaskApprovalStep, ProjectTaskDetail,
-    ProjectTaskPage, ProjectsError,
+    ProjectTaskPage, ProjectTaskReceipt, ProjectsError,
     TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
     TaskCreationPersonOption, TaskCreationWorkspace,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
@@ -1890,6 +1890,66 @@ pub fn approval_step_decision_line(step: &ProjectTaskApprovalStep) -> Option<Str
     ))
 }
 
+pub fn current_approval_step(detail: &ProjectTaskDetail) -> Option<&ProjectTaskApprovalStep> {
+    if detail.approval_state != "pending" {
+        return None;
+    }
+    detail
+        .approval_steps
+        .iter()
+        .filter(|step| step.state == "pending")
+        .min_by_key(|step| step.ordinal)
+}
+
+pub fn pending_approval_step(detail: &ProjectTaskDetail) -> Option<&ProjectTaskApprovalStep> {
+    if !detail.can_decide {
+        return None;
+    }
+    current_approval_step(detail)
+}
+
+pub fn pending_approval_actions(detail: &ProjectTaskDetail) -> Vec<&'static str> {
+    if pending_approval_step(detail).is_none() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for action in ["approve", "reject"] {
+        if detail.permitted_actions.iter().any(|seen| seen == action) {
+            out.push(action);
+        }
+    }
+    out
+}
+
+pub fn approval_current_line(detail: &ProjectTaskDetail) -> Option<String> {
+    if let Some(step) = pending_approval_step(detail) {
+        return Some(format!(
+            "Your decision is pending: {}",
+            approval_step_line(step)
+        ));
+    }
+    current_approval_step(detail).map(|step| format!("Current step: {}", approval_step_line(step)))
+}
+
+pub fn approval_readback_line(
+    receipt: &ProjectTaskReceipt,
+    detail: &ProjectTaskDetail,
+) -> Option<String> {
+    if receipt.id != detail.task.id
+        || receipt.version != detail.task.version
+        || receipt.state != detail.task.state
+    {
+        return None;
+    }
+    let state_line = approval_state_line(detail)?;
+    let mut line = format!("Latest approval: {state_line}");
+    if let Some(step) = current_approval_step(detail) {
+        line.push_str(" \u{b7} Next: ");
+        line.push_str(&approval_step_line(step));
+    }
+    Some(line)
+}
+
 pub fn project_task_detail_row(detail: &ProjectTaskDetail) -> Row {
     let due = detail.task.due_at.map(day_text).unwrap_or_default();
     Row {
@@ -1909,6 +1969,9 @@ pub fn task_transition_actions(detail: &ProjectTaskDetail) -> Vec<&'static str> 
     ];
     let mut out = Vec::new();
     for action in ORDER {
+        if matches!(action, "approve" | "reject") && pending_approval_step(detail).is_none() {
+            continue;
+        }
         if detail.permitted_actions.iter().any(|seen| seen == action) {
             out.push(match action {
                 "submit" => "submit",
@@ -6865,20 +6928,33 @@ fn TaskTransition(
     let mut validation = use_signal(|| None::<String>);
     let base = detail.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(ProjectTaskReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.transition_project_task(&draft).await.map(Some),
+                Some(draft) => {
+                    let decide = matches!(draft.action.as_str(), "approve" | "reject");
+                    let receipt = p.transition_project_task(&draft).await?;
+                    let readback = if decide {
+                        match p.get_project_task(&receipt.id).await {
+                            Ok(Some(detail)) => approval_readback_line(&receipt, &detail),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -6918,6 +6994,9 @@ fn TaskTransition(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Task updated" }
                     p { class: "proj-muted", "Task {done.id} is now {done.state} (version {done.version}). Reload to review the task." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -7594,6 +7673,9 @@ fn TaskRecord(
                             h3 { class: "proj-h3", "Approval" }
                             if let Some(line) = approval_state_line(found) {
                                 p { class: "proj-muted", "{line}" }
+                            }
+                            if let Some(line) = approval_current_line(found) {
+                                p { key: "task-approval-current-{found.task.id}", class: "proj-muted", role: "status", "{line}" }
                             }
                             for step in &found.approval_steps {
                                 p { key: "task-approval-step-{step.id}", class: "proj-muted", "{approval_step_line(step)}" }
@@ -18198,6 +18280,137 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pending_approver_actions_and_readback_follow_actual_step() {
+        let mut reviewed = task_detail(&["approve", "reject", "complete"]);
+        reviewed.can_decide = true;
+        reviewed.approval_state = "pending".to_owned();
+        reviewed.approval_phase = Some("start".to_owned());
+        reviewed.approval_steps = vec![
+            crate::port::ProjectTaskApprovalStep {
+                id: "approval-1-0".to_owned(),
+                ordinal: 0,
+                approver_user_id: "user-3".to_owned(),
+                approver_name: Some("Bee".to_owned()),
+                authority: "named".to_owned(),
+                state: "approved".to_owned(),
+                required_role: None,
+                stage: None,
+                route_snapshot_json: None,
+                decided_at: Some(1_769_000_000_000),
+                decision: Some(crate::port::ProjectTaskApprovalDecision {
+                    action: "approve".to_owned(),
+                    actor_user_id: "user-3".to_owned(),
+                    actor_name: Some("Bee".to_owned()),
+                    reason: "Looks good".to_owned(),
+                    created_at: 1_769_000_000_000,
+                }),
+            },
+            crate::port::ProjectTaskApprovalStep {
+                id: "approval-1-1".to_owned(),
+                ordinal: 1,
+                approver_user_id: "user-9".to_owned(),
+                approver_name: None,
+                authority: "hr_admin".to_owned(),
+                state: "pending".to_owned(),
+                required_role: Some("hr".to_owned()),
+                stage: None,
+                route_snapshot_json: None,
+                decided_at: None,
+                decision: None,
+            },
+            crate::port::ProjectTaskApprovalStep {
+                id: "approval-1-2".to_owned(),
+                ordinal: 2,
+                approver_user_id: "user-7".to_owned(),
+                approver_name: Some("Dee".to_owned()),
+                authority: "named".to_owned(),
+                state: "pending".to_owned(),
+                required_role: None,
+                stage: None,
+                route_snapshot_json: None,
+                decided_at: None,
+                decision: None,
+            },
+        ];
+        assert_eq!(
+            current_approval_step(&reviewed).map(|step| step.id.as_str()),
+            Some("approval-1-1")
+        );
+        assert_eq!(
+            pending_approval_step(&reviewed).map(|step| step.ordinal),
+            Some(1)
+        );
+        assert_eq!(pending_approval_actions(&reviewed), vec!["approve", "reject"]);
+        assert_eq!(
+            task_transition_actions(&reviewed),
+            vec!["complete", "approve", "reject"]
+        );
+        assert_eq!(
+            approval_current_line(&reviewed).as_deref(),
+            Some("Your decision is pending: user-9 \u{b7} HR \u{b7} pending")
+        );
+        let approve_draft = transition_task_draft(
+            &reviewed,
+            "approve",
+            "Checked",
+            "proj-task-move-nonce1234-v3",
+        )
+        .expect("pending approve draft");
+        assert_eq!(approve_draft.expected_version, reviewed.task.version);
+        assert_eq!(approve_draft.key, "proj-task-move-nonce1234-v3");
+        let mut waiting = reviewed.clone();
+        waiting.can_decide = false;
+        assert!(pending_approval_step(&waiting).is_none());
+        assert!(pending_approval_actions(&waiting).is_empty());
+        assert_eq!(task_transition_actions(&waiting), vec!["complete"]);
+        assert_eq!(
+            approval_current_line(&waiting).as_deref(),
+            Some("Current step: user-9 \u{b7} HR \u{b7} pending")
+        );
+        assert!(
+            transition_task_draft(
+                &waiting,
+                "approve",
+                "Checked",
+                "proj-task-move-nonce1234-v3"
+            )
+            .is_err()
+        );
+        let mut decided = reviewed.clone();
+        decided.approval_state = "approved".to_owned();
+        assert!(current_approval_step(&decided).is_none());
+        assert!(pending_approval_step(&decided).is_none());
+        let receipt = crate::port::ProjectTaskReceipt {
+            id: "task-1".to_owned(),
+            version: reviewed.task.version,
+            state: reviewed.task.state.clone(),
+        };
+        assert_eq!(
+            approval_readback_line(&receipt, &reviewed).as_deref(),
+            Some(
+                "Latest approval: pending \u{b7} start approval \u{b7} Next: user-9 \u{b7} HR \u{b7} pending"
+            )
+        );
+        let mut final_detail = reviewed.clone();
+        final_detail.can_decide = false;
+        final_detail.approval_state = "approved".to_owned();
+        final_detail.approval_steps = vec![reviewed.approval_steps[0].clone()];
+        assert_eq!(
+            approval_readback_line(&receipt, &final_detail).as_deref(),
+            Some("Latest approval: approved \u{b7} start approval")
+        );
+        let mut stale = reviewed.clone();
+        stale.task.version += 1;
+        assert_eq!(approval_readback_line(&receipt, &stale), None);
+        let mut moved = reviewed.clone();
+        moved.task.state = "ready".to_owned();
+        assert_eq!(approval_readback_line(&receipt, &moved), None);
+        let mut foreign = reviewed.clone();
+        foreign.task.id = "task-2".to_owned();
+        assert_eq!(approval_readback_line(&receipt, &foreign), None);
+    }
+
     fn task_detail(sample_permitted: &[&str]) -> ProjectTaskDetail {
         ProjectTaskDetail {
             task: ProjectTask {
@@ -18258,7 +18471,7 @@ mod tests {
     #[test]
     fn task_detail_actions_follow_server_permitted_only() {
         let detail = task_detail(&["reject", "complete", "edit", "delegate"]);
-        assert_eq!(task_transition_actions(&detail), vec!["complete", "reject"]);
+        assert_eq!(task_transition_actions(&detail), vec!["complete"]);
         assert!(task_can_update(&detail));
         assert!(!task_can_revise(&detail));
         assert!(task_can_delegate(&detail));
@@ -18277,6 +18490,22 @@ mod tests {
         assert!(task_can_update(&draft));
         assert!(!task_can_revise(&draft));
         let reviewed = ProjectTaskDetail {
+            can_decide: true,
+            approval_state: "pending".to_owned(),
+            approval_phase: Some("completion".to_owned()),
+            approval_steps: vec![crate::port::ProjectTaskApprovalStep {
+                id: "approval-1-0".to_owned(),
+                ordinal: 0,
+                approver_user_id: "user-3".to_owned(),
+                approver_name: None,
+                authority: "named".to_owned(),
+                state: "pending".to_owned(),
+                required_role: None,
+                stage: None,
+                route_snapshot_json: None,
+                decided_at: None,
+                decision: None,
+            }],
             has_completion_approvers: true,
             completion_approvers: vec!["user-3".to_owned()],
             ..task_detail(&["approve", "edit"])

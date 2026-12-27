@@ -6196,7 +6196,13 @@ fn portal_panel(
     let validation_now = validation.read().clone();
     let receipt_done = receipt.clone();
     let held_uncertain = matches!(&submit_error, Some(SupportError::Unavailable(_)));
-    let refresh_for_retry = on_refresh.clone();
+    let parent_refresh = on_refresh.clone();
+    let thread_refresh = Callback::new(move |_: ()| {
+        let mut l = load;
+        l.restart();
+        parent_refresh.call(());
+    });
+    let refresh_for_retry = thread_refresh.clone();
     let retry_submit = Callback::new(move |_: ()| {
         validation.set(None);
         if held_retry_ok(held_uncertain, held_same_port) {
@@ -6344,7 +6350,7 @@ fn portal_panel(
                                             validation.set(None);
                                             let mut s = submit;
                                             s.restart();
-                                            on_refresh.call(());
+                                            thread_refresh.call(());
                                         },
                                         "Reload customer access"
                                     }
@@ -6454,8 +6460,15 @@ fn portal_panel(
                                 port: TicketPort(port.clone()),
                                 binding: binding.clone(),
                                 holding_slug: holding_slug.clone(),
-                                on_refresh: on_refresh.clone(),
+                                on_refresh: thread_refresh.clone(),
                             }
+                        }
+                        button {
+                            class: "sup-btn sup-btn-ghost",
+                            type: "button",
+                            disabled: waiting || submitting,
+                            onclick: move |_| thread_refresh.call(()),
+                            "Reload customer access"
                         }
                     }
                 }
@@ -18793,6 +18806,112 @@ mod tests {
             assert!(!text.contains("Cannot print"), "{text}");
             assert!(!text.contains("Return to the original case"), "{text}");
         }
+    }
+
+    struct PortalThreadStub {
+        workspace: Arc<std::sync::Mutex<PortalWorkspace>>,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl SupportPort for PortalThreadStub {
+        fn list_tickets<'a>(&'a self) -> Fut<'a, TicketPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_ticket<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Ticket>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn list_incidents<'a>(&'a self) -> Fut<'a, IncidentPage> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn get_incident<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Incident>> {
+            Box::pin(async move { Err(SupportError::Unavailable("stub".into())) })
+        }
+
+        fn portal_workspace<'a>(&'a self, _ticket_id: Option<&'a str>) -> Fut<'a, PortalWorkspace> {
+            self.calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let workspace = self
+                .workspace
+                .lock()
+                .expect("portal workspace lock")
+                .clone();
+            Box::pin(async move { Ok(workspace) })
+        }
+    }
+
+    fn portal_thread_root(props: ReviewProps) -> Element {
+        let detail = TicketDetail {
+            ticket: stage_ticket("open", false),
+            can_work: false,
+            can_manage: false,
+            can_report: false,
+            can_confirm: false,
+            can_reopen: false,
+            has_sla_clock: false,
+            sla_policies: Vec::new(),
+            recipients: Vec::new(),
+            notes: Vec::new(),
+        };
+        rsx! {
+            PortalPanel {
+                port: TicketPort(props.port.clone()),
+                detail,
+                holding_slug: "acme".to_owned(),
+                on_refresh: Callback::new(|_: ()| {}),
+            }
+        }
+    }
+
+    #[test]
+    fn portal_thread_reload_refreshes_after_customer_acknowledgement() {
+        use dioxus::prelude::VirtualDom;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        install_evidence_converter();
+        let mut binding = pb("pb1", "approved", "Acme Co", "ops@acme.example");
+        binding.response = Some(crate::port::PortalResponse {
+            id: "resp1".to_owned(),
+            version: 1,
+            message: "We replaced the fuser.".to_owned(),
+            published_at: 1_767_225_600_000,
+        });
+        let workspace = Arc::new(std::sync::Mutex::new(PortalWorkspace {
+            schema_available: true,
+            available: true,
+            can_prepare: false,
+            ticket: Some(PortalTicket {
+                id: "t1".to_owned(),
+                version: 4,
+                title: "Printer down".to_owned(),
+                status: "open".to_owned(),
+                source_kind: "general".to_owned(),
+            }),
+            bindings: vec![binding],
+        }));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let port: Arc<dyn SupportPort> = Arc::new(PortalThreadStub {
+            workspace: Arc::clone(&workspace),
+            calls: Arc::clone(&calls),
+        });
+        let mut dom = VirtualDom::new_with_props(portal_thread_root, ReviewProps { port });
+        let mut tree = EvTree::new();
+        let mutations = dom.rebuild_to_vec();
+        let mut first = review_text(&mutations);
+        tree.apply(mutations);
+        first.push_str(&evidence_settle(&mut dom, &mut tree));
+        assert!(first.contains("Printer updates"), "{first}");
+        assert!(!first.contains("Customer acknowledged"), "{first}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        {
+            let mut held = workspace.lock().expect("portal workspace lock");
+            held.bindings[0].acknowledged_at = Some(1_767_225_600_000);
+        }
+        evidence_click(&mut dom, &tree, "Reload customer access");
+        let text = evidence_settle(&mut dom, &mut tree);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(text.contains("Customer acknowledged"), "{text}");
     }
 
     struct VersionStub {
