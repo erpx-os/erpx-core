@@ -2482,6 +2482,8 @@ pub const LEAD_SEARCH_LIMIT: usize = 200;
 
 const LEAD_CURSOR_LIMIT: usize = 4_096;
 
+const LEAD_PAGE_LIMIT: usize = 30;
+
 pub fn valid_lead_stage_filter(stage: &str) -> bool {
     matches!(
         stage,
@@ -4702,17 +4704,43 @@ fn items_of(data: &Value) -> Result<&Vec<Value>, CrmError> {
 }
 
 fn lead_page_of(data: &Value) -> Result<LeadPage, CrmError> {
-    let items = items_of(data)?
-        .iter()
-        .filter_map(lead_of)
-        .collect();
-    Ok(LeadPage {
-        items,
-        next_cursor: data
-            .get("nextCursor")
-            .and_then(Value::as_str)
-            .map(str::to_owned),
-    })
+    let malformed = || CrmError::Unavailable("malformed lead page in CRM response".into());
+    let rows = items_of(data)?;
+    if rows.len() > LEAD_PAGE_LIMIT {
+        return Err(malformed());
+    }
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut items = Vec::new();
+    for row in rows {
+        let lead = lead_of(row)
+            .filter(|lead| !lead.id.is_empty())
+            .ok_or_else(|| {
+                CrmError::Unavailable("malformed lead row in CRM response".into())
+            })?;
+        if !seen.insert(lead.id.clone()) {
+            return Err(CrmError::Unavailable(
+                "duplicate lead in CRM response".into(),
+            ));
+        }
+        items.push(lead);
+    }
+    let next_cursor = match data.get("nextCursor") {
+        Some(Value::Null) => None,
+        Some(Value::String(cursor))
+            if !cursor.is_empty() && cursor.chars().count() <= LEAD_CURSOR_LIMIT =>
+        {
+            Some(cursor.clone())
+        }
+        _ => return Err(malformed()),
+    };
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    if has_more != next_cursor.is_some() {
+        return Err(malformed());
+    }
+    Ok(LeadPage { items, next_cursor })
 }
 
 impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
@@ -9689,7 +9717,7 @@ mod tests {
     #[test]
     fn http_envelope_context_mismatch_is_unavailable() {
         let ctx = Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
-        let page = |context: &str| format!(r#"{{"data":{{"items":[]}},"context":{context}}}"#);
+        let page = |context: &str| format!(r#"{{"data":{{"items":[],"nextCursor":null,"hasMore":false}},"context":{context}}}"#);
         let stale = CrmError::Unavailable("stale work context in CRM response".to_owned());
         let bad = CrmError::Unavailable("malformed context in CRM response".to_owned());
         for claimed in [

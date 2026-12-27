@@ -809,6 +809,110 @@ fn http_list_leads_missing_items_is_unavailable_not_empty() {
 }
 
 #[test]
+fn http_list_leads_malformed_row_is_unavailable_not_partial() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"lead1","title":"Acme expansion","status":"open"},{"title":"No id","status":"open"}],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_leads(None)).expect_err("malformed row must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed lead row in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_leads_duplicate_row_is_unavailable() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"items":[{"id":"lead1","title":"Acme expansion","status":"open"},{"id":"lead1","title":"Other lead","status":"open"}],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let err = run(port.list_leads(None)).expect_err("duplicate row must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("duplicate lead in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_leads_malformed_cursor_is_unavailable_not_end() {
+    let bodies = [
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":7,"hasMore":true},"context":{}}"#,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":"","hasMore":true},"context":{}}"#,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":true},"context":{}}"#,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":"cur2","hasMore":false},"context":{}}"#,
+    ];
+    for body in bodies {
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let err = run(port.list_leads(None)).expect_err("malformed cursor must fail");
+        assert_eq!(
+            err,
+            CrmError::Unavailable("malformed lead page in CRM response".to_owned())
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+}
+
+#[test]
+fn http_list_leads_missing_cursor_keys_is_unavailable_not_end() {
+    let bodies = [
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null},"context":{}}"#,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"nextCursor":null},"context":{}}"#,
+        r#"{"data":{"items":[],"forecast":{},"canCreate":true,"purchase":null,"hasMore":false},"context":{}}"#,
+    ];
+    for body in bodies {
+        let rec = Rec::new(200, body);
+        let port = http(rec.clone());
+        let err = run(port.list_leads(None)).expect_err("missing cursor keys must fail");
+        assert_eq!(
+            err,
+            CrmError::Unavailable("malformed lead page in CRM response".to_owned())
+        );
+        assert_eq!(rec.calls().len(), 1);
+    }
+}
+
+#[test]
+fn http_list_leads_oversize_cursor_is_unavailable() {
+    let body = format!(
+        r#"{{"data":{{"items":[],"forecast":{{}},"canCreate":true,"purchase":null,"nextCursor":"{}","hasMore":true}},"context":{{}}}}"#,
+        "x".repeat(4_097)
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let err = run(port.list_leads(None)).expect_err("oversize cursor must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed lead page in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
+fn http_list_leads_overfull_page_is_unavailable() {
+    let rows: Vec<String> = (0..31)
+        .map(|index| format!(r#"{{"id":"lead{index}","title":"T{index}","status":"open"}}"#))
+        .collect();
+    let body = format!(
+        r#"{{"data":{{"items":[{}],"forecast":{{}},"canCreate":true,"purchase":null,"nextCursor":null,"hasMore":false}},"context":{{}}}}"#,
+        rows.join(",")
+    );
+    let rec = Rec::new(200, &body);
+    let port = http(rec.clone());
+    let err = run(port.list_leads(None)).expect_err("overfull page must fail");
+    assert_eq!(
+        err,
+        CrmError::Unavailable("malformed lead page in CRM response".to_owned())
+    );
+    assert_eq!(rec.calls().len(), 1);
+}
+
+#[test]
 fn http_list_activities_missing_items_is_unavailable_not_empty() {
     let rec = Rec::new(
         200,

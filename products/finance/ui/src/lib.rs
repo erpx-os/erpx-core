@@ -22,6 +22,7 @@ pub use port::{
     HttpFinancePort, Invoice,
     InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
     ReceivableAgingBucketPage, ReceivableAgingBucketRow,
+    PayableAgingBucketPage, PayableAgingBucketRow,
     JournalLineDraft, JournalPage, AllocatedPayment, Payment, PaymentAllocation, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodClosePeriod, PeriodCloseReadiness,
     PeriodCloseResult, PeriodCloseWorkspace,

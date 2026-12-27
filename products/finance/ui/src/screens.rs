@@ -32,7 +32,7 @@ use crate::port::{
     TaxCandidate, TaxCorrection, TaxCorrectionDetail, TaxCorrectionPrepareInput,
     TaxEntry, TaxEntryDetail, TaxEntryPrepareInput, TaxFilingInput, TaxPackage,
     ThaiDocumentDetail, ThaiDocumentEvent, ThaiDocumentItem, ThaiDocumentParty, Today,
-    ReceivableAgingBucketPage, ReceivableAgingBucketRow, TodayAttention, TodayTeam, TodayTeamItem,
+    ReceivableAgingBucketPage, ReceivableAgingBucketRow, PayableAgingBucketPage, PayableAgingBucketRow, TodayAttention, TodayTeam, TodayTeamItem,
     TrialBalanceRow,
     BusinessBill, BusinessBillCorrectionInput, BusinessBillInput, BusinessBillRevisionInput,
     BusinessBillingFields, BusinessContract, BusinessContractPrepareInput,
@@ -26821,6 +26821,120 @@ fn receivable_bucket_body(page: &ReceivableAgingBucketPage, bucket: &str, as_of:
     }
 }
 
+enum AgingBucketPageData {
+    Receivable(ReceivableAgingBucketPage),
+    Payable(PayableAgingBucketPage),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayableBucketTotal {
+    pub currency: String,
+    pub outstanding_minor: i64,
+    pub count: i64,
+    pub oldest_due: String,
+}
+
+pub fn payable_bucket_rows<'a>(
+    page: &'a PayableAgingBucketPage,
+    bucket: &str,
+    as_of: &str,
+) -> Option<Vec<&'a PayableAgingBucketRow>> {
+    if page
+        .items
+        .iter()
+        .any(|row| row.bucket != bucket || row.as_of != as_of)
+    {
+        return None;
+    }
+    Some(page.items.iter().collect())
+}
+
+pub fn payable_bucket_totals(rows: &[&PayableAgingBucketRow]) -> Option<Vec<PayableBucketTotal>> {
+    let mut grouped: Vec<PayableBucketTotal> = Vec::new();
+    for row in rows {
+        let found = grouped
+            .iter_mut()
+            .find(|item| item.currency == row.currency);
+        match found {
+            Some(item) => {
+                item.outstanding_minor = item
+                    .outstanding_minor
+                    .checked_add(row.outstanding_minor)?;
+                item.count = item.count.checked_add(1)?;
+                if row.due_date < item.oldest_due {
+                    item.oldest_due = row.due_date.clone();
+                }
+            }
+            None => grouped.push(PayableBucketTotal {
+                currency: row.currency.clone(),
+                outstanding_minor: row.outstanding_minor,
+                count: 1,
+                oldest_due: row.due_date.clone(),
+            }),
+        }
+    }
+    grouped.sort_by(|left, right| left.currency.cmp(&right.currency));
+    Some(grouped)
+}
+
+pub fn payable_bucket_date_ok(value: &str) -> bool {
+    valid_date(value.trim())
+}
+
+pub fn payable_bucket_legacy_count(rows: &[&PayableAgingBucketRow]) -> usize {
+    rows.iter().filter(|row| row.legacy_date_evidence).count()
+}
+
+fn payable_bucket_body(page: &PayableAgingBucketPage, bucket: &str, as_of: &str) -> Element {
+    match payable_bucket_rows(page, bucket, as_of) {
+        None => rsx! {
+            p { class: "fin-error", role: "alert", "The loaded payables do not match this bucket and cutoff." }
+        },
+        Some(rows) => match payable_bucket_totals(&rows) {
+            None => rsx! {
+                p { class: "fin-error", role: "alert", "The bucket total could not be calculated." }
+            },
+            Some(totals) => {
+                let legacy_count = payable_bucket_legacy_count(&rows);
+                rsx! {
+                    if legacy_count > 0 {
+                        p { class: "fin-error", role: "alert", "{legacy_count} legacy documents lack dated recognition or settlement journals. Retain opening-balance evidence before using these historical amounts for period close." }
+                    }
+                    if rows.is_empty() {
+                        p { class: "fin-muted", "No supplier payables in this bucket as of {as_of}." }
+                    }
+                    if !totals.is_empty() {
+                        div { class: "fin-rows",
+                            for item in &totals {
+                                div { class: "fin-row", key: "{item.currency}",
+                                    span {
+                                        span { class: "fin-row-title", "{bucket} · {item.currency}" }
+                                        span { class: "fin-row-sub", "{item.count} open documents · oldest due {item.oldest_due}" }
+                                    }
+                                    span { class: "fin-row-amount", "{money(item.outstanding_minor, &item.currency)}" }
+                                }
+                            }
+                        }
+                    }
+                    if !rows.is_empty() {
+                        div { class: "fin-rows",
+                            for row in &rows {
+                                div { class: "fin-row", key: "{row.id}",
+                                    span {
+                                        span { class: "fin-row-title", "{row.number} · {row.counterparty}" }
+                                        span { class: "fin-row-sub", "Due {row.due_date} · {row.bucket} · as of {row.as_of}" }
+                                    }
+                                    span { class: "fin-row-amount", "{money(row.outstanding_minor, &row.currency)}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
 pub fn aging_bucket_denied_note(access: &Access) -> Option<String> {
     if access.read {
         None
@@ -26859,7 +26973,8 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
         async move { p.access().await }
     });
     let mut as_of_in = use_signal(String::new);
-    let mut applied = use_signal(|| None::<String>);
+    let mut kind_in = use_signal(|| "receivable".to_owned());
+    let mut applied = use_signal(|| None::<(String, String)>);
     let mut form_error = use_signal(|| None::<FinanceError>);
     let bucket_for_load = id.clone();
     let load_first = port.clone();
@@ -26868,9 +26983,17 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
         let bucket = bucket_for_load.clone();
         async move {
             match applied.read().clone() {
-                Some(as_of) => Some((
-                    as_of.clone(),
-                    p.list_receivable_aging_bucket(&bucket, &as_of).await,
+                Some((kind, as_of)) => Some((
+                    (kind.clone(), as_of.clone()),
+                    if kind == "payable" {
+                        p.list_payable_aging_bucket(&bucket, &as_of)
+                            .await
+                            .map(AgingBucketPageData::Payable)
+                    } else {
+                        p.list_receivable_aging_bucket(&bucket, &as_of)
+                            .await
+                            .map(AgingBucketPageData::Receivable)
+                    },
                 )),
                 None => None,
             }
@@ -26884,7 +27007,22 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
         let mut r = bucket_res;
         r.restart();
     });
+    let choose_receivable = Callback::new(move |_: ()| {
+        kind_in.set("receivable".to_owned());
+        applied.set(None);
+    });
+    let choose_payable = Callback::new(move |_: ()| {
+        kind_in.set("payable".to_owned());
+        applied.set(None);
+    });
     let load = Callback::new(move |_: ()| {
+        let wanted_kind = kind_in.read().trim().to_owned();
+        if !matches!(wanted_kind.as_str(), "receivable" | "payable") {
+            form_error.set(Some(FinanceError::Invalid(
+                "choose payable or receivable aging".into(),
+            )));
+            return;
+        }
         let wanted = as_of_in.read().trim().to_owned();
         if !receivable_bucket_date_ok(&wanted) {
             form_error.set(Some(FinanceError::Invalid(
@@ -26893,20 +27031,40 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
             return;
         }
         form_error.set(None);
-        applied.set(Some(wanted));
+        applied.set(Some((wanted_kind, wanted)));
         let mut r = bucket_res;
         r.restart();
     });
+    let kind_now = kind_in.read().clone();
     let as_of_now = as_of_in.read().clone();
     let applied_now = applied.read().clone();
     let form_error_now = form_error.read().clone();
     let got = access_res.read();
     let bucket_got = bucket_res.read();
     let current = match &*bucket_got {
-        Some(Some((as_of, result))) if applied_now.as_deref() == Some(as_of.as_str()) => {
-            Some((as_of.clone(), result))
+        Some(Some(((kind, as_of), result)))
+            if applied_now
+                .as_ref()
+                .is_some_and(|applied| applied.0 == *kind && applied.1 == *as_of) =>
+        {
+            Some(((kind.clone(), as_of.clone()), result))
         }
         _ => None,
+    };
+    let kind_blurb = if kind_now == "payable" {
+        "Supplier payables overdue in this bucket. Outstanding is the balance after settlements posted by the cutoff; amounts remain separated by currency."
+    } else {
+        "Customer receivables overdue in this bucket. Outstanding is the balance after settlements posted by the cutoff; amounts remain separated by currency."
+    };
+    let load_label = if kind_now == "payable" {
+        "Load overdue payables"
+    } else {
+        "Load overdue receivables"
+    };
+    let prompt_kind = if kind_now == "payable" {
+        "supplier payables"
+    } else {
+        "customer receivables"
     };
     rsx! {
         div { class: "fin-root",
@@ -26922,7 +27080,13 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
                             Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
                             None => match aging_bucket_id(&id) {
                                 Some(bucket) => rsx! {
-                                    p { class: "fin-muted", "Customer receivables overdue in this bucket. Outstanding is the balance after settlements posted by the cutoff; amounts remain separated by currency." }
+                                    p { class: "fin-muted", "{kind_blurb}" }
+                                    div { class: "fin-form-row",
+                                        div { class: "fin-void-actions",
+                                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| choose_receivable.call(()), "Customer receivables" }
+                                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| choose_payable.call(()), "Supplier payables" }
+                                        }
+                                    }
                                     div { class: "fin-form-row",
                                         div {
                                             label { class: "fin-label", r#for: "fin-receivable-bucket-as-of", "Aging as of" }
@@ -26933,19 +27097,20 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
                                         {fail_block(error, retry_bucket)}
                                     }
                                     div { class: "fin-void-actions",
-                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| load.call(()), "Load overdue receivables" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| load.call(()), "{load_label}" }
                                     }
                                     match current {
                                         None => rsx! {
                                             if applied_now.is_some() {
                                                 p { class: "fin-muted", "Loading…" }
                                             } else {
-                                                p { class: "fin-muted", "Enter an aging as-of date and load the overdue customer receivables for this bucket." }
+                                                p { class: "fin-muted", "Enter an aging as-of date and load the overdue {prompt_kind} for this bucket." }
                                             }
                                         },
-                                        Some((as_of, Err(error))) => rsx! { {fail_block(error, retry_bucket)} },
-                                        Some((as_of, Ok(page))) => rsx! {
-                                            {receivable_bucket_body(page, bucket, &as_of)}
+                                        Some((_, Err(error))) => rsx! { {fail_block(error, retry_bucket)} },
+                                        Some(((_, as_of), Ok(page))) => match page {
+                                            AgingBucketPageData::Receivable(receivable) => rsx! { {receivable_bucket_body(receivable, bucket, &as_of)} },
+                                            AgingBucketPageData::Payable(payable) => rsx! { {payable_bucket_body(payable, bucket, &as_of)} },
                                         },
                                     }
                                 },
@@ -64487,6 +64652,64 @@ mod expense_new_tests {
         page.items[0].legacy_date_evidence = true;
         let refs: Vec<&ReceivableAgingBucketRow> = page.items.iter().collect();
         assert_eq!(receivable_bucket_legacy_count(&refs), 1);
+    }
+
+    fn payable_bucket_row(
+        id: &str,
+        currency: &str,
+        due_date: &str,
+        outstanding_minor: i64,
+    ) -> PayableAgingBucketRow {
+        PayableAgingBucketRow {
+            id: id.to_owned(),
+            number: format!("AP-{id}"),
+            counterparty: "SupplierCo".to_owned(),
+            currency: currency.to_owned(),
+            due_date: due_date.to_owned(),
+            bucket: "31-60".to_owned(),
+            as_of: "2026-04-15".to_owned(),
+            outstanding_minor,
+            legacy_date_evidence: false,
+        }
+    }
+
+    #[test]
+    fn payable_bucket_totals_group_by_currency_with_oldest_due() {
+        let rows = vec![
+            payable_bucket_row("inv-1", "THB", "2026-03-01", 40000),
+            payable_bucket_row("inv-2", "THB", "2026-02-15", 30000),
+            payable_bucket_row("inv-3", "USD", "2026-03-10", 5000),
+        ];
+        let refs: Vec<&PayableAgingBucketRow> = rows.iter().collect();
+        let totals = payable_bucket_totals(&refs).expect("totals");
+        assert_eq!(totals.len(), 2);
+        assert_eq!(totals[0].currency, "THB");
+        assert_eq!(totals[0].outstanding_minor, 70000);
+        assert_eq!(totals[0].count, 2);
+        assert_eq!(totals[0].oldest_due, "2026-02-15");
+        assert_eq!(totals[1].currency, "USD");
+        assert_eq!(totals[1].outstanding_minor, 5000);
+        assert_eq!(payable_bucket_legacy_count(&refs), 0);
+        assert!(payable_bucket_date_ok("2026-04-15"));
+        assert!(!payable_bucket_date_ok("2026-02-30"));
+        assert!(!payable_bucket_date_ok("15/04/2026"));
+    }
+
+    #[test]
+    fn payable_bucket_rows_bind_bucket_and_cutoff() {
+        let mut page = PayableAgingBucketPage {
+            items: vec![payable_bucket_row("inv-1", "THB", "2026-03-01", 40000)],
+            access: Access::none(),
+        };
+        assert_eq!(
+            payable_bucket_rows(&page, "31-60", "2026-04-15").map(|rows| rows.len()),
+            Some(1)
+        );
+        assert_eq!(payable_bucket_rows(&page, "61-90", "2026-04-15"), None);
+        assert_eq!(payable_bucket_rows(&page, "31-60", "2026-04-16"), None);
+        page.items[0].legacy_date_evidence = true;
+        let refs: Vec<&PayableAgingBucketRow> = page.items.iter().collect();
+        assert_eq!(payable_bucket_legacy_count(&refs), 1);
     }
 
     #[test]
