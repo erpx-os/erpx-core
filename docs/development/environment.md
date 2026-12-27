@@ -122,6 +122,29 @@ Host exceptions are limited to launching the agent, controlling the local contai
 - No token, password, private key, or key value belongs in this guide, an image, a Compose file, a volume, a shell argument, or a log. The trusted-edge identity key (`ERPX_EDGE_IDENTITY_KEY_HEX`) is operator-provisioned through a root-only secret store and injected identically into both processes; see [Safe key provisioning](../status/foundation/contracts/operations.md#safe-key-provisioning). The Foundation workspace itself needs no edge key.
 - Enterprise sources must never enter a public cache, and cache volumes hold no credentials.
 
+## Native Service proof download
+
+The native Service visit download saves a verified original proof file to a local directory chosen at launch. Set the destination before launch. The app never creates the directory, and a bad explicit value refuses without falling back.
+
+| Host | Configuration |
+| --- | --- |
+| macOS | Leave `ERPX_DOWNLOAD_DIR` unset to use `$HOME/Downloads`, or set it to an absolute existing directory such as `/Users/<name>/Downloads`. |
+| Windows | Set `ERPX_DOWNLOAD_DIR` to an absolute existing directory such as `C:\Users\<name>\Downloads`. `HOME` is normally unset on Windows, so the fallback cannot resolve there. |
+
+```sh
+export ERPX_DOWNLOAD_DIR="/Users/<name>/Downloads"
+```
+
+```powershell
+$env:ERPX_DOWNLOAD_DIR = "C:\Users\<name>\Downloads"
+```
+
+- Destination rules: a non-empty `ERPX_DOWNLOAD_DIR` must be absolute and name an existing directory. An empty value counts as unset and uses the `$HOME/Downloads` fallback, which likewise needs an absolute existing directory. Create the folder before launch; relative, missing, or file paths leave downloads unavailable.
+- Availability fails closed: the Download button stays hidden unless the visit context is present, the transport is unblocked, the file is ready, and the destination resolves. Upload stays available. A failed download shows `Download unavailable. Refresh the visit and try again.`
+- Verification before save: the file must be 1 to 10485760 bytes (10 MiB), the response length must equal the recorded size, and the SHA-256 digest must equal the body hash. Anything else refuses and saves nothing.
+- Name and no-overwrite: the saved name is `visit-<link-id>.<ext>` with ext `pdf`, `jpg`, `png`, `webp`, `heic`, or `heif`; the remote filename is never used. Saving uses exclusive creation, so an existing file is never overwritten, a partial file is removed on error, and the file is never opened automatically.
+- Web builds ignore these variables and use the browser download path. This section documents configuration only; it makes no activation claim, and normal server authorization still applies to every download.
+
 ## Host services (preserve, do not duplicate)
 
 The Foundation workspace publishes no ports. Reserved ports `3000`, `3001`, and `8080` belong to other projects: never start ERPX on them and never stop their processes. Before starting any host service, inspect the intended port and process working directory, and reuse a healthy ERPX process when one is already running. If `3100` is occupied by an unrelated process, report the blocker; do not terminate it, take another service's port, or silently change the public origin.
