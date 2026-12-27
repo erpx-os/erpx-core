@@ -282,6 +282,9 @@ export async function pmsWork(env: JobEnv) {
 }
 
 export async function legalWork(env: JobEnv) {
+  const legalDocumentsOwner = typeof env.ERPX_LEGAL_DOCUMENTS_OWNER === 'string' ? env.ERPX_LEGAL_DOCUMENTS_OWNER : process.env.ERPX_LEGAL_DOCUMENTS_OWNER;
+  const documentsInTypeScript = legalDocumentsOwner === undefined || legalDocumentsOwner === 'typescript';
+  if (!documentsInTypeScript && legalDocumentsOwner !== 'rust') console.warn(JSON.stringify({ event: 'legal_documents_owner_misconfigured', code: 'ERPX_LEGAL_DOCUMENTS_OWNER_INVALID' }));
   for (const slot of await activeSlots(env)) {
     let resources: ReturnType<typeof registeredResources>;
     try { resources = registeredResources(env,slot.id); }
@@ -294,7 +297,7 @@ export async function legalWork(env: JobEnv) {
     const tasks: [string, () => Promise<unknown>][] = [
       ['reminders', async () => (await import("@erpx/legal-server/public/legal/jobs")).legalReminders(write, slot.id)],
       ['invitations', async () => (await import("@erpx/legal-server/public/legal/invitations")).drainLegalInvitations(write,env)],
-      ['documents', async () => runNativeLegalWorker(slot.id)],
+      ...(documentsInTypeScript ? [['documents', async () => runNativeLegalWorker(slot.id)] as [string, () => Promise<unknown>]] : []),
       ['ai', async () => (await import("@erpx/legal-server/public/legal/jobs")).drainLegalAi(write,env)],
       ['sources', async () => {
         if (!env.CONTROL_DB) return;
