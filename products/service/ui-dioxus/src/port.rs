@@ -45,6 +45,29 @@ pub struct ExceptionPage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkItem {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub href: String,
+    pub status: String,
+    pub updated_at: i64,
+    pub queue: String,
+    pub can_act: bool,
+    pub responsible_queue: String,
+    pub relationships: Vec<String>,
+    pub next_action: Option<String>,
+    pub due_at: Option<i64>,
+    pub blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkPage {
+    pub items: Vec<WorkItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Person {
     pub id: String,
     pub name: String,
@@ -1977,6 +2000,14 @@ pub trait ServicePort: Send + Sync {
         })
     }
 
+    fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {
+        Box::pin(async move {
+            Err(ServiceError::Unavailable(
+                "Work queue is not available from this client.".to_owned(),
+            ))
+        })
+    }
+
     fn set_inbox_state<'a>(
         &'a self,
         _id: &'a str,
@@ -3512,6 +3543,23 @@ impl<T: Transport> HttpServicePort<T> {
         )?))
     }
 
+    fn work_now(&self) -> Result<WorkPage, ServiceError> {
+        let reply = self.get("/work")?;
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        let rows = root.get("data").and_then(Value::as_array).ok_or_else(|| {
+            ServiceError::Unavailable("missing work in Service response".into())
+        })?;
+        let items = rows
+            .iter()
+            .map(|row| {
+                work_item_of(row)
+                    .ok_or_else(|| ServiceError::Unavailable("malformed work row".into()))
+            })
+            .collect::<Result<Vec<WorkItem>, ServiceError>>()?;
+        Ok(WorkPage { items })
+    }
+
     fn actor_id_now(&self) -> Option<String> {
         let reply = self.get("/operations").ok()?;
         let data = data_of(&reply.body).ok()?;
@@ -3757,6 +3805,27 @@ impl<T: Transport> HttpServicePort<T> {
             key,
             want,
             self.context.as_ref().map(|context| context.company()),
+            self.context_user.as_deref(),
+        )
+        .map(Some)
+    }
+
+    fn complete_visit_readback_now(
+        &self,
+        key: &str,
+        want: &CompleteWant,
+    ) -> Result<Option<()>, ServiceError> {
+        let suffix = format!("/visits/{}", escape(key));
+        let Some(reply) = self.get_opt(&suffix, &["NOT_FOUND"])? else {
+            return Ok(None);
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| ServiceError::Unavailable(error.to_string()))?;
+        complete_visit_readback_of(
+            &root,
+            want,
+            self.context.as_ref().map(|context| context.company()),
+            self.context_user.as_deref(),
         )
         .map(Some)
     }
@@ -5423,6 +5492,7 @@ fn order_readback_of(
     key: &str,
     want: &OrderCreateWant,
     company: Option<&str>,
+    user: Option<&str>,
 ) -> Result<OrderCreateReceipt, ServiceError> {
     let err = order_receipt_err;
     if !agreement_readback_context_ok(root, company) {
@@ -5467,6 +5537,7 @@ fn order_readback_of(
         || req_text(event, "technicianId").as_deref() != Some(want.technician_id.as_str())
         || opt_int(event, "scheduledAt") != Some(want.scheduled_at)
         || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+        || user.is_some_and(|expected| req_text(event, "actorId").as_deref() != Some(expected))
     {
         return Err(err());
     }
@@ -7984,6 +8055,68 @@ fn check_job_receipt(
     Ok(())
 }
 
+struct CompleteWant {
+    id: String,
+    expected_version: i64,
+    labor_minutes: i64,
+    evidence: String,
+    customer_confirmation: String,
+    reason: String,
+}
+
+fn complete_receipt_err() -> ServiceError {
+    ServiceError::Unavailable(
+        "Saved, but the visit completion receipt could not be verified. Refresh the job."
+            .into(),
+    )
+}
+
+fn complete_visit_readback_of(
+    root: &Value,
+    want: &CompleteWant,
+    company: Option<&str>,
+    user: Option<&str>,
+) -> Result<(), ServiceError> {
+    let err = complete_receipt_err;
+    if !agreement_readback_context_ok(root, company) {
+        return Err(err());
+    }
+    let receipt_row = root
+        .get("receipt")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let order_row = root
+        .get("order")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let event = root
+        .get("event")
+        .filter(|value| value.is_object())
+        .ok_or_else(err)?;
+    let receipt = agreement_receipt_block(receipt_row).ok_or_else(err)?;
+    let order = agreement_receipt_block(order_row).ok_or_else(err)?;
+    let expected_version = want.expected_version + 1;
+    if receipt != (want.id.clone(), "completed".to_owned(), expected_version)
+        || order.0 != want.id
+        || order.2 < expected_version
+        || req_int(event, "version") != Some(expected_version)
+        || req_text(event, "action").as_deref() != Some("complete")
+        || req_text(event, "status").as_deref() != Some("completed")
+        || req_text(event, "reason").as_deref() != Some(want.reason.as_str())
+        || req_text(event, "actorId").is_none_or(|value| value.is_empty())
+        || user.is_some_and(|expected| req_text(event, "actorId").as_deref() != Some(expected))
+        || req_text(event, "technicianId").is_none_or(|value| value.is_empty())
+        || !opt_int(event, "scheduledAt").is_some_and(|value| value.is_some_and(|at| at >= 1))
+        || req_int(event, "laborMinutes") != Some(want.labor_minutes)
+        || req_text(event, "evidence").as_deref() != Some(want.evidence.as_str())
+        || req_text(event, "customerConfirmation").as_deref()
+            != Some(want.customer_confirmation.as_str())
+    {
+        return Err(err());
+    }
+    Ok(())
+}
+
 fn issue_receipt_err() -> ServiceError {
     ServiceError::Unavailable(
         "Saved, but the spare-part issue receipt could not be verified. Refresh the job."
@@ -8336,6 +8469,49 @@ fn exception_of(row: &Value) -> Option<Exception> {
             Some(Value::String(_)) => None,
             _ => return None,
         },
+    })
+}
+
+fn work_item_of(row: &Value) -> Option<WorkItem> {
+    let id = req_text(row, "id")?;
+    let queue = req_text(row, "queue")?;
+    if id.is_empty() || !matches!(queue.as_str(), "todo" | "waiting" | "completed") {
+        return None;
+    }
+    let relationships = row.get("relationships")?.as_array()?;
+    let mut rels = Vec::with_capacity(relationships.len());
+    for rel in relationships {
+        rels.push(rel.as_str()?.to_owned());
+    }
+    let next_action = match row.get("nextAction") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let blocker = match row.get("blocker") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let due_at = match row.get("dueAt") {
+        None => None,
+        _ => opt_int(row, "dueAt")?,
+    };
+    Some(WorkItem {
+        id,
+        kind: req_text(row, "type")?,
+        title: req_text(row, "title")?,
+        detail: req_text(row, "detail")?,
+        href: req_text(row, "href")?,
+        status: req_text(row, "status")?,
+        updated_at: req_int(row, "updatedAt")?,
+        queue,
+        can_act: row.get("canAct").and_then(Value::as_bool)?,
+        responsible_queue: req_text(row, "responsibleQueue")?,
+        relationships: rels,
+        next_action,
+        due_at,
+        blocker,
     })
 }
 
@@ -9639,8 +9815,40 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 customer_confirmation,
                 reason,
             )?;
-            let reply = self.post("", &body, key.trim())?;
+            let want = CompleteWant {
+                id: id.to_owned(),
+                expected_version,
+                labor_minutes,
+                evidence: text4000(evidence).ok_or_else(|| {
+                    ServiceError::Invalid(
+                        "Describe the evidence captured in at least 3 characters.".into(),
+                    )
+                })?,
+                customer_confirmation: text4000(customer_confirmation).ok_or_else(|| {
+                    ServiceError::Invalid(
+                        "Record who confirmed the visit in at least 3 characters.".into(),
+                    )
+                })?,
+                reason: reason_ok(reason).ok_or_else(|| {
+                    ServiceError::Invalid("Give a reason of at least 3 characters.".into())
+                })?,
+            };
+            let trimmed_key = key.trim();
+            let reply = self.post("", &body, trimmed_key)?;
             check_job_receipt(&reply.body, id, "completed", expected_version + 1)?;
+            let saved_err = || {
+                ServiceError::Unavailable(
+                    "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                        .into(),
+                )
+            };
+            match after_write(
+                self.complete_visit_readback_now(trimmed_key, &want),
+                saved_err(),
+            )? {
+                Some(()) => {}
+                None => return Err(saved_err()),
+            }
             self.saved_job(id, expected_version + 1, "completed")
         })
     }
@@ -10195,6 +10403,10 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         Box::pin(async move { self.inbox_now() })
     }
 
+    fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {
+        Box::pin(async move { self.work_now() })
+    }
+
     fn set_inbox_state<'a>(
         &'a self,
         id: &'a str,
@@ -10714,7 +10926,23 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             let receipt =
                 initial_count_assign_receipt(&data, id, expected_version, record_version)?;
             let saved = after_write(self.initial_count_flow_now(id), count_receipt_err())?;
-            if saved.record_id == id && saved.version == receipt.version {
+            let want_key = step_key.trim();
+            let want_user = user_id.trim();
+            let step = saved.steps.iter().find(|step| step.key == want_key);
+            let primary = step.and_then(|step| step.primary.as_ref());
+            let want_reason = match primary {
+                Some(person) => format!("{} → {}", reason.trim(), person.name),
+                None => String::new(),
+            };
+            let event_ok = saved.history.iter().any(|row| {
+                row.action == "assign" && row.step == want_key && row.reason == want_reason
+            });
+            if saved.record_id == id
+                && saved.version == receipt.version
+                && saved.record_version == record_version
+                && matches!(primary, Some(person) if person.user_id == want_user)
+                && event_ok
+            {
                 Ok(receipt)
             } else {
                 Err(count_receipt_err())
@@ -11398,6 +11626,59 @@ mod tests {
             stub.calls()[0].1,
             "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/workspace"
         );
+    }
+
+    #[test]
+    fn work_parses_items_with_optional_fields() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":[{"id":"job1","type":"field_service","title":"Field visit · Pump","detail":"Site A · Acme","href":"/field-service/job1","status":"open","updatedAt":1720000000000,"queue":"todo","canAct":true,"responsibleQueue":"Assigned technician","relationships":["assigned"],"nextAction":"Continue scheduled field visit","dueAt":1720003600000,"blocker":null},{"id":"agr1","type":"field_service","title":"Agreement review · City","detail":"Acme · 2026-01-01 to 2026-12-31","href":"/field-service","status":"draft","updatedAt":1719990000000,"queue":"waiting","canAct":false,"responsibleQueue":"Independent service manager","relationships":["requested"]}],"workflowSourceIds":["job1"],"context":{}}"#,
+        );
+        let page = run(port(stub.clone()).list_work()).expect("work page");
+        assert_eq!(page.items.len(), 2);
+        let first = &page.items[0];
+        assert_eq!(first.id, "job1");
+        assert_eq!(first.kind, "field_service");
+        assert_eq!(first.queue, "todo");
+        assert!(first.can_act);
+        assert_eq!(
+            first.next_action.as_deref(),
+            Some("Continue scheduled field visit")
+        );
+        assert_eq!(first.due_at, Some(1720003600000));
+        assert_eq!(first.blocker, None);
+        let second = &page.items[1];
+        assert_eq!(second.href, "/field-service");
+        assert_eq!(second.next_action, None);
+        assert_eq!(second.due_at, None);
+        assert_eq!(second.blocker, None);
+        assert_eq!(stub.calls().len(), 1);
+        assert_eq!(
+            stub.calls()[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/work"
+        );
+    }
+
+    #[test]
+    fn work_rejects_malformed_rows() {
+        let bodies = [
+            r#"{"data":[{"id":"job1","type":"field_service","title":"Field visit · Pump","detail":"Site A · Acme","href":"/field-service/job1","status":"open","updatedAt":1,"queue":"bogus","canAct":true,"responsibleQueue":"Assigned technician","relationships":["assigned"]}],"context":{}}"#,
+            r#"{"data":[{"id":"job1","type":"field_service","title":"Field visit · Pump","detail":"Site A · Acme","href":"/field-service/job1","status":"open","updatedAt":1,"queue":"todo","responsibleQueue":"Assigned technician","relationships":["assigned"]}],"context":{}}"#,
+            r#"{"data":[{"id":"job1","type":"field_service","title":"Field visit · Pump","detail":"Site A · Acme","href":"/field-service/job1","status":"open","updatedAt":1,"queue":"todo","canAct":true,"responsibleQueue":"Assigned technician","relationships":["assigned"],"dueAt":"soon"}],"context":{}}"#,
+            r#"{"data":[{"id":"job1","type":"field_service","title":"Field visit · Pump","detail":"Site A · Acme","href":"/field-service/job1","status":"open","updatedAt":1,"queue":"todo","canAct":true,"responsibleQueue":"Assigned technician","relationships":["assigned"],"blocker":7}],"context":{}}"#,
+            r#"{"data":{"items":[]},"context":{}}"#,
+            r#"{"context":{}}"#,
+        ];
+        for body in bodies {
+            let stub = Stub::new(200, body);
+            assert!(
+                matches!(
+                    run(port(stub).list_work()),
+                    Err(ServiceError::Unavailable(_))
+                ),
+                "{body}"
+            );
+        }
     }
 
     #[test]
@@ -12386,6 +12667,10 @@ mod tests {
             ),
             (
                 200,
+                r#"{"context":{"companyId":"co1"},"receipt":{"id":"job1","status":"completed","version":5},"order":{"id":"job1","status":"completed","version":5},"event":{"version":5,"action":"complete","actorId":"tech1","reason":"Work finished and tested","status":"completed","technicianId":"tech1","scheduledAt":1700003600000,"laborMinutes":90,"evidence":"Photo of repaired compressor","customerConfirmation":"Site manager confirmed by phone"}}"#,
+            ),
+            (
+                200,
                 r#"{"data":{"order":{"id":"job1","version":5,"status":"completed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
             ),
         ]);
@@ -12402,7 +12687,7 @@ mod tests {
         assert_eq!(job.status, "completed");
         assert_eq!(job.version, 5);
         let calls = stub.calls();
-        assert_eq!(calls.len(), 2);
+        assert_eq!(calls.len(), 3);
         assert_eq!(calls[0].0, "POST");
         assert_eq!(
             calls[0].1,
@@ -12421,6 +12706,76 @@ mod tests {
         assert_eq!(sent["laborMinutes"], 90);
         assert_eq!(sent["expectedVersion"], 4);
         assert_eq!(calls[1].0, "GET");
+        assert!(calls[1].1.ends_with("/field-service/visits/key-complete-1"));
+        assert_eq!(calls[2].0, "GET");
+    }
+
+    #[test]
+    fn complete_visit_unverified_when_stored_evidence_differs() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"context":{"companyId":"co1"},"receipt":{"id":"job1","status":"completed","version":5},"order":{"id":"job1","status":"completed","version":5},"event":{"version":5,"action":"complete","actorId":"tech1","reason":"Work finished and tested","status":"completed","technicianId":"tech1","scheduledAt":1700003600000,"laborMinutes":90,"evidence":"Different evidence captured","customerConfirmation":"Site manager confirmed by phone"}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).complete_visit(
+            "job1",
+            4,
+            90,
+            "Photo of repaired compressor",
+            "Site manager confirmed by phone",
+            "Work finished and tested",
+            "key-evidence-1",
+        ))
+        .expect_err("stored evidence differs must be saved but unverified");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the visit completion receipt could not be verified. Refresh the job."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn complete_visit_unverified_when_stored_actor_differs_from_stamped_user() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"context":{"companyId":"co1"},"receipt":{"id":"job1","status":"completed","version":5},"order":{"id":"job1","status":"completed","version":5},"event":{"version":5,"action":"complete","actorId":"tech1","reason":"Work finished and tested","status":"completed","technicianId":"tech1","scheduledAt":1700003600000,"laborMinutes":90,"evidence":"Photo of repaired compressor","customerConfirmation":"Site manager confirmed by phone"}}"#,
+            ),
+        ]);
+        let err = run(
+            seq_port(stub.clone())
+                .with_context_user("user1")
+                .complete_visit(
+                    "job1",
+                    4,
+                    90,
+                    "Photo of repaired compressor",
+                    "Site manager confirmed by phone",
+                    "Work finished and tested",
+                    "key-actor-1",
+                ),
+        )
+        .expect_err("stored actor differs from stamped user");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the visit completion receipt could not be verified. Refresh the job."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
     }
 
     #[test]
@@ -13040,6 +13395,10 @@ mod tests {
             (
                 200,
                 r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"context":{"companyId":"co1"},"receipt":{"id":"job1","status":"completed","version":5},"order":{"id":"job1","status":"completed","version":5},"event":{"version":5,"action":"complete","actorId":"tech1","reason":"Work finished and tested","status":"completed","technicianId":"tech1","scheduledAt":1700003600000,"laborMinutes":90,"evidence":"Photo of repaired compressor","customerConfirmation":"Site manager confirmed by phone"}}"#,
             ),
             (
                 200,
@@ -16254,6 +16613,76 @@ mod tests {
         let second = run_once();
         assert_eq!(first, second);
         assert_eq!(first.id, "service-order-k1");
+    }
+
+    #[test]
+    fn create_order_posts_then_reads_back_with_stamped_actor() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+            ),
+            (200, order_readback_text()),
+        ]);
+        let receipt = run(
+            seq_port(stub.clone())
+                .with_context_user("user1")
+                .create_order(
+                    "ticket1",
+                    2,
+                    "party1",
+                    "agr1",
+                    2,
+                    None,
+                    "Compressor fault",
+                    "Plant 2",
+                    "tech1",
+                    None,
+                    "k1",
+                ),
+        )
+        .expect("order created by stamped actor");
+        assert_eq!(receipt.id, "service-order-k1");
+        assert_eq!(receipt.status, "open");
+        assert_eq!(receipt.version, 1);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn create_order_unverified_when_stored_actor_differs_from_stamped_user() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"service-order-k1","status":"open","version":1},"context":{}}"#,
+            ),
+            (200, order_readback_text()),
+        ]);
+        let err = run(
+            seq_port(stub.clone())
+                .with_context_user("user2")
+                .create_order(
+                    "ticket1",
+                    2,
+                    "party1",
+                    "agr1",
+                    2,
+                    None,
+                    "Compressor fault",
+                    "Plant 2",
+                    "tech1",
+                    None,
+                    "k1",
+                ),
+        )
+        .expect_err("stored actor differs from stamped user");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the service order receipt could not be verified. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
     }
 
     fn executive_query(metric: ExecutiveMetric) -> ExecutiveQuery {

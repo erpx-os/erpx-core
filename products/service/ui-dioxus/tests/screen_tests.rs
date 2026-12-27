@@ -3532,6 +3532,10 @@ const W_COMPLETED: (u16, &str) = (
     200,
     r#"{"data":{"id":"job1","status":"completed","version":5},"context":{}}"#,
 );
+const W_COMPLETE_VISIT: (u16, &str) = (
+    200,
+    r#"{"context":{"companyId":"co1"},"receipt":{"id":"job1","status":"completed","version":5},"order":{"id":"job1","status":"completed","version":5},"event":{"version":5,"action":"complete","actorId":"tech1","reason":"Work finished and tested","status":"completed","technicianId":"tech1","scheduledAt":1700003600000,"laborMinutes":90,"evidence":"Photo of repaired compressor","customerConfirmation":"Site manager confirmed by phone"}}"#,
+);
 
 fn w_rel(id: &str, version: i64) -> String {
     format!(
@@ -3694,7 +3698,7 @@ fn http_visit_action_rejects_wrong_receipt_without_readback() {
 
 #[test]
 fn http_complete_visit_posts_then_rereads() {
-    let seq = SeqB::new(&[W_COMPLETED, (200, &w_job("completed", 5))]);
+    let seq = SeqB::new(&[W_COMPLETED, W_COMPLETE_VISIT, (200, &w_job("completed", 5))]);
     let port = seq_http(seq.clone());
     let job = run(port.complete_visit(
         "job1",
@@ -3709,7 +3713,7 @@ fn http_complete_visit_posts_then_rereads() {
     assert_eq!(job.status, "completed");
     assert_eq!(job.version, 5);
     let calls = seq.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert!(calls[0].0.contains(r#""action":"complete""#));
     assert!(calls[0].0.contains(r#""laborMinutes":90"#));
     assert!(calls[0].0.contains(r#""expectedVersion":4"#));
@@ -3727,8 +3731,44 @@ fn http_complete_visit_posts_then_rereads() {
     assert_eq!(calls[1].0, "GET");
     assert_eq!(
         calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/visits/kcomplete-1"
+    );
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(
+        calls[2].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/orders/job1/detail"
     );
+}
+
+#[test]
+fn http_complete_visit_unverified_when_stored_evidence_differs() {
+    let seq = SeqB::new(&[
+        W_COMPLETED,
+        (
+            200,
+            r#"{"context":{"companyId":"co1"},"receipt":{"id":"job1","status":"completed","version":5},"order":{"id":"job1","status":"completed","version":5},"event":{"version":5,"action":"complete","actorId":"tech1","reason":"Work finished and tested","status":"completed","technicianId":"tech1","scheduledAt":1700003600000,"laborMinutes":90,"evidence":"Different evidence captured","customerConfirmation":"Site manager confirmed by phone"}}"#,
+        ),
+    ]);
+    let port = seq_http(seq.clone());
+    let err = run(port.complete_visit(
+        "job1",
+        4,
+        90,
+        "Photo of repaired compressor",
+        "Site manager confirmed by phone",
+        "Work finished and tested",
+        "kcomplete-evidence-1",
+    ))
+    .expect_err("stored evidence differs must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the visit completion receipt could not be verified. Refresh the job."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
 }
 
 #[test]
@@ -5987,6 +6027,8 @@ const INITIAL_FLOW_STEP: &str = r#"{"key":"draft","action":"Prepare count","role
 
 const INITIAL_FLOW_STEP2: &str = r#"{"key":"submitted","action":"Review count","role":"reviewer","allowedRoles":["stock-reviewer"],"teamName":"Stock","primary":null,"candidates":[{"userId":"rev1","name":"Reviewer One","teamId":null,"teamName":"Stock"}],"status":"upcoming","blocker":null}"#;
 
+const INITIAL_FLOW_STEP2_ASSIGNED: &str = r#"{"key":"submitted","action":"Review count","role":"reviewer","allowedRoles":["stock-reviewer"],"teamName":"Stock","primary":{"userId":"rev1","name":"Reviewer One","teamId":null,"teamName":"Stock"},"candidates":[{"userId":"rev1","name":"Reviewer One","teamId":null,"teamName":"Stock"}],"status":"upcoming","blocker":null}"#;
+
 fn initial_json(template: &str) -> String {
     template.replace("XXX_PRODUCTS", INITIAL_PRODUCTS_JSON)
 }
@@ -6000,6 +6042,15 @@ fn initial_record_body(record: &str) -> String {
         r#"{{"data":{},"context":{{}}}}"#,
         workspace.replace("XXX_PRODUCTS", INITIAL_PRODUCTS_JSON)
     )
+}
+
+fn initial_flow_assigned_body(version: i64) -> String {
+    initial_flow_body(version)
+        .replace(INITIAL_FLOW_STEP2, INITIAL_FLOW_STEP2_ASSIGNED)
+        .replace(
+            r#""history":[]"#,
+            r#""history":[{"action":"assign","actorName":"Manager One","at":1735689600000,"reason":"Assign reviewer → Reviewer One","step":"submitted"}]"#,
+        )
 }
 
 fn initial_flow_body(version: i64) -> String {
@@ -6470,7 +6521,7 @@ fn initial_assign(
 
 #[test]
 fn http_assign_initial_count_posts_verifies_and_reads_back() {
-    let saved = initial_flow_body(2);
+    let saved = initial_flow_assigned_body(2);
     let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
     let port = seq_http(seq.clone());
     let receipt = initial_assign(&port, "kassign1").expect("assign receipt");
@@ -6527,7 +6578,7 @@ fn http_assign_initial_count_forbidden_stops_after_post() {
 
 #[test]
 fn http_assign_initial_count_replay_same_key_same_receipt() {
-    let saved = initial_flow_body(2);
+    let saved = initial_flow_assigned_body(2);
     let seq = SeqB::new(&[
         (200, INITIAL_ASSIGN_RECEIPT),
         (200, saved.as_str()),
@@ -6554,6 +6605,42 @@ fn http_assign_initial_count_result_unknown_on_reread_mismatch() {
     let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
     let port = seq_http(seq.clone());
     let err = initial_assign(&port, "kassign1").expect_err("reread mismatch must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_assign_initial_count_result_unknown_when_step_primary_differs() {
+    let saved = initial_flow_body(2);
+    let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_assign(&port, "kassign1").expect_err("unassigned step must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_assign_initial_count_result_unknown_when_record_version_differs() {
+    let saved = initial_flow_assigned_body(2).replace(
+        r#""recordVersion":1"#,
+        r#""recordVersion":2"#,
+    );
+    let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_assign(&port, "kassign1").expect_err("record version mismatch must fail");
+    assert!(matches!(err, ServiceError::Unavailable(_)));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_assign_initial_count_result_unknown_when_assign_event_differs() {
+    let saved = initial_flow_assigned_body(2).replace(
+        r#""reason":"Assign reviewer → Reviewer One""#,
+        r#""reason":"Assign reviewer""#,
+    );
+    let seq = SeqB::new(&[(200, INITIAL_ASSIGN_RECEIPT), (200, saved.as_str())]);
+    let port = seq_http(seq.clone());
+    let err = initial_assign(&port, "kassign1").expect_err("assign event mismatch must fail");
     assert!(matches!(err, ServiceError::Unavailable(_)));
     assert_eq!(seq.calls().len(), 2);
 }
