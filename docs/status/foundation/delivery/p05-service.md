@@ -285,3 +285,57 @@ Pushed commits inspected (Fluke, 2026-12-28, all `[skip ci]`, each verified an a
 - Late-P08 deferred register (exhaustive proof, per AGENTS v4.4): signed-in standalone browser drives for `P05-SERVICE-02`.01–.04 including reload and signed-out gate; rendered Shell `[recordSection]` section-only matrix for `.03`.02; Shell mutation loop with Inbox re-read for `.03`.03; live two-window isolation for `.03`.04; J01–J06 entry surfaces; candidate-binary rerun against a restored backup (§3 `-05`). Focused compile/test runs for changed crates remain the now-gate and were not run in this docs-only lane.
 
 **Recommendation unchanged: NO-GO for certifying or releasing the SERVICE family, for retiring any legacy route, and for any certification claim.** §7(e) blockers (1)–(5) stand except that blocker (4)'s `[recordSection]`/`@record` code-absence premise is narrowed as recorded in the table: Shell link resolution now exists in pushed code, while rendered section proof, visit-file purposes, and live drives remain owed. Reviewer next action: execute the §7 PostgreSQL leg command and the rendered Shell section matrix on a permitted company before any readiness change. Until the blockers close, no SERVICE journey may be retired per §4.
+
+## Evidence refresh (2026-12-28, docs-only delta, no acceptance claim)
+
+This append follows the Evidence-979 refresh above and records only
+the scoped Dioxus field-service-routing slice of
+`aaec9c18066c66bc2458687518186a476052c8e4` "Connect scoped Dioxus
+workforce and field-service routes [skip ci]" (parent
+`c834e8d6fb8731ee5a8f82f76aeadb787c7990e3`; 3 files, +1356/-27) and the
+focused UI attempts behind it, plus the later field-service
+completion slice in
+`aea1f493c19fbbe93cb5b0f6bab37c6cf2cb54f7` "Validate field service
+completion and decode work rows with optional due dates [skip ci]"
+(2 files, +523/-7). It reopens no Evidence-979 row and ticks no gate;
+no end-to-end migration is claimed. This lane ran no build/test;
+counts below are as recorded for those commits.
+
+- Pushed support (STATIC): `apps/launcher/src/service.rs` gains
+  `scoped_holding_links_open_the_same_field_service_entries`, and
+  `platform/ui/src/foundation.rs` gains Shell resolution for the
+  exception-support and initial-count section links
+  (`service_shell_resolves_exception_support_and_initial_count_links`,
+  panel-mount test) beside the earlier scoped job-link resolution.
+- Executed focused slice: `launcher-service-bin` 35 passed / 0 failed
+  (all `service::tests`, rerun via `--bin` because `erpx-launcher` has
+  no lib target); in the consolidated `erpx-ui` run the `service_shell`
+  prefix selectors were 5 ok within 91 passed / 1 failed (the one
+  failure was the Projects members fixture, since fixed test-only; see
+  the Projects append).
+- Service HOLD resolved for the failing selector: the later Service
+  segment first recorded one required selector failing
+  (`work_parses_items_with_optional_fields`: a work row omitting
+  `dueAt` was rejected as malformed instead of decoding as optional).
+  The repair in `aea1f493c1` makes an absent `dueAt` decode as
+  optional in `work_item_of` while a present-but-invalid value still
+  fails closed. On that exact postimage the recorded focused rerun
+  passes: lib selectors `create_order` / `work_` / `initial_count`
+  18 passed / 0 failed, including the previously failing selector;
+  `work_rejects_malformed_rows` still passes. The completion and
+  screen groups recorded before the repair (11 and 14 passes, plus a
+  clean check) were not rerun after it; the residual risk is confined
+  to that parser arm, which the rerun covers. No full-target rerun is
+  claimed or required by this append.
+
+Remaining work (Evidence-979 rows stand; nothing here closes a PASS
+sentence): link-resolution code is still not rendered section-only
+proof; the permitted-company live drive, Shell mutation loop with
+Inbox re-read, visit-file purposes matrix and two-window isolation
+remain owed exactly as recorded above, and no disposable-DB leg for
+the completion slice was run. Deferred to stable architecture at late
+P08 (explicit deferred register): signed-in standalone browser drives
+including reload and signed-out gate, rendered `[recordSection]`
+section-only matrix, and candidate-binary rerun. Recommendation
+unchanged: NO-GO for certifying or releasing SERVICE, for retiring
+any legacy route, and for any certification claim.

@@ -381,3 +381,69 @@ Lane 584 proved first live Projects writes: browser work-log create + same-key r
 #### Task-creation evidence (`bce6776cbd`, tested as WIP before commit)
 
 `bce6776cbd` tested as WIP before commit: Projects UI 392/392 (198 lib, 59 rendered, 135 screen); server `project_task_creation` 7; `operations::staff_work_tests` 13 and `project_task_creation::tests` 3; real leased `projects_live_task_creation_workspace_authorized_and_denied_gates` 1 passed; `private-development-api` check passed with warnings. List/command purchase enforcement, live edit-detail options, and browser verification remain pending. This append adds scoped evidence only; it changes no status and replaces no historical record.
+
+## Evidence refresh (2026-12-28, docs-only delta, no acceptance claim)
+
+This append records the Projects slices of
+`aaec9c18066c66bc2458687518186a476052c8e4` "Connect scoped Dioxus
+workforce and field-service routes [skip ci]" (parent
+`c834e8d6fb8731ee5a8f82f76aeadb787c7990e3`; foundation projects
+entry/panel routing),
+`a8c28f2b7184b484dab5797ab4d354156b20542f` "Guard project assignments
+and refresh stale support ticket actions [skip ci]" (2 files, +186/-5;
+here `products/projects/ui/src/screens.rs` assign gate), and
+`4f1cf9ac4bbb494a8461eb26387a900bf5546f32` "Guard task unassignment
+and discard stale ticket assignees on reload [skip ci]" (3 files,
++99/-5; parent `c08596728b9090038d4f1beb07ef725e8209862d`; here
+projects screens/tests). It changes no earlier verdict or residual
+above, ticks no gate, and claims no end-to-end migration. This lane
+ran no build/test; counts below are as recorded for those commits.
+
+- Routing + fixture fix: the consolidated `erpx-ui` run was
+  91 passed / 1 failed; the sole failure,
+  `projects_entry_milestones_members_graph_open_typed_screens_in_the_matching_workspace`,
+  expected the encoded segment `%6demebers` (= `memebers`, misspelled)
+  to open `Members("p1")`. The fixture was corrected test-only
+  (`%6dembers` positive; the misspelling moved to the `Unavailable`
+  loop, production bytes unchanged) and the single exact test passed
+  (1/1). The consolidated 92-test set was NOT rerun after that fix,
+  so no 92/92 claim is made; that one rerun remains owed here.
+- Assign gate (`a8c28f2b71`, STATIC + executed): `assignable_package`
+  accepts only `planned`/`in_progress`; `assign_task_draft` rejects
+  completed/cancelled ("Reopen the milestone before assigning tasks to
+  it.") and any other state ("Reload the work breakdown and try
+  again.") before task/reason/key checks and before any request;
+  `TaskAssign` disables fields and shows the package-state status
+  line. Recorded slices: projects lib 4/4, screen 3/3, rendered 1/1.
+- Unassign gate (landed in `4f1cf9ac4b`, STATIC + executed): at the
+  `a8c28f2b71` pin no client package-state gate for Unassign existed
+  and a terminal-package draft was sent to the server
+  `PROJECT_PACKAGE_TERMINAL` denial; that historic limitation is now
+  superseded. `unassign_task_draft` gates on `assignable_package`
+  (`planned`/`in_progress` only) and rejects terminal packages
+  ("Reopen the milestone before removing tasks from it.") before any
+  request, and the unassign panel blocks on the same gate. The
+  screens and screen-tests sections landed together as the
+  `4f1cf9ac4b` tree. Recorded slices on that merged pair: lib 5/5,
+  screen 8/8 (the first screen run failed to compile before the
+  tests-only section landed; the rerun on the merged pair passed, and
+  the same 8 screen selectors passed again in a later focused
+  re-verification), rendered 1/1, plus
+  `cargo check -p erpx-projects-product-ui` rc0.
+- Counts reconciliation (attempts, not unique tests): 192 UI passes
+  across the focused attempts behind `aaec9c1806`/`a8c28f2b71`
+  (25 launcher-bin + 35 launcher-service-bin + 91 ui-lib + 40 recruit
+  + 1 projects exact rerun), plus 14 additional passes recorded for
+  `a8c28f2b71`, plus 20 focused passes recorded for the
+  `4f1cf9ac4b` pair (selector sets overlap; attempts are not summed
+  into a unique-test total).
+
+Remaining work (all gates above stay as written): disposable-DB
+assign/unassign round trips were not run (planned persist + reload,
+terminal package sends no POST while direct HTTP still server-denies).
+Beyond the named selectors above, no broader product-target pass is
+claimed here. Deferred to stable architecture at late P08 (explicit
+deferred register): exhaustive browser/platform-parity proof and the
+candidate-binary rerun. Recommendation unchanged: GO to release
+review of these slices only; NO-GO for release of Projects, route
+retirement, or any certification claim.

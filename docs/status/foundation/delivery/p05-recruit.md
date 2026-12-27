@@ -318,3 +318,54 @@ Recorded per the board203 `.02` pass condition: `cargo test -p erpx-ui recruit` 
 - Result: 5 passed; 0 failed; 0 ignored; 1023 filtered out.
 - Independent review: a separate review lane re-parsed board203 (card Verification, `.02` unchecked at snapshot), inspected the executed run, and verified ancestry with `foundation.rs` unchanged from ancestor `6efdbf9f1c` to the tested SHA; the prior `shell173` run corroborates the same 5 recruit tests at that ancestor. Review verdict: `.02` proven, TICK by lead only, card not Done.
 - Outstanding, unchanged by this record: `.01` Shell requested-section honoring FAIL (fix queued), `.03` live gateway 200 NOT PROVEN (static chain complete), `.04` foundation stale/other-holding denial proof ABSENT.
+
+## Evidence refresh (2026-12-28, docs-only delta, no acceptance claim)
+
+This append records the Recruit slice of
+`aaec9c18066c66bc2458687518186a476052c8e4` "Connect scoped Dioxus
+workforce and field-service routes [skip ci]" (parent
+`c834e8d6fb8731ee5a8f82f76aeadb787c7990e3`;
+`platform/ui/src/foundation.rs` recruit entry/panel/hire-handoff/
+privacy sections), its focused UI attempts, and the later
+interview-to-selected advancement slice recorded in
+`fd7c496add`. It changes no earlier verdict or residual above, ticks
+no gate, and claims no end-to-end migration. This lane ran no
+build/test; counts below are as recorded for those commits.
+
+- Pushed support (STATIC): foundation recruit entry/panel wiring for
+  the hire-handoff and candidate-privacy sections through the typed
+  port (`recruit_panel_mounts_hire_handoff_and_privacy_section_through_typed_port`,
+  record-section views for candidate privacy and hire handoff).
+- Executed focused slices: in the consolidated `erpx-ui` run the
+  recruit named selectors were ok (`recruit_active` prefix 3 ok,
+  `recruit_id` 1 ok; the one failure was the Projects members fixture,
+  since fixed test-only). The recruit product selectors stopped there
+  were then run as hire-handoff/privacy slices: `screen_tests` 16
+  passed and `rendered_tests` 24 passed, 0 failed. Non-matching
+  selectors in both files were not run there.
+- Interview advancement (`fd7c496add`, STATIC + executed): the
+  Dioxus mirror now follows the owner rule that Interview, Select and
+  Reassign require a current candidate (active status with a valid
+  retention date). Interview is hidden when the candidate is not
+  current, proposal feedback (`can_submit_proposal`) is gated the
+  same way, proposal Accept is hidden when not current while Reject
+  remains available, and Select stays gated on an accepted proposal.
+  Submit paths recheck the same gates before reusing or minting an
+  idempotency key. A malformed `candidate_status` fails the detail
+  read closed; an absent or null value parses as no candidate fact
+  (advisory in the UI only — the server remains the authority and
+  blocks direct callers server-side). Recorded focused rerun on the
+  landed postimages: lib 8 passed, screen 13 passed, rendered 7
+  passed, 0 failed (28 attempts, named selectors only). The
+  offer-stage mirror (`selected` to offered) is still future work in
+  the UI and remains server-enforced; composition/backend and
+  disposable-DB legs were not run for this slice.
+
+Remaining work (residuals above stand unchanged): live PostgreSQL
+round-trips beyond the requisition slice, browser/Blitz drives and the
+candidate-binary rerun remain owed; the recorded passes are named
+selector slices only, not a Recruit suite verdict. Deferred to stable
+architecture at late P08 (explicit deferred register): exhaustive
+browser/platform-parity proof and tier-2 acceptance. Recommendation
+unchanged: GO to release review of the recorded slices only; NO-GO
+for release of Recruit, route retirement, or any certification claim.

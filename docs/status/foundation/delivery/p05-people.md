@@ -1102,3 +1102,38 @@ Limits of this evidence:
 3. Scope is WIP at `007a39284c` (base `bce6776cbd` plus WIP) and the
    permitted-loopback payroll reads only; no broader suite, browser, or
    release claim follows from these counts.
+
+## Evidence refresh (2026-12-28, docs-only delta, no acceptance claim)
+
+This append records only the scoped Dioxus workforce-routing slice of
+`aaec9c18066c66bc2458687518186a476052c8e4` "Connect scoped Dioxus workforce
+and field-service routes [skip ci]" (parent
+`c834e8d6fb8731ee5a8f82f76aeadb787c7990e3`; 3 files, +1356/-27:
+`apps/launcher/src/people.rs`, `apps/launcher/src/service.rs`,
+`platform/ui/src/foundation.rs`) and the focused UI attempts behind it.
+It changes no earlier verdict, count, or lane record above, ticks no
+gate, and claims no end-to-end migration. This lane ran no build/test;
+counts below are as recorded for that commit.
+
+- Pushed support (STATIC): the People launcher mount gains the
+  holding hire-handoff route (`entry_for_holding_hire_handoff`,
+  `hire_handoff_query_ok`, `HireHandoffsView`/`HireHandoffView`) beside
+  the existing clearance, move/review, standalone-bootstrap and
+  HR-settings routes, each failing closed outside its scope.
+- Executed focused slice (isolated target, preimage tree at the
+  parent): `launcher-bin` 25 passed / 0 failed (8 essential People
+  filters; the bare `every_screen...` filter also matched same-named
+  tests in other bin modules). The `launcher-lib` form errored rc101
+  `no library targets found` (bin-only package) and is not a pass.
+  People selectors were not part of the one failing `erpx-ui` test in
+  that attempt (see the Projects append).
+
+Remaining work (all gates above stay exactly as unchecked/checked as
+already written): live authenticated People create/reread against the
+native owner is still not proven (appendix limit 2 stands); no
+browser/Blitz/native drive, disposable-DB round trip, or standalone
+click-through for the new hire-handoff route was run. Deferred to
+stable architecture at late P08 (explicit deferred register): full
+browser-workflow, platform-parity and candidate-binary rerun proof.
+Recommendation unchanged: NO-GO for release, route retirement, or
+certification on this evidence.

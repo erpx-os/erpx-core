@@ -330,3 +330,55 @@ Lane 539 drove Support on the lane 524 bundles: signed-out denied PASS; Shell ti
 #### Write round-trip on live config (lane 578, 2026-12-21)
 
 Lane 578 proved the browser write path on the live dev config: UI ticket create `200` + independent re-read PASS (detail/history render), in-session held-key verbatim replay PASS (identical receipt, no duplicate), stale-version and bogus-source refusals typed PASS. One defect: after `Reload tickets` the UI clears the held idempotency key/intent, so an identical resubmit mints a fresh key and creates a duplicate (lane 585 fixing UI retention). `-04` witnessed now includes the browser create round-trip on the mounted config. Evidence: `.scratch/dev/ember-native/lane578/REPORT.md`.
+
+## Evidence refresh (2026-12-28, docs-only delta, no acceptance claim)
+
+This append records the Support slice of
+`a8c28f2b7184b484dab5797ab4d354156b20542f` "Guard project assignments
+and refresh stale support ticket actions [skip ci]" (2 files, +186/-5;
+here `products/support/ui/src/screens.rs` conflict reload) behind
+parent `aaec9c18066c66bc2458687518186a476052c8e4`, and its
+stale-assignee follow-up in
+`4f1cf9ac4bbb494a8461eb26387a900bf5546f32` "Guard task unassignment
+and discard stale ticket assignees on reload [skip ci]" (3 files,
++99/-5; parent `c08596728b9090038d4f1beb07ef725e8209862d`; here support
+screens). It changes no earlier verdict or residual above, ticks no
+gate, and claims no end-to-end migration. This lane ran no build/test;
+counts below are as recorded for those commits.
+
+- Pushed support (STATIC + executed): `ticket_owner_conflict`
+  (Triage/Reassign) and `ticket_resolve_reopen_conflict`
+  (Resolve/Reopen) scope Conflict handling to those actions; the panel
+  then offers `Reload record` (clearing intent/picked/reason/
+  validation, restarting submit, calling refresh) and disables submit
+  while the conflict stands, so a stale-version resubmit is blocked
+  client-side. Recorded slices: support lib 4/4, screen 2/2.
+- Stale-owner wording, corrected: at the `a8c28f2b71` pin the conflict
+  reload cleared intent/picked/reason/validation but not the panel
+  `owner`/`due`/`held_port` signals; the ticket-record routes keyed
+  `TicketDetailBlock` by `act-{id}` (the SLA-case pane keyed by
+  id+version); cleared `picked` is the action, and the uncleared
+  signal was `owner`. The earlier shorter keying/owner wording is
+  superseded by this corrected form; the underlying same-version
+  stale-`owner` conclusion at that pin was unchanged.
+- Stale-assignee discard (landed in `4f1cf9ac4b`, STATIC + executed):
+  the conflict reload now also clears `owner`/`due`/`held_port`, and
+  the ticket-record routes key `TicketDetailBlock` by
+  `act-{id}-v{version}`, so a same-version eligibility change no
+  longer leaves a stale `owner` preselected from the prior detail.
+  The server still rechecks version (CAS) and eligibility
+  (`SUPPORT_OWNER_INELIGIBLE`) and writes nothing on denial. Recorded
+  slices: lib 4/4, screen 2/2, plus
+  `cargo check -p erpx-platform-composition` rc0. Together with the
+  Projects slices in the Projects append that is 20 recorded focused
+  passes for the `4f1cf9ac4b` pair (attempts, not unique tests).
+
+Remaining work (all gates above stay as written): a disposable-DB
+stale-version/stale-owner reload round trip against the live server
+was not run. Beyond the named selectors above, no broader
+product-target pass is claimed here. Deferred to stable architecture
+at late P08 (explicit deferred register): exhaustive browser-workflow
+and platform-parity verification, including the rendered
+stale-assignee reload flow. Recommendation unchanged: GO to release
+review of these slices only; NO-GO for release of SUPPORT, route
+retirement, or any certification claim.

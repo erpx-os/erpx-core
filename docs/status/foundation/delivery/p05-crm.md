@@ -328,3 +328,40 @@ Retry accounting (one per cause): sandboxed bind denied → one unsandboxed retr
 
 - **Risks:** Blitz interaction/focus/offline unproven (canvas-only, no DOM controls); Blitz font/text legibility open; bundle binds to dirty `graph_editor.rs`.
 - **Next action:** Codex to grant Blitz font/input investigation; DOM widths/focus/offline are confirmed fresh at current bundle bytes.
+
+## Evidence refresh (2026-12-28, docs-only delta, no acceptance claim)
+
+This append records only the CRM slice of
+`c08596728b9090038d4f1beb07ef725e8209862d` "Validate opportunity
+readback after CRM lead qualification [skip ci]" (parent
+`a8c28f2b7184b484dab5797ab4d354156b20542f`; 2 files, +141/-3:
+`products/crm/ui/src/port.rs`,
+`products/crm/ui/tests/screen_tests.rs`). It changes no earlier
+verdict, count, or lane record above, ticks no gate, and claims no
+end-to-end migration. This lane ran no build/test; counts below are
+as recorded for that commit.
+
+- Pushed support (STATIC): the CRM port validates the created
+  opportunity readback after lead qualification
+  (`qualify_creation_readback_matches` / `qualify_readback_matches`:
+  qualified status, opportunity version, reviewed customer,
+  expected-minor value and close date must match the qualification);
+  a mismatched creation readback is unavailable and retryable rather
+  than presented as a successful qualification.
+- Executed focused slices (isolated target): `crm-lib` 7 passed /
+  0 failed (qualify selectors); `crm-screen` 9 passed / 0 failed
+  (`http_qualify_lead` selectors); `cargo check -p
+  erpx-crm-product-ui` rc0 (warnings only, in untouched `screens.rs`).
+  That is 16 recorded focused passes (attempts, not unique tests)
+  plus the check. Non-matching selectors in both targets were not
+  run there.
+
+Remaining work (all gates and residuals above stay as written): the
+browser/DB qualification proofs (qualify an open lead with a reviewed
+customer, mismatch fails closed, same-key replay) were not run.
+Beyond the named selectors above, no broader product-target pass is
+claimed here. Deferred to stable architecture at late P08 (explicit
+deferred register): exhaustive browser-workflow and platform-parity
+verification. Recommendation unchanged: GO to release review of this
+slice only; NO-GO for release of CRM, route retirement, or any
+certification claim.
