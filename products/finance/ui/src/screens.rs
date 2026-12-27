@@ -26885,6 +26885,131 @@ pub fn payable_bucket_legacy_count(rows: &[&PayableAgingBucketRow]) -> usize {
     rows.iter().filter(|row| row.legacy_date_evidence).count()
 }
 
+pub fn build_payable_allocate(
+    row: &PayableAgingBucketRow,
+    detail: &PaymentDetail,
+    amount: &str,
+) -> Result<PreparedPaymentAllocate, String> {
+    if row.outstanding_minor <= 0 {
+        return Err("Choose an outstanding supplier invoice in this bucket.".to_owned());
+    }
+    if detail.payment.kind != "payment" {
+        return Err("Choose an outgoing supplier payment for this invoice.".to_owned());
+    }
+    if detail.payment.currency != row.currency {
+        return Err("The payment currency must match the supplier invoice currency.".to_owned());
+    }
+    let prepared = build_payment_allocate(detail, &row.id, amount)?;
+    if prepared.amount_minor > row.outstanding_minor {
+        return Err("Allocation exceeds the outstanding supplier invoice balance.".to_owned());
+    }
+    Ok(prepared)
+}
+
+pub fn payable_allocate_balance(
+    row_id: &str,
+    before_outstanding_minor: i64,
+    allocated_minor: i64,
+    refreshed: &PayableAgingBucketPage,
+    bucket: &str,
+    as_of: &str,
+) -> Result<i64, String> {
+    let rows = payable_bucket_rows(refreshed, bucket, as_of)
+        .ok_or_else(|| "The refreshed payables do not match this bucket and cutoff.".to_owned())?;
+    if before_outstanding_minor <= 0
+        || allocated_minor <= 0
+        || allocated_minor > before_outstanding_minor
+    {
+        return Err(
+            "The refreshed supplier invoice balance does not match this allocation.".to_owned(),
+        );
+    }
+    let expected = before_outstanding_minor - allocated_minor;
+    let found = rows.iter().find(|row| row.id == row_id);
+    match (expected, found) {
+        (0, None) => Ok(0),
+        (_, Some(row)) if row.outstanding_minor == expected => Ok(expected),
+        _ => Err(
+            "The refreshed supplier invoice balance does not match this allocation.".to_owned(),
+        ),
+    }
+}
+
+pub fn payable_allocate_confirmed(
+    row: &PayableAgingBucketRow,
+    prepared: &PreparedPaymentAllocate,
+    allocated: &AllocatedPayment,
+    before: &PaymentDetail,
+    after: &PaymentDetail,
+    refreshed: &PayableAgingBucketPage,
+    bucket: &str,
+    as_of: &str,
+) -> Result<String, String> {
+    if prepared.invoice_id != row.id
+        || prepared.payment_id != allocated.payment_id
+        || prepared.amount_minor != allocated.allocated_minor
+        || prepared.currency != row.currency
+    {
+        return Err(
+            "Confirmation mismatch: the allocation does not belong to this supplier invoice."
+                .to_owned(),
+        );
+    }
+    let receipt = PaymentAllocateReceipt {
+        allocated: allocated.clone(),
+        input: prepared.clone(),
+        before: before.clone(),
+    };
+    let notice = receipt.notice(after)?;
+    let balance = payable_allocate_balance(
+        &row.id,
+        row.outstanding_minor,
+        allocated.allocated_minor,
+        refreshed,
+        bucket,
+        as_of,
+    )?;
+    Ok(format!(
+        "{} Supplier invoice {} outstanding is now {} in bucket {} as of {}.",
+        notice,
+        row.number,
+        money(balance, &row.currency),
+        bucket,
+        as_of
+    ))
+}
+
+fn payable_allocate_uncertain_line(prepared: &PreparedPaymentAllocate) -> String {
+    format!(
+        "Result unknown: this allocation to supplier invoice {} may already have applied. Try again resends exactly this allocation under the same reference, so it cannot settle twice. Terms are locked until this resolves — reload the aging bucket to see the refreshed balance before changing anything.",
+        prepared.invoice_id
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedPayableAllocate {
+    input: PreparedPaymentAllocate,
+    row: PayableAgingBucketRow,
+    before: PaymentDetail,
+}
+
+#[derive(Clone)]
+struct PayableAllocateAttempt {
+    key: String,
+    prepared: PreparedPayableAllocate,
+}
+
+#[derive(Clone)]
+struct PayableAllocateReceiptState {
+    allocated: AllocatedPayment,
+    prepared: PreparedPayableAllocate,
+}
+
+struct PayableConfirmData {
+    payment: Option<PaymentDetail>,
+    page: PayableAgingBucketPage,
+}
+
 fn payable_bucket_body(page: &PayableAgingBucketPage, bucket: &str, as_of: &str) -> Element {
     match payable_bucket_rows(page, bucket, as_of) {
         None => rsx! {
@@ -26932,6 +27057,501 @@ fn payable_bucket_body(page: &PayableAgingBucketPage, bucket: &str, as_of: &str)
                 }
             }
         },
+    }
+}
+
+#[component]
+fn PayableBucketAllocateView(
+    port: PayPort,
+    page: PayableAgingBucketPage,
+    bucket: String,
+    as_of: String,
+    done: Callback<()>,
+) -> Element {
+    let port = port.0;
+    let mut selected = use_signal(|| None::<String>);
+    let mut payment_in = use_signal(String::new);
+    let mut amount_in = use_signal(String::new);
+    let mut loaded = use_signal(|| None::<PaymentDetail>);
+    let mut load_error = use_signal(|| None::<String>);
+    let mut load_attempt = use_signal(|| None::<String>);
+    let mut load_tick = use_signal(|| 0u64);
+    let mut prepared = use_signal(|| None::<PreparedPayableAllocate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PayableAllocateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<PayableAllocateReceiptState>);
+    let load_port = port.clone();
+    let load_res = use_resource(move || {
+        let p = load_port.clone();
+        async move {
+            let _run = load_tick.read();
+            match load_attempt.read().clone() {
+                Some(id) => Some((id.clone(), p.get_payment_detail(&id).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = load_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*load_res.read()).clone().flatten();
+        let Some((came_id, result)) = outcome else {
+            return;
+        };
+        if came_id != current {
+            return;
+        }
+        load_attempt.set(None);
+        match result {
+            Ok(Some(found)) if found.payment.id == current => {
+                loaded.set(Some(found));
+                load_error.set(None);
+                prepared.set(None);
+                prep_error.set(None);
+            }
+            Ok(_) => {
+                load_error.set(Some(
+                    "That payment was not found in this scope. Enter a payment reference from this holding, then load it again."
+                        .to_owned(),
+                ));
+                loaded.set(None);
+            }
+            Err(error) => {
+                load_error.set(Some(error_line(&error)));
+                loaded.set(None);
+            }
+        }
+    });
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(current) => Some((
+                    current.key.clone(),
+                    p.allocate_payment(
+                        &current.prepared.input.payment_id,
+                        &current.prepared.input.invoice_id,
+                        &current.prepared.input.amount,
+                        current.prepared.input.expected_version,
+                        &current.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(allocated) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(PayableAllocateReceiptState {
+                    allocated,
+                    prepared: current.prepared.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_bucket = bucket.clone();
+    let receipt_as_of = as_of.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let bucket = receipt_bucket.clone();
+        let as_of = receipt_as_of.clone();
+        async move {
+            match receipt.read().clone() {
+                Some(found) => {
+                    let payment = p.get_payment_detail(&found.allocated.payment_id).await;
+                    match payment {
+                        Ok(payment) => Some(
+                            p.list_payable_aging_bucket(&bucket, &as_of)
+                                .await
+                                .map(|page| PayableConfirmData { payment, page }),
+                        ),
+                        Err(error) => Some(Err(error)),
+                    }
+                }
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let choose = Callback::new(move |id: String| {
+        if attempt.peek().is_some() || *latched_uncertain.peek() || receipt.peek().is_some() {
+            return;
+        }
+        selected.set(Some(id));
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let load_payment = Callback::new(move |_: ()| {
+        if attempt.peek().is_some() || *latched_uncertain.peek() || receipt.peek().is_some() {
+            return;
+        }
+        let id = payment_in.read().trim().to_owned();
+        if id.is_empty() {
+            load_error.set(Some(
+                "Enter the outgoing supplier payment reference to load.".to_owned(),
+            ));
+            loaded.set(None);
+            return;
+        }
+        let next_tick = load_tick.read().saturating_add(1);
+        load_attempt.set(Some(id));
+        load_tick.set(next_tick);
+    });
+    let page_for_prepare = page.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        if *latched_uncertain.peek() {
+            if let Some(held) = prepared.read().clone() {
+                prep_error.set(Some(payable_allocate_uncertain_line(&held.input)));
+            }
+            return;
+        }
+        let Some(selected_id) = selected.read().clone() else {
+            prep_error.set(Some(
+                "Choose an outstanding supplier invoice in this bucket.".to_owned(),
+            ));
+            prepared.set(None);
+            return;
+        };
+        let Some(row) = page_for_prepare
+            .items
+            .iter()
+            .find(|row| row.id == selected_id)
+            .cloned()
+        else {
+            prep_error.set(Some(
+                "Choose an outstanding supplier invoice in this bucket.".to_owned(),
+            ));
+            prepared.set(None);
+            return;
+        };
+        let Some(detail) = loaded.read().clone() else {
+            prep_error.set(Some("Load the outgoing supplier payment first.".to_owned()));
+            prepared.set(None);
+            return;
+        };
+        if payment_in.read().trim() != detail.payment.id {
+            prep_error.set(Some(
+                "Load the payment reference entered above first.".to_owned(),
+            ));
+            prepared.set(None);
+            return;
+        }
+        match build_payable_allocate(&row, &detail, &amount_in.read().clone()) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(mut input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| payment_allocate_key(&nonce))
+                {
+                    Some(key) => {
+                        input.key = key;
+                        prepared.set(Some(PreparedPayableAllocate {
+                            input,
+                            row,
+                            before: detail,
+                        }));
+                        prep_error.set(None);
+                        failed.set(None);
+                        load_error.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(PayableAllocateAttempt {
+            key: current.input.key.clone(),
+            prepared: current,
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        if *latched_uncertain.peek() || attempt.peek().is_some() {
+            return;
+        }
+        selected.set(None);
+        payment_in.set(String::new());
+        amount_in.set(String::new());
+        loaded.set(None);
+        load_error.set(None);
+        load_attempt.set(None);
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+        latched_uncertain.set(false);
+        receipt.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.peek().is_some() || *latched_uncertain.peek() || receipt.peek().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let payment_now = payment_in.read().clone();
+    let amount_now = amount_in.read().clone();
+    let loaded_now = loaded.read().clone();
+    let load_error_now = load_error.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || prepared_now.as_ref().is_some_and(|held| {
+            matches!(&failed_now, Some((key, FinanceError::Unavailable(_))) if key == &held.input.key)
+        });
+    let locked = receipt_now.is_some() || uncertain;
+    let selected_row = selected
+        .read()
+        .clone()
+        .and_then(|id| page.items.iter().find(|row| row.id == id));
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Allocate a payment to a supplier invoice" }
+            p { class: "fin-muted", "Choose an outstanding supplier invoice in this bucket, load an outgoing supplier payment, then allocate part or all of the payment outstanding balance to that invoice. This needs finance.write — the server settles only through the payment allocation command and checks the payment version, posted payment journal, invoice, party, currency and both balances. The refreshed bucket then shows the reduced outstanding balance." }
+            if receipt_now.is_none() {
+                if !page.items.is_empty() {
+                    div { class: "fin-void-actions",
+                        for row in page.items.clone() {
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                key: "{row.id}",
+                                disabled: busy || locked,
+                                onclick: move |_| choose.call(row.id.clone()),
+                                "Allocate to {row.number}"
+                            }
+                        }
+                    }
+                }
+                if let Some(row) = selected_row {
+                    p { class: "fin-muted", "Selected supplier invoice {row.number} · {row.counterparty} · outstanding {money(row.outstanding_minor, &row.currency)}" }
+                } else {
+                    p { class: "fin-muted", "No supplier invoice selected." }
+                }
+                label { class: "fin-label", r#for: "fin-payable-allocate-payment", "Outgoing supplier payment reference" }
+                input {
+                    id: "fin-payable-allocate-payment",
+                    class: "fin-input",
+                    value: "{payment_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        if attempt.peek().is_some() || *latched_uncertain.peek() || receipt.peek().is_some() {
+                            return;
+                        }
+                        payment_in.set(event.value());
+                        loaded.set(None);
+                        load_error.set(None);
+                        load_attempt.set(None);
+                        reset_prepared.call(());
+                    },
+                }
+                if let Some(message) = &load_error_now {
+                    p { class: "fin-error", role: "alert", "{message}" }
+                }
+                div { class: "fin-void-actions",
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        disabled: busy || locked,
+                        onclick: move |_| load_payment.call(()),
+                        "Load payment"
+                    }
+                }
+                if let Some(detail) = &loaded_now {
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Payment" } dd { "{detail.payment.number}" } }
+                        div { class: "fin-field", dt { "Status" } dd { "{detail.payment.status}" } }
+                        div { class: "fin-field", dt { "Outstanding" } dd { "{money(detail.payment.outstanding_minor, &detail.payment.currency)}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{detail.version}" } }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-allocate-amount", "Allocation amount" }
+                input {
+                    id: "fin-payable-allocate-amount",
+                    class: "fin-input",
+                    value: "{amount_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        if attempt.peek().is_some() || *latched_uncertain.peek() || receipt.peek().is_some() {
+                            return;
+                        }
+                        amount_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if let Some(message) = &prep_error_now {
+                    p { class: "fin-error", role: "alert", "{message}" }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare allocation"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending allocation request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared allocation" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Supplier invoice" } dd { "{current.row.number}" } }
+                            div { class: "fin-field", dt { "Supplier" } dd { "{current.row.counterparty}" } }
+                            div { class: "fin-field", dt { "Invoice outstanding" } dd { "{money(current.row.outstanding_minor, &current.row.currency)}" } }
+                            div { class: "fin-field", dt { "Payment" } dd { "{current.input.number}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.input.amount_minor, &current.input.currency)}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.input.expected_version}" } }
+                        }
+                        p { class: "fin-muted", "Allocating uses the secure reference held for this prepared allocation. Editing the payment or amount discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Sending…" } else { "Allocate payment" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy || uncertain,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh aging bucket"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.input.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{payable_allocate_uncertain_line(&current.input)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this allocation, so the payment and invoice are unchanged. Try again resends exactly this allocation under the same reference; editing the payment or amount discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy || uncertain,
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh aging bucket"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Allocation receipt" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Supplier invoice" } dd { "{current_receipt.prepared.row.number}" } }
+                        div { class: "fin-field", dt { "Allocated" } dd { "{money(current_receipt.allocated.allocated_minor, &current_receipt.prepared.input.currency)}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the refreshed payment and aging bucket…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The server returned a receipt, but the refreshed balances could not be re-read ({error_line(error)}). Reload this aging bucket before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(data))) => match &data.payment {
+                            None => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "The server returned a receipt, but the payment could not be found on re-read. Reload this aging bucket before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                            Some(found) => match payable_allocate_confirmed(&current_receipt.prepared.row, &current_receipt.prepared.input, &current_receipt.allocated, &current_receipt.prepared.before, found, &data.page, &bucket, &as_of) {
+                                Ok(notice) => rsx! {
+                                    p { class: "fin-balance-ok", role: "status", "{notice}" }
+                                    button { class: "fin-btn", onclick: move |_| refresh_cb.call(()), "Refresh aging bucket" }
+                                },
+                                Err(message) => rsx! {
+                                    div { class: "fin-void-fail",
+                                        p { class: "fin-error", role: "alert", "{message} Reload this aging bucket before doing anything else with it." }
+                                        div { class: "fin-void-actions",
+                                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                        }
+                                    }
+                                },
+                            },
+                        },
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -27110,7 +27730,10 @@ fn AgingBucketRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: S
                                         Some((_, Err(error))) => rsx! { {fail_block(error, retry_bucket)} },
                                         Some(((_, as_of), Ok(page))) => match page {
                                             AgingBucketPageData::Receivable(receivable) => rsx! { {receivable_bucket_body(receivable, bucket, &as_of)} },
-                                            AgingBucketPageData::Payable(payable) => rsx! { {payable_bucket_body(payable, bucket, &as_of)} },
+                                            AgingBucketPageData::Payable(payable) => rsx! {
+                                                {payable_bucket_body(payable, bucket, &as_of)}
+                                                PayableBucketAllocateView { key: "{bucket}-{as_of}", port: PayPort(port.clone()), page: payable.clone(), bucket: bucket.to_owned(), as_of: as_of.clone(), done: retry_bucket }
+                                            },
                                         },
                                     }
                                 },
@@ -64710,6 +65333,212 @@ mod expense_new_tests {
         page.items[0].legacy_date_evidence = true;
         let refs: Vec<&PayableAgingBucketRow> = page.items.iter().collect();
         assert_eq!(payable_bucket_legacy_count(&refs), 1);
+    }
+
+    fn payable_payment_detail(
+        kind: &str,
+        currency: &str,
+        status: &str,
+        write: bool,
+    ) -> PaymentDetail {
+        PaymentDetail {
+            payment: Payment {
+                id: "pay-1".to_owned(),
+                number: "PAY-1".to_owned(),
+                kind: kind.to_owned(),
+                counterparty: "SupplierCo".to_owned(),
+                payment_date: "2026-04-10".to_owned(),
+                amount_minor: 50000,
+                outstanding_minor: 50000,
+                currency: currency.to_owned(),
+                status: status.to_owned(),
+            },
+            withheld_minor: 0,
+            bank_account: Some("bank-1".to_owned()),
+            journal_id: Some("journal-1".to_owned()),
+            party_id: Some("party-9".to_owned()),
+            party_code: Some("SUP-1".to_owned()),
+            settlement_invoice_id: None,
+            version: 3,
+            created_by: "creator-1".to_owned(),
+            approved_by: None,
+            released_by: None,
+            allocations: Vec::new(),
+            access: access(write),
+            current_user_id: Some("user-1".to_owned()),
+        }
+    }
+
+    #[test]
+    fn payable_allocate_builds_only_for_outgoing_payment_in_invoice_currency() {
+        let row = payable_bucket_row("inv-1", "THB", "2026-03-01", 40000);
+        let detail = payable_payment_detail("payment", "THB", "released", true);
+        let built = build_payable_allocate(&row, &detail, "250.00").expect("build");
+        assert_eq!(built.payment_id, "pay-1");
+        assert_eq!(built.invoice_id, "inv-1");
+        assert_eq!(built.amount_minor, 25000);
+        assert_eq!(built.currency, "THB");
+        assert_eq!(built.expected_version, 3);
+        assert!(build_payable_allocate(&row, &detail, "400.01").is_err());
+        assert!(
+            build_payable_allocate(
+                &row,
+                &payable_payment_detail("receipt", "THB", "released", true),
+                "10.00"
+            )
+            .is_err()
+        );
+        assert!(
+            build_payable_allocate(
+                &row,
+                &payable_payment_detail("payment", "USD", "released", true),
+                "10.00"
+            )
+            .is_err()
+        );
+        assert!(
+            build_payable_allocate(
+                &row,
+                &payable_payment_detail("payment", "THB", "draft", true),
+                "10.00"
+            )
+            .is_err()
+        );
+        assert!(
+            build_payable_allocate(
+                &row,
+                &payable_payment_detail("payment", "THB", "released", false),
+                "10.00"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn payable_allocate_refresh_requires_exact_reduced_balance() {
+        let row = payable_bucket_row("inv-1", "THB", "2026-03-01", 40000);
+        let before = payable_payment_detail("payment", "THB", "released", true);
+        let mut prepared = build_payable_allocate(&row, &before, "250.00").expect("build");
+        prepared.key = "test-key".to_owned();
+        let allocated = AllocatedPayment {
+            payment_id: "pay-1".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+            allocated_minor: 25000,
+        };
+        let mut after = before.clone();
+        after.version = 4;
+        after.payment.outstanding_minor = 25000;
+        after.allocations = vec![PaymentAllocation {
+            id: "allocation-test-key".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+            invoice_number: "AP-inv-1".to_owned(),
+            status: "settled".to_owned(),
+            amount_minor: 25000,
+            created_at: 0,
+        }];
+        let page_with = |outstanding: i64| PayableAgingBucketPage {
+            items: vec![payable_bucket_row("inv-1", "THB", "2026-03-01", outstanding)],
+            access: Access::none(),
+        };
+        let notice = payable_allocate_confirmed(
+            &row,
+            &prepared,
+            &allocated,
+            &before,
+            &after,
+            &page_with(15000),
+            "31-60",
+            "2026-04-15",
+        )
+        .expect("notice");
+        assert!(notice.contains("150.00 THB"));
+        assert!(notice.contains("AP-inv-1"));
+        assert!(
+            payable_allocate_confirmed(
+                &row,
+                &prepared,
+                &allocated,
+                &before,
+                &after,
+                &page_with(40000),
+                "31-60",
+                "2026-04-15",
+            )
+            .is_err()
+        );
+        assert!(
+            payable_allocate_confirmed(
+                &row,
+                &prepared,
+                &allocated,
+                &before,
+                &after,
+                &page_with(14999),
+                "31-60",
+                "2026-04-15",
+            )
+            .is_err()
+        );
+        let empty = PayableAgingBucketPage {
+            items: Vec::new(),
+            access: Access::none(),
+        };
+        assert!(
+            payable_allocate_confirmed(
+                &row,
+                &prepared,
+                &allocated,
+                &before,
+                &after,
+                &empty,
+                "31-60",
+                "2026-04-15",
+            )
+            .is_err()
+        );
+        assert!(
+            payable_allocate_confirmed(
+                &row,
+                &prepared,
+                &allocated,
+                &before,
+                &after,
+                &page_with(15000),
+                "61-90",
+                "2026-04-15",
+            )
+            .is_err()
+        );
+        let mut full = build_payable_allocate(&row, &before, "400.00").expect("full");
+        full.key = "full-key".to_owned();
+        let full_allocated = AllocatedPayment {
+            payment_id: "pay-1".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+            allocated_minor: 40000,
+        };
+        let mut full_after = before.clone();
+        full_after.version = 4;
+        full_after.payment.outstanding_minor = 10000;
+        full_after.allocations = vec![PaymentAllocation {
+            id: "allocation-full-key".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+            invoice_number: "AP-inv-1".to_owned(),
+            status: "settled".to_owned(),
+            amount_minor: 40000,
+            created_at: 0,
+        }];
+        let full_notice = payable_allocate_confirmed(
+            &row,
+            &full,
+            &full_allocated,
+            &before,
+            &full_after,
+            &empty,
+            "31-60",
+            "2026-04-15",
+        )
+        .expect("full notice");
+        assert!(full_notice.contains("0.00 THB"));
     }
 
     #[test]
