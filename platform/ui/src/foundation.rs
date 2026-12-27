@@ -48535,8 +48535,16 @@ mod tests {
                 let mut reply = String::from(
                     "{\"data\":{\"id\":\"order-1\",\"status\":\"awaiting_qc\",\"version\":",
                 );
+                let labor = shop_field(body, "laborCost");
+                let overhead = shop_field(body, "overheadCost");
+                let journaled = labor.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+                    || overhead.bytes().any(|byte| (b'1'..=b'9').contains(&byte));
                 reply.push_str(&version.to_string());
-                reply.push_str(",\"journalId\":null},\"context\":");
+                if journaled {
+                    reply.push_str(",\"journalId\":\"jr-shop\"},\"context\":");
+                } else {
+                    reply.push_str(",\"journalId\":null},\"context\":");
+                }
                 reply.push_str(shop_context());
                 reply.push('}');
                 return Ok(erpx_client::TransportResponse {

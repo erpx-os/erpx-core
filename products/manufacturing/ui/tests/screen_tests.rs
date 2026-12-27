@@ -3173,7 +3173,7 @@ fn http_reserve_and_issue_post_real_commands() {
 fn http_report_qc_rework_complete_post_real_commands() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
     );
     let port = http(rec.clone());
     let report = ReportOrder {
@@ -3185,7 +3185,7 @@ fn http_report_qc_rework_complete_post_real_commands() {
     let done = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-001"))
         .expect("report order");
     assert_eq!(done.status, "awaiting_qc");
-    assert_eq!(done.journal_id, None);
+    assert_eq!(done.journal_id.as_deref(), Some("jr-report"));
     let calls = rec.calls();
     assert_eq!(
         calls[0].1,
@@ -3292,6 +3292,19 @@ fn http_order_execution_receipts_bind_status_version_and_id() {
     let err = run(port.issue_order("ord1", 2, "issue materials", None, &[], "key-issue-00003"))
         .expect_err("wrong id must fail");
     assert!(matches!(err, ManufacturingError::Unavailable(_)));
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":null},"context":{}}"#,
+    );
+    let port = http(rec);
+    let err = run(port.issue_order("ord1", 2, "issue materials", None, &[], "key-issue-00006"))
+        .expect_err("issue without journal must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned()
+        )
+    );
     let rec = Rec::new(
         200,
         r#"{"data":{"id":"ord1","status":"awaiting_qc","version":9,"journalId":null},"context":{}}"#,
@@ -4551,14 +4564,14 @@ fn http_issue_order_write_paths() {
 fn http_report_order_write_paths() {
     let report = report_draft();
     let (port, rec) = ok_port(
-        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
     );
     let done = run(port.report_order("ord1", 3, "run finished", None, &report, "key-report-1001"))
         .expect("report order");
     assert_eq!(done.id, "ord1");
     assert_eq!(done.status, "awaiting_qc");
     assert_eq!(done.version, 4);
-    assert_eq!(done.journal_id, None);
+    assert_eq!(done.journal_id.as_deref(), Some("jr-report"));
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].0.starts_with("POST "));
@@ -4811,7 +4824,7 @@ fn http_order_evidence_write_paths() {
     let report = report_draft();
     let evidence = vec!["set-1".to_owned(), "set-2".to_owned()];
     let (port, rec) = ok_port(
-        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
     );
     let done = run(port.report_order_evidence(
         "ord1",
@@ -4894,7 +4907,7 @@ fn http_order_evidence_write_paths() {
         .0
         .contains(r#""attachmentSetIds":["set-1","set-2"]"#));
     let (port, rec) = ok_port(
-        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#,
+        r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr-report"},"context":{}}"#,
     );
     let _done = run(port.report_order_evidence(
         "ord1",

@@ -2986,6 +2986,35 @@ fn bound_production_status(
     Ok(command)
 }
 
+fn bound_report_status(
+    body: &str,
+    id: &str,
+    expected_version: i64,
+    journal_expected: bool,
+) -> Result<OrderCommand, ManufacturingError> {
+    let command = bound_order_status(body, id, expected_version, "awaiting_qc")?;
+    if command.journal_id.is_some() != journal_expected {
+        return Err(ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned(),
+        ));
+    }
+    Ok(command)
+}
+
+fn bound_issue_status(
+    body: &str,
+    id: &str,
+    expected_version: i64,
+) -> Result<OrderCommand, ManufacturingError> {
+    let command = bound_order_status(body, id, expected_version, "in_progress")?;
+    if command.journal_id.is_none() {
+        return Err(ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned(),
+        ));
+    }
+    Ok(command)
+}
+
 fn order_common(
     id: &str,
     expected_version: i64,
@@ -5489,7 +5518,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             }
             let suffix = format!("/manufacturing/orders/{}/issue", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            bound_order_status(&reply.body, id, expected_version, "in_progress")
+            bound_issue_status(&reply.body, id, expected_version)
         })
     }
 
@@ -5544,8 +5573,10 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                         .collect(),
                 );
             }
+            let journal_expected = decimal_ok(&report.labor_cost, 2, false)
+                || decimal_ok(&report.overhead_cost, 2, false);
             let reply = self.post("/production", key, &body)?;
-            bound_production_status(&reply.body, id, expected_version, "awaiting_qc")
+            bound_report_status(&reply.body, id, expected_version, journal_expected)
         })
     }
 
@@ -7397,6 +7428,41 @@ mod tests {
         ))
         .expect("report without journal");
         assert_eq!(done.journal_id, None);
+        let costed = ReportOrder {
+            output_quantity: "1".to_owned(),
+            scrap_quantity: "0".to_owned(),
+            labor_cost: "30.00".to_owned(),
+            overhead_cost: "0".to_owned(),
+        };
+        let journaled =
+            r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":"jr9"},"context":{}}"#;
+        let done = run(port(journaled).report_order(
+            "ord1",
+            3,
+            "run finished",
+            None,
+            &costed,
+            "key-report-2003",
+        ))
+        .expect("costed report with journal");
+        assert_eq!(done.journal_id.as_deref(), Some("jr9"));
+        let clean =
+            r#"{"data":{"id":"ord1","status":"awaiting_qc","version":4,"journalId":null},"context":{}}"#;
+        let err = run(port(clean).report_order(
+            "ord1",
+            3,
+            "run finished",
+            None,
+            &costed,
+            "key-report-2004",
+        ))
+        .expect_err("costed report without journal must fail");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -7635,7 +7701,7 @@ mod tests {
     #[test]
     fn tracked_issue_and_pass_qc_require_allocations() {
         let issue_body =
-            r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":null},"context":{}}"#;
+            r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":"jr-issue"},"context":{}}"#;
         assert!(matches!(
             run(port(issue_body).issue_order_tracked(
                 "ord1",
@@ -7683,6 +7749,24 @@ mod tests {
             )),
             Err(ManufacturingError::Invalid(_))
         ));
+        let unjournaled =
+            r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":null},"context":{}}"#;
+        let err = run(port(unjournaled).issue_order_tracked(
+            "ord1",
+            2,
+            "issue materials",
+            None,
+            &[allocation.clone()],
+            true,
+            "key-issue-2005",
+        ))
+        .expect_err("tracked issue without journal must fail");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
         let done = run(port(issue_body).issue_order_tracked(
             "ord1",
             2,
@@ -7694,6 +7778,7 @@ mod tests {
         ))
         .expect("tracked issue with lot");
         assert_eq!(done.status, "in_progress");
+        assert_eq!(done.journal_id.as_deref(), Some("jr-issue"));
         let pass_body =
             r#"{"data":{"id":"ord1","status":"completed","version":5,"journalId":null},"context":{}}"#;
         assert!(matches!(
