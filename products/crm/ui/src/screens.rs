@@ -3405,7 +3405,18 @@ impl PartialEq for OppPort {
 
 #[component]
 fn LeadOpportunity(port: OppPort, holding_slug: String, lead_id: String) -> Element {
-    OpportunityPanel(port.0, holding_slug, lead_id)
+    let scope = source_fingerprint(&[lead_scope_key(&port.0, &holding_slug), lead_id.clone()]);
+    rsx! {
+        for identity in [scope] {
+            OpportunityWorkspace {
+                key: "{identity}",
+                port: port.clone(),
+                holding_slug: holding_slug.clone(),
+                lead_id: lead_id.clone(),
+                stamp_now: identity.clone(),
+            }
+        }
+    }
 }
 
 fn qualified_target(receipt: &LeadQualifyReceipt, lead: &str, row: &Opportunity) -> bool {
@@ -3427,13 +3438,21 @@ pub fn OpportunityPanel(
 ) -> Element {
     let scope = source_fingerprint(&[lead_scope_key(&port, &holding_slug), lead_id.clone()]);
     rsx! {
-        for identity in [scope] {
-            OpportunityWorkspace {
-                key: "{identity}",
-                port: OppPort(port.clone()),
+        div {
+            for identity in [scope.clone()] {
+                OpportunityWorkspace {
+                    key: "{identity}",
+                    port: OppPort(port.clone()),
+                    holding_slug: holding_slug.clone(),
+                    lead_id: lead_id.clone(),
+                    stamp_now: identity.clone(),
+                }
+            }
+            LeadActivities {
+                key: "opp-activities-{scope}",
+                port: ActivitiesPort(port.clone()),
                 holding_slug: holding_slug.clone(),
                 lead_id: lead_id.clone(),
-                stamp_now: identity.clone(),
             }
         }
     }

@@ -2302,6 +2302,12 @@ fn detail_elements(
             div { class: "sal-field", dt { "Counterparty" } dd { "{counterparty_of(detail)}" } }
             div { class: "sal-field", dt { "State" } dd { "{doc.state}" } }
             div { class: "sal-field", dt { "Version" } dd { "{version}" } }
+            if let Some(approved_by) = &detail.approved_by {
+                div { class: "sal-field", dt { "Approved by" } dd { "{approved_by}" } }
+            }
+            if let Some(discount_approved_by) = &detail.discount_approved_by {
+                div { class: "sal-field", dt { "Discount approved by" } dd { "{discount_approved_by}" } }
+            }
             if !detail.order_date.is_empty() {
                 div { class: "sal-field", dt { "Order date" } dd { "{detail.order_date}" } }
             }
@@ -25480,6 +25486,9 @@ mod dl_screen_tests {
             subtotal_minor: 1000,
             tax_minor: 70,
             discount_approval_required: false,
+            approved_by: None,
+            discount_approved_by: None,
+            discount_approved_at: None,
             lines,
         }
     }

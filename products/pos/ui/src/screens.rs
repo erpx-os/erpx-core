@@ -818,6 +818,7 @@ pub fn pay_cancel_ready(
     payment_version: i64,
 ) -> bool {
     ticket.can_sell
+        && !pay.provider_confirmed
         && pay_action_eligible(pay)
         && !payment_id.is_empty()
         && payment_version >= 1
@@ -14832,6 +14833,9 @@ mod tests {
             "Stripe payment confirmed · accounting pending"
         );
         assert_eq!(pay_cancel_label(&confirmed), "Check accounting result");
+        let open = ticket(10000, Vec::new(), Vec::new(), true);
+        assert!(pay_cancel_ready(&open, &pending, "pay-1", 2));
+        assert!(!pay_cancel_ready(&open, &confirmed, "pay-1", 2));
         let mut succeeded = confirmed.clone();
         succeeded.state = "succeeded".to_owned();
         assert_eq!(pay_state_label(&succeeded), "succeeded");

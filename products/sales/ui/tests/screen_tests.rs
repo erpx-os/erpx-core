@@ -6271,6 +6271,9 @@ fn rich_mock() -> Mock {
         subtotal_minor: 170_000,
         tax_minor: 16_400,
         discount_approval_required: false,
+        approved_by: None,
+        discount_approved_by: None,
+        discount_approved_at: None,
         lines: vec![Line {
             id: "l1".to_owned(),
             product_id: "prod-1".to_owned(),
@@ -6307,6 +6310,9 @@ fn rich_mock() -> Mock {
         subtotal_minor: 4_000,
         tax_minor: 1_000,
         discount_approval_required: true,
+        approved_by: None,
+        discount_approved_by: None,
+        discount_approved_at: None,
         lines: vec![Line {
             id: "l1".to_owned(),
             product_id: "prod-1".to_owned(),

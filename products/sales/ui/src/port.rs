@@ -88,6 +88,9 @@ pub struct Detail {
     pub subtotal_minor: i64,
     pub tax_minor: i64,
     pub discount_approval_required: bool,
+    pub approved_by: Option<String>,
+    pub discount_approved_by: Option<String>,
+    pub discount_approved_at: Option<i64>,
     pub lines: Vec<Line>,
 }
 
@@ -3114,6 +3117,24 @@ fn detail_of(
     if subtotal != order_subtotal || tax != order_tax {
         return Err(bad());
     }
+    let stamp_text = |key: &str| -> Result<Option<String>, SalesError> {
+        match row.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
+            _ => Err(bad()),
+        }
+    };
+    let approved_by = stamp_text("approved_by")?;
+    let discount_approved_by = stamp_text("discount_approved_by")?;
+    let discount_approved_at = match row.get("discount_approved_at") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|held| (0..=MAX_SAFE_VERSION).contains(held))
+                .ok_or_else(bad)?,
+        ),
+    };
     Ok(Some(Detail {
         doc,
         party_id,
@@ -3134,6 +3155,9 @@ fn detail_of(
             Some(1) => true,
             _ => return Err(bad()),
         },
+        approved_by,
+        discount_approved_by,
+        discount_approved_at,
         lines,
     }))
 }
@@ -10450,7 +10474,7 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                 ],
             )?;
             let receipt = receipt_of(&data_of(&reply.body)?, id, action, expected_version, key)?;
-            self.transition_readback(id, &receipt).await?;
+            self.transition_readback(id, action, &receipt).await?;
             Ok(receipt)
         })
     }
@@ -12878,7 +12902,12 @@ impl<T: Transport> HttpSalesPort<T> {
         )
     }
 
-    async fn transition_readback(&self, id: &str, receipt: &Receipt) -> Result<(), SalesError> {
+    async fn transition_readback(
+        &self,
+        id: &str,
+        action: Action,
+        receipt: &Receipt,
+    ) -> Result<(), SalesError> {
         let unknown = || {
             SalesError::Unavailable(
                 "transition acknowledged but readback outcome unknown; retry with the same idempotency key"
@@ -12888,9 +12917,15 @@ impl<T: Transport> HttpSalesPort<T> {
         for kind in ["sales", "quote"] {
             match self.get_detail(id, kind, "sales order id is required").await {
                 Ok(Some(detail)) => {
+                    let approval_ok = action != Action::Approve
+                        || (detail.approved_by.is_some()
+                            && (!detail.discount_approval_required
+                                || (detail.discount_approved_by.is_some()
+                                    && detail.discount_approved_at.is_some())));
                     return if detail.doc.id == receipt.id
                         && detail.doc.state == receipt.state
                         && detail.version == receipt.version
+                        && approval_ok
                     {
                         Ok(())
                     } else {
@@ -13839,6 +13874,11 @@ mod cn_tests {
         }
 
         fn detail_body(company: &str, state: &str, version: i64) -> String {
+            let approved_by = if state == "confirmed" {
+                Value::String("approver-1".to_owned())
+            } else {
+                Value::Null
+            };
             serde_json::json!({
                 "data": {
                     "order": {
@@ -13849,6 +13889,9 @@ mod cn_tests {
                         "order_date": "2026-01-01", "due_date": "2026-01-15", "note": "",
                         "version": version, "subtotal_minor": 1000, "tax_minor": 100,
                         "discount_approval_required": 0,
+                        "approved_by": approved_by,
+                        "discount_approved_by": Value::Null,
+                        "discount_approved_at": Value::Null,
                     },
                     "lines": [{
                         "id": "l1", "product_id": "prod1", "sku": "S1",
@@ -13914,6 +13957,40 @@ mod cn_tests {
         let receipt = run_transition(rec).expect("matching readback");
         assert_eq!(receipt.version, 3);
         assert_eq!(receipt.state, "submitted");
+        assert_eq!(seen.posts(), 1);
+
+        let ack_confirmed = r#"{"data":{"id":"q1","state":"confirmed","version":3,"salesId":null},"context":{}}"#
+            .to_owned();
+        let run_approve = |rec: SeqRec| {
+            run(seq_port(rec).transition(
+                "q1",
+                Action::Approve,
+                2,
+                None,
+                "sales-transition-approve-1",
+            ))
+        };
+        let saved = detail_body("co1", "confirmed", 3);
+        let rec = SeqRec::new(vec![
+            (200, ack_confirmed.clone()),
+            (200, saved.clone()),
+            (200, saved),
+        ]);
+        let seen = rec.clone();
+        let receipt = run_approve(rec).expect("stamped approval readback");
+        assert_eq!(receipt.version, 3);
+        assert_eq!(receipt.state, "confirmed");
+        assert_eq!(seen.posts(), 1);
+
+        let unstamped =
+            detail_body("co1", "confirmed", 3).replace("\"approver-1\"", "null");
+        let rec = SeqRec::new(vec![
+            (200, ack_confirmed),
+            (200, unstamped.clone()),
+            (200, unstamped),
+        ]);
+        let seen = rec.clone();
+        assert_unknown(run_approve(rec).expect_err("unstamped approval must fail"));
         assert_eq!(seen.posts(), 1);
     }
 }
