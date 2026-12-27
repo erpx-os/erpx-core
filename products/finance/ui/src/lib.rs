@@ -21,7 +21,7 @@ pub use port::{
     DueDraftScheduleInput, EditedJournal, EngineWorkspace, ExpenseCreateInput, FinanceError, FinancePort,
     HttpFinancePort, Invoice,
     InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
-    JournalLineDraft, JournalPage, Payment, PaymentAllocation, PaymentCandidate,
+    JournalLineDraft, JournalPage, AllocatedPayment, Payment, PaymentAllocation, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodClosePeriod, PeriodCloseReadiness,
     PeriodCloseResult, PeriodCloseWorkspace,
     FinancialReport, ReportBalanceSheet, ReportProfitAndLoss, StatementPackage, Today,

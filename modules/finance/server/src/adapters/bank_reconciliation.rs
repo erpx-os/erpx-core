@@ -76,9 +76,9 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 pub async fn lock_bank_reconciliation_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
-        "LOCK TABLE finance_bank_statements,finance_bank_transactions,finance_payments,\
-         finance_journals,finance_accounts,finance_charts,company_currency_scales,\
-         company_fx_rates,command_receipts,audit_events,outbox_events IN SHARE MODE",
+        "LOCK TABLE finance_bank_match_targets,finance_bank_transactions,finance_bank_statements,\
+         finance_accounts,finance_charts,company_currency_scales,company_fx_rates,\
+         finance_journals,finance_journal_lines,finance_payments,command_receipts,audit_events,outbox_events IN SHARE MODE",
     )
     .execute(c)
     .await?;
@@ -606,6 +606,9 @@ async fn reconcile_bank_transaction_inner(
     record_effects: bool,
 ) -> Result<Value, Error> {
     serializable(c).await?;
+    sqlx::query("LOCK TABLE finance_bank_match_targets IN SHARE MODE")
+        .execute(&mut *c)
+        .await?;
     if input.matched_type != "payment"
         || input.proof.trim().is_empty()
         || input.expected_version < 1
@@ -645,13 +648,33 @@ async fn reconcile_bank_transaction_inner(
         ));
     }
     let already: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM finance_bank_transactions WHERE company_id=$1 AND matched_type='payment' AND matched_id=$2 AND match_status='matched')",
+        "SELECT EXISTS(SELECT 1 FROM finance_bank_transactions t \
+         JOIN finance_payments p ON p.id=$2 AND p.company_id=t.company_id \
+         WHERE t.company_id=$1 AND t.match_status='matched' \
+           AND ((t.matched_type='payment' AND t.matched_id=p.id) \
+             OR (t.matched_type='journal' AND t.matched_id=p.journal_id)))",
     )
     .bind(actor.company_id.as_str())
     .bind(&input.matched_id)
     .fetch_one(&mut *c)
     .await?;
     if already {
+        return Err(conflict(
+            "PAYMENT_ALREADY_MATCHED",
+            "This payment already has a confirmed bank match.",
+        ));
+    }
+    let grouped: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM finance_bank_match_targets t \
+         JOIN finance_journal_lines l ON l.id=t.journal_line_id \
+         JOIN finance_payments p ON p.journal_id=l.journal_id \
+         WHERE p.id=$1 AND p.company_id=$2)",
+    )
+    .bind(&input.matched_id)
+    .bind(actor.company_id.as_str())
+    .fetch_one(&mut *c)
+    .await?;
+    if grouped {
         return Err(conflict(
             "PAYMENT_ALREADY_MATCHED",
             "This payment already has a confirmed bank match.",
@@ -725,6 +748,12 @@ pub async fn read_bank_workspace(
         "SELECT to_jsonb(p) FROM finance_payments p JOIN finance_journals j ON j.id=p.journal_id AND j.company_id=p.company_id \
          WHERE p.company_id=$1 AND p.status IN ('released','settled') AND j.status='posted' \
          AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t WHERE t.company_id=p.company_id AND t.matched_type='payment' AND t.matched_id=p.id AND t.match_status='matched') \
+         AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t \
+           WHERE t.company_id=p.company_id AND t.matched_type='journal' \
+           AND t.matched_id=p.journal_id AND t.match_status='matched') \
+         AND NOT EXISTS(SELECT 1 FROM finance_bank_match_targets target \
+           JOIN finance_journal_lines line ON line.id=target.journal_line_id \
+           WHERE line.journal_id=p.journal_id) \
          ORDER BY p.payment_date DESC,p.id DESC LIMIT $2",
     )
     .bind(actor.company_id.as_str())

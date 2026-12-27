@@ -5,6 +5,7 @@ use crate::{
     finance_service_receipt_confirm::{
         execute_service_receipt_confirm, normalize_service_receipt_confirm,
     },
+    finance_payment_allocate::{execute_payment_allocate, normalize_payment_allocate},
     finance_service_receipt_create::{
         execute_service_receipt_create, normalize_service_receipt_create,
     },
@@ -123,7 +124,7 @@ fn missing() -> BusinessError {
 fn command_shape(id: &Option<String>, action: Option<&str>) -> bool {
     match (id.as_deref(), action) {
         (None, None) | (None, Some("bank-import")) => true,
-        (Some(id), Some("approve" | "release" | "confirm")) => {
+        (Some(id), Some("approve" | "release" | "confirm" | "allocate")) => {
             !(id.is_empty() || id.len() > BODY_LIMIT || id.chars().any(char::is_control))
         }
         _ => false,
@@ -375,7 +376,7 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
     let result = async {
         let approve = match action.as_deref() {
             Some("approve") => true,
-            Some("release" | "bank-import" | "confirm") | None => false,
+            Some("release" | "bank-import" | "confirm" | "allocate") | None => false,
             _ => return Err(missing().into()),
         };
         if !command_shape(&id, action.as_deref()) {
@@ -500,6 +501,34 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
             .await;
         }
 
+        if action.as_deref() == Some("allocate") {
+            return execute_payment_allocate(
+                &target.authorizer,
+                &host,
+                proof,
+                move || {
+                    scope?;
+                    captured.resolve()
+                },
+                target.configuration.clone(),
+                target.clock.clone(),
+                move || {
+                    let bytes = body.as_ref().map_err(Clone::clone)?;
+                    let wire = normalize_payment_allocate(bytes)?;
+                    let key = unique_request_header(&keys, "idempotency-key")?
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| {
+                            BusinessError::invalid(
+                                "IDEMPOTENCY_KEY_REQUIRED",
+                                "Idempotency-Key is required.",
+                            )
+                        })?;
+                    Ok((CommandKey::new(key)?.as_str().to_owned(), id.clone(), wire))
+                },
+            )
+            .await;
+        }
+
         execute_service_receipt_review(
             &target.authorizer,
             &host,
@@ -559,7 +588,27 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
 }
 #[cfg(test)]
 mod tests {
-    use super::command_shape;
+    use super::{command_shape, normalize_payment_allocate};
+
+    #[test]
+    fn payment_allocation_binds_one_invoice_and_exact_version() {
+        let valid = normalize_payment_allocate(
+            br#"{"amount":"40.00","invoiceId":"invoice-1","expectedVersion":3}"#,
+        ).unwrap();
+        assert_eq!(valid.input().invoice_id, "invoice-1");
+        assert_eq!(valid.input().amount, "40.00");
+        assert_eq!(valid.input().expected_version, 3);
+        for body in [
+            r#"{"invoiceId":"one","invoiceId":"two","amount":"40.00","expectedVersion":3}"#,
+            r#"{"invoiceId":"one","amount":"40.00","expectedVersion":3,"companyId":"other"}"#,
+            r#"{"invoiceId":"one","amount":"40.00","expectedVersion":3.00000000000000001}"#,
+            r#"{"invoiceId":"one","amount":"40.00","expectedVersion":9007199254740992}"#,
+            r#"{"invoiceId":"\ud800","amount":"40.00","expectedVersion":3}"#,
+        ] {
+            assert!(normalize_payment_allocate(body.as_bytes()).is_err());
+        }
+    }
+
     #[test]
     fn command_shape_accepts_only_registered_routes() {
         assert!(command_shape(&None, None));
@@ -567,6 +616,7 @@ mod tests {
         assert!(command_shape(&Some("pay-1".into()), Some("approve")));
         assert!(command_shape(&Some("pay-1".into()), Some("release")));
         assert!(command_shape(&Some("pay-1".into()), Some("confirm")));
+        assert!(command_shape(&Some("pay-1".into()), Some("allocate")));
     }
     #[test]
     fn command_shape_rejects_wrong_action_for_route_and_bad_ids() {
@@ -574,6 +624,7 @@ mod tests {
         assert!(!command_shape(&Some("pay-1".into()), None));
         assert!(!command_shape(&None, Some("approve")));
         assert!(!command_shape(&None, Some("confirm")));
+        assert!(!command_shape(&None, Some("allocate")));
         assert!(!command_shape(&Some(String::new()), Some("approve")));
         assert!(!command_shape(&Some("pay\u{0}1".into()), Some("approve")));
     }

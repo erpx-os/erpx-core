@@ -896,6 +896,109 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_receivable_posts_commit_one_journal_and_one_receipt() {
+        if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+            return;
+        }
+        async fn post(
+            mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+            key: &str,
+        ) -> Result<ReceivablePostResult, Error> {
+            let (actor, journal_actor) = actors("poster-user");
+            let clock = FixedClock(TimestampMillis::new(1_768_000_000_000));
+            let outcome = post_receivable_invoice(
+                &mut tx,
+                &actor,
+                &journal_actor,
+                &CommandKey::new(key).unwrap(),
+                "inv-ar-draft",
+                false,
+                &input(Some(1)),
+                &clock,
+                &mut AllowJournal,
+            )
+            .await;
+            match outcome {
+                Ok(value) => {
+                    tx.commit().await?;
+                    Ok(value)
+                }
+                Err(error) => {
+                    tx.rollback().await.unwrap();
+                    Err(error)
+                }
+            }
+        }
+        fixture::with_database(2, |pool| async move {
+            setup(&pool).await;
+            let mut first = pool.raw().begin().await.unwrap();
+            let mut second = pool.raw().begin().await.unwrap();
+            for tx in [&mut first, &mut second] {
+                sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+                    .execute(&mut **tx)
+                    .await
+                    .unwrap();
+                lock_receivable_post_sources(&mut **tx).await.unwrap();
+                let version: i64 = sqlx::query_scalar(
+                        "SELECT version FROM finance_invoices WHERE id='inv-ar-draft' AND company_id='company' AND status='draft'",
+                    )
+                    .fetch_one(&mut **tx)
+                    .await
+                    .unwrap();
+                assert_eq!(version, 1);
+            }
+            let keys = ["ar-post-concurrent-a", "ar-post-concurrent-b"];
+            let outcomes = tokio::join!(post(first, keys[0]), post(second, keys[1]));
+            let (winner, posted, rejected) = match outcomes {
+                (Ok(posted), Err(error)) => (0, posted, error),
+                (Err(error), Ok(posted)) => (1, posted, error),
+                _ => panic!("expected one committed invoice and one rejected contender"),
+            };
+            assert!(
+                matches!(rejected, PgTransactionError::Persistence(ref error) if error.retryable()),
+                "{rejected:?}"
+            );
+            let replay = attempt(
+                &pool,
+                "poster-user",
+                keys[winner],
+                "inv-ar-draft",
+                false,
+                &input(Some(1)),
+            )
+            .await
+            .unwrap();
+            assert_eq!(replay, posted);
+            business(
+                attempt(
+                    &pool,
+                    "poster-user",
+                    keys[1 - winner],
+                    "inv-ar-draft",
+                    false,
+                    &input(Some(1)),
+                )
+                .await,
+                "INVOICE_NOT_FOUND",
+            );
+            let row: (i64, String, i64, i64, i64, i64) = sqlx::query_as(
+                    "SELECT i.version,i.journal_id,
+                     (SELECT COUNT(*) FROM finance_journals j WHERE j.company_id=i.company_id AND j.source_type='invoice' AND j.source_id=i.id),
+                     (SELECT COUNT(*) FROM command_receipts WHERE command_id IN ($1,$2)),
+                     (SELECT SUM(debit_minor)::bigint FROM finance_journal_lines WHERE journal_id=i.journal_id),
+                     (SELECT SUM(credit_minor)::bigint FROM finance_journal_lines WHERE journal_id=i.journal_id)
+                     FROM finance_invoices i WHERE i.id='inv-ar-draft' AND i.company_id='company' AND i.status='posted'"
+                )
+                .bind(keys[0])
+                .bind(keys[1])
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+            assert_eq!(row, (2, posted.journal_id, 1, 1, 26750, 26750));
+        }).await;
+    }
+
+    #[tokio::test]
     async fn receivable_post_draft_to_posted_guards_and_settle_ready_over_postgres() {
         if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
             return;

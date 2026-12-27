@@ -1465,6 +1465,13 @@ pub struct DecidedPayment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllocatedPayment {
+    pub payment_id: String,
+    pub invoice_id: String,
+    pub allocated_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCreateInput {
     pub party_id: Option<String>,
     pub kind: String,
@@ -5181,6 +5188,21 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn allocate_payment<'a>(
+        &'a self,
+        id: &'a str,
+        invoice_id: &'a str,
+        amount: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AllocatedPayment> {
+        let _ = (id, invoice_id, amount, expected_version, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment allocation is not available on this connection".into(),
+            ))
+        })
+    }
     fn create_payment<'a>(
         &'a self,
         input: &'a PaymentCreateInput,
@@ -7743,6 +7765,36 @@ impl<T: Transport> HttpFinancePort<T> {
             expected_version,
             if approve { "approved" } else { "released" },
         )
+    }
+
+    fn payment_allocation_record(
+        &self,
+        id: &str,
+        invoice_id: &str,
+        amount: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<AllocatedPayment, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("payment id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = payment_allocate_body(invoice_id, amount, expected_version)
+            .map_err(FinanceError::Invalid)?;
+        let suffix = format!("/payments/{}/allocate", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        let allocated = allocated_payment_of(&data_of(&reply.body)?, id, invoice_id.trim())?;
+        if payment_create_amount_minor(amount) != Some(allocated.allocated_minor) {
+            return Err(FinanceError::Unavailable("Payment allocation amount changed.".into()));
+        }
+        Ok(allocated)
     }
 
     fn create_payment_record(
@@ -11556,6 +11608,74 @@ pub fn payment_decision_key(approve: bool, nonce: &str) -> Option<String> {
         },
         &[nonce],
     ))
+}
+
+pub fn validate_payment_allocate(
+    invoice_id: &str,
+    amount: &str,
+    expected_version: i64,
+) -> Result<(), String> {
+    let invoice_id = invoice_id.trim();
+    if invoice_id.is_empty() || invoice_id.encode_utf16().count() > 200 {
+        return Err("Choose the open invoice to allocate this payment to.".into());
+    }
+    if expected_version < 1 {
+        return Err("Refresh the payment, then allocate it again.".into());
+    }
+    if !payment_create_amount_minor(amount).is_some_and(|minor| minor > 0) {
+        return Err(
+            "Enter an allocation amount greater than zero, with at most two decimal places."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn payment_allocate_body(
+    invoice_id: &str,
+    amount: &str,
+    expected_version: i64,
+) -> Result<String, String> {
+    validate_payment_allocate(invoice_id, amount, expected_version)?;
+    Ok(serde_json::json!({
+        "invoiceId": invoice_id.trim(),
+        "amount": amount.trim(),
+        "expectedVersion": expected_version,
+    })
+    .to_string())
+}
+
+pub fn payment_allocate_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-payment-allocate", &[nonce]))
+}
+
+fn allocated_payment_of(
+    data: &Value,
+    payment_id: &str,
+    invoice_id: &str,
+) -> Result<AllocatedPayment, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment allocation".into());
+    let found_payment = req_text(data, "paymentId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let found_invoice = req_text(data, "invoiceId")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    if found_payment != payment_id || found_invoice != invoice_id {
+        return Err(malformed());
+    }
+    let allocated_minor = req_text(data, "allocated")
+        .and_then(|value| payment_create_amount_minor(&value))
+        .filter(|minor| *minor > 0)
+        .ok_or_else(malformed)?;
+    Ok(AllocatedPayment {
+        payment_id: found_payment,
+        invoice_id: found_invoice,
+        allocated_minor,
+    })
 }
 
 pub fn payment_create_amount_minor(text: &str) -> Option<i64> {
@@ -22505,6 +22625,19 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.payment_decision(id, expected_version, proof, key, false) })
     }
 
+    fn allocate_payment<'a>(
+        &'a self,
+        id: &'a str,
+        invoice_id: &'a str,
+        amount: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, AllocatedPayment> {
+        Box::pin(async move {
+            self.payment_allocation_record(id, invoice_id, amount, expected_version, key)
+        })
+    }
+
     fn create_payment<'a>(
         &'a self,
         input: &'a PaymentCreateInput,
@@ -24283,6 +24416,55 @@ mod detail_tests {
         assert!(created_payment_of(&data(bad_version)).is_err());
         let missing = r#"{"data":{"amount":"25.50","outstanding":"25.50","status":"draft","version":1},"context":{}}"#;
         assert!(created_payment_of(&data(missing)).is_err());
+    }
+
+    #[test]
+    fn allocation_rejects_unbound_amount() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"paymentId":"pay-1","invoiceId":"inv-1","allocated":"39.00"},"context":{}}"#.to_owned(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        let key = payment_allocate_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(matches!(
+            run(port.allocate_payment("pay-1", "inv-1", "40.00", 3, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn allocate_payment_posts_exact_shape_with_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"paymentId":"pay-1","invoiceId":"inv-1","allocated":"40.00"},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = payment_allocate_key("0123456789abcdef0123456789abcdef").expect("key");
+        let allocated = run(port.allocate_payment("pay-1", "inv-1", "40.00", 3, &key))
+            .expect("allocated");
+        assert_eq!(allocated.payment_id, "pay-1");
+        assert_eq!(allocated.invoice_id, "inv-1");
+        assert_eq!(allocated.allocated_minor, 4000);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/payments/pay-1/allocate"));
+        assert_eq!(
+            calls[0].1,
+            r#"{"amount":"40.00","expectedVersion":3,"invoiceId":"inv-1"}"#
+        );
+        assert_eq!(calls[0].2, key);
     }
 
     #[test]

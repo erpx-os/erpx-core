@@ -102,8 +102,8 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 pub async fn lock_bank_workspace_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
-        "LOCK TABLE finance_bank_statements,finance_bank_transactions,finance_payments,\
-         finance_journals,finance_accounts,finance_charts,finance_book_rules IN SHARE MODE",
+        "LOCK TABLE finance_bank_match_targets,finance_bank_transactions,finance_bank_statements,\
+         finance_accounts,finance_charts,finance_journals,finance_journal_lines,finance_payments,finance_book_rules IN SHARE MODE",
     )
     .execute(c)
     .await?;
@@ -420,6 +420,12 @@ pub async fn read_bank_workspace(
              AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t \
                WHERE t.company_id=p.company_id AND t.matched_type='payment' \
                AND t.matched_id=p.id AND t.match_status='matched') \
+             AND NOT EXISTS(SELECT 1 FROM finance_bank_transactions t \
+               WHERE t.company_id=p.company_id AND t.matched_type='journal' \
+               AND t.matched_id=p.journal_id AND t.match_status='matched') \
+             AND NOT EXISTS(SELECT 1 FROM finance_bank_match_targets target \
+               JOIN finance_journal_lines line ON line.id=target.journal_line_id \
+               WHERE line.journal_id=p.journal_id) \
              ORDER BY p.payment_date DESC",
             &[company, chart],
         )

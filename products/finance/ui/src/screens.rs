@@ -55,7 +55,8 @@ use crate::port::{
     PreparedInstrument, PreparedInstrumentRun, ReversedInstrument,
     WrittenFixedAsset,
     FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail,
-    JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment, PaymentCandidate,
+    JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, AllocatedPayment,
+    Payment, PaymentAllocation, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodCloseResult, PeriodCloseWorkspace,
     PeriodCreateInput, StarterCreateInput,
     PeriodPage, PeriodRef, PostedAccrualRun, PostedInvoice, PostedJournal, PreparedAccrualRun, PreparedAssetPolicy,
@@ -75,7 +76,8 @@ use crate::port::{
     book_decision_key, book_prepare_key, calc_action, calc_decision_key, command_key, create_key,
     dimension_key, draft_totals,
     due_decision_key, due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor,
-    payment_create_amount_minor, payment_create_key, payment_decision_key, period_action,
+    payment_create_amount_minor, payment_create_key, payment_decision_key, payment_allocate_key,
+    period_action,
     period_create_key, period_decision_key, profile_action, starter_create_key,
     profile_decision_key, profile_prepare_key,
     post_command_key, reconcile_key, refund_confirm_key, refund_exception_key, refund_export_key,
@@ -85,7 +87,8 @@ use crate::port::{
     validate_calc_decision,
     group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
-    validate_expense_create, validate_payment_create, validate_starter_create,
+    validate_expense_create, validate_payment_allocate, validate_payment_create,
+    validate_starter_create,
     collection_decision_key,
     collection_prepare_key, collection_revise_key,
     validate_collection_decision, validate_collection_prepare, validate_collection_revise,
@@ -13444,8 +13447,17 @@ fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
             Err(error) => {
                 if matches!(error, FinanceError::Unavailable(_)) {
                     latched_uncertain.set(true);
+                    failed.set(Some((current.key, error)));
+                } else if matches!(error, FinanceError::Conflict(_)) && !*latched_uncertain.peek() {
+                    prepared.set(None);
+                    failed.set(None);
+                    prep_error.set(Some(error_line(&error)));
+                    let mut r = cand_res;
+                    r.clear();
+                    r.restart();
+                } else {
+                    failed.set(Some((current.key, error)));
                 }
-                failed.set(Some((current.key, error)));
             }
         }
     });
@@ -14571,6 +14583,563 @@ fn PaymentDecisionForm(
     }
 }
 
+pub fn pay_allocate_basis(detail: &PaymentDetail) -> Option<i64> {
+    if !matches!(detail.payment.status.as_str(), "released" | "settled")
+        || detail.payment.outstanding_minor <= 0
+        || detail.version < 1
+        || detail
+            .journal_id
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        return None;
+    }
+    Some(detail.version)
+}
+
+pub fn can_allocate_payment(detail: &PaymentDetail) -> bool {
+    pay_allocate_basis(detail).is_some() && detail.access.read && detail.access.can_write()
+}
+
+pub fn pay_allocate_note(detail: &PaymentDetail) -> Option<String> {
+    if can_allocate_payment(detail) {
+        return None;
+    }
+    if pay_allocate_basis(detail).is_some() {
+        return Some(
+            "Your role can view this payment but cannot allocate it. Allocating needs the finance.write permission."
+                .to_owned(),
+        );
+    }
+    match detail.payment.status.as_str() {
+        "draft" | "in_review" | "approved" => Some(
+            "Confirm the bank evidence before allocating this payment to an open invoice."
+                .to_owned(),
+        ),
+        "voided" => Some("This payment was voided and cannot be allocated.".to_owned()),
+        _ if detail.payment.outstanding_minor <= 0 => {
+            Some("This payment has no outstanding balance left to allocate.".to_owned())
+        }
+        _ => Some(
+            "A posted payment journal is required before this payment can be allocated."
+                .to_owned(),
+        ),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedPaymentAllocate {
+    pub payment_id: String,
+    pub number: String,
+    pub invoice_id: String,
+    pub amount: String,
+    pub amount_minor: i64,
+    pub currency: String,
+    pub expected_version: i64,
+    pub key: String,
+}
+
+pub fn build_payment_allocate(
+    detail: &PaymentDetail,
+    invoice_id: &str,
+    amount: &str,
+) -> Result<PreparedPaymentAllocate, String> {
+    if !can_allocate_payment(detail) {
+        return Err(pay_allocate_note(detail)
+            .unwrap_or_else(|| "Refresh the payment, then allocate it again.".to_owned()));
+    }
+    let version = pay_allocate_basis(detail)
+        .ok_or_else(|| "Refresh the payment, then allocate it again.".to_owned())?;
+    validate_payment_allocate(invoice_id, amount, version)?;
+    let amount_minor = payment_create_amount_minor(amount).ok_or_else(|| {
+        "Enter an allocation amount greater than zero, with at most two decimal places."
+            .to_owned()
+    })?;
+    if amount_minor > detail.payment.outstanding_minor {
+        return Err("Allocation exceeds the outstanding payment balance.".to_owned());
+    }
+    Ok(PreparedPaymentAllocate {
+        payment_id: detail.payment.id.clone(),
+        number: detail.payment.number.clone(),
+        invoice_id: invoice_id.trim().to_owned(),
+        amount: amount.trim().to_owned(),
+        amount_minor,
+        currency: detail.payment.currency.clone(),
+        expected_version: version,
+        key: String::new(),
+    })
+}
+
+pub fn confirm_payment_allocate(
+    allocated: &AllocatedPayment,
+    before: &PaymentDetail,
+    after: &PaymentDetail,
+) -> Result<(), String> {
+    if allocated.payment_id != before.payment.id || after.payment.id != before.payment.id {
+        return Err(
+            "Confirmation mismatch: the allocation belongs to a different payment.".to_owned(),
+        );
+    }
+    if after.version != before.version.checked_add(1).unwrap_or(i64::MIN) {
+        return Err(
+            "Confirmation mismatch: the payment version did not advance by one.".to_owned(),
+        );
+    }
+    if !after.access.read
+        || before.payment.currency != after.payment.currency
+        || before.payment.kind != after.payment.kind
+        || before.payment.amount_minor != after.payment.amount_minor
+        || before.party_id != after.party_id
+        || before.journal_id != after.journal_id
+        || allocated.allocated_minor <= 0
+        || after.payment.outstanding_minor < 0
+        || before.payment.outstanding_minor.checked_sub(allocated.allocated_minor)
+            != Some(after.payment.outstanding_minor)
+    {
+        return Err("The refreshed payment balance does not match this allocation.".to_owned());
+    }
+    if !after.allocations.iter().any(|row| {
+        row.invoice_id == allocated.invoice_id
+            && row.amount_minor == allocated.allocated_minor
+            && !before.allocations.iter().any(|prior| prior.id == row.id)
+    }) {
+        return Err(
+            "Confirmation mismatch: the refreshed payment does not show this allocation."
+                .to_owned(),
+        );
+    }
+    Ok(())
+}
+
+pub fn payment_allocate_notice(
+    allocated: &AllocatedPayment,
+    before: &PaymentDetail,
+    after: &PaymentDetail,
+) -> Result<String, String> {
+    confirm_payment_allocate(allocated, before, after)?;
+    Ok(format!(
+        "Payment {} allocated {} to invoice {}. Remaining payment balance {} (version {}).",
+        before.payment.number,
+        money(allocated.allocated_minor, &before.payment.currency),
+        allocated.invoice_id,
+        money(after.payment.outstanding_minor, &after.payment.currency),
+        after.version
+    ))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PaymentAllocateAttempt {
+    key: String,
+    input: PreparedPaymentAllocate,
+}
+
+#[derive(Clone)]
+struct PaymentAllocateReceipt {
+    allocated: AllocatedPayment,
+    input: PreparedPaymentAllocate,
+    before: PaymentDetail,
+}
+
+impl PaymentAllocateReceipt {
+    fn notice(&self, after: &PaymentDetail) -> Result<String, String> {
+        let id = format!("allocation-{}", self.input.key);
+        if self.input.key.is_empty()
+            || self.allocated.payment_id != self.input.payment_id
+            || self.allocated.invoice_id != self.input.invoice_id
+            || self.allocated.allocated_minor != self.input.amount_minor
+            || self.before.version != self.input.expected_version
+            || self.before.payment.currency != self.input.currency
+            || self.before.allocations.iter().any(|row| row.id == id)
+            || !after.allocations.iter().any(|row| {
+                row.id == id
+                    && row.invoice_id == self.input.invoice_id
+                    && row.amount_minor == self.input.amount_minor
+            })
+        {
+            return Err("The refreshed payment is missing the submitted allocation reference.".into());
+        }
+        payment_allocate_notice(&self.allocated, &self.before, after)
+    }
+}
+
+fn held_payment_allocate_uncertain(
+    held: Option<&PreparedPaymentAllocate>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_payment_allocate_line(held: &PreparedPaymentAllocate) -> String {
+    format!(
+        "Result unknown: this allocation to invoice {} may already have applied. Try again resends exactly this allocation under the same reference, so it cannot allocate twice. Terms are locked until this resolves — reload the payment to see whether it landed before changing anything.",
+        held.invoice_id
+    )
+}
+
+#[component]
+fn PaymentAllocateView(port: PayPort, detail: PaymentDetail, scope: String, done: Callback<()>) -> Element {
+    if can_allocate_payment(&detail) {
+        rsx! { PaymentAllocateForm { port, detail, scope, done } }
+    } else if let Some(note) = pay_allocate_note(&detail) {
+        rsx! {
+            div { class: "fin-void",
+                p { class: "fin-muted", "{note}" }
+            }
+        }
+    } else {
+        rsx! {}
+    }
+}
+
+#[component]
+fn PaymentAllocateForm(
+    port: PayPort,
+    detail: PaymentDetail,
+    scope: String,
+    done: Callback<()>,
+) -> Element {
+    let port = port.0;
+    let payment_number = detail.payment.number.clone();
+    let outstanding_text = money(detail.payment.outstanding_minor, &detail.payment.currency);
+    let version = detail.version;
+    let before_detail = detail.clone();
+    let mut invoice_in = use_signal(String::new);
+    let mut amount_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedPaymentAllocate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PaymentAllocateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<PaymentAllocateReceipt>);
+    let write_scope = scope.clone();
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        let expected = write_scope.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => {
+                    let stale = || FinanceError::Unavailable("Payment scope changed. Reload the record.".into());
+                    if p.invoice_post_scope().as_ref() != Some(&expected) {
+                        return Some((a.key, Err(stale())));
+                    }
+                    let result = p.allocate_payment(
+                        &a.input.payment_id,
+                        &a.input.invoice_id,
+                        &a.input.amount,
+                        a.input.expected_version,
+                        &a.key,
+                    ).await;
+                    let result = if p.invoice_post_scope().as_ref() == Some(&expected) {
+                        result
+                    } else {
+                        Err(stale())
+                    };
+                    Some((a.key, result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(allocated) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(PaymentAllocateReceipt {
+                    allocated,
+                    input: current.input.clone(),
+                    before: before_detail.clone(),
+                }));
+                failed.set(None);
+                prep_error.set(None);
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let expected = scope.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => {
+                    let stale = || FinanceError::Unavailable("Payment scope changed. Reload the record.".into());
+                    if p.invoice_post_scope().as_ref() != Some(&expected) {
+                        return Some(Err(stale()));
+                    }
+                    let result = p.get_payment_detail(&found.allocated.payment_id).await;
+                    Some(if p.invoice_post_scope().as_ref() == Some(&expected) {
+                        result
+                    } else {
+                        Err(stale())
+                    })
+                }
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let detail_prepare = detail.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.peek() || held_payment_allocate_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_payment_allocate_line(held_item)));
+            }
+            return;
+        }
+        match build_payment_allocate(
+            &detail_prepare,
+            &invoice_in.read().clone(),
+            &amount_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(mut input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| payment_allocate_key(&nonce))
+                {
+                    Some(key) => {
+                        input.key = key;
+                        prepared.set(Some(input));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(PaymentAllocateAttempt {
+            key: current.key.clone(),
+            input: current,
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        if *latched_uncertain.peek() || attempt.peek().is_some() {
+            return;
+        }
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let invoice_now = invoice_in.read().clone();
+    let amount_now = amount_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_payment_allocate_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Allocate this payment" }
+            p { class: "fin-muted", "Allocating payment {payment_number} (version {version}, outstanding {outstanding_text}) applies part or all of its outstanding balance to one open invoice for the same party and currency. It requires finance.write — the server checks the payment version, open invoice, party, currency and balances." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "Check the refreshed payment record below before continuing." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-payment-allocate-invoice", "Open invoice" }
+                input {
+                    id: "fin-payment-allocate-invoice",
+                    class: "fin-input",
+                    value: "{invoice_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        invoice_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                label { class: "fin-label", r#for: "fin-payment-allocate-amount", "Allocation amount" }
+                input {
+                    id: "fin-payment-allocate-amount",
+                    class: "fin-input",
+                    value: "{amount_now}",
+                    disabled: busy || locked,
+                    oninput: move |event| {
+                        amount_in.set(event.value());
+                        reset_prepared.call(());
+                    },
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            "Prepare allocation"
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending allocation request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared allocation" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Payment" } dd { "{current.number}" } }
+                            div { class: "fin-field", dt { "Invoice" } dd { "{current.invoice_id}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.amount_minor, &current.currency)}" } }
+                            div { class: "fin-field", dt { "Current version" } dd { "{current.expected_version}" } }
+                        }
+                        p { class: "fin-muted", "Allocating uses the secure reference held for this prepared allocation. Editing the invoice or amount discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Sending…" } else { "Allocate payment" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy || uncertain,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh payment"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_payment_allocate_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this allocation, so the payment and invoice are unchanged. Try again resends exactly this allocation under the same reference; editing the invoice or amount discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy || uncertain,
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh payment"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Allocation receipt" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Number" } dd { "{payment_number}" } }
+                        div { class: "fin-field", dt { "Invoice" } dd { "{current_receipt.allocated.invoice_id}" } }
+                        div { class: "fin-field", dt { "Allocated" } dd { "{money(current_receipt.allocated.allocated_minor, &current_receipt.input.currency)}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the payment record…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The server returned a receipt, but the payment record could not be re-read ({error_line(error)}). Reopen this payment before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The server returned a receipt, but the payment could not be found on re-read. Reopen this payment before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match current_receipt.notice(found) {
+                            Ok(notice) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "{notice}" }
+                                {payment_detail(found)}
+                                button { class: "fin-btn", onclick: move |_| done.call(()), "Return to payment" }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen this payment before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SalesReceiptIssueDraft {
     pub payment_id: String,
@@ -14969,6 +15538,9 @@ fn SalesReceiptIssueForm(
                                 for allocation in found.allocations.clone() {
                                     p { class: "fin-muted", key: "{allocation.invoice_id}", "{sales_receipt_allocation_line(&allocation, &found.currency)}" }
                                 }
+                                if let Some(line) = sales_receipt_unapplied_line(&found) {
+                                    p { class: "fin-muted", "{line}" }
+                                }
                             },
                             Err(message) => rsx! {
                                 div { class: "fin-void-fail",
@@ -15053,6 +15625,57 @@ mod sales_receipt_issue_tests {
                 amount_minor: 5000,
             }],
         }
+    }
+
+    #[test]
+    fn payment_allocate_gating_and_confirmation() {
+        let mut found = detail("receipt", "released", Some("journal-1"), true);
+        found.payment.outstanding_minor = 5000;
+        assert!(can_allocate_payment(&found));
+        let built = build_payment_allocate(&found, "inv-9", "40.00").expect("build");
+        assert_eq!(built.invoice_id, "inv-9");
+        assert_eq!(built.amount_minor, 4000);
+        assert_eq!(built.expected_version, 3);
+        assert!(build_payment_allocate(&found, "inv-9", "60.00").is_err());
+        let mut denied = detail("receipt", "released", Some("journal-1"), false);
+        denied.payment.outstanding_minor = 5000;
+        assert!(!can_allocate_payment(&denied));
+        let allocated = AllocatedPayment {
+            payment_id: "pay-1".to_owned(),
+            invoice_id: "inv-9".to_owned(),
+            allocated_minor: 4000,
+        };
+        let mut after = found.clone();
+        after.version = 4;
+        after.payment.outstanding_minor = 1000;
+        after.allocations = vec![PaymentAllocation {
+            id: "allocation-1".to_owned(),
+            invoice_id: "inv-9".to_owned(),
+            invoice_number: "INV-9".to_owned(),
+            status: "settled".to_owned(),
+            amount_minor: 4000,
+            created_at: 0,
+        }];
+        assert!(payment_allocate_notice(&allocated, &found, &after)
+            .expect("notice")
+            .contains("inv-9"));
+        assert!(confirm_payment_allocate(&allocated, &found, &found).is_err());
+        let mut held = built;
+        held.key = "1".into();
+        let receipt = PaymentAllocateReceipt {
+            allocated,
+            input: held,
+            before: found,
+        };
+        assert!(receipt.notice(&after).unwrap().contains("10.00 THB"));
+        after.payment.outstanding_minor += 1;
+        assert!(receipt.notice(&after).is_err());
+        after.payment.outstanding_minor -= 1;
+        after.allocations[0].id = "allocation-other".into();
+        assert!(receipt.notice(&after).is_err());
+        after.allocations[0].id = "allocation-1".into();
+        after.payment.currency = "USD".into();
+        assert!(receipt.notice(&after).is_err());
     }
 
     #[test]
@@ -15171,6 +15794,37 @@ mod sales_receipt_issue_tests {
         let line = uncertain_sales_receipt_issue_line(&held);
         assert!(line.contains("RCPT-1"), "{line}");
         assert!(line.contains("same reference"), "{line}");
+    }
+
+    #[test]
+    fn receipt_unapplied_balance_mirrors_retained_render() {
+        let mut partial = receipt_detail();
+        partial.allocations[0].amount_minor = 3000;
+        assert_eq!(sales_receipt_unapplied_minor(&partial), Some(2000));
+        let line = sales_receipt_unapplied_line(&partial).expect("unapplied line");
+        assert!(line.contains("Unallocated customer receipt"), "{line}");
+        assert!(line.contains("20.00 THB"), "{line}");
+        let full = receipt_detail();
+        assert_eq!(sales_receipt_unapplied_minor(&full), None);
+        assert_eq!(sales_receipt_unapplied_line(&full), None);
+        let mut open = receipt_detail();
+        open.allocations.clear();
+        assert_eq!(sales_receipt_unapplied_minor(&open), Some(5000));
+        let mut over = receipt_detail();
+        over.allocations[0].amount_minor = 5001;
+        assert_eq!(sales_receipt_unapplied_minor(&over), None);
+        let mut invalid = receipt_detail();
+        invalid.allocations[0].amount_minor = -1;
+        assert_eq!(sales_receipt_unapplied_minor(&invalid), None);
+        let mut overflow = receipt_detail();
+        overflow.amount_minor = i64::MAX;
+        overflow.allocations[0].amount_minor = i64::MAX;
+        overflow.allocations.push(SalesReceiptAllocation {
+            invoice_id: "inv-2".to_owned(),
+            invoice_number: "INV-2".to_owned(),
+            amount_minor: 1,
+        });
+        assert_eq!(sales_receipt_unapplied_minor(&overflow), None);
     }
 }
 
@@ -19546,6 +20200,15 @@ fn payment_panel(
         div { key: "{detail.payment.id}",
             {payment_detail(detail)}
             PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+            if let Some(stamp) = scope {
+                PaymentAllocateView {
+                    key: "allocate-{stamp}-{detail.payment.id}-{detail.version}",
+                    port: PayPort(port.clone()),
+                    detail: detail.clone(),
+                    scope: stamp.clone(),
+                    done: refreshed
+                }
+            }
             if let Some(input) = &workspace.settlement {
                 PaymentSettlementView { key: "{detail.payment.id}-{detail.version}", port: PayPort(port.clone()), settlement: input.clone(), done: refreshed, confirmed: move |value| receipt.set(value) }
             }
@@ -59029,6 +59692,27 @@ pub fn sales_receipt_allocation_line(allocation: &SalesReceiptAllocation, curren
     )
 }
 
+pub fn sales_receipt_unapplied_minor(detail: &SalesReceiptDetail) -> Option<i64> {
+    let mut allocated: i64 = 0;
+    for allocation in &detail.allocations {
+        if allocation.amount_minor <= 0 {
+            return None;
+        }
+        allocated = allocated.checked_add(allocation.amount_minor)?;
+    }
+    let unapplied = detail.amount_minor.checked_sub(allocated)?;
+    (unapplied > 0).then_some(unapplied)
+}
+
+pub fn sales_receipt_unapplied_line(detail: &SalesReceiptDetail) -> Option<String> {
+    sales_receipt_unapplied_minor(detail).map(|minor| {
+        format!(
+            "Unallocated customer receipt | {}",
+            money(minor, &detail.currency)
+        )
+    })
+}
+
 pub fn uncertain_sales_line(key: &str) -> String {
     format!("Outcome unknown for key {}; re-read the workspace before resubmitting", key)
 }
@@ -62066,6 +62750,9 @@ fn SalesReceiptRecordBody(
                             h4 { class: "fin-h2", "Allocations" }
                             for allocation in detail.allocations.clone() {
                                 p { class: "fin-muted", key: "{allocation.invoice_id}", "{sales_receipt_allocation_line(&allocation, &detail.currency)}" }
+                            }
+                            if let Some(line) = sales_receipt_unapplied_line(&detail) {
+                                p { class: "fin-muted", "{line}" }
                             }
                             p { class: "fin-muted", "Received {money(detail.amount_minor, &detail.currency)}" }
                             p { class: "fin-muted", "Payment reference: {detail.bank_reference}" }

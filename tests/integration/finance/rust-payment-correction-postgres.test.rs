@@ -992,3 +992,41 @@ async fn supplier_batch_http_route_creates_approves_and_replays() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn payment_allocation_http_requires_active_assignment_and_replays_once() {
+    use erpx_files_server::public::payment_proof_binding::PaymentProofBindingFeatures;
+    use erpx_platform_composition::finance_journal_create::FinanceJournalCreateConfiguration;
+    use erpx_platform_composition::finance_service_receipt_http::{
+        FinanceServiceReceiptTarget, finance_service_receipt_router,
+    };
+    account::with_system(|system| async move {
+ let p=setup(system).await;
+ let pool=&p.system.holdings[0];seed(pool).await;
+ let app=finance_service_receipt_router(
+ Arc::new(account::fixture::account::policy()), account::fixture::account::holding_registry(),
+ Arc::new(FinanceJournalReadScopeHeaders),
+ vec![FinanceServiceReceiptTarget{
+ host:"acme.example.test".into(),holding_slug:"acme".into(),authorizer:p.authorizer.clone(),
+ configuration:FinanceJournalCreateConfiguration::new(FinanceJournalEnvironment::Development,HoldingId::new("h001").unwrap(),CompanyId::new("company").unwrap(),Arc::new(current_package_catalogue().unwrap())).unwrap(),
+ clock:p.system.scenario.clock.clone(),
+ file_features:PaymentProofBindingFeatures{enabled:false,read_only:true,uploads_frozen:true},
+ }]).unwrap();
+ let send=|assignment:&str,key:&str|{
+ app.clone().oneshot(supplier_batch_request("POST","/api/v1/holdings/acme/finance/payments/pay-alloc/allocate",&p.reviewer_token,assignment,Some(key),Some(serde_json::json!({"invoiceId":"bill-open","amount":"4.00","expectedVersion":1}))))
+ };
+ let denied=send("finance-fixture-a","allocation-denied-http-0001").await.unwrap();
+ assert!(matches!(denied.status(),StatusCode::FORBIDDEN|StatusCode::CONFLICT|StatusCode::NOT_FOUND));
+ for _ in 0..2 {
+ let response=send("finance-fixture-b","allocation-http-0001").await.unwrap();
+ assert_eq!(response.status(), StatusCode::OK);
+ let body=to_bytes(response.into_body(),128*1024).await.unwrap();
+ let value:serde_json::Value=serde_json::from_slice(&body).unwrap();
+ assert_eq!(value["data"],serde_json::json!({"paymentId":"pay-alloc","invoiceId":"bill-open","allocated":"4.00"}));
+ }
+ let stale=send("finance-fixture-b","allocation-stale-http-0001").await.unwrap();
+ assert_eq!(stale.status(),StatusCode::CONFLICT);
+ let balances:(i64,i64,i64,i64,i64,i64)=sqlx::query_as("SELECT p.outstanding_minor,p.version,i.outstanding_minor,i.version,COUNT(a.id),COALESCE(SUM(a.amount_minor),0)::bigint FROM finance_payments p JOIN finance_invoices i ON i.company_id=p.company_id LEFT JOIN finance_allocations a ON a.company_id=p.company_id AND a.payment_id=p.id AND a.invoice_id=i.id WHERE p.company_id='company' AND p.id='pay-alloc' AND i.id='bill-open' GROUP BY p.outstanding_minor,p.version,i.outstanding_minor,i.version").fetch_one(pool.raw()).await.unwrap();
+ assert_eq!(balances,(600,2,600,2,1,400));
+ }).await;
+}
