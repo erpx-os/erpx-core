@@ -3187,13 +3187,20 @@ pub fn assign_task_draft(
 pub fn unassign_task_draft(
     project_id: &str,
     expected_version: i64,
+    milestone: &Milestone,
     task_id: &str,
     task_version: &str,
     binding_version: &str,
     reason: &str,
     key: &str,
 ) -> Result<UnassignTask, String> {
-    if project_id.is_empty() || expected_version < 1 {
+    if !scope_ok(project_id, &milestone.project_id) || expected_version < 1 || milestone.version < 1 {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    if matches!(milestone.state.as_str(), "completed" | "cancelled") {
+        return Err("Reopen the milestone before removing tasks from it.".to_owned());
+    }
+    if !assignable_package(&milestone.state) {
         return Err("Reload the work breakdown and try again.".to_owned());
     }
     structure_task_id(task_id)?;
@@ -3235,6 +3242,7 @@ pub fn assign_task_option_draft(
 pub fn unassign_task_option_draft(
     project_id: &str,
     expected_version: i64,
+    milestone: &Milestone,
     option: &TaskOption,
     reason: &str,
     key: &str,
@@ -3242,6 +3250,7 @@ pub fn unassign_task_option_draft(
     unassign_task_draft(
         project_id,
         expected_version,
+        milestone,
         &option.id,
         &option.version.to_string(),
         &option.binding_version.to_string(),
@@ -8128,9 +8137,16 @@ fn TaskUnassign(
     let picked_now = picked_task.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
+    let assignable = assignable_package(&milestone.state);
+    let milestone_state = milestone.state.clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
-    let fields_blocked =
-        submitting || held || receipt.is_some() || !tasks_ready || tasks.is_empty() || frozen;
+    let fields_blocked = submitting
+        || held
+        || receipt.is_some()
+        || !tasks_ready
+        || tasks.is_empty()
+        || frozen
+        || !assignable;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -8143,6 +8159,7 @@ fn TaskUnassign(
         on_saved.call(());
     });
     let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
     let draft_tasks = tasks.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Unassign task",
@@ -8153,6 +8170,9 @@ fn TaskUnassign(
             }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. Tasks can only be removed from an active project." }
+            }
+            if !assignable {
+                p { class: "proj-muted", role: "status", "This work package is {milestone_state}. Tasks can only be removed from a planned or in-progress package." }
             }
             if tasks_ready && tasks.is_empty() {
                 p { class: "proj-muted", role: "status", "No task in this package can be removed yet." }
@@ -8223,6 +8243,7 @@ fn TaskUnassign(
                                 match unassign_task_option_draft(
                                     &draft_project,
                                     project_version,
+                                    &draft_milestone,
                                     &option,
                                     &reason.read().clone(),
                                     &key,
@@ -15843,6 +15864,7 @@ mod tests {
         let removed = unassign_task_option_draft(
             "project-1",
             6,
+            &package,
             &bound,
             "Remove the finished task.",
             &unassign_task_key(nonce),
@@ -15853,6 +15875,7 @@ mod tests {
         assert!(unassign_task_option_draft(
             "project-1",
             6,
+            &package,
             &option,
             "Remove the finished task.",
             &unassign_task_key(nonce),
@@ -15912,6 +15935,72 @@ mod tests {
         assert!(!assignable_package("completed"));
         assert!(!assignable_package("cancelled"));
         assert!(!assignable_package(""));
+    }
+
+    #[test]
+    fn unassign_draft_rejects_terminal_package() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = unassign_task_key(nonce);
+        for state in ["completed", "cancelled"] {
+            let package = mile(state, 2);
+            assert_eq!(
+                unassign_task_draft(
+                    "project-1",
+                    5,
+                    &package,
+                    "task-1",
+                    "1",
+                    "1",
+                    "Remove the finished task.",
+                    &key,
+                )
+                .expect_err("terminal unassign"),
+                "Reopen the milestone before removing tasks from it."
+            );
+        }
+        assert_eq!(
+            unassign_task_draft(
+                "project-1",
+                5,
+                &mile("unknown", 2),
+                "task-1",
+                "1",
+                "1",
+                "Remove the finished task.",
+                &key,
+            )
+            .expect_err("unknown-state unassign"),
+            "Reload the work breakdown and try again."
+        );
+        let mut foreign = mile("planned", 2);
+        foreign.project_id = "project-2".to_owned();
+        assert_eq!(
+            unassign_task_draft(
+                "project-1",
+                5,
+                &foreign,
+                "task-1",
+                "1",
+                "1",
+                "Remove the finished task.",
+                &key,
+            )
+            .expect_err("cross-project unassign"),
+            "Reload the work breakdown and try again."
+        );
+        for state in ["planned", "in_progress"] {
+            assert!(unassign_task_draft(
+                "project-1",
+                5,
+                &mile(state, 2),
+                "task-1",
+                "1",
+                "1",
+                "Remove the finished task.",
+                &key,
+            )
+            .is_ok());
+        }
     }
 
     #[test]

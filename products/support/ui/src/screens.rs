@@ -4316,6 +4316,9 @@ fn ticket_action_panel(
                                 onclick: move |_| {
                                     intent.set(None);
                                     picked.set(None);
+                                    owner.set(String::new());
+                                    due.set(String::new());
+                                    held_port.set(None);
                                     reason.set(String::new());
                                     validation.set(None);
                                     let mut s = submit;
@@ -11251,7 +11254,7 @@ fn ticket_list_screen(port: Arc<dyn SupportPort>, holding_slug: String, kind: Ki
                         {
                             rsx! {
                                 TicketDetailBlock {
-                                    key: "act-{detail.ticket.id}",
+                                    key: "act-{detail.ticket.id}-v{detail.ticket.version}",
                                     port: TicketPort(port.clone()),
                                     detail: detail.clone(),
                                     holding_slug: holding_slug.clone(),
@@ -11726,7 +11729,7 @@ fn ticket_record_screen(
                     {
                         rsx! {
                             TicketDetailBlock {
-                                key: "act-{detail.ticket.id}",
+                                key: "act-{detail.ticket.id}-v{detail.ticket.version}",
                                 port: TicketPort(port.clone()),
                                 detail: detail.clone(),
                                 holding_slug: holding_slug.clone(),

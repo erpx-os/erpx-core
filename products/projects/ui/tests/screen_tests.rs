@@ -4792,6 +4792,7 @@ fn structure_drafts_build_and_reject_locally() {
     let unassign = unassign_task_draft(
         "project-1",
         6,
+        &milestone,
         "task-1",
         "2",
         "1",
@@ -4804,6 +4805,7 @@ fn structure_drafts_build_and_reject_locally() {
         unassign_task_draft(
             "project-1",
             6,
+            &milestone,
             "task-1",
             "2",
             "0",
