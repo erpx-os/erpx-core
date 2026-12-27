@@ -1,6 +1,5 @@
 import 'server-only';
-import { headers } from 'next/headers';
-import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import { currentSession, type WorkContext } from '@erpx/identity-access-server/public/authorization';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import {
   createNativeSalesDocumentsClient,
@@ -152,7 +151,7 @@ export async function nativeSalesConfirmedCancellation(
     return undefined;
   try {
     return await client.cancel(
-      await headers(),
+      (await currentSession()).requestHeaders,
       pageContext,
       id,
       {

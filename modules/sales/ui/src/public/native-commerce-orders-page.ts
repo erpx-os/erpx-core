@@ -1,7 +1,6 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { oasisDemoStagingEnabled } from '@erpx/platform-contracts/holding-hosts';
-import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
+import { currentSession, type WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { SalesEditorOptions } from '@erpx/commerce-server/public/sales-editor';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { holdingResources } from '@erpx/platform-runtime-server/public/runtime';
@@ -130,7 +129,7 @@ export async function nativeCommerceOrderPage(
   }
   try {
     const context = nativeCommerceOrdersPageContext(actor);
-    return await native.detail(await headers(), context, id, readInput(context));
+    return await native.detail((await currentSession()).requestHeaders, context, id, readInput(context));
   } catch (error) {
     return fail(error);
   }
@@ -141,7 +140,7 @@ export async function nativeSalesEditorOptions(actor: WorkContext): Promise<Sale
   if (!native) throw new ApiError(503, 'NATIVE_COMMERCE_ORDER_UNAVAILABLE', 'The native Commerce order service is unavailable.');
   try {
     const context = nativeCommerceOrdersPageContext(actor);
-    return await native.editorOptions(await headers(), context, readInput(context));
+    return await native.editorOptions((await currentSession()).requestHeaders, context, readInput(context));
   } catch (error) {
     return fail(error);
   }
@@ -171,7 +170,7 @@ export async function nativeCommerceOrderSave(
   if (input.kind !== 'quote' && input.kind !== 'sales') return undefined;
   try {
     const context = nativeCommerceOrdersPageContext(actor);
-    return await native.save(await headers(), context, id, input, key, readInput(context));
+    return await native.save((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
   } catch (error) {
     return fail(error);
   }
@@ -202,7 +201,7 @@ export async function nativeCommerceOrderFulfill(
   if (!facts || facts.kind !== 'sales' || !['confirmed', 'partially_fulfilled'].includes(facts.state))
     return undefined;
   try {
-    return await native.fulfill(await headers(), context, id, input, key, readInput(context));
+    return await native.fulfill((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
   } catch (error) {
     return fail(error);
   }
@@ -244,7 +243,7 @@ export async function nativeCommerceSalesDelivery(
   )
     throw unavailable();
   try {
-    return await native.deliverSales(await headers(), context, id, input, key, readInput(context));
+    return await native.deliverSales((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
   } catch (error) {
     return fail(error);
   }
@@ -275,7 +274,7 @@ export async function nativeCommerceGoodsReceipt(
   if (!facts || facts.kind !== 'purchase' || !['confirmed', 'partially_fulfilled'].includes(facts.state))
     return undefined;
   try {
-    return await native.goodsReceipt(await headers(), context, id, input, key, readInput(context));
+    return await native.goodsReceipt((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
   } catch (error) {
     return fail(error);
   }
@@ -318,7 +317,7 @@ export async function nativeCommerceOrderTransition(
   }
   try {
     const context = nativeCommerceOrdersPageContext(actor);
-    return await native.transition(await headers(), context, id, input, key, readInput(context));
+    return await native.transition((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
   } catch (error) {
     return fail(error);
   }

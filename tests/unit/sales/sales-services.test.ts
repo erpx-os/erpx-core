@@ -232,7 +232,7 @@ test('owner receipt decoder refuses invented uniform versions, foreign Company a
  expect(validSalesPostingReceipt({...salesReceipt(salesRequests[2]),version:1},salesRequests[2],'company','original-key')).toBe(false);expect(validSalesPostingReceipt({...salesReceipt(salesRequests[0]),companyId:'foreign'},salesRequests[0],'company','original-key')).toBe(false);expect(validSalesPostingReceipt({...salesReceipt(salesRequests[5]),status:'rejected'},salesRequests[5],'company','original-key')).toBe(false);expect(validSalesPostingSetup(salesSetup(),'company')).toBe(true);expect(validSalesPostingSetup({...salesSetup(),defaults:[{...salesSetup().defaults[0],canReview:undefined}]},'company')).toBe(false);
 });
 
-vi.mock("@erpx/identity-access-server/public/authorization",async importOriginal=>({...await importOriginal<typeof import("@erpx/identity-access-server/public/authorization")>(),requireWorkContext:servicePostingPorts.actor}));
+vi.mock("@erpx/identity-access-server/public/authorization",async importOriginal=>({...await importOriginal<typeof import("@erpx/identity-access-server/public/authorization")>(),requireWorkContext:servicePostingPorts.actor,currentSession:async()=>({requestHeaders:new Headers({host:'acme.jesadakorn.com'})})}));
 vi.mock("@erpx/pms-server/public/feature-availability",async importOriginal=>({...await importOriginal<typeof import("@erpx/pms-server/public/feature-availability")>(),assertProductionModuleEnabled:servicePostingPorts.release}));
 vi.mock("@erpx/manage-erpx-server/public/public-origin",()=>({requestPublicOrigin:(request:Request)=>new URL(request.url).origin}));
 vi.mock("@erpx/work-projection-server/public/page-error",()=>({pageError:(error:unknown)=>{throw error;}}));
