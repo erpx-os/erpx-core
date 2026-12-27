@@ -390,6 +390,8 @@ pub struct StockCountLine {
     pub counted_quantity_milli: i64,
     pub snapshot_value_minor: i64,
     pub counted_value_minor: i64,
+    pub snapshot_version: i64,
+    pub current_version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -402,6 +404,8 @@ pub struct StockCountLotLine {
     pub counted_quantity_milli: i64,
     pub snapshot_value_minor: i64,
     pub counted_value_minor: i64,
+    pub snapshot_version: i64,
+    pub current_version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4423,11 +4427,15 @@ fn count_line_of(row: &Value) -> Option<StockCountLine> {
         counted_quantity_milli: req_minor(row, "counted_quantity_milli")?,
         snapshot_value_minor: req_minor(row, "snapshot_value_minor")?,
         counted_value_minor: req_minor(row, "counted_value_minor")?,
+        snapshot_version: req_minor(row, "snapshot_version")?,
+        current_version: req_minor(row, "current_version")?,
     };
     if !bounded_at_least_zero(item.snapshot_quantity_milli)
         || !bounded_at_least_zero(item.counted_quantity_milli)
         || !bounded_at_least_zero(item.snapshot_value_minor)
         || !bounded_at_least_zero(item.counted_value_minor)
+        || !bounded_at_least_zero(item.snapshot_version)
+        || !bounded_at_least_zero(item.current_version)
     {
         return None;
     }
@@ -4464,11 +4472,15 @@ fn count_lot_line_of(row: &Value) -> Option<StockCountLotLine> {
         counted_quantity_milli: req_minor(row, "counted_quantity_milli")?,
         snapshot_value_minor: req_minor(row, "snapshot_value_minor")?,
         counted_value_minor: req_minor(row, "counted_value_minor")?,
+        snapshot_version: req_minor(row, "snapshot_version")?,
+        current_version: req_minor(row, "current_version")?,
     };
     if !bounded_at_least_zero(item.snapshot_quantity_milli)
         || !bounded_at_least_zero(item.counted_quantity_milli)
         || !bounded_at_least_zero(item.snapshot_value_minor)
         || !bounded_at_least_zero(item.counted_value_minor)
+        || !bounded_at_least_zero(item.snapshot_version)
+        || !bounded_at_least_zero(item.current_version)
     {
         return None;
     }

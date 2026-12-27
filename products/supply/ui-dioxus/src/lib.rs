@@ -74,7 +74,7 @@ pub use screens::{
     RfqList, RfqRecord, RfqRecordSection, StockCountJourney, StockCountList, StockCountRecord,
     StockCountRecordSection, StockCountReviseJourney,
     StockRegisterJourney, StockRegisterList,
-    StockCountSaveJourney, StockCountTransitionJourney, StockMovementJourney, MovementRecord,
+    StockCountSaveJourney, StockCountTransitionJourney, count_stale, StockMovementJourney, MovementRecord,
     MovementRecordSection,
     InventoryLotRecord, register_counts_for, register_lot_by_id,
     StockPositionRecord, StockPositionRecordSection, SupplierJourney,

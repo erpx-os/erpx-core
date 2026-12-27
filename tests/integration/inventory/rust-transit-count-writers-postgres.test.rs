@@ -407,6 +407,69 @@ async fn count_save_creates_and_revises_a_draft_with_native_lot_snapshots() {
 }
 
 #[tokio::test]
+async fn stale_snapshot_blocks_ordinary_count_approve_and_post_without_mutation() {
+    use erpx_inventory_server::public::counts::{
+        apply_count_transition, lock_count_transition_guard_sources, plan_count_transition,
+        plan_count_transition_effects, read_count_transition_source,
+    };
+    use erpx_inventory_server::public::service_initial_physical_count::{
+        CountAction, CountAuthority,
+    };
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql("INSERT INTO inventory_counts(id,company_id,branch_id,warehouse_id,number,count_date,reason,status,version,net_value_minor,created_by,prepared_by,approved_by,created_at,updated_at) VALUES('count-stale-approve','company','branch','warehouse','STALE-1','2026-11-10','Monthly count','draft',1,-1000,'maker','maker','reviewer',0,0),('count-stale-post','company','branch','warehouse','STALE-2','2026-11-10','Monthly count','draft',1,-1000,'maker','maker','reviewer',0,0);
+            INSERT INTO inventory_count_lines(id,count_id,product_id,product_version,description,unit,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor,ordinal) SELECT 'line-stale-approve','count-stale-approve','product',1,'Tracked product','pcs',quantity_milli,value_minor,version,8000,4000,0 FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product';
+            INSERT INTO inventory_count_lines(id,count_id,product_id,product_version,description,unit,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor,ordinal) SELECT 'line-stale-post','count-stale-post','product',1,'Tracked product','pcs',quantity_milli,value_minor,version,8000,4000,0 FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product';
+            INSERT INTO inventory_count_lot_lines(id,count_line_id,source_lot_id,result_lot_id,tracking_mode,lot_code,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor) SELECT 'lot-stale-approve','line-stale-approve','lot-a','lot-a','lot','L-A',quantity_milli,value_minor,version,8000,4000 FROM inventory_lot_balances WHERE lot_id='lot-a' AND warehouse_id='warehouse';
+            INSERT INTO inventory_count_lot_lines(id,count_line_id,source_lot_id,result_lot_id,tracking_mode,lot_code,snapshot_quantity_milli,snapshot_value_minor,snapshot_version,counted_quantity_milli,counted_value_minor) SELECT 'lot-stale-post','line-stale-post','lot-a','lot-a','lot','L-A',quantity_milli,value_minor,version,8000,4000 FROM inventory_lot_balances WHERE lot_id='lot-a' AND warehouse_id='warehouse'; UPDATE inventory_counts SET status='submitted',version=2 WHERE id='count-stale-approve'; UPDATE inventory_counts SET status='approved',version=3 WHERE id='count-stale-post'")
+        .execute(pool.raw()).await.unwrap();
+        PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |c| {
+                Box::pin(async move {
+                    lock_count_sources(c).await?;
+                    lock_count_transition_guard_sources(c).await?;
+                    let authority = CountAuthority { same_as_creator:false,same_as_preparer:false,company_scope:true,department_scope:false,can_prepare:false,can_approve:true };
+                    let stock_before: (i64, i64, i64) = sqlx::query_as("SELECT quantity_milli,value_minor,version FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'").fetch_one(&mut *c).await?;
+                    let balance_before: (i64, i64, i64) = sqlx::query_as("SELECT quantity_milli,value_minor,version FROM inventory_lot_balances WHERE lot_id='lot-a' AND warehouse_id='warehouse'").fetch_one(&mut *c).await?;
+                    for (count_id, status, version, action) in [
+                        ("count-stale-approve", "submitted", 2, CountAction::Approve),
+                        ("count-stale-post", "approved", 3, CountAction::Post),
+                    ] {
+                        let (record, lines) = read_count_transition_source(c, "company", Some("branch"), count_id).await?;
+                        assert_eq!((record.status.as_str(), record.version), (status, version));
+                        let plan = plan_count_transition(&record.status, record.version, record.version, action, &authority, Some("Verified"), 0)?;
+                        let effects = plan_count_transition_effects(&plan, &lines)?;
+                        sqlx::query("SAVEPOINT stale_snapshot").execute(&mut *c).await?;
+                        sqlx::query("UPDATE commerce_stock SET quantity_milli=9000,value_minor=4500,version=version+1 WHERE warehouse_id='warehouse' AND product_id='product'").execute(&mut *c).await?;
+                        let stale = apply_count_transition(c, &record, &effects, record.version, "reviewer", None, 200).await;
+                        assert!(matches!(stale, Err(PgTransactionError::Business(e)) if e.code == "COUNT_VERSION_CHANGED"));
+                        sqlx::query("ROLLBACK TO SAVEPOINT stale_snapshot").execute(&mut *c).await?;
+                        sqlx::query("RELEASE SAVEPOINT stale_snapshot").execute(&mut *c).await?;
+                        let count: (String, i64) = sqlx::query_as("SELECT status,version FROM inventory_counts WHERE id=$1").bind(count_id).fetch_one(&mut *c).await?;
+                        assert_eq!(count, (status.into(), version));
+                        let stock: (i64, i64, i64) = sqlx::query_as("SELECT quantity_milli,value_minor,version FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'").fetch_one(&mut *c).await?;
+                        assert_eq!(stock, stock_before);
+                        let balance: (i64, i64, i64) = sqlx::query_as("SELECT quantity_milli,value_minor,version FROM inventory_lot_balances WHERE lot_id='lot-a' AND warehouse_id='warehouse'").fetch_one(&mut *c).await?;
+                        assert_eq!(balance, balance_before);
+                        let moves: i64 = sqlx::query_scalar("SELECT count(*) FROM inventory_adjustment_moves WHERE count_id=$1").bind(count_id).fetch_one(&mut *c).await?;
+                        assert_eq!(moves, 0);
+                    }
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
+        let mut c = pool.raw().begin().await.unwrap();
+        let counts: Vec<(String, i64, String)> = sqlx::query_as("SELECT id,version,status FROM inventory_counts WHERE id LIKE 'count-stale-%' ORDER BY id").fetch_all(&mut *c).await.unwrap();
+        assert_eq!(counts, vec![("count-stale-approve".into(), 2, "submitted".into()), ("count-stale-post".into(), 3, "approved".into())]);
+        let stock: (i64, i64) = sqlx::query_as("SELECT quantity_milli,value_minor FROM commerce_stock WHERE warehouse_id='warehouse' AND product_id='product'").fetch_one(&mut *c).await.unwrap();
+        assert_eq!(stock, (10_000, 5_000));
+        c.rollback().await.unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn native_quality_count_checks_actual_snapshots_and_scraps_the_lot_not_the_hold_id() {
     use erpx_inventory_server::public::counts::{
         apply_quality_count_decision, apply_quality_count_effects, inspect_count_transition_guard,

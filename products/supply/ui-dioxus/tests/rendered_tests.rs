@@ -1019,6 +1019,8 @@ fn sample_count_detail(count: &StockCount) -> StockCountDetail {
             counted_quantity_milli: 9_000,
             snapshot_value_minor: 60_000,
             counted_value_minor: 54_000,
+            snapshot_version: 4,
+            current_version: 4,
         }],
         lot_lines: vec![StockCountLotLine {
             id: "lotline1".to_owned(),
@@ -1029,6 +1031,8 @@ fn sample_count_detail(count: &StockCount) -> StockCountDetail {
             counted_quantity_milli: 9_000,
             snapshot_value_minor: 60_000,
             counted_value_minor: 54_000,
+            snapshot_version: 4,
+            current_version: 4,
         }],
         decisions: vec![StockCountDecision {
             id: "dec1".to_owned(),

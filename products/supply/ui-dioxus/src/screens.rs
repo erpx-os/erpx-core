@@ -1216,6 +1216,17 @@ pub fn count_ready(detail: &StockCountDetail) -> bool {
         && !count_actions(&detail.count.status).is_empty()
 }
 
+pub fn count_stale(detail: &StockCountDetail) -> bool {
+    detail
+        .lines
+        .iter()
+        .any(|line| line.current_version != line.snapshot_version)
+        || detail
+            .lot_lines
+            .iter()
+            .any(|line| line.current_version != line.snapshot_version)
+}
+
 pub fn count_section(section: &str) -> Option<&'static str> {
     match section {
         "" | "overview" => Some("overview"),
@@ -8847,6 +8858,7 @@ fn stock_count_transition_journey_body(
         r.restart();
     });
     let ready_now = count_ready(&detail);
+    let stale_now = count_stale(&detail) && detail.count.status != "posted";
     let quality_held = detail.quality_hold_id.is_some();
     let options_now = count_actions(&status_now);
     let action_raw = action.read().clone();
@@ -8896,6 +8908,13 @@ fn stock_count_transition_journey_body(
             problems.set(found);
             return;
         }
+        if stale_now && matches!(input.action.as_str(), "submit" | "approve" | "post") {
+            problems.set(vec![
+                "Stock changed after this count was saved. Return the count if submitted, then recount before approval."
+                    .to_owned(),
+            ]);
+            return;
+        }
         problems.set(Vec::new());
         let held = draft.read().clone();
         if let Some((held_id, held_input, _)) = &held {
@@ -8927,6 +8946,9 @@ fn stock_count_transition_journey_body(
             } else if !ready_now {
                 p { class: "sup-muted", "This count is finished and cannot change state." }
             } else {
+                if stale_now {
+                    p { class: "sup-error", "Stock changed after this count was saved. Return the count if submitted, then recount before approval." }
+                }
                 div { class: "sup-form-field",
                     label { class: "sup-search-label", r#for: "sup-count-action", "Action" }
                     select {
@@ -26250,6 +26272,8 @@ mod tests {
             counted_quantity_milli: 2_000,
             snapshot_value_minor: 0,
             counted_value_minor: 1_200,
+            snapshot_version: 0,
+            current_version: 0,
         };
         assert_eq!(count_lot_identity(&found), "LOT-1");
         assert_eq!(count_lot_result(&found), "Found during count");
@@ -26268,6 +26292,61 @@ mod tests {
         };
         assert_eq!(count_lot_identity(&serial), "SN-9");
         assert_eq!(count_lot_result(&serial), "Adjusted");
+    }
+
+    #[test]
+    fn count_stale_tracks_refreshed_balance_versions() {
+        let line = StockCountLine {
+            product_id: "product-1".to_owned(),
+            description: "Widget".to_owned(),
+            unit: "pcs".to_owned(),
+            snapshot_quantity_milli: 10_000,
+            counted_quantity_milli: 9_000,
+            snapshot_value_minor: 600,
+            counted_value_minor: 540,
+            snapshot_version: 4,
+            current_version: 4,
+        };
+        let lot_line = StockCountLotLine {
+            id: "lot-line-1".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            source_lot_id: Some("lot-1".to_owned()),
+            snapshot_quantity_milli: 10_000,
+            counted_quantity_milli: 9_000,
+            snapshot_value_minor: 600,
+            counted_value_minor: 540,
+            snapshot_version: 2,
+            current_version: 2,
+        };
+        let mut detail = StockCountDetail {
+            count: StockCount {
+                id: "count-1".to_owned(),
+                number: "SC-1".to_owned(),
+                status: "submitted".to_owned(),
+                version: 2,
+                warehouse_name: "Main".to_owned(),
+                count_date: "2026-12-20".to_owned(),
+                reason: "Quarterly count".to_owned(),
+                net_value_minor: 0,
+            },
+            currency: "THB".to_owned(),
+            quality_hold_id: None,
+            lines: vec![line.clone()],
+            lot_lines: vec![lot_line.clone()],
+            decisions: Vec::new(),
+            history: Vec::new(),
+        };
+        assert!(!count_stale(&detail));
+        detail.lines[0].current_version = 5;
+        assert!(count_stale(&detail));
+        detail.lines[0] = line;
+        detail.lot_lines[0].current_version = 3;
+        assert!(count_stale(&detail));
+        detail.count.status = "posted".to_owned();
+        assert!(count_actions(&detail.count.status).is_empty());
+        assert!(!count_ready(&detail));
+        assert!(!count_save_ready(&detail));
     }
 
     #[test]
