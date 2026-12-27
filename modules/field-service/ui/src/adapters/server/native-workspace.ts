@@ -1,7 +1,6 @@
 import 'server-only';
 import {Agent,request} from 'node:http';
 import {Readable} from 'node:stream';
-import {headers} from 'next/headers';
 import {contributorExactOrigin} from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import type {FieldServiceWorkspaceResponse,FieldServiceOrderDetailResponse} from '@erpx/platform-contracts/field-service-reserve';
 import type {FieldWorkspace,FieldDetail} from '../../lib/workspace';
@@ -62,5 +61,5 @@ function detail(value:unknown,actor:ReserveContext,id:string):FieldDetail {
  const response=value as unknown as FieldServiceOrderDetailResponse;return response.data as FieldDetail;
 }
 export function createNativeServiceDetailReader(raw:string,id:string,transport:Transport=direct){if(!text(id)||id.includes('/')||id.includes('\\'))return fail('NATIVE_SERVICE_REQUEST_INVALID');return createRead(raw,transport,slug=>`/api/v1/holdings/${encodeURIComponent(slug)}/field-service/orders/${encodeURIComponent(id)}/detail`,(value,actor)=>detail(value,actor,id));}
-export async function nativeServiceDetail(slug:string,id:string,actor:ReserveContext|undefined):Promise<FieldDetail|undefined>{const raw=process.env.ERPX_NATIVE_FIELD_SERVICE_DETAIL_CONFIG;if(raw===undefined)return undefined;if(!actor)return fail('NATIVE_SERVICE_CONTEXT_CHANGED');return createNativeServiceDetailReader(raw,id)(await headers(),slug,actor);}
-export async function nativeServiceWorkspace(slug:string,actor:ReserveContext|undefined):Promise<FieldWorkspace|undefined>{const raw=process.env.ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG;if(raw===undefined)return undefined;if(!actor)return fail('NATIVE_SERVICE_CONTEXT_CHANGED');return createNativeServiceWorkspaceReader(raw)(await headers(),slug,actor);}
+export async function nativeServiceDetail(incoming:Pick<Headers,'get'>,slug:string,id:string,actor:ReserveContext|undefined):Promise<FieldDetail|undefined>{const raw=process.env.ERPX_NATIVE_FIELD_SERVICE_DETAIL_CONFIG;if(raw===undefined)return undefined;if(!actor)return fail('NATIVE_SERVICE_CONTEXT_CHANGED');return createNativeServiceDetailReader(raw,id)(incoming,slug,actor);}
+export async function nativeServiceWorkspace(incoming:Pick<Headers,'get'>,slug:string,actor:ReserveContext|undefined):Promise<FieldWorkspace|undefined>{const raw=process.env.ERPX_NATIVE_FIELD_SERVICE_WORKSPACE_CONFIG;if(raw===undefined)return undefined;if(!actor)return fail('NATIVE_SERVICE_CONTEXT_CHANGED');return createNativeServiceWorkspaceReader(raw)(incoming,slug,actor);}

@@ -4,7 +4,7 @@ import {holdingFetch} from '@erpx/platform-contracts/holding-fetch';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { defaultTimePreference, formatPreferredDateTime, resolvedTimeZone, systemTimeZone, type TimePreference } from "@erpx/platform-shared-ui/lib/ui-format";
 import { useHydrated } from "@erpx/platform-ui/components/use-hydrated";
-import { usePathname } from "next/navigation";
+import { useProductPathname } from "@erpx/platform-workplace/components/product-link-context";
 import { type UiAppearance } from "@erpx/platform-ui/components/foundation";
 
 type TimeContextValue = {
@@ -19,7 +19,7 @@ const TimeContext = createContext<TimeContextValue>({
 });
 
 export function TimePreferenceProvider({ children, initialPreference, accountKey = "default" }: ({ children: React.ReactNode; initialPreference?: TimePreference; accountKey?: string }) & { appearance?: UiAppearance }) {
-  const pathname = usePathname();
+  const pathname = useProductPathname();
   const hydrated = useHydrated();
   const [received, receivePreference] = useState<{ accountKey: string; preference: TimePreference } | null>(null);
   const receivedPreference = received?.accountKey === accountKey ? received.preference : null;

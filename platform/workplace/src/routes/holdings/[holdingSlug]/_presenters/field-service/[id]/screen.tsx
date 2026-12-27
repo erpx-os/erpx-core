@@ -30,7 +30,7 @@ export default async function Page({
     assignmentId:a.assignmentId,assignmentVersion:a.authority.assignmentVersion,revision:a.authority.revision,
     role:a.role,assignmentScopeKind:a.assignmentScope,modules:[...a.modules],permissions:[...a.iam.permissions],
   }:undefined;
-  const data=await (async()=>await nativeServiceDetail(holdingSlug,id,context)??(()=>{throw new ApiError(503,"NATIVE_SERVICE_UNAVAILABLE","The native Service workspace is unavailable.");})())().catch(e=>{
+  const data=await (async()=>await nativeServiceDetail(await headers(),holdingSlug,id,context)??(()=>{throw new ApiError(503,"NATIVE_SERVICE_UNAVAILABLE","The native Service workspace is unavailable.");})())().catch(e=>{
     if(e instanceof NativeServiceWorkspaceError && [401,403,404,409].includes(e.status??0))return pageError(new ApiError(e.status!,e.code,'The Service order is unavailable.'),holdingSlug);
     if(e instanceof NativeServiceWorkspaceError)throw e;
     return pageError(e,holdingSlug);
