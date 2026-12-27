@@ -27,5 +27,5 @@ pub use domain::{
 pub use http::{DraftTarget, router, router_with_ports, router_with_ports_external};
 pub use postgres::{
     ALL_STATEMENTS, PgOrgDrafts, SQL_DRAFT_ACTIVE, SQL_DRAFT_BY_ID, SQL_OPEN, SQL_RECENT,
-    SQL_REQUESTS, SQL_SAVE, SQL_SUBMIT,
+    SQL_REQUESTS, SQL_SAVE, SQL_SUBMIT, drain_organization_drafts,
 };

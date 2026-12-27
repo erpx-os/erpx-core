@@ -488,6 +488,13 @@ mod tests {
         fn data<'a>(&'a self, _actor: &'a DraftActor, _now_ms: i64) -> DraftFuture<'a, AccessData> {
             Box::pin(async move { Ok(AccessData::default()) })
         }
+        fn local_date<'a>(
+            &'a self,
+            effective_at: i64,
+            _timezone: &'a str,
+        ) -> DraftFuture<'a, String> {
+            Box::pin(async move { Ok(super::super::domain::utc_date_of_ms(effective_at)) })
+        }
     }
     struct FakeRelocation;
     impl RelocationPort for FakeRelocation {

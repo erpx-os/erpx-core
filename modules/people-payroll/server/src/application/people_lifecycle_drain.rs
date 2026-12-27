@@ -22,6 +22,7 @@ pub enum LifecycleClaimMode {
 pub struct ProjectWorkerTarget {
     pub case_id: String,
     pub company_id: String,
+    pub consumer: String,
 }
 
 #[derive(Clone, Debug)]

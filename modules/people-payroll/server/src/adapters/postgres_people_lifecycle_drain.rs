@@ -71,6 +71,7 @@ pub trait LifecyclePurchasePort<E>: Send + Sync {
         connection: &'a mut PgConnection,
         started: &'a PurchaseStarted,
     ) -> LifecycleFuture<'a, (), E>;
+    fn abandon(&self, started: &PurchaseStarted) {}
 }
 
 pub trait LifecycleProjectWorkerPort<E>: Send + Sync {
@@ -93,6 +94,7 @@ pub trait LifecycleProjectWorkerPort<E>: Send + Sync {
         connection: &'a mut PgConnection,
         started: &'a ProjectJobStarted,
     ) -> LifecycleFuture<'a, (), E>;
+    fn abandon(&self, started: &ProjectJobStarted) {}
 }
 
 pub trait LifecycleFinanceFlushPort<E>: Send + Sync {
@@ -1198,30 +1200,44 @@ impl PgLifecycleDrain {
                                 if let Some(started) =
                                     repository.project_started().cloned()
                                 {
-                                    ports
+                                    if let Err(error) = ports
                                         .project
                                         .finish(repository.connection, &started)
-                                        .await?;
+                                        .await
+                                    {
+                                        ports.project.abandon(&started);
+                                        return Err(error);
+                                    }
                                 } else if let Some(started) =
                                     repository.purchase_started().cloned()
                                 {
-                                    ports
-                                        .finance
-                                        .flush(repository.connection)
-                                        .await?;
+                                    if let Err(error) =
+                                        ports.finance.flush(repository.connection).await
+                                    {
+                                        ports.purchase.abandon(&started);
+                                        return Err(error);
+                                    }
                                     if let Some(authority) = repository
                                         .queued_authority()
                                         .map(str::to_owned)
                                     {
-                                        let valid = ports
+                                        let valid = match ports
                                             .identity
                                             .authority_valid(
                                                 repository.connection,
                                                 &authority,
                                                 now,
                                             )
-                                            .await?;
+                                            .await
+                                        {
+                                            Ok(valid) => valid,
+                                            Err(error) => {
+                                                ports.purchase.abandon(&started);
+                                                return Err(error);
+                                            }
+                                        };
                                         if !valid {
+                                            ports.purchase.abandon(&started);
                                             return Err(PgTransactionError::Business(
                                                 BusinessError::new(
                                                     FailureKind::Conflict,
@@ -1231,15 +1247,28 @@ impl PgLifecycleDrain {
                                             ));
                                         }
                                     }
-                                    let image_sql = read_sql(
+                                    let image_sql = match read_sql(
                                         "people_payroll_rd_lifecycle_case_source_image",
-                                    )?;
-                                    let rows = fetch_all(
+                                    ) {
+                                        Ok(image_sql) => image_sql,
+                                        Err(error) => {
+                                            ports.purchase.abandon(&started);
+                                            return Err(error);
+                                        }
+                                    };
+                                    let rows = match fetch_all(
                                         repository.connection,
                                         image_sql,
                                         &[Bind::Text(case_id.clone())],
                                     )
-                                    .await?;
+                                    .await
+                                    {
+                                        Ok(rows) => rows,
+                                        Err(error) => {
+                                            ports.purchase.abandon(&started);
+                                            return Err(error);
+                                        }
+                                    };
                                     let current = rows
                                         .first()
                                         .and_then(|r| {
@@ -1251,6 +1280,7 @@ impl PgLifecycleDrain {
                                         .unwrap_or(None)
                                         .map(str::to_owned);
                                     if captured.is_none() || captured != current {
+                                        ports.purchase.abandon(&started);
                                         return Err(PgTransactionError::Business(
                                             BusinessError::new(
                                                 FailureKind::Conflict,
@@ -1259,19 +1289,29 @@ impl PgLifecycleDrain {
                                             ),
                                         ));
                                     }
-                                    ports
+                                    if let Err(error) = ports
                                         .purchase
                                         .finish_boundary(
                                             repository.connection,
                                             &started,
                                         )
-                                        .await?;
+                                        .await
+                                    {
+                                        ports.purchase.abandon(&started);
+                                        return Err(error);
+                                    }
                                 }
                                 Ok(true)
                             }
                             Err(failure) => {
                                 *cell.lock().unwrap() =
                                     failure.case_id().map(str::to_owned);
+                                if let Some(started) = repository.project_started() {
+                                    ports.project.abandon(started);
+                                }
+                                if let Some(started) = repository.purchase_started() {
+                                    ports.purchase.abandon(started);
+                                }
                                 Err(match failure {
                                     LifecycleDrainFailure::Business { error, .. } => {
                                         PgTransactionError::Business(error)

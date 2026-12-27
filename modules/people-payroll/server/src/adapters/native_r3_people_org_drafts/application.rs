@@ -12,7 +12,7 @@ use super::domain::{
     AccessData, DraftActor, Mapping, changed, changed_code, components, draft_graph_blockers,
     draft_key, empty_draft, field_opt_str, field_str, hash_value, organization_draft_diff,
     person_placement, project_organization, relevant, relocation_input, remap_definition,
-    require_draft_authority, snapshot, source_snapshot,
+    require_draft_authority, snapshot, source_snapshot, unavailable,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Map, Value};
@@ -194,6 +194,11 @@ pub trait DraftStore: Send + Sync {
 /// Organization access data port (Pg-implemented in `postgres`).
 pub trait OrgDataPort: Send + Sync {
     fn data<'a>(&'a self, actor: &'a DraftActor, now_ms: i64) -> DraftFuture<'a, AccessData>;
+    fn local_date<'a>(
+        &'a self,
+        effective_at: i64,
+        timezone: &'a str,
+    ) -> DraftFuture<'a, String>;
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -368,7 +373,7 @@ fn definition_items(definition: &Value) -> Vec<Value> {
         .unwrap_or_default()
 }
 
-fn take_leave(definition: &Value, engagement_id: &str) -> bool {
+pub(crate) fn take_leave(definition: &Value, engagement_id: &str) -> bool {
     if let Some(value) = definition
         .get("leave")
         .and_then(|leave| leave.get(engagement_id))
@@ -445,7 +450,20 @@ pub async fn prepare(
             }
         }
     }
-    for blocker in draft_graph_blockers(&data, definition) {
+    let timezone = field_str(definition, "timezone")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            unavailable(
+                "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+                "The native People Payroll organization draft service is unavailable.",
+            )
+        })?;
+    let effective_at = definition
+        .get("effectiveAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let date = ports.data.local_date(effective_at, &timezone).await?;
+    for blocker in draft_graph_blockers(&data, definition, &date) {
         blockers.push(blocker);
     }
     if definition_items(definition).is_empty() {
@@ -1472,6 +1490,13 @@ mod tests {
         fn data<'a>(&'a self, _actor: &'a DraftActor, _now_ms: i64) -> DraftFuture<'a, AccessData> {
             let value = self.0.clone();
             Box::pin(async move { Ok(value) })
+        }
+        fn local_date<'a>(
+            &'a self,
+            effective_at: i64,
+            _timezone: &'a str,
+        ) -> DraftFuture<'a, String> {
+            Box::pin(async move { Ok(super::super::domain::utc_date_of_ms(effective_at)) })
         }
     }
 

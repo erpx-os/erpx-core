@@ -56,10 +56,48 @@ async fn enforced_worker_refuses_without_grant_then_applies_with_active_grant() 
     fixture::with_database(4, |pool| async move {
         setup(&pool).await;
         let holding = HoldingId::new("h001").unwrap();
-        let denied = run_once(pool.clone(), holding.clone(), NOW).await;
-        assert!(
-            denied.is_err(),
-            "enforced worker without a grant must fail closed"
+        let before = scalar_text(
+            &pool,
+            "SELECT status||'|'||attempts::text||'|'||version::text||'|'||next_attempt_at::text||'|'||updated_at::text||'|'||coalesce(package_id,'')||'|'||coalesce(package_revision::text,'')||'|'||coalesce(last_error,'') FROM people_lifecycle_cases WHERE id='case-in'",
+        )
+        .await;
+        let before_effects = scalar_text(
+            &pool,
+            "SELECT (SELECT count(*)::text FROM company_package_grants WHERE company_id='company' AND package_id='people' AND package_version=1 AND state='active')||'|'||(SELECT count(*)::text FROM hr_engagements WHERE id='eng-in' AND position_id IS NOT NULL)",
+        )
+        .await;
+        assert_eq!(before_effects, "0|0");
+        let empty = run_once(pool.clone(), holding.clone(), NOW).await;
+        let after = scalar_text(
+            &pool,
+            "SELECT status||'|'||attempts::text||'|'||version::text||'|'||next_attempt_at::text||'|'||updated_at::text||'|'||coalesce(package_id,'')||'|'||coalesce(package_revision::text,'')||'|'||coalesce(last_error,'') FROM people_lifecycle_cases WHERE id='case-in'",
+        )
+        .await;
+        let after_effects = scalar_text(
+            &pool,
+            "SELECT (SELECT count(*)::text FROM company_package_grants WHERE company_id='company' AND package_id='people' AND package_version=1 AND state='active')||'|'||(SELECT count(*)::text FROM hr_engagements WHERE id='eng-in' AND position_id IS NOT NULL)",
+        )
+        .await;
+        assert_eq!(
+            after, before,
+            "enforced no-grant run must not change the case"
+        );
+        assert_eq!(
+            after_effects, before_effects,
+            "enforced no-grant run must not claim or apply effects"
+        );
+        eprintln!(
+            "enforced no-grant processed={} unchanged={}",
+            empty
+                .as_ref()
+                .map(|count| count.to_string())
+                .unwrap_or_else(|_| "err".to_owned()),
+            after == before && after_effects == before_effects
+        );
+        assert_eq!(
+            empty.unwrap(),
+            0,
+            "enforced worker without a grant must claim no cases"
         );
         assert_eq!(
             scalar_text(
@@ -92,9 +130,23 @@ async fn enforced_worker_refuses_without_grant_then_applies_with_active_grant() 
         .execute(pool.raw())
         .await
         .unwrap();
+        assert_eq!(
+            scalar_text(
+                &pool,
+                "SELECT count(*)::text FROM company_package_grants WHERE company_id='company' AND package_id='people' AND package_version=1 AND state='active'"
+            )
+            .await,
+            "1"
+        );
         let allowed = run_once(pool.clone(), holding, NOW).await;
-        let error = allowed.unwrap_err();
-        assert_eq!(error.code, "ORG_DRAFT_DRAIN_UNAVAILABLE");
+        eprintln!(
+            "enforced active-grant processed={}",
+            allowed
+                .as_ref()
+                .map(|count| count.to_string())
+                .unwrap_or_else(|_| "err".to_owned())
+        );
+        assert_eq!(allowed.unwrap(), 1);
         assert_eq!(
             scalar_text(
                 &pool,
@@ -110,6 +162,14 @@ async fn enforced_worker_refuses_without_grant_then_applies_with_active_grant() 
             )
             .await,
             "1"
+        );
+        assert_eq!(
+            scalar_text(
+                &pool,
+                "SELECT (SELECT count(*)::text FROM company_package_grants WHERE company_id='company' AND package_id='people' AND package_version=1 AND state='active')||'|'||(SELECT count(*)::text FROM hr_engagements WHERE id='eng-in' AND position_id IS NOT NULL)"
+            )
+            .await,
+            "1|1"
         );
     })
     .await;

@@ -45,7 +45,7 @@ async fn scalar_text(pool: &DatabasePool, sql: &'static str) -> String {
 }
 
 #[tokio::test]
-async fn shadow_worker_applies_inbound_then_org_drafts_port_fails_closed() {
+async fn shadow_worker_applies_inbound_and_skips_org_drafts_by_default() {
     fixture::with_database(4, |pool| async move {
         setup(&pool).await;
         let holding = HoldingId::new("h001").unwrap();
@@ -66,8 +66,7 @@ async fn shadow_worker_applies_inbound_then_org_drafts_port_fails_closed() {
             .await,
             "pos-in"
         );
-        let error = result.unwrap_err();
-        assert_eq!(error.code, "ORG_DRAFT_DRAIN_UNAVAILABLE");
+        assert_eq!(result.unwrap(), 1);
     })
     .await;
 }

@@ -8,18 +8,27 @@
 
 use super::application::{
     DeptRow, DraftFuture, DraftStore, GroupRow, OrgDataPort, RecommendationPort, RequestRow,
-    RuleFacts, SaveRow, StoredDraft,
+    RuleFacts, SaveRow, StoredDraft, take_leave,
 };
 use super::domain::{
-    AccessData, DraftActor, canonical, decode_value, err, field_i64, field_str, project_access,
-    sha256_hex, unavailable, utc_date_of_ms,
+    AccessData, DraftActor, Mapping, canonical, changed, changed_people, decode_value,
+    draft_graph_blockers, err, field_i64, field_opt_str, field_str, hash_value,
+    leave_default_recommendation, person_placement, project_access, project_organization,
+    relevant, remap_definition, remap_snapshot, saved_actor, sha256_hex, snapshot, unavailable,
+    utc_date_of_ms,
+};
+use crate::adapters::postgres_people_lifecycle_drain::LifecycleFinanceFlushPort;
+use erpx_commercial_server::public::purchase_command_boundary::lock_holding_purchase_read_sources;
+use erpx_workflow_server::public::workflow_wave3::{
+    ORG_DRAFT_AUDIT, ORG_DRAFT_OUTBOX, plan as workflow_plan,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
-use sqlx::{Column, Row};
+use sqlx::{AssertSqlSafe, Column, PgConnection, Row};
+use std::sync::Arc;
 
 /// `draft_read_active` (binds `[companyId, ownerId]`).
 pub const SQL_DRAFT_ACTIVE: &str =
@@ -76,6 +85,25 @@ pub const SQL_LEVELS: &str = "SELECT id,name,level_number FROM staff_levels WHER
 pub const SQL_LEAVE_POLICY: &str = "SELECT d.policy_version_id,p.effective_from FROM level_leave_defaults d JOIN (SELECT \"id\",\"company_id\",\"policy_key\",\"version\",\"name\",\"status\",\"effective_from\",\"effective_to\",\"timezone\",\"workweek_json\",\"allow_negative\",\"created_by\",\"created_at\" FROM leave_policy_versions) p ON p.id=d.policy_version_id WHERE d.company_id=$1 AND d.level_id=$2 ORDER BY d.version DESC LIMIT 1";
 /// `staff_default_existing_leave` (binds `[companyId, engagementId, startDate]`).
 pub const SQL_EXISTING_LEAVE: &str = "SELECT a.id,a.effective_from,a.effective_to,p.policy_key FROM (SELECT \"id\",\"company_id\",\"engagement_id\",\"policy_version_id\",\"holiday_calendar_id\",\"effective_from\",\"effective_to\",\"created_by\",\"created_at\",\"version\" FROM leave_policy_assignments) a JOIN (SELECT \"id\",\"company_id\",\"policy_key\",\"version\",\"name\",\"status\",\"effective_from\",\"effective_to\",\"timezone\",\"workweek_json\",\"allow_negative\",\"created_by\",\"created_at\" FROM leave_policy_versions) p ON p.id=a.policy_version_id WHERE a.company_id=$1 AND a.engagement_id=$2 AND (a.effective_to IS NULL OR a.effective_to>=$3) ORDER BY a.effective_from DESC LIMIT 1";
+
+pub const SQL_DRAFT_SCHEDULED: &str = "SELECT id,company_id FROM organization_draft_requests WHERE state IN ('scheduled','waiting_dependency','waiting_approval') ORDER BY effective_at,id LIMIT 100";
+pub const SQL_DRAFT_CLAIM_ADVISORY: &str = "SELECT pg_try_advisory_xact_lock(821039320) acquired";
+pub const SQL_DRAFT_CLAIM_REQUEST: &str = "SELECT * FROM organization_draft_requests WHERE id=$1 AND state IN ('scheduled','waiting_dependency','waiting_approval') FOR UPDATE";
+pub const SQL_DRAFT_CHANGE_STATE: &str = "SELECT state FROM organization_node_changes WHERE id=$1 AND company_id=$2";
+pub const SQL_DRAFT_REQUEST_APPLIED: &str = "UPDATE organization_draft_requests SET state='applied',applied_at=$1,updated_at=$2 WHERE id=$3";
+pub const SQL_DRAFT_REQUEST_SCHEDULED: &str = "UPDATE organization_draft_requests SET state='scheduled',updated_at=$1 WHERE id=$2";
+pub const SQL_DRAFT_REQUEST_NEEDS_REVIEW: &str = "UPDATE organization_draft_requests SET state='needs_review',last_error=$1,updated_at=$2 WHERE id=$3 AND state!='applied'";
+pub const SQL_DRAFT_ASSIGNMENT_VALID: &str = "SELECT 1 FROM (SELECT \"id\",\"user_id\",\"role\",\"modules_json\",\"company_id\",\"branch_id\",\"valid_from\",\"valid_until\",\"revoked_at\",\"version\",\"scope_kind\",\"scope_node_id\",\"parent_id\",\"source\",\"source_id\" FROM assignments) a WHERE a.id=$1 AND a.company_id=$2 AND a.user_id=$3 AND a.scope_kind='holding' AND iam_assignment_active(a.id,$4) AND iam_principal_active(a.user_id,a.company_id,$5) AND iam_role_allows(a.role,a.company_id,'people.manage') AND iam_role_allows(a.role,a.company_id,'organization.manage')";
+pub const SQL_DRAFT_LOCAL_DATE: &str = "SELECT (to_timestamp($1::double precision / 1000.0) AT TIME ZONE $2)::date::text AS local_date";
+pub const SQL_DRAFT_SET_PAYROLL_DATE: &str = "SELECT set_config('erpx.payroll_assignment_date',$1,true)";
+pub const SQL_DRAFT_POSITION_APPLY: &str = "UPDATE organization_positions SET branch_id=$1,department_id=$2,level_id=$3,reports_to_position_id=$4,version=version+1,updated_at=$5 WHERE company_id=$6 AND id=$7";
+pub const SQL_PEOPLE_DRAFT_ENGAGEMENT: &str = "UPDATE hr_engagements SET position_id=$1,branch_id=$2,department_id=$3,level_id=$4,manager_person_id=$5,job_title=$6,version=version+1,updated_at=$7 WHERE company_id=$8 AND id=$9";
+pub const SQL_PEOPLE_DRAFT_EMPLOYEE: &str = "UPDATE employees SET branch_id=$1,department_id=$2 WHERE company_id=$3 AND person_id=$4";
+pub const SQL_PEOPLE_DRAFT_HISTORY: &str = "INSERT INTO staff_organization_history(id,company_id,engagement_id,before_json,after_json,actor_id,reason,command_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)";
+pub const SQL_STAFF_LEVEL_HISTORY_INSERT: &str = "INSERT INTO staff_level_history(id,engagement_id,previous_level_id,level_id,actor_id,reason,command_id,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8)";
+pub const SQL_LEAVE_END_ASSIGNMENT: &str = "UPDATE leave_policy_assignments SET effective_to=$1,version=version+1 WHERE id=$2";
+pub const SQL_LEAVE_INSERT_ASSIGNMENT: &str = "INSERT INTO leave_policy_assignments(id,company_id,engagement_id,policy_version_id,effective_from,created_by,created_at) VALUES($1,$2,$3,$4,$5,$6,$7)";
+pub const SQL_DRAFT_RESERVATION_DELETE: &str = "DELETE FROM organization_draft_reservations WHERE request_id=$1";
 
 pub const ALL_STATEMENTS: [&str; 12] = [
     SQL_DRAFT_ACTIVE,
@@ -874,6 +902,36 @@ impl OrgDataPort for PgOrgDrafts {
             )
         })
     }
+
+    fn local_date<'a>(
+        &'a self,
+        effective_at: i64,
+        timezone: &'a str,
+    ) -> DraftFuture<'a, String> {
+        let timezone = timezone.to_owned();
+        Box::pin(async move {
+            let row = sqlx::query(SQL_DRAFT_LOCAL_DATE)
+                .bind(effective_at as f64)
+                .bind(timezone)
+                .fetch_optional(self.pool.raw())
+                .await
+                .map_err(|_| {
+                    unavailable(
+                        "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+                        "The native People Payroll organization draft service is unavailable.",
+                    )
+                })?;
+            let row = row.as_ref().map(row_value);
+            row.as_ref()
+                .and_then(|row| opt_string(row, "local_date"))
+                .ok_or_else(|| {
+                    unavailable(
+                        "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+                        "The native People Payroll organization draft service is unavailable.",
+                    )
+                })
+        })
+    }
 }
 
 impl RecommendationPort for PgOrgDrafts {
@@ -915,7 +973,16 @@ impl RecommendationPort for PgOrgDrafts {
                 .get("effectiveAt")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            let start_date = utc_date_of_ms(effective_at);
+            let Some(timezone) = field_str(&definition, "timezone")
+                .filter(|value| !value.is_empty())
+            else {
+                return Err(unavailable(
+                    "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+                    "The native People Payroll organization draft service is unavailable.",
+                ));
+            };
+            let start_date =
+                <Self as OrgDataPort>::local_date(self, effective_at, &timezone).await?;
             let engagement_id = field_str(&person, "engagement_id").unwrap_or_default();
             let existing_row = fetch_value(
                 &self.pool,
@@ -954,9 +1021,790 @@ impl RecommendationPort for PgOrgDrafts {
     }
 }
 
+
+fn infra() -> TxError {
+    biz(unavailable(
+        "PEOPLE_PAYROLL_ORG_DRAFTS_UNAVAILABLE",
+        "The native People Payroll organization draft service is unavailable.",
+    ))
+}
+
+fn numbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len());
+    let mut index = 0usize;
+    for c in sql.chars() {
+        if c == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn bind_values<'q>(
+    mut query: sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>,
+    values: &[Value],
+) -> sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments> {
+    for value in values {
+        query = match value {
+            Value::String(text) => match serde_json::from_str::<Value>(text) {
+                Ok(parsed @ (Value::Object(_) | Value::Array(_))) => query.bind(parsed),
+                _ => query.bind(text.clone()),
+            },
+            Value::Number(number) => match number.as_i64() {
+                Some(value) => query.bind(value),
+                None => query.bind(number.as_f64().unwrap_or(0.0)),
+            },
+            Value::Bool(value) => query.bind(*value),
+            Value::Null => query.bind(Option::<String>::None),
+            Value::Object(_) | Value::Array(_) => query.bind(value.clone()),
+        };
+    }
+    query
+}
+
+async fn fetch_conn(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<Vec<Value>, TxError> {
+    let rows = bind_values(sqlx::query(AssertSqlSafe(sql)), values)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|_| infra())?;
+    Ok(rows.iter().map(row_value).collect())
+}
+
+async fn fetch_one_conn(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<Option<Value>, TxError> {
+    Ok(fetch_conn(connection, sql, values).await?.into_iter().next())
+}
+
+async fn exec_conn(
+    connection: &mut PgConnection,
+    sql: &str,
+    values: &[Value],
+) -> Result<(), TxError> {
+    bind_values(sqlx::query(AssertSqlSafe(sql)), values)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| infra())?;
+    Ok(())
+}
+
+async fn exec_workflow(
+    connection: &mut PgConnection,
+    kind: &str,
+    values: Vec<Value>,
+) -> Result<(), TxError> {
+    let plan = workflow_plan(kind, values).map_err(biz)?;
+    bind_values(sqlx::query(AssertSqlSafe(numbered(&plan.sql))), &plan.values)
+        .execute(&mut *connection)
+        .await
+        .map_err(|_| infra())?;
+    Ok(())
+}
+
+fn normalize_hash_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => {
+            let bytes = text.as_bytes();
+            let midnight = bytes.len() > 19
+                && bytes[4] == b'-'
+                && bytes[7] == b'-'
+                && bytes[10] == b'T'
+                && &bytes[11..19] == b"00:00:00";
+            if midnight {
+                Value::String(text[..10].to_owned())
+            } else {
+                value.clone()
+            }
+        }
+        Value::Array(items) => Value::Array(items.iter().map(normalize_hash_value).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), normalize_hash_value(item)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn draft_fail_message(error: &BusinessError) -> &'static str {
+    if error.kind == FailureKind::Unavailable {
+        "No changes applied. Review this group again."
+    } else {
+        error.message
+    }
+}
+
+async fn draft_local_date(
+    connection: &mut PgConnection,
+    ms: i64,
+    timezone: &str,
+) -> Result<String, TxError> {
+    let row = fetch_one_conn(
+        connection,
+        SQL_DRAFT_LOCAL_DATE,
+        &[serde_json::json!(ms), serde_json::json!(timezone)],
+    )
+    .await?;
+    row.as_ref()
+        .and_then(|row| opt_string(row, "local_date"))
+        .ok_or_else(infra)
+}
+
+struct ClaimedDraft {
+    id: String,
+    company_id: String,
+    draft_id: String,
+    change_id: Option<String>,
+    definition: Value,
+    baseline: Value,
+    dependencies: Value,
+    actor_json: Value,
+    effective_at: i64,
+}
+
+fn claimed_draft(row: &Value) -> ClaimedDraft {
+    ClaimedDraft {
+        id: opt_string(row, "id").unwrap_or_default(),
+        company_id: opt_string(row, "company_id").unwrap_or_default(),
+        draft_id: opt_string(row, "draft_id").unwrap_or_default(),
+        change_id: opt_string(row, "change_id"),
+        definition: decode_value(row.get("definition").unwrap_or(&Value::Null)),
+        baseline: decode_value(row.get("baseline").unwrap_or(&Value::Null)),
+        dependencies: decode_value(row.get("dependencies").unwrap_or(&Value::Null)),
+        actor_json: decode_value(row.get("actor_json").unwrap_or(&Value::Null)),
+        effective_at: field_i64(row, "effective_at").unwrap_or(0),
+    }
+}
+
+async fn draft_change_state(
+    connection: &mut PgConnection,
+    change_id: &str,
+    company_id: &str,
+) -> Result<Option<String>, TxError> {
+    let row = fetch_one_conn(
+        connection,
+        SQL_DRAFT_CHANGE_STATE,
+        &[serde_json::json!(change_id), serde_json::json!(company_id)],
+    )
+    .await?;
+    Ok(row.and_then(|row| opt_string(&row, "state")))
+}
+
+async fn draft_applied_mapping(
+    connection: &mut PgConnection,
+    change_id: &str,
+) -> Result<Option<String>, TxError> {
+    let row = fetch_one_conn(connection, SQL_APPLIED_MAPPING, &[serde_json::json!(change_id)]).await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let parsed = decode_value(row.get("snapshot_json").unwrap_or(&Value::Null));
+    Ok(parsed
+        .get("appliedNodeId")
+        .and_then(Value::as_str)
+        .map(ToOwned::to_owned))
+}
+
+async fn draft_access_data(
+    connection: &mut PgConnection,
+    actor: &DraftActor,
+    now: i64,
+) -> Result<AccessData, TxError> {
+    let branch = actor.branch_id.clone();
+    let department = actor.department_id.clone();
+    let snapshot = AccessData {
+        people: fetch_conn(
+            connection,
+            SQL_ROSTER_PEOPLE,
+            &[serde_json::json!(actor.company_id.as_str())],
+        )
+        .await?,
+        positions: fetch_conn(
+            connection,
+            SQL_ROSTER_POSITIONS,
+            &[serde_json::json!(actor.company_id.as_str())],
+        )
+        .await?,
+        nodes: fetch_conn(
+            connection,
+            SQL_NODES,
+            &[
+                serde_json::json!(actor.company_id.as_str()),
+                serde_json::json!(branch.as_deref()),
+                serde_json::json!(branch.as_deref()),
+                serde_json::json!(branch.as_deref()),
+                serde_json::json!(department.as_deref()),
+                serde_json::json!(department.as_deref()),
+            ],
+        )
+        .await?,
+        levels: fetch_conn(
+            connection,
+            SQL_LEVELS,
+            &[serde_json::json!(actor.company_id.as_str())],
+        )
+        .await?,
+    };
+    project_access(
+        actor.branch_id.as_deref(),
+        actor.department_id.as_deref(),
+        actor.has("iam.read"),
+        actor.has("people.manage"),
+        actor.has("organization.manage"),
+        snapshot,
+        &utc_date_of_ms(now),
+    )
+    .map_err(biz)
+}
+
+async fn draft_policies_and_leave(
+    connection: &mut PgConnection,
+    company_id: &str,
+    definition: &Value,
+    data: &AccessData,
+) -> Result<RuleFacts, TxError> {
+    let keys = relevant(data, definition);
+    let assignments = fetch_conn(
+        connection,
+        SQL_LEAVE_ASSIGNMENTS,
+        &[serde_json::json!(company_id)],
+    )
+    .await?;
+    Ok(RuleFacts {
+        policies: fetch_conn(connection, SQL_GPO_POLICIES, &[serde_json::json!(company_id)]).await?,
+        leave: fetch_conn(connection, SQL_LEAVE_DEFAULTS, &[serde_json::json!(company_id)]).await?,
+        assignments: assignments
+            .into_iter()
+            .filter(|row| {
+                let engagement_id = field_str(row, "engagement_id").unwrap_or_default();
+                keys.people.contains(&engagement_id) && take_leave(definition, &engagement_id)
+            })
+            .collect(),
+    })
+}
+
+async fn draft_apply_person(
+    connection: &mut PgConnection,
+    claimed: &ClaimedDraft,
+    actor: &DraftActor,
+    definition: &Value,
+    person: &Value,
+    before: &Value,
+    now: i64,
+) -> Result<(), TxError> {
+    let engagement_id = field_str(person, "engagement_id").unwrap_or_default();
+    let company_id = claimed.company_id.as_str();
+    exec_conn(
+        connection,
+        SQL_PEOPLE_DRAFT_ENGAGEMENT,
+        &[
+            serde_json::json!(field_opt_str(person, "position_id")),
+            serde_json::json!(field_opt_str(person, "branch_id")),
+            serde_json::json!(field_opt_str(person, "department_id")),
+            serde_json::json!(field_opt_str(person, "level_id")),
+            serde_json::json!(field_opt_str(person, "manager_person_id")),
+            serde_json::json!(field_opt_str(person, "job_title")),
+            serde_json::json!(now),
+            serde_json::json!(company_id),
+            serde_json::json!(engagement_id.as_str()),
+        ],
+    )
+    .await?;
+    exec_conn(
+        connection,
+        SQL_PEOPLE_DRAFT_EMPLOYEE,
+        &[
+            serde_json::json!(field_opt_str(person, "branch_id")),
+            serde_json::json!(field_opt_str(person, "department_id")),
+            serde_json::json!(company_id),
+            serde_json::json!(field_opt_str(person, "person_id")),
+        ],
+    )
+    .await?;
+    let mut after = person_placement(person);
+    if let Some(map) = after.as_object_mut() {
+        map.insert("effectiveAt".to_owned(), serde_json::json!(claimed.effective_at));
+    }
+    let reason = field_str(definition, "reason").unwrap_or_default();
+    exec_conn(
+        connection,
+        SQL_PEOPLE_DRAFT_HISTORY,
+        &[
+            serde_json::json!(format!("history-{}-{}", claimed.id, engagement_id)),
+            serde_json::json!(company_id),
+            serde_json::json!(engagement_id.as_str()),
+            serde_json::json!(serde_json::to_string(&person_placement(before)).map_err(|_| infra())?),
+            serde_json::json!(serde_json::to_string(&after).map_err(|_| infra())?),
+            serde_json::json!(actor.user_id.as_str()),
+            serde_json::json!(reason.as_str()),
+            serde_json::json!(claimed.id.as_str()),
+            serde_json::json!(now),
+        ],
+    )
+    .await?;
+    if field_opt_str(before, "level_id") != field_opt_str(person, "level_id") {
+        exec_conn(
+            connection,
+            SQL_STAFF_LEVEL_HISTORY_INSERT,
+            &[
+                serde_json::json!(format!("level-{}-{}", claimed.id, engagement_id)),
+                serde_json::json!(engagement_id.as_str()),
+                serde_json::json!(field_opt_str(before, "level_id")),
+                serde_json::json!(field_opt_str(person, "level_id")),
+                serde_json::json!(actor.user_id.as_str()),
+                serde_json::json!(reason.as_str()),
+                serde_json::json!(claimed.id.as_str()),
+                serde_json::json!(now),
+            ],
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn draft_recommend_leave(
+    connection: &mut PgConnection,
+    claimed: &ClaimedDraft,
+    actor: &DraftActor,
+    person: &Value,
+    before: &Value,
+    accept_leave: bool,
+    local_date: &str,
+    now: i64,
+) -> Result<(), TxError> {
+    if !accept_leave {
+        return Ok(());
+    }
+    let Some(level_id) = field_opt_str(person, "level_id") else {
+        return Ok(());
+    };
+    let engagement_id = field_str(person, "engagement_id").unwrap_or_default();
+    let policy_row = fetch_one_conn(
+        connection,
+        SQL_LEAVE_POLICY,
+        &[
+            serde_json::json!(claimed.company_id.as_str()),
+            serde_json::json!(level_id.as_str()),
+        ],
+    )
+    .await?;
+    let Some(policy_row) = policy_row else {
+        return Ok(());
+    };
+    let policy = (
+        opt_string(&policy_row, "policy_version_id").unwrap_or_default(),
+        opt_string(&policy_row, "effective_from").unwrap_or_default(),
+    );
+    let existing_row = fetch_one_conn(
+        connection,
+        SQL_EXISTING_LEAVE,
+        &[
+            serde_json::json!(claimed.company_id.as_str()),
+            serde_json::json!(engagement_id.as_str()),
+            serde_json::json!(local_date),
+        ],
+    )
+    .await?;
+    let existing = existing_row.as_ref().map(|row| {
+        (
+            opt_string(row, "id").unwrap_or_default(),
+            opt_string(row, "effective_from").unwrap_or_default(),
+            opt_string(row, "effective_to"),
+            opt_string(row, "policy_key").unwrap_or_default(),
+        )
+    });
+    let prior_level = field_opt_str(before, "level_id");
+    let recommendation = leave_default_recommendation(
+        Some(policy),
+        existing,
+        prior_level.as_deref(),
+        Some(level_id.as_str()),
+        local_date,
+    )
+    .map_err(biz)?;
+    let Some(recommendation) = recommendation else {
+        return Ok(());
+    };
+    if let Some(end_assignment_id) = &recommendation.end_assignment_id {
+        exec_conn(
+            connection,
+            SQL_LEAVE_END_ASSIGNMENT,
+            &[
+                serde_json::json!(recommendation.end.as_str()),
+                serde_json::json!(end_assignment_id.as_str()),
+            ],
+        )
+        .await?;
+    }
+    exec_conn(
+        connection,
+        SQL_LEAVE_INSERT_ASSIGNMENT,
+        &[
+            serde_json::json!(format!("leave-default-{}-{}", claimed.id, engagement_id)),
+            serde_json::json!(claimed.company_id.as_str()),
+            serde_json::json!(engagement_id.as_str()),
+            serde_json::json!(recommendation.policy_version_id.as_str()),
+            serde_json::json!(recommendation.effective.as_str()),
+            serde_json::json!(actor.user_id.as_str()),
+            serde_json::json!(now),
+        ],
+    )
+    .await?;
+    Ok(())
+}
+
+async fn drain_claimed(
+    connection: &mut PgConnection,
+    request_id: &str,
+    now: i64,
+) -> Result<bool, TxError> {
+    let advisory = fetch_one_conn(connection, SQL_DRAFT_CLAIM_ADVISORY, &[]).await?;
+    if advisory.and_then(|row| row.get("acquired").cloned()) != Some(Value::Bool(true)) {
+        return Ok(false);
+    }
+    let claimed_row = fetch_one_conn(
+        connection,
+        SQL_DRAFT_CLAIM_REQUEST,
+        &[serde_json::json!(request_id)],
+    )
+    .await?;
+    let Some(claimed_row) = claimed_row else {
+        return Ok(false);
+    };
+    let claimed = claimed_draft(&claimed_row);
+    if let Some(change_id) = &claimed.change_id {
+        let state = draft_change_state(connection, change_id, &claimed.company_id).await?;
+        if state.as_deref() == Some("applied") {
+            exec_conn(
+                connection,
+                SQL_DRAFT_REQUEST_APPLIED,
+                &[
+                    serde_json::json!(now),
+                    serde_json::json!(now),
+                    serde_json::json!(claimed.id.as_str()),
+                ],
+            )
+            .await?;
+            return Ok(true);
+        }
+        if state.is_none() || matches!(state.as_deref(), Some("rejected" | "cancelled")) {
+            return Err(biz(changed(
+                "The department move was rejected or cancelled.".to_owned(),
+            )));
+        }
+        return Ok(false);
+    }
+    let mut mappings: Vec<Mapping> = Vec::new();
+    let dependencies = claimed.dependencies.as_array().cloned().unwrap_or_default();
+    for dependency in &dependencies {
+        let change_id = field_str(dependency, "changeId").unwrap_or_default();
+        let state = draft_change_state(connection, &change_id, &claimed.company_id).await?;
+        if state.is_none() || matches!(state.as_deref(), Some("rejected" | "cancelled")) {
+            return Err(biz(changed(
+                "A required department move was rejected. Review these related changes.".to_owned(),
+            )));
+        }
+        if state.as_deref() != Some("applied") {
+            return Ok(false);
+        }
+        let Some(new_id) = draft_applied_mapping(connection, &change_id).await? else {
+            return Err(biz(changed(
+                "Approved department mapping is unavailable.".to_owned(),
+            )));
+        };
+        mappings.push(Mapping {
+            old_id: field_str(dependency, "oldId").unwrap_or_default(),
+            new_id,
+            branch_id: field_str(dependency, "branchId").unwrap_or_default(),
+        });
+    }
+    if claimed.effective_at > now {
+        exec_conn(
+            connection,
+            SQL_DRAFT_REQUEST_SCHEDULED,
+            &[serde_json::json!(now), serde_json::json!(claimed.id.as_str())],
+        )
+        .await?;
+        return Ok(false);
+    }
+    let actor = saved_actor(&claimed.actor_json, &claimed.company_id);
+    let valid = fetch_one_conn(
+        connection,
+        SQL_DRAFT_ASSIGNMENT_VALID,
+        &[
+            serde_json::json!(actor.assignment_id.as_str()),
+            serde_json::json!(claimed.company_id.as_str()),
+            serde_json::json!(actor.user_id.as_str()),
+            serde_json::json!(now),
+            serde_json::json!(now),
+        ],
+    )
+    .await?;
+    if valid.is_none() {
+        return Err(biz(changed("The authorizing HR role changed.".to_owned())));
+    }
+    let definition = remap_definition(&claimed.definition, &mappings);
+    let data = draft_access_data(connection, &actor, now).await?;
+    let rules = draft_policies_and_leave(connection, &claimed.company_id, &definition, &data).await?;
+    let baseline_snapshot = claimed.baseline.get("snapshot").cloned().unwrap_or(Value::Null);
+    let baseline_rules = claimed.baseline.get("rules").cloned().unwrap_or(Value::Null);
+    if hash_value(&normalize_hash_value(&snapshot(&data, &definition)))
+        != hash_value(&normalize_hash_value(&remap_snapshot(&baseline_snapshot, &mappings)))
+        || hash_value(&normalize_hash_value(&rules.to_value()))
+            != hash_value(&normalize_hash_value(&baseline_rules))
+    {
+        return Err(biz(changed(
+            "The reviewed organization or policy defaults changed. Review this group again.".to_owned(),
+        )));
+    }
+    let Some(timezone) = field_str(&definition, "timezone").filter(|value| !value.is_empty()) else {
+        return Err(infra());
+    };
+    let effective_at = definition
+        .get("effectiveAt")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let blocker_date = draft_local_date(connection, effective_at, &timezone).await?;
+    let blockers = draft_graph_blockers(&data, &definition, &blocker_date);
+    if !blockers.is_empty() {
+        return Err(biz(changed(blockers.join(" "))));
+    }
+    let projected = project_organization(&data, &definition);
+    let people = changed_people(&data, &projected);
+    let local_date = draft_local_date(connection, claimed.effective_at, &timezone).await?;
+    exec_conn(
+        connection,
+        SQL_DRAFT_SET_PAYROLL_DATE,
+        &[serde_json::json!(local_date.as_str())],
+    )
+    .await?;
+    let items = definition.get("items").and_then(Value::as_array).cloned().unwrap_or_default();
+    for item in &items {
+        if field_str(item, "kind").as_deref() != Some("position") {
+            continue;
+        }
+        let item_id = field_str(item, "id").unwrap_or_default();
+        let position = projected
+            .positions
+            .iter()
+            .find(|row| field_str(row, "id").as_deref() == Some(item_id.as_str()))
+            .ok_or_else(infra)?;
+        exec_conn(
+            connection,
+            SQL_DRAFT_POSITION_APPLY,
+            &[
+                serde_json::json!(field_opt_str(position, "branch_id")),
+                serde_json::json!(field_opt_str(position, "department_id")),
+                serde_json::json!(field_opt_str(position, "level_id")),
+                serde_json::json!(field_opt_str(position, "reports_to_position_id")),
+                serde_json::json!(now),
+                serde_json::json!(claimed.company_id.as_str()),
+                serde_json::json!(item_id.as_str()),
+            ],
+        )
+        .await?;
+    }
+    for person in &people {
+        let engagement_id = field_str(person, "engagement_id").unwrap_or_default();
+        let before = data
+            .people
+            .iter()
+            .find(|row| field_str(row, "engagement_id").as_deref() == Some(engagement_id.as_str()))
+            .ok_or_else(infra)?;
+        draft_apply_person(connection, &claimed, &actor, &definition, person, before, now).await?;
+        let accept_leave = take_leave(&definition, &engagement_id);
+        draft_recommend_leave(
+            connection,
+            &claimed,
+            &actor,
+            person,
+            before,
+            accept_leave,
+            &local_date,
+            now,
+        )
+        .await?;
+    }
+    exec_conn(
+        connection,
+        SQL_DRAFT_REQUEST_APPLIED,
+        &[
+            serde_json::json!(now),
+            serde_json::json!(now),
+            serde_json::json!(claimed.id.as_str()),
+        ],
+    )
+    .await?;
+    exec_conn(
+        connection,
+        SQL_DRAFT_RESERVATION_DELETE,
+        &[serde_json::json!(claimed.id.as_str())],
+    )
+    .await?;
+    let reason = field_str(&definition, "reason").unwrap_or_default();
+    exec_workflow(
+        connection,
+        ORG_DRAFT_AUDIT,
+        vec![
+            serde_json::json!(format!("audit-{}", claimed.id)),
+            serde_json::json!(claimed.id.as_str()),
+            serde_json::json!(actor.user_id.as_str()),
+            serde_json::json!(actor.assignment_id.as_str()),
+            serde_json::json!(claimed.id.as_str()),
+            serde_json::json!(reason.as_str()),
+            serde_json::json!(now),
+        ],
+    )
+    .await?;
+    exec_workflow(
+        connection,
+        ORG_DRAFT_OUTBOX,
+        vec![
+            serde_json::json!(format!("event-{}", claimed.id)),
+            serde_json::json!(claimed.id.as_str()),
+            serde_json::json!(claimed.id.as_str()),
+            serde_json::json!({
+                "companyId": claimed.company_id.as_str(),
+                "draftId": claimed.draft_id.as_str(),
+                "affectedCount": people.len() as i64,
+                "state": "applied",
+            }),
+            serde_json::json!(now),
+        ],
+    )
+    .await?;
+    Ok(true)
+}
+
+async fn flush_finance(
+    connection: &mut PgConnection,
+    finance: &Arc<dyn LifecycleFinanceFlushPort<TxError>>,
+) -> Result<(), TxError> {
+    finance.flush(connection).await
+}
+
+async fn fail_draft_group(
+    pool: DatabasePool,
+    id: &str,
+    message: &str,
+    now: i64,
+    finance: &Arc<dyn LifecycleFinanceFlushPort<TxError>>,
+) -> Result<(), BusinessError> {
+    let id = id.to_owned();
+    let message = message.to_owned();
+    let finance = finance.clone();
+    PgUnitOfWork::new(pool)
+        .run_once::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let id = id.clone();
+            let message = message.clone();
+            let finance = finance.clone();
+            Box::pin(async move {
+                lock_holding_purchase_read_sources(&mut *connection)
+                    .await
+                    .map_err(|_| infra())?;
+                exec_conn(
+                    connection,
+                    SQL_DRAFT_REQUEST_NEEDS_REVIEW,
+                    &[
+                        serde_json::json!(message.as_str()),
+                        serde_json::json!(now),
+                        serde_json::json!(id.as_str()),
+                    ],
+                )
+                .await?;
+                exec_conn(
+                    connection,
+                    SQL_DRAFT_RESERVATION_DELETE,
+                    &[serde_json::json!(id.as_str())],
+                )
+                .await?;
+                flush_finance(&mut *connection, &finance).await?;
+                Ok(())
+            })
+        })
+        .await
+        .map_err(map_tx)
+}
+
+pub async fn drain_organization_drafts(
+    pool: DatabasePool,
+    now: i64,
+    finance: Arc<dyn LifecycleFinanceFlushPort<TxError>>,
+) -> Result<u32, BusinessError> {
+    let selected = fetch_all_values(&pool, SQL_DRAFT_SCHEDULED, &[]).await?;
+    let mut processed = 0u32;
+    for row in &selected {
+        let id = opt_string(row, "id").unwrap_or_default();
+        if id.is_empty() {
+            continue;
+        }
+        let request_id = id.clone();
+        let finance = finance.clone();
+        let fail_finance = finance.clone();
+        let result = PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let request_id = request_id.clone();
+                let finance = finance.clone();
+                Box::pin(async move {
+                    lock_holding_purchase_read_sources(&mut *connection)
+                        .await
+                        .map_err(|_| infra())?;
+                    let outcome = drain_claimed(connection, &request_id, now).await?;
+                    flush_finance(&mut *connection, &finance).await?;
+                    Ok(outcome)
+                })
+            })
+            .await;
+        match result {
+            Ok(true) => processed += 1,
+            Ok(false) => {}
+            Err(error) => {
+                let business = map_tx(error);
+                let message = draft_fail_message(&business);
+                fail_draft_group(pool.clone(), &id, message, now, &fail_finance).await?;
+            }
+        }
+    }
+    Ok(processed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draft_hash_normalizes_midnight_datetimes() {
+        assert_eq!(
+            normalize_hash_value(&serde_json::json!({"d": "2026-01-01T00:00:00.000Z"})),
+            serde_json::json!({"d": "2026-01-01"})
+        );
+        assert_eq!(
+            normalize_hash_value(&serde_json::json!({"d": "2026-01-01T09:30:00.000Z"})),
+            serde_json::json!({"d": "2026-01-01T09:30:00.000Z"})
+        );
+    }
+
+    #[test]
+    fn draft_fail_message_hides_infrastructure_detail() {
+        assert_eq!(
+            draft_fail_message(&unavailable("X", "hidden")),
+            "No changes applied. Review this group again."
+        );
+        assert_eq!(
+            draft_fail_message(&changed("Review this group".to_owned())),
+            "Review this group"
+        );
+    }
 
     #[test]
     fn statements_keep_retained_shape() {
