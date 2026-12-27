@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
 vi.mock('next/headers',()=>({headers:async()=>new Headers({host:'acme.example.com',cookie:'__Host-erpx-product=session'})}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({currentSession:async()=>({session:{id:'session',user:{id:'user'}},requestHeaders:new Headers({host:'acme.example.com',cookie:'__Host-erpx-product=session'})})}));
 const { nativeRequest } = vi.hoisted(() => ({ nativeRequest: vi.fn() }));
 vi.mock('@erpx/platform-runtime-server/public/native-http', () => ({ nativeRequest }));
 import {
