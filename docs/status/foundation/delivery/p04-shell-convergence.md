@@ -101,3 +101,33 @@ Risks if the lead rejects C for B: identical P04 outcome, but the exit map keeps
 ## 5. Lead decision (2026-12-16)
 
 Accepted: Option C. The TypeScript holding home stays the gated entry; the Dioxus screen owns context, role Tiles, Inbox, deep links and start-page choice for P04-READY. Every other home journey (feed, compose, calendar/milestones, plugin landing, Ezze/Oasis demo views) stays in TypeScript and retires individually under P05-EXIT-NEXT only after a proven Dioxus replacement or, for demo-gated branches, gate-off deletion. The two-surface transition state is a recorded residual into P05 `-03` Shell integration, not a P04-READY blocker. The retained-journey ledger lives in [p05-exit-next.md](p05-exit-next.md) §6.
+
+## 6. Evidence-979 refresh (2026-12-28, docs-only, no acceptance claim)
+
+This section refreshes only the current-tense Dioxus deep-link claims in §§1–2 (§1.4's "still no `?task=` selection" contrast paragraph and §2 journeys J5/J6) where the five pushed commits below landed after the `0b404a4957` audit. §§1–5 otherwise stand, including the §5 Option C decision, which this refresh does not reopen. Base: this file at pushed HEAD `5859ef5a0a6204908e55531065b488107fcd3a24` on `codex/erpx-dioxus-foundation` (verified equal to `origin/codex/erpx-dioxus-foundation` by `git ls-remote` in this lane; last touch of this file `70f30863dc4801a700a0d11fe44b29b7dacb2876`, 2026-12-17). Source mapping: `.scratch/dev/v42/evidence979/mapping.md` (live Project #1 read-back, 2026-12-28). This lane ran no build, test, service, or Git write; every code claim below was inspected read-only (`git show --stat`, `git show -U0 | grep`) in this lane and is STATIC. Board read-back from the mapping, unchanged by this refresh: `P04-SHELL` In Progress / — / In Review with .01 checked and .02–.04 unchecked. Refresh is not certification and not card closure.
+
+Pushed commits inspected (Fluke, 2026-12-28, all `[skip ci]`, each verified an ancestor of HEAD; none of the five touches this file, `p05-service.md`, or `p05-finance.md`):
+
+| Commit | Subject | Pushed stat |
+| --- | --- | --- |
+| `63a08d9b54142b3f167fa1d7b99080f101c4936d` | Supply supplier bill to Finance approval posting and settlement | 19 files, +3356/-160 |
+| `725880bf0a25aac49b69f4fb5988f4bd6fcfbf80` | connect scoped business deep links to Dioxus Shell and standalone entry | 7 files, +1556/-53 |
+| `6459feb8efdd107d5a940352451b557c56c0b401` | Finance reconciliation and payment allocation | 11 files, +1741/-16 |
+| `a1e8ff46b1e39b845076a906e8d8594d2270d86a` | scoped Dioxus Service visit file upload and download | 10 files, +1416/-99 |
+| `5859ef5a0a6204908e55531065b488107fcd3a24` (= HEAD) | enforce Finance read authority and reconcile ledger versions | 2 files, +175/-3 |
+
+### Scoped route support vs remaining work (STATIC unless marked live)
+
+| Sub-item | Support now in pushed code | Remaining work (criterion still open) |
+| --- | --- | --- |
+| `P04-SHELL`.01 `[x]` denied-area `?area=` mounts denied line, no foreign rows ([x] pre-existing `94f28f78bf`) | Untouched by the five. No status change | None recorded here; [x] stands as board-recorded |
+| `P04-SHELL`.02 C5 real-build rows in this file: denied-area + opened destination on Blitz and native builds | `725880bf0a25aac49b69f4fb5988f4bd6fcfbf80` widens opened-destination link resolution in `platform/ui/src/foundation.rs` (Service job incl. `?recordSection=overview`/`@record` forms with bogus-path fail-closed via `service_link=None`; Finance expense `ExpenseRecordView`/`finance_link`; Projects task-new `recordSection=tasks`; Supply PO canonical/fail-closed; Learn course records; CRM activity; inspected in this lane) plus launcher admin/apps/assets/people/sales/support entries (7 files, +1556/-53). §2 J5/J6 "outbound `href` only / no `?task=`" is superseded as a resolution-scope claim to that extent | Unit/source tests only in the diff; no Blitz/native build evidence and no C5 rows written in this file by the five. Rendered opened-destination and denied-area proof on both builds still owed. Open |
+| `P04-SHELL`.03 Thai IME search on real bundle | No search/IME change in the five | Real-bundle Thai IME proof still owed. Open |
+| `P04-SHELL`.04 two-window isolation via `foundation.rs` | No window-isolation change in the five (board prior focused tests `d1483d29a6`/`7afcd40a92`; live two-window still pending per mapping) | Live two-window certification still owed. Open |
+
+### Deferred gates (unchanged in kind; nothing below is closed by the five)
+
+- Now-gate focused legs present as pushed code/test sources (inspected STATIC in this lane, not executed here): fail-closed unscoped/malformed deep-link resolution across the widened destinations (`725880bf0a`). Ingredient only; it satisfies no C5 build criterion.
+- Late-P08 deferred register (exhaustive proof, per AGENTS v4.4): Blitz + native real-build C5 rows (denied-area + opened destination) for `.02`; Thai IME on the real bundle for `.03`; live two-window company/branch/role certification for `.04`. Rendered/device certification remains explicitly pending on the board.
+
+**No decision change: Option C (§5) stands, and the two-surface transition residual stands.** The five strengthen Dioxus-owned deep-link resolution (J5/J6 scope) without retiring any TypeScript home journey and without satisfying C5. No TypeScript presenter deletion, route retirement, or P04-READY closure follows from this refresh. Reviewer next action: run Blitz and native builds and record the C5 rows (denied-area + opened destination) in this file before any `.02` change; Thai IME and two-window legs follow per the deferred register.
