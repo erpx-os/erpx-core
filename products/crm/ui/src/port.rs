@@ -2648,6 +2648,40 @@ pub(crate) fn qualify_readback_matches(
         && current.lead_version == Some(receipt.version)
 }
 
+fn expected_minor_of(value: &str) -> Option<i64> {
+    if !valid_expected_value(value) {
+        return None;
+    }
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (value, ""),
+    };
+    let whole: i64 = whole.parse().ok()?;
+    let fraction: i64 = if fraction.is_empty() {
+        0
+    } else if fraction.len() == 1 {
+        fraction.parse::<i64>().ok()? * 10
+    } else {
+        fraction.parse().ok()?
+    };
+    whole.checked_mul(100)?.checked_add(fraction)
+}
+
+pub(crate) fn qualify_creation_readback_matches(
+    receipt: &LeadQualifyReceipt,
+    lead_id: &str,
+    qualify: &LeadQualify,
+    current: &Opportunity,
+) -> bool {
+    qualify_readback_matches(receipt, lead_id, current)
+        && current.status == "qualified"
+        && current.stage == "discovery"
+        && current.opportunity_version == Some(1)
+        && current.account_customer_id.as_deref() == Some(qualify.customer_id.trim())
+        && current.expected_minor == expected_minor_of(qualify.expected_value.trim())
+        && current.close_date == qualify.close_date.trim()
+}
+
 pub fn reassign_key(lead_id: &str, reassign: &LeadReassign) -> String {
     let expected = reassign.expected_version.to_string();
     shared_command_key(
@@ -4887,7 +4921,9 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 .ok()
                 .flatten()
                 .and_then(|data| data.get("row").and_then(opportunity_of))
-                .is_some_and(|current| qualify_readback_matches(&receipt, lead_id, &current));
+                .is_some_and(|current| {
+                    qualify_creation_readback_matches(&receipt, lead_id, qualify, &current)
+                });
             if !confirmed {
                 return Err(CrmError::Unavailable(
                     "lead qualification outcome is unknown; reload the record before retrying"
@@ -5726,7 +5762,7 @@ mod tests {
         IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
         LeadReassign, LeadReassignReceipt, LeadStateChange, LeadStateReceipt, OpenOpportunitiesQuery,
         OpportunityChange, OpportunityCountsQuery, OpportunityReceipt, open_opportunities_suffix,
-        opportunity_counts_suffix, opportunity_of, qualify_readback_matches,
+        opportunity_counts_suffix, opportunity_of, qualify_creation_readback_matches, qualify_readback_matches,
         activity_change_context_of, activity_change_key, activity_change_receipt_matches,
         activity_reassign_key, activity_reassign_receipt_matches, validate_activity_reassign,
         activity_create_receipt_matches, activity_key, canonical_loss, command_key, guest_sharing_key,
@@ -6530,6 +6566,73 @@ mod tests {
         assert!(!qualify_readback_matches(&receipt, "lead-1", &stale));
         let later = row("lead-1", Some(receipt.opportunity_id.as_str()), 3);
         assert!(!qualify_readback_matches(&receipt, "lead-1", &later));
+    }
+
+    #[test]
+    fn qualify_creation_readback_matches_only_the_created_opportunity() {
+        let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = LeadQualifyReceipt {
+            id: "lead-1".to_owned(),
+            version: 2,
+            opportunity_id: format!("opportunity-{}", qualify_key("lead-1", &qualify)),
+        };
+        let row = |status: &str,
+                   stage: &str,
+                   customer: Option<&str>,
+                   expected_minor: i64,
+                   close_date: &str,
+                   opportunity_version: i64| {
+            opportunity_of(&serde_json::json!({
+                "id": "lead-1",
+                "status": status,
+                "stage": stage,
+                "opportunity_id": receipt.opportunity_id,
+                "version": 2,
+                "opportunity_version": opportunity_version,
+                "account_customer_id": customer,
+                "expected_minor": expected_minor,
+                "close_date": close_date,
+            }))
+            .expect("opportunity row")
+        };
+        let created = row("qualified", "discovery", Some("customer-1"), 100_000, "2026-11-30", 1);
+        assert!(qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &created
+        ));
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-2", &qualify, &created
+        ));
+        let open = row("open", "discovery", Some("customer-1"), 100_000, "2026-11-30", 1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &open
+        ));
+        let advanced = row("qualified", "proposal", Some("customer-1"), 100_000, "2026-11-30", 1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &advanced
+        ));
+        let rebased = row("qualified", "discovery", Some("customer-1"), 100_000, "2026-11-30", 2);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &rebased
+        ));
+        let unlinked = row("qualified", "discovery", None, 100_000, "2026-11-30", 1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &unlinked
+        ));
+        let other_customer =
+            row("qualified", "discovery", Some("customer-2"), 100_000, "2026-11-30", 1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &other_customer
+        ));
+        let other_value =
+            row("qualified", "discovery", Some("customer-1"), 100_001, "2026-11-30", 1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &other_value
+        ));
+        let other_close =
+            row("qualified", "discovery", Some("customer-1"), 100_000, "2026-12-31", 1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &other_close
+        ));
     }
 
     fn reassign(intent: &str) -> LeadReassign {

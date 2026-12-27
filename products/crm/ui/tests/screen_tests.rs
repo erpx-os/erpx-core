@@ -1856,6 +1856,41 @@ fn http_qualify_lead_unconfirmed_readback_is_unavailable_and_retryable() {
 }
 
 #[test]
+fn http_qualify_lead_mismatched_creation_readback_is_unavailable_and_retryable() {
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let opportunity_id = format!("opportunity-{}", qualify_key("lead1", &qualify));
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"{opportunity_id}"}},"context":{{}}}}"#
+    );
+    let created = qualify_readback("lead1", 3, &opportunity_id);
+    for readback in [
+        created.replace("\"status\":\"qualified\"", "\"status\":\"open\""),
+        created.replace("\"stage\":\"discovery\"", "\"stage\":\"proposal\""),
+        created.replace("\"opportunity_version\":1", "\"opportunity_version\":2"),
+        created.replace(
+            "\"account_customer_id\":\"customer-1\"",
+            "\"account_customer_id\":\"customer-2\"",
+        ),
+        created.replace("\"expected_minor\":1250000", "\"expected_minor\":1250001"),
+        created.replace("\"close_date\":\"2026-12-31\"", "\"close_date\":\"2027-01-31\""),
+    ] {
+        let rec = PostRec::new_with_get(200, &body, 200, &readback);
+        let port = http_post(rec.clone());
+        let err = run(port.qualify_lead("lead1", &qualify))
+            .expect_err("mismatched creation readback must not report success");
+        assert_eq!(
+            err,
+            CrmError::Unavailable(
+                "lead qualification outcome is unknown; reload the record before retrying"
+                    .to_owned()
+            )
+        );
+        assert!(retryable(&err));
+        assert_eq!(rec.calls().len(), 2);
+    }
+}
+
+#[test]
 fn http_qualify_lead_receipt_mismatch_is_unavailable() {
     let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
     let body = format!(
@@ -2299,7 +2334,7 @@ fn opp_change(intent: &str) -> OpportunityChange {
 
 fn qualify_readback(lead_id: &str, version: i64, opportunity_id: &str) -> String {
     format!(
-        r#"{{"data":{{"row":{{"id":"{lead_id}","status":"qualified","stage":"discovery","opportunity_id":"{opportunity_id}","version":{version}}},"companyCurrency":"THB","canAct":true,"canManage":false}},"context":{{}}}}"#
+        r#"{{"data":{{"row":{{"id":"{lead_id}","status":"qualified","stage":"discovery","opportunity_id":"{opportunity_id}","version":{version},"opportunity_version":1,"account_customer_id":"customer-1","expected_minor":1250000,"close_date":"2026-12-31"}},"companyCurrency":"THB","canAct":true,"canManage":false}},"context":{{}}}}"#
     )
 }
 
