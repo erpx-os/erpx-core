@@ -1,6 +1,5 @@
 import 'server-only';
 import {Agent, request} from 'node:http';
-import {headers} from 'next/headers';
 import {allowedPrivateLoopbackPort} from '@erpx/platform-native-sdk/loopback';
 
 /** Owner-authorized context the page already resolved. */
@@ -474,13 +473,15 @@ export async function nativeInventoryAvailability(
 }
 
 export async function nativeInventoryAvailabilityFromHeaders(
+  incoming: Pick<Headers, 'get'>,
   actor: NativeAvailabilityContext | undefined,
   holdingSlug: string,
 ): Promise<NativeAvailability | undefined> {
-  return nativeInventoryAvailability(actor, await headers(), holdingSlug);
+  return nativeInventoryAvailability(actor, incoming, holdingSlug);
 }
 
 export async function nativeInventoryMovementsFromHeaders(
+  incoming: Pick<Headers, 'get'>,
   actor: NativeAvailabilityContext | undefined,
   holdingSlug: string,
   cursor?: string,
@@ -488,7 +489,7 @@ export async function nativeInventoryMovementsFromHeaders(
   const raw = process.env.ERPX_NATIVE_INVENTORY_AVAILABILITY_CONFIG;
   if (raw === undefined) return undefined;
   if (!actor) return fail('NATIVE_INVENTORY_MOVEMENT_CONTEXT_CHANGED');
-  return createNativeInventoryMovementsReader(raw)(await headers(), holdingSlug, actor, cursor);
+  return createNativeInventoryMovementsReader(raw)(incoming, holdingSlug, actor, cursor);
 }
 
 // The stock register and receipt source share the same private-loopback
