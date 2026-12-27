@@ -17,8 +17,8 @@ type Config = Readonly<{ base: string; timeoutMs: number; holdings: readonly Hol
 const ENV = "ERPX_NATIVE_RUNTIME_CONTROL_PLANE_CONFIG";
 const RESERVED_PORTS = new Set([3000, 3001, 3100, 3101, 3103, 5432, 5433, 5435, 8080]);
 
-const unavailable = (code = "NATIVE_RUNTIME_CONTROL_PLANE_UNAVAILABLE"): never => {
-  throw new ApiError(503, code, "The native Runtime control-plane service is unavailable.");
+const unavailable = (code = "NATIVE_RUNTIME_CONTROL_PLANE_UNAVAILABLE", suffix = ""): never => {
+  throw new ApiError(503, code, `The native Runtime control-plane service is unavailable.${suffix}`);
 };
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -191,7 +191,7 @@ export async function planRuntimeControlPlane(
   } catch {
     return unavailable();
   }
-  if (reply.status !== 200) return unavailable("RUNTIME_CONTROL_PLANE_READ_FAILED");
+  if (reply.status !== 200) return unavailable("RUNTIME_CONTROL_PLANE_READ_FAILED", ` (HTTP ${reply.status})`);
   const { payload } = reply;
   const data = object(payload) ? payload.data : undefined;
   if (

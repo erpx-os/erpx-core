@@ -941,19 +941,22 @@ async function cleanupAttachmentDrafts(db:AttachmentServiceUnit<Effect>,files:At
   // Exclude Leave from bulk expiry and process each request while holding that
   // same row lock, so cleanup cannot invalidate a manifest between its guards
   // and bind steps.
-  const leaveTargets=(await db.readAttachmentSets126({now:now,arg2:now-ATTACHMENT_DRAFT_MS})).results;
+  const leaveTargets=(await atomic(db,async tx=>tx.readAttachmentSets126({now:now,arg2:now-ATTACHMENT_DRAFT_MS}))).results;
   // Global draft expiry is one native owner unit per phase: the owner expires
   // the rows and writes the audit events inside the same serializable unit.
-  const expired=(await db.nativeWrite('SR_065',[now]).all<{id:string;set_id:string;attachment_id:string|null}>()).results;
+  const nativeRows=<T,>(rows:T[]):T[]=>{if(rows.some(row=>row&&typeof row==='object'&&'id'in(row as object)))return rows;for(const row of rows as unknown[]){const values:unknown[]=typeof row==='string'?[row]:row&&typeof row==='object'?Object.values(row):[];for(const v of values){if(Array.isArray(v))return v as T[];if(typeof v==='string'&&v.trimStart().startsWith('[')){try{const p=JSON.parse(v);if(Array.isArray(p))return p as T[];}catch{}}}}return[];};
+  const expired=nativeRows((await db.nativeWrite('SR_065',[now]).all<{id:string;set_id:string;attachment_id:string|null}>()).results);
   await db.nativeWrite('SR_060',[now,now]).run();
-  const expiredSets=(await db.nativeWrite('SR_067',[now,now,now-ATTACHMENT_DRAFT_MS]).all<{id:string;company_id:string}>()).results;
+  const expiredSets=nativeRows((await db.nativeWrite('SR_067',[now,now,now-ATTACHMENT_DRAFT_MS]).all<{id:string;company_id:string}>()).results);
   for(const target of leaveTargets){
     // One native owner unit for the leave request: links, intents and sets
     // expire together with their events, guarded by the live leave request.
-    const result=(await db.nativeWrite('SR_068',[now,target.company_id,target.target_id,now-ATTACHMENT_DRAFT_MS]).first<{links:{id:string;set_id:string;attachment_id:string|null}[];sets:{id:string;company_id:string}[]}>())??{links:[],sets:[]};
+    const leaveRow=await db.nativeWrite('SR_068',[now,target.company_id,target.target_id,now-ATTACHMENT_DRAFT_MS]).first<Record<string,unknown>>();
+    const leaveText=leaveRow?Object.values(leaveRow).find((v):v is string=>typeof v==='string'):undefined;
+    const result=(()=>{try{const p=(leaveText?JSON.parse(leaveText):leaveRow) as {links?:{id:string;set_id:string;attachment_id:string|null}[];sets?:{id:string;company_id:string}[]}|null;return {links:p?.links??[],sets:p?.sets??[]};}catch{return {links:[],sets:[]};}})();
     expired.push(...result.links);expiredSets.push(...result.sets);
   }
-  const sources=(await db.readAttachments138({now:now})).results;
+  const sources=(await atomic(db,async tx=>tx.readAttachments138({now:now}))).results;
   let destroyed=0;
   for(const source of sources){
     const sealed=await atomic(db,async tx=>{
@@ -970,11 +973,11 @@ async function cleanupAttachmentDrafts(db:AttachmentServiceUnit<Effect>,files:At
     });
     if(sealed)destroyed++;
   }
-  const pendingDeletion=(await db.readAttachments145({})).results;
+  const pendingDeletion=(await atomic(db,async tx=>tx.readAttachments145({}))).results;
   let bytesDeleted=0,deletionFailures=0;
   for(const source of pendingDeletion){
     try{
-      const initialLedger=(await db.readAttachmentStorageLedger150({id:source.id})).results.map(row=>row.object_key);
+      const initialLedger=(await atomic(db,async tx=>tx.readAttachmentStorageLedger150({id:source.id}))).results.map(row=>row.object_key);
       const expectedKeys=[...new Set([source.object_key,...(source.preview_object_key?[source.preview_object_key]:[]),...initialLedger])].sort();
       const deleted=await db.legacyCleanupAtomic(source.company_id,expectedKeys,async tx=>{
         await tx.lock139({arg1:`attachment-destroy:${source.id}`});

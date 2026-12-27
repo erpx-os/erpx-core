@@ -1302,6 +1302,8 @@ struct ConfigurationDocument {
     #[serde(default)]
     operations_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
+    files_companies: Vec<FinanceReadDocument>,
+    #[serde(default)]
     legal_companies: Vec<FinanceReadDocument>,
     #[serde(default)]
     commerce_companies: Vec<FinanceReadDocument>,
@@ -1483,6 +1485,7 @@ pub struct DevelopmentApiConfiguration {
     pos_command_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     crm_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     operations_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+    files_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     legal_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     commerce_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
     assets_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>>,
@@ -1676,6 +1679,21 @@ impl DevelopmentApiConfiguration {
             .get(holding)
             .cloned()
             .unwrap_or_default()
+    }
+
+    pub(crate) fn files_authorized_companies(
+        &self,
+        holding: &HoldingId,
+    ) -> std::collections::BTreeSet<CompanyId> {
+        let mut companies = self
+            .operations_companies
+            .get(holding)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(files) = self.files_companies.get(holding) {
+            companies.extend(files.iter().cloned());
+        }
+        companies
     }
 
     pub(crate) fn inventory_availability_enabled(&self) -> bool {
@@ -3288,6 +3306,25 @@ impl DevelopmentApiConfiguration {
                 return Err("PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID");
             }
         }
+        let mut files_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> =
+            BTreeMap::new();
+        if profile != Profile::Test && !doc.files_companies.is_empty() {
+            return Err("PRIVATE_API_FILES_CONFIGURATION_INVALID");
+        }
+        for read in doc.files_companies {
+            let holding = HoldingId::new(&read.holding_id)
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?;
+            let company = CompanyId::new(&read.company_id)
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?;
+            if !ids.contains(&read.holding_id)
+                || !files_companies
+                    .entry(holding)
+                    .or_default()
+                    .insert(company)
+            {
+                return Err("PRIVATE_API_FILES_CONFIGURATION_INVALID");
+            }
+        }
         let mut legal_companies: BTreeMap<HoldingId, BTreeSet<CompanyId>> = BTreeMap::new();
         for read in doc.legal_companies {
             let holding = HoldingId::new(&read.holding_id)
@@ -4309,6 +4346,7 @@ impl DevelopmentApiConfiguration {
             pos_command_companies,
             crm_companies,
             operations_companies,
+            files_companies,
             legal_companies,
             commerce_companies,
             assets_companies,
@@ -5990,6 +6028,7 @@ impl LocalApiConfiguration {
                 BTreeSet::from([CompanyId::new("local-co")
                     .map_err(|_| "PRIVATE_API_HOLDING_INVALID")?]),
             )]),
+            files_companies: BTreeMap::new(),
             legal_companies: BTreeMap::from([(
                 holding_id.clone(),
                 BTreeSet::from([CompanyId::new("local-co")
@@ -7552,15 +7591,16 @@ mod wf1a7_executor_tests {
 
 /// Test-profile pool check for the Company-keyed system notification route.
 ///
-/// The owner router falls back to the sole registered target when exactly
-/// one Company pair is registered. Test fixtures seed a fresh Company per
-/// test after this composition starts, so no startup registration can name
-/// it. In Test profile the composition therefore registers only the first
-/// Holding's target (see the merge site in `assemble_development_api`), and
-/// this backend admits a request only when its Company exists as a company
-/// node in that Holding's pool, and delegating to the unchanged
-/// DB-free system planner. Unseeded Companies keep the router's fail-closed
-/// 404 shape. An empty or 'system' Company id keeps the planner's existing fallback.
+/// Test fixtures seed a fresh Company per test after this composition
+/// starts, so the composition registers exact pairs for the first Holding's
+/// Company, the literal system Company when a Test run preregisters it
+/// explicitly, and each validated preregistered Company (see the merge
+/// site in `assemble_development_api`), every target wrapped in this
+/// backend. This backend admits a request only when its Company exists as
+/// a company node in that Holding's pool, delegating to the unchanged
+/// DB-free system planner. Unseeded Companies keep the router's
+/// fail-closed 404 shape. An
+/// empty or 'system' Company id keeps the planner's existing fallback.
 struct TestSystemNotificationBackend {
     pool: DatabasePool,
 }
@@ -17506,11 +17546,8 @@ async fn assemble_checked(
         let files_executor = {
             let mut by_company = std::collections::BTreeMap::new();
             for (i, holding) in config.holdings.iter().enumerate() {
-                for company in config
-                    .operations_companies
-                    .get(&holding.registration.holding_id)
-                    .into_iter()
-                    .flatten()
+                for company in
+                    config.files_authorized_companies(&holding.registration.holding_id)
                 {
                     by_company.insert(company.as_str().to_owned(), pools[i + 1].clone());
                 }
@@ -17525,11 +17562,8 @@ async fn assemble_checked(
         let finance_attachment_binding_backend = {
             let mut by_company = std::collections::BTreeMap::new();
             for (i, holding) in config.holdings.iter().enumerate() {
-                for company in config
-                    .operations_companies
-                    .get(&holding.registration.holding_id)
-                    .into_iter()
-                    .flatten()
+                for company in
+                    config.files_authorized_companies(&holding.registration.holding_id)
                 {
                     by_company.insert(company.as_str().to_owned(), pools[i + 1].clone());
                 }
@@ -17541,6 +17575,31 @@ async fn assemble_checked(
                 ),
             )
         };
+        for holding in &config.holdings {
+            if config
+                .files_authorized_companies(&holding.registration.holding_id)
+                .is_empty()
+            {
+                continue;
+            }
+            files_command_targets.push(
+                Arc::new(crate::files_wave1b::FilesCommandBackendImpl::new(
+                    files_executor.clone(),
+                ))
+                .target(
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    format!("https://{}", holding.host),
+                ),
+            );
+            finance_attachment_binding_targets.push(
+                finance_attachment_binding_backend.clone().target(
+                    holding.host.clone(),
+                    holding.registration.slug.clone(),
+                    format!("https://{}", holding.host),
+                ),
+            );
+        }
         for (i, holding) in config.holdings.iter().enumerate() {
             let Some(companies) = config
                 .operations_companies
@@ -19103,23 +19162,6 @@ async fn assemble_checked(
                         origin: format!("https://{}", holding.host),
                         backend: procurement_backend.clone(),
                     },
-                );
-                files_command_targets.push(
-                    Arc::new(crate::files_wave1b::FilesCommandBackendImpl::new(
-                        files_executor.clone(),
-                    ))
-                    .target(
-                        holding.host.clone(),
-                        holding.registration.slug.clone(),
-                        format!("https://{}", holding.host),
-                    ),
-                );
-                finance_attachment_binding_targets.push(
-                    finance_attachment_binding_backend.clone().target(
-                        holding.host.clone(),
-                        holding.registration.slug.clone(),
-                        format!("https://{}", holding.host),
-                    ),
                 );
                 procurement_bill_id_targets.push(
                     erpx_procurement_server::public::supplier_bill_id_http::SupplierBillIdHttpTarget {
@@ -26634,24 +26676,42 @@ if !finance_payment_export_stub_targets.is_empty() {
                     .or_insert(target);
             }
             let pairs = by_company.into_iter().collect::<Vec<_>>();
-            // Test profile: fixtures seed a fresh Company per test after
-            // this composition starts (fixtures/expenses/company.ts), so
-            // exact per-Company registration can never name it and the
-            // route 404s in suite setup. Register only the first Holding's
-            // pair: with exactly one pair the owner router falls back to
-            // it for unlisted Companies, and the pool-checked backend
-            // admits only Companies present in that Holding's pool. Other
-            // profiles keep the exact registration below unchanged.
             let pairs = if matches!(config.profile, Profile::Test) {
                 let pool = pools.get(1).cloned().unwrap_or_else(|| pools[0].clone());
-                first_pair
-                    .map(|(company, mut target)| {
-                        target.backend =
-                            Arc::new(TestSystemNotificationBackend { pool: pool.clone() });
-                        (company, target)
-                    })
-                    .into_iter()
-                    .collect::<Vec<_>>()
+                let mut exact = Vec::new();
+                if let Some((company, mut target)) = first_pair {
+                    target.backend =
+                        Arc::new(TestSystemNotificationBackend { pool: pool.clone() });
+                    exact.push((company, target));
+                }
+                if let Some((_, template)) = exact.first().cloned() {
+                    if let Ok(raw) = std::env::var("ERPX_TEST_PREREGISTERED_COMPANIES") {
+                        let mut seen: BTreeSet<String> =
+                            exact.iter().map(|(company, _)| company.clone()).collect();
+                        let mut added = 0usize;
+                        let companies = preregistered(&raw);
+                        if companies.iter().any(|company| company == "system")
+                            && seen.insert("system".to_owned())
+                        {
+                            exact.push(("system".to_owned(), template.clone()));
+                            added += 1;
+                        }
+                        for company in companies {
+                            if added >= 256 {
+                                break;
+                            }
+                            if company == "system"
+                                || !seen.insert(company.clone())
+                                || CompanyId::new(&company).is_err()
+                            {
+                                continue;
+                            }
+                            exact.push((company, template.clone()));
+                            added += 1;
+                        }
+                    }
+                }
+                exact
             } else {
                 pairs
             };
@@ -50533,5 +50593,202 @@ mod holding_company_tests {
             .filter(|company| within.is_holding_company(&holding, company))
             .count();
         assert_eq!(matched, 1);
+    }
+
+    fn files_document(
+        profile: Profile,
+        operations: &[&str],
+        files: &[(&str, &str)],
+    ) -> serde_json::Value {
+        let reads = |companies: &[&str]| {
+            companies
+                .iter()
+                .map(|company| serde_json::json!({"holdingId": "h001", "companyId": company}))
+                .collect::<Vec<_>>()
+        };
+        let (mode, control, h001_database, h002_database) = match profile {
+            Profile::Test => (
+                "test",
+                serde_json::json!({"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_control_db"}),
+                serde_json::json!({"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_h001_db"}),
+                serde_json::json!({"url": "postgres://erpx_test_admin:synthetic@127.0.0.1:5432/erpx_test_0123456789_h002_db"}),
+            ),
+            _ => (
+                "development",
+                serde_json::json!({"url": "postgres://erpx_dev_control_app:synthetic@127.0.0.1:5432/erpx_dev_control", "direct": true}),
+                serde_json::json!({"url": "postgres://erpx_dev_h001_write_app:synthetic@127.0.0.1:5432/erpx_dev_h001_write", "direct": true}),
+                serde_json::json!({"url": "postgres://erpx_dev_h002_write_app:synthetic@127.0.0.1:5432/erpx_dev_h002_write", "direct": true}),
+            ),
+        };
+        serde_json::json!({
+            "version": 1,
+            "mode": mode,
+            "environment": "development",
+            "transport": "direct-loopback",
+            "listen": "127.0.0.1:43117",
+            "accountHost": "account.example.test",
+            "requireEmailVerification": true,
+            "passwordWorkers": 1,
+            "maximumRequests": 8,
+            "requestTimeoutMs": 5000,
+            "control": control,
+            "holdings": [
+                {"holdingId": "h001", "slug": "acme", "host": "acme.example.test", "writeBinding": "HOLDING_H001_DB", "readBinding": "HOLDING_H001_READ_DB", "filesBinding": "HOLDING_H001_FILES", "database": h001_database},
+                {"holdingId": "h002", "slug": "northstar", "host": "northstar.example.test", "writeBinding": "HOLDING_H002_DB", "readBinding": "HOLDING_H002_READ_DB", "filesBinding": "HOLDING_H002_FILES", "database": h002_database}
+            ],
+            "financeJournalReads": reads(&["acme-co"]),
+            "posCompanies": [],
+            "crmCompanies": [],
+            "operationsCompanies": reads(operations),
+            "filesCompanies": files
+                .iter()
+                .map(|(holding_id, company_id)| {
+                    serde_json::json!({"holdingId": holding_id, "companyId": company_id})
+                })
+                .collect::<Vec<_>>()
+        })
+    }
+
+    fn files_configuration(
+        profile: Profile,
+        operations: &[&str],
+        files: &[(&str, &str)],
+    ) -> Result<DevelopmentApiConfiguration, &'static str> {
+        DevelopmentApiConfiguration::parse_profile_with_browser_run(
+            &files_document(profile, operations, files).to_string(),
+            profile,
+            None,
+        )
+    }
+
+    #[test]
+    fn absent_files_companies_defaults_empty_and_leaves_operations_unchanged() {
+        let holding = HoldingId::new("h001").unwrap();
+        let development = assembled_configuration(&["acme-co"], &["acme-co"]);
+        assert!(development.files_companies.is_empty());
+        assert_eq!(
+            development.files_authorized_companies(&holding),
+            company_set(&["acme-co"])
+        );
+        assert_eq!(development.holding_companies(&holding), company_set(&["acme-co"]));
+        let test = files_configuration(Profile::Test, &["acme-co"], &[]).unwrap();
+        assert!(test.files_companies.is_empty());
+        assert_eq!(test.files_authorized_companies(&holding), company_set(&["acme-co"]));
+        assert_eq!(test.holding_companies(&holding), company_set(&["acme-co"]));
+        assert_eq!(test.holding_company(&holding), Some("acme-co".to_owned()));
+    }
+
+    #[test]
+    fn test_files_companies_extend_files_scope_only() {
+        let h001 = HoldingId::new("h001").unwrap();
+        let h002 = HoldingId::new("h002").unwrap();
+        let configuration = files_configuration(
+            Profile::Test,
+            &["acme-co"],
+            &[
+                ("h001", "acme-co"),
+                ("h001", "attachment-co-1"),
+                ("h001", "attachment-co-2"),
+                ("h002", "northstar-file-co"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            configuration.files_companies[&h001],
+            company_set(&["acme-co", "attachment-co-1", "attachment-co-2"])
+        );
+        assert_eq!(
+            configuration.files_authorized_companies(&h001),
+            company_set(&["acme-co", "attachment-co-1", "attachment-co-2"])
+        );
+        assert_eq!(
+            configuration.files_authorized_companies(&h002),
+            company_set(&["northstar-file-co"])
+        );
+        assert_eq!(configuration.holding_companies(&h001), company_set(&["acme-co"]));
+        assert_eq!(configuration.holding_companies(&h002), company_set(&[]));
+        assert_eq!(
+            configuration.holding_company(&h001),
+            Some("acme-co".to_owned())
+        );
+        assert_eq!(configuration.holding_company(&h002), None);
+        assert!(!configuration
+            .is_holding_company(&h001, &CompanyId::new("attachment-co-1").unwrap()));
+        assert!(!configuration
+            .is_holding_company(&h002, &CompanyId::new("northstar-file-co").unwrap()));
+    }
+
+    #[test]
+    fn test_files_companies_preserve_all_256_entries() {
+        let h001 = HoldingId::new("h001").unwrap();
+        let names: Vec<String> = (1..=256).map(|n| format!("attachment-co-{n}")).collect();
+        let files: Vec<(&str, &str)> = names.iter().map(|name| ("h001", name.as_str())).collect();
+        let configuration =
+            files_configuration(Profile::Test, &["acme-co"], &files).unwrap();
+        let authorized = configuration.files_authorized_companies(&h001);
+        assert_eq!(authorized.len(), 257);
+        assert!(authorized.contains(&CompanyId::new("acme-co").unwrap()));
+        assert!(authorized.contains(&CompanyId::new("attachment-co-1").unwrap()));
+        assert!(authorized.contains(&CompanyId::new("attachment-co-256").unwrap()));
+        assert_eq!(configuration.holding_companies(&h001), company_set(&["acme-co"]));
+        assert_eq!(configuration.files_companies[&h001].len(), 256);
+    }
+
+    #[test]
+    fn files_companies_rejected_outside_test_profile() {
+        assert_eq!(
+            files_configuration(
+                Profile::Development,
+                &["acme-co"],
+                &[("h001", "attachment-co-1")],
+            )
+            .err(),
+            Some("PRIVATE_API_FILES_CONFIGURATION_INVALID")
+        );
+        let empty = files_configuration(Profile::Development, &["acme-co"], &[]).unwrap();
+        assert!(empty.files_companies.is_empty());
+    }
+
+    #[test]
+    fn files_companies_rejects_duplicate_unknown_and_invalid_entries() {
+        for files in [
+            vec![("h001", "attachment-co-1"), ("h001", "attachment-co-1")],
+            vec![("h003", "attachment-co-1")],
+            vec![("h001", "")],
+            vec![("", "attachment-co-1")],
+        ] {
+            assert_eq!(
+                files_configuration(Profile::Test, &["acme-co"], &files).err(),
+                Some("PRIVATE_API_FILES_CONFIGURATION_INVALID"),
+                "{files:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn files_companies_unknown_field_and_wrong_type_are_rejected() {
+        let mut unknown = files_document(Profile::Test, &["acme-co"], &[("h001", "attachment-co-1")]);
+        let _ = unknown.as_object_mut().unwrap().remove("filesCompanies");
+        unknown["filesCompany"] = serde_json::json!([]);
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_profile_with_browser_run(
+                &unknown.to_string(),
+                Profile::Test,
+                None,
+            )
+            .err(),
+            Some("PRIVATE_API_CONFIGURATION_INVALID")
+        );
+        let mut wrong_type = files_document(Profile::Test, &["acme-co"], &[("h001", "attachment-co-1")]);
+        wrong_type["filesCompanies"] = serde_json::json!({});
+        assert_eq!(
+            DevelopmentApiConfiguration::parse_profile_with_browser_run(
+                &wrong_type.to_string(),
+                Profile::Test,
+                None,
+            )
+            .err(),
+            Some("PRIVATE_API_CONFIGURATION_INVALID")
+        );
     }
 }

@@ -250,9 +250,10 @@ async function dispatchPlan(
   if (callerUnit && 'rows' in planned) throw new ApiError(503, 'NATIVE_FILES_PLAN_MODE_REQUIRED', 'The native Files caller-unit plan returned rows instead of statements.');
   if ('rows' in planned) return { rows: planned.rows.length, row: planned.rows[0], all: planned.rows };
   const results = await executeNativeBatch(db, planned.statements);
+  const owner = planned.statements.length > 1 && planned.statements[0]!.sql.trimStart().toLowerCase().startsWith('insert into command_assertions') ? 1 : 0;
   return {
-    rows: Number(results[0]?.meta?.changes ?? 0),
-    row: results[0]?.results?.[0],
+    rows: Number(results[owner]?.meta?.changes ?? 0),
+    row: results[owner]?.results?.[0],
     all: results.flatMap(result => (result.results ?? []) as unknown[]),
   };
 }

@@ -217,6 +217,18 @@ describe('recorded attachment-set identity threading', () => {
     expect(adapter).not.toContain('export function cleanupAttachmentDrafts(db: SqlDatabase, files: FileStore) { return service.cleanupAttachmentDrafts(unit(db), byteStore(files)); }');
   });
 
+  it('cleanup layered contract: adapter 3-arg public seam over application 2-arg unit-scoped core', () => {
+    expect(application).toContain('async function cleanupAttachmentDrafts(db:AttachmentServiceUnit<Effect>,files:AttachmentByteStore<AttachmentServiceUnit<Effect>>){');
+    expect(application).not.toContain('cleanupAttachmentDrafts(db:AttachmentServiceUnit<Effect>,files:AttachmentByteStore<AttachmentServiceUnit<Effect>>,');
+    const publicService = read('modules/files/server/src/public/attachments/service.ts');
+    expect(publicService).toContain('cleanupAttachmentDrafts} from "@erpx/files-server/adapters/attachments/service"');
+    const callArgs = (source: string) => [...source.matchAll(/cleanupAttachmentDrafts\(([^)]*)\)/g)].map(match => match[1]!);
+    const v2Calls = callArgs(read('tests/integration/shared.attachments/attachments-v2.test.ts'));
+    expect(v2Calls.length).toBeGreaterThan(0);
+    expect(v2Calls.every(call => call.includes('{holdingId:'))).toBe(true);
+    expect(read('scripts/testing/fixtures/field-cleanup-legacy.ts')).toContain('cleanupAttachmentDrafts(db,files as never,selector)');
+  });
+
   it('trustedScanActor accepts a unique holdingId-only selector and preserves pair handling', () => {
     expect(adapter).toContain('if (selectorSlug && !selectorId) throw unavailable();');
     expect(adapter).toContain('if (selectorId && !validGuardId(selectorId)) throw unavailable();');

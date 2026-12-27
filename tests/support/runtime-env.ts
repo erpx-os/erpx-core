@@ -7,7 +7,7 @@ import { LocalFileStore } from "@erpx/platform-runtime-server/adapters/runtime/f
 import { migrateDatabase, refreshMigrationCoverage } from "@erpx/platform-runtime-server/public/runtime/migrations";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { assertSuiteDatabaseIdentity, createSuiteDatabases, cleanupSuiteDatabases, databaseTracks, type DatabaseSlot, type NativeFixturePlan } from './postgres-templates';
-import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy } from './native-account-sso';
+import { startNativeAccountSsoProxy, stopNativeAccountSsoProxy, nativeStartupDiagnostic } from './native-account-sso';
 
 const adminUrl=process.env.ERPX_TEST_ADMIN_URL ?? 'postgresql://erpx_test_admin@127.0.0.1:5432/postgres';
 const parsedAdminUrl=new URL(adminUrl);
@@ -111,7 +111,11 @@ export async function setupDatabases(){
 }
 export async function cleanupDatabases(){
   if(fixturePlan?.benchmark)await writeFile(join(fixturePlan.benchmark.directory,prefix+'.json'),JSON.stringify({file:fixtureFile,mode:fixturePlan.benchmark.mode,...fixtureTimings})+'\n',{mode:0o600});
-  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') await stopNativeAccountSsoProxy();
+  if (process.env.ERPX_NATIVE_ACCOUNT_TEST_PROXY === '1') {
+    const diagnostic = nativeStartupDiagnostic();
+    if (diagnostic) console.error(`NATIVE_ACCOUNT_TEST_STARTUP_DIAGNOSTIC:stage=${diagnostic.stage}:code=${diagnostic.code}${diagnostic.exit ? `:exit=${diagnostic.exit}` : ''}`);
+    await stopNativeAccountSsoProxy();
+  }
   try{
     await Promise.all(Object.values(databases).map(db=>db.close()));
     if(fixturePlan){if(brokerDatabasesCreated)await cleanupSuiteDatabases(fixturePlan.root,prefix);}

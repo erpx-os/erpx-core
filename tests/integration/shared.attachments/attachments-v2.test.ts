@@ -21,7 +21,7 @@ import { backfillLegacyAttachments,backfillSpecializedAttachments,reconcileAttac
 import { sha256 } from "@erpx/platform-runtime-server/adapters/crypto";
 import { LocalFileStore } from "@erpx/platform-runtime-server/adapters/runtime/filesystem";
 import { MinioFileStore } from "@erpx/platform-runtime-server/adapters/runtime/minio";
-import { PostgresDatabase,transactionDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
+import { PostgresDatabase,isOwnedTransactionDatabase,transactionDatabase } from "@erpx/platform-runtime-server/adapters/runtime/postgres";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/adapters/runtime/types";
 import { sealUnreferencedStoredObjects } from "@erpx/files-server/public/attachments/orphan-preservation";
 import { nativeFilesReadAll } from "@erpx/files-server/public/native-files-command";
@@ -43,6 +43,7 @@ function enrollFiles(...companies:string[]){
   for(const company of companies)enrolledFiles.add(company);
   process.env[filesEnv]=JSON.stringify({...config,holdings:[...config.holdings,...[...enrolledFiles].map(companyId=>({...entry,companyId}))]});
 }
+function preregisteredCompany():string{const queue=(process.env.ERPX_TEST_PREREGISTERED_COMPANIES??"").split(",").filter(Boolean);const company=queue.shift();if(!company)throw new Error("ATTACHMENTS_PREREGISTERED_COMPANIES_EXHAUSTED");process.env.ERPX_TEST_PREREGISTERED_COMPANIES=queue.join(",");return company;}
 let companyA:string,companyB:string,productA:string,productB:string,campaignA:string,actorA:WorkContext,peerA:WorkContext,actorB:WorkContext;
 const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEUlEQVQImWOQaEj4D8IMMAYAQaQH3RNNL/AAAAAASUVORK5CYII=","base64");
 function actor(companyId:string,userId:string):WorkContext{return {userId,name:userId,email:`${userId}@example.test`,assignmentId:`assignment-${userId}`,role:"holding_owner",companyId,branchId:null,departmentId:null,holdingId:"h001",holdingSlug:"acme",holdingName:"Test",scope:{kind:"holding",holdingId:"h001",holdingSlug:"acme",holdingName:"Test",companyId},assignmentScope:"holding",inherited:false,modules:[],assignments:[],workspaces:[]};}
@@ -58,7 +59,7 @@ beforeAll(async()=>{pristineFiles=process.env[filesEnv];filesCaptured=true;await
 afterEach(()=>restoreFiles());
 afterAll(()=>{restoreFiles();delete process.env.ERPX_ATTACHMENTS_V2;delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;});
 beforeEach(async()=>{
-  companyA=`attachment-co-${key()}`;companyB=`attachment-co-${key()}`;productA=`product-${key()}`;productB=`product-${key()}`;campaignA=`campaign-${key()}`;
+  companyA=preregisteredCompany();companyB=preregisteredCompany();productA=`product-${key()}`;productB=`product-${key()}`;campaignA=`campaign-${key()}`;
   actorA=actor(companyA,`owner-${key()}`);peerA=actor(companyA,`peer-${key()}`);actorB=actor(companyB,`other-${key()}`);
   enrollFiles(companyA,companyB);
   await db.batch([
@@ -76,7 +77,7 @@ beforeEach(async()=>{
 async function availableProductFile(setId:string,command=key()){
   const reserved=await reserveAttachmentFile(db,actorA,setId,{filename:"product.png",mediaType:"image/png",bytes:png.byteLength},command);
   const uploaded=await completeAttachmentUpload(db,env.H001_FILES,actorA,reserved.uploadIntentId,png.buffer.slice(png.byteOffset,png.byteOffset+png.byteLength));
-  expect(await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId)).toBe(true);
+  expect(await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).toBe(true);
   return {...reserved,...uploaded};
 }
 
@@ -198,7 +199,7 @@ describe("canonical attachment lifecycle",()=>{
       const reserved=await reserveAttachmentFile(db,actorA,set.id,{filename:"legacy.pdf",mediaType:"application/pdf",bytes:png.byteLength},key(),options);
       const uploaded=await completeAttachmentUpload(db,env.H001_FILES,actorA,reserved.uploadIntentId,png.buffer.slice(png.byteOffset,png.byteOffset+png.byteLength),options);
       expect(uploaded).toMatchObject({state:"quarantined",status:"scan_pending"});
-      expect(await scanAttachmentNow(db,env.H001_FILES,uploaded.sourceId)).toBe("available");
+      expect(await scanAttachmentNow(db,env.H001_FILES,uploaded.sourceId,actorA)).toBe("available");
       const bound=await bindCompatibilityAttachmentSet(db,actorA,set.id,1,key(),options);
       expect(bound).toMatchObject({id:uploaded.sourceId,ownerVersion:2,state:"available"});
       expect(await db.prepare("SELECT state FROM attachment_links WHERE id=?").bind(reserved.attachmentLinkId).first("state")).toBe("bound");
@@ -217,7 +218,7 @@ describe("canonical attachment lifecycle",()=>{
     const set=await createAttachmentSet(db,actorA,{targetType:"social_draft",targetId:draft.id,componentKind:"record",componentRef:"legacy-upload-adapter",purposeKey:"post_image",expectedTargetVersion:draft.version},key());
     const reserved=await reserveAttachmentFile(db,actorA,set.id,{filename:"opening.png",mediaType:"image/png",bytes:png.byteLength},key());
     const uploaded=await completeAttachmentUpload(db,env.H001_FILES,actorA,reserved.uploadIntentId,png.buffer.slice(png.byteOffset,png.byteOffset+png.byteLength));
-    await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId);
+    await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     const compatible=await bindCompatibilityAttachmentSet(db,actorA,set.id,draft.version,`legacy-upload-bind-${reserved.uploadIntentId}`);
     expect(compatible).toMatchObject({id:uploaded.sourceId,ownerVersion:2,attachmentSetId:set.id,attachmentLinkId:reserved.attachmentLinkId,state:"available"});
     const content:PostContent=[{type:"text",text:"Store opening update"},{type:"image",slotId,attachmentId:compatible.id,name:"opening.png",alt:"Store entrance"}];
@@ -242,7 +243,7 @@ describe("canonical attachment lifecycle",()=>{
     for(let index=1;index<10;index++)await reserveAttachmentFile(db,marketingActor,set.id,{filename:`${index}.png`,mediaType:"image/png",bytes:1},key());
     await expect(reserveAttachmentFile(db,marketingActor,set.id,{filename:"eleven.png",mediaType:"image/png",bytes:1},key())).rejects.toMatchObject({status:422,code:"ATTACHMENT_LIMIT"});
 
-    const quotaCompany=`attachment-quota-${key()}`,quotaCampaign=`campaign-${key()}`,quotaActor={...actor(quotaCompany,`quota-${key()}`),modules:["marketing"]};
+    const quotaCompany=preregisteredCompany(),quotaCampaign=`campaign-${key()}`,quotaActor={...actor(quotaCompany,`quota-${key()}`),modules:["marketing"]};
     await db.batch([
       db.prepare("INSERT INTO beta_policy VALUES(?,20,5,100,15,1)").bind(quotaCompany),
       db.prepare("INSERT INTO assignments(id,user_id,role,company_id,scope_kind,modules_json,valid_from,valid_until) VALUES(?,?,? ,?,'holding','[\"marketing\"]',0,9999999999999)").bind(quotaActor.assignmentId,quotaActor.userId,quotaActor.role,quotaCompany),
@@ -259,12 +260,82 @@ describe("canonical attachment lifecycle",()=>{
     ]);
     expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
     expect(results.filter(result=>result.status==="rejected")).toHaveLength(1);
+    expect((results.find(result=>result.status==="rejected") as PromiseRejectedResult).reason).toMatchObject({status:422,code:"STORAGE_QUOTA"});
+    const quotaUsed=Number(await db.prepare("SELECT COALESCE(sum(bytes),0) used FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')").bind(quotaCompany).first("used")??0),quotaPending=Number(await db.prepare("SELECT COALESCE(sum(declared_bytes),0) pending FROM upload_intents WHERE company_id=? AND status='pending' AND expires_at>?").bind(quotaCompany,Date.now()).first("pending")??0);
+    expect(quotaUsed).toBe(0);expect(quotaPending).toBe(10);expect(quotaUsed+quotaPending).toBeLessThanOrEqual(15);
+  });
+
+  it("serializes concurrent reserves racing for the last set slot",async()=>{
+    const set=await createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key()),maxFiles=Number(await db.prepare("SELECT max_files FROM attachment_sets WHERE id=?").bind(set.id).first("max_files"));
+    expect(Number.isSafeInteger(maxFiles)).toBe(true);expect(maxFiles).toBeGreaterThanOrEqual(1);
+    for(let index=1;index<maxFiles;index++)await reserveAttachmentFile(db,actorA,set.id,{filename:`${index}.png`,mediaType:"image/png",bytes:1},key());
+    const results=await Promise.allSettled([
+      reserveAttachmentFile(db,actorA,set.id,{filename:"race-one.png",mediaType:"image/png",bytes:1},key()),
+      reserveAttachmentFile(db,actorA,set.id,{filename:"race-two.png",mediaType:"image/png",bytes:1},key()),
+    ]);
+    expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(results.filter(result=>result.status==="rejected")).toHaveLength(1);
+    expect((results.find(result=>result.status==="rejected") as PromiseRejectedResult).reason).toMatchObject({status:422,code:"ATTACHMENT_LIMIT"});
+    expect(Number(await db.prepare("SELECT count(*) count FROM attachment_links l JOIN attachment_sets s ON s.id=l.set_id WHERE l.set_id=? AND s.company_id=? AND l.state IN ('draft','bound')").bind(set.id,companyA).first("count"))).toBe(maxFiles);
+  });
+
+  it("serializes nested owned-transaction reserves and rolls back a reserve with its owner transaction",async()=>{
+    const quotaCompany=preregisteredCompany(),quotaCampaign=`campaign-${key()}`,quotaActor={...actor(quotaCompany,`quota-${key()}`),modules:["marketing"]};
+    await db.batch([
+      db.prepare("INSERT INTO beta_policy VALUES(?,20,5,100,15,1)").bind(quotaCompany),
+      db.prepare("INSERT INTO assignments(id,user_id,role,company_id,scope_kind,modules_json,valid_from,valid_until) VALUES(?,?,? ,?,'holding','[\"marketing\"]',0,9999999999999)").bind(quotaActor.assignmentId,quotaActor.userId,quotaActor.role,quotaCompany),
+      db.prepare("INSERT INTO marketing_campaigns(id,company_id,code,name,created_by,created_at) VALUES(?,?,?,?,?,?)").bind(quotaCampaign,quotaCompany,`CAM-${key()}`,"Quota campaign",quotaActor.userId,Date.now()),
+    ]);
+    enrollFiles(quotaCompany);
+    const [source,consent]=await Promise.all([
+      createAttachmentSet(db,quotaActor,{targetType:"marketing_campaign",targetId:quotaCampaign,componentKind:"record",purposeKey:"source",expectedTargetVersion:1},key()),
+      createAttachmentSet(db,quotaActor,{targetType:"marketing_campaign",targetId:quotaCampaign,componentKind:"record",purposeKey:"consent",expectedTargetVersion:1},key()),
+    ]);
+    const nestedReserve=(setId:string,filename:string)=>db.transaction(async tx=>reserveAttachmentFile(tx,quotaActor,setId,{filename,mediaType:"image/png",bytes:10},key()));
+    const results=await Promise.allSettled([nestedReserve(source.id,"nested-source.png"),nestedReserve(consent.id,"nested-consent.png")]);
+    expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
+    expect(results.filter(result=>result.status==="rejected")).toHaveLength(1);
+    expect((results.find(result=>result.status==="rejected") as PromiseRejectedResult).reason).toMatchObject({status:422,code:"STORAGE_QUOTA"});
+    const nestedUsed=Number(await db.prepare("SELECT COALESCE(sum(bytes),0) used FROM attachment_storage_ledger WHERE company_id=? AND state IN ('reserved','stored')").bind(quotaCompany).first("used")??0),nestedPending=Number(await db.prepare("SELECT COALESCE(sum(declared_bytes),0) pending FROM upload_intents WHERE company_id=? AND status='pending' AND expires_at>?").bind(quotaCompany,Date.now()).first("pending")??0);
+    expect(nestedUsed).toBe(0);expect(nestedPending).toBe(10);expect(nestedUsed+nestedPending).toBeLessThanOrEqual(15);
+    const rollbackSet=await createAttachmentSet(db,quotaActor,{targetType:"marketing_campaign",targetId:quotaCampaign,componentKind:"record",purposeKey:"creative",expectedTargetVersion:1},key());
+    let rolledBackIntentId="";
+    await expect(db.transaction(async tx=>{
+      const reserved=await reserveAttachmentFile(tx,quotaActor,rollbackSet.id,{filename:"rollback.png",mediaType:"image/png",bytes:1},key());
+      rolledBackIntentId=reserved.uploadIntentId;
+      expect(Number(await tx.prepare("SELECT count(*) count FROM upload_intents WHERE id=?").bind(reserved.uploadIntentId).first("count"))).toBe(1);
+      throw new Error("ROLLBACK_NESTED_RESERVE");
+    })).rejects.toThrow("ROLLBACK_NESTED_RESERVE");
+    expect(rolledBackIntentId).not.toBe("");
+    expect(await db.prepare("SELECT id FROM upload_intents WHERE id=?").bind(rolledBackIntentId).first()).toBeNull();
+    expect(Number(await db.prepare("SELECT count(*) count FROM attachment_links WHERE set_id=?").bind(rollbackSet.id).first("count"))).toBe(0);
+    expect(Number(await db.prepare("SELECT count(*) count FROM upload_intents WHERE attachment_set_id=?").bind(rollbackSet.id).first("count"))).toBe(0);
+  });
+
+  it("passes the attachment-reserve session lock only to fresh transactions and never nests an owned transaction",async()=>{
+    const set=await createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key());
+    const transaction=vi.spyOn(db,"transaction");
+    try{
+      await reserveAttachmentFile(db,actorA,set.id,{filename:"locked.png",mediaType:"image/png",bytes:1},key());
+      expect(transaction.mock.calls.map(call=>call[1]).filter(options=>options?.sessionLock)).toContainEqual({sessionLock:{namespace:"attachment-reserve",key:companyA}});
+      const callsBefore=transaction.mock.calls.length;let ownedIntentId="";
+      await db.transaction(async tx=>{
+        expect(isOwnedTransactionDatabase(tx)).toBe(true);
+        expect(typeof (tx as SqlDatabase&{transaction?:unknown}).transaction).toBe("undefined");
+        const reserved=await reserveAttachmentFile(tx,actorA,set.id,{filename:"owned.png",mediaType:"image/png",bytes:1},key());
+        ownedIntentId=reserved.uploadIntentId;
+        expect(Number(await tx.prepare("SELECT count(*) count FROM upload_intents WHERE id=?").bind(reserved.uploadIntentId).first("count"))).toBe(1);
+      });
+      expect(transaction.mock.calls.length).toBe(callsBefore+1);
+      expect(ownedIntentId).not.toBe("");
+      expect(await db.prepare("SELECT id FROM upload_intents WHERE id=?").bind(ownedIntentId).first()).toMatchObject({id:ownedIntentId});
+    }finally{transaction.mockRestore();}
   });
 
   it("quarantines, scans, binds immutably and denies a cross-Company guessed link",async()=>{
     const set=await createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key()),reserved=await reserveAttachmentFile(db,actorA,set.id,{filename:"product.png",mediaType:"image/png",bytes:png.byteLength},key());
     const uploaded=await completeAttachmentUpload(db,env.H001_FILES,actorA,reserved.uploadIntentId,png.buffer.slice(png.byteOffset,png.byteOffset+png.byteLength));
-    expect(uploaded.state).toBe("quarantined");expect(await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId)).toBe(true);
+    expect(uploaded.state).toBe("quarantined");expect(await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).toBe(true);
     await expect(attachmentLinkStatus(db,actorB,reserved.attachmentLinkId)).rejects.toMatchObject({status:404,code:"ATTACHMENT_LINK_NOT_FOUND"});
     await expect(attachmentContent(db,env.H001_FILES,actorB,reserved.attachmentLinkId,"original")).rejects.toMatchObject({status:404,code:"ATTACHMENT_LINK_NOT_FOUND"});
     await expect(withdrawSeededAttachment(db,actorB,reserved.attachmentLinkId,"foreign withdrawal",key())).rejects.toMatchObject({status:404,code:"ATTACHMENT_LINK_NOT_FOUND"});
@@ -323,7 +394,7 @@ describe("canonical attachment lifecycle",()=>{
     const foreignSet=await createAttachmentSet(db,actorB,{targetType:"product",targetId:productB,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key());
     const foreignReservation=await reserveAttachmentFile(db,actorB,foreignSet.id,{filename:"foreign.png",mediaType:"image/png",bytes:png.byteLength},key());
     const foreignUpload=await completeAttachmentUpload(db,env.H001_FILES,actorB,foreignReservation.uploadIntentId,png.buffer.slice(png.byteOffset,png.byteOffset+png.byteLength));
-    await drainAttachmentScans(db,env.H001_FILES,foreignUpload.sourceId);
+    await drainAttachmentScans(db,env.H001_FILES,foreignUpload.sourceId,{holdingId:actorB.holdingId,holdingSlug:actorB.holdingSlug});
     const localSet=await createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"product_image",expectedTargetVersion:1},key()),malformedLink=`attachment-link-cross-company-${key()}`;
     // A fresh private reader must observe a committed corruption fixture. A
     // borrowed snapshot cannot inherit the owner constructor; retain both the
@@ -390,15 +461,15 @@ describe("canonical attachment lifecycle",()=>{
     expect(reserved.expiresAt-started).toBeGreaterThanOrEqual(15*60_000-1000);
     expect(reserved.expiresAt-started).toBeLessThanOrEqual(15*60_000+1000);
     const uploaded=await completeAttachmentUpload(db,env.H001_FILES,actorA,reserved.uploadIntentId,png.buffer.slice(png.byteOffset,png.byteOffset+png.byteLength));
-    await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId);
+    await drainAttachmentScans(db,env.H001_FILES,uploaded.sourceId,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     const clean=await attachmentLinkStatus(db,actorA,reserved.attachmentLinkId),cleanedAt=Date.now();
     expect(clean.expiresAt-cleanedAt).toBeGreaterThanOrEqual(7*24*60*60_000-1000);
     expect(clean.expiresAt-cleanedAt).toBeLessThanOrEqual(7*24*60*60_000+1000);
     await db.prepare("UPDATE attachment_links SET expires_at=? WHERE id=?").bind(Date.now()+60_000,reserved.attachmentLinkId).run();
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT state FROM attachment_links WHERE id=?").bind(reserved.attachmentLinkId).first("state")).toBe("draft");
     await db.prepare("UPDATE attachment_links SET expires_at=? WHERE id=?").bind(Date.now(),reserved.attachmentLinkId).run();
-    const cleaned=await cleanupAttachmentDrafts(db,env.H001_FILES);
+    const cleaned=await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(cleaned).toMatchObject({expired:1,expiredSets:1,destroyed:1});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(uploaded.sourceId).first("source_state")).toBe("destroyed");
     await expect(createAttachmentSet(db,actorA,{targetType:"product",targetId:productA,componentKind:"record",purposeKey:"specification",expectedTargetVersion:1},key())).resolves.toMatchObject({id:expect.any(String),state:"draft"});
@@ -410,7 +481,7 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(held.sourceId),
       db.prepare("UPDATE attachment_links SET expires_at=? WHERE id=?").bind(Date.now(),held.attachmentLinkId),
     ]);
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(held.sourceId).first("source_state")).toBe("available");
 
     const retainedProduct=`product-${key()}`;
@@ -420,7 +491,7 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("UPDATE attachment_sets SET retention_policy_key='legal-managed',retention_policy_version=1,destruction_mode='review' WHERE id=?").bind(retainedSet.id),
       db.prepare("UPDATE attachment_links SET expires_at=? WHERE id=?").bind(Date.now(),retained.attachmentLinkId),
     ]);
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(retained.sourceId).first("source_state")).toBe("available");
 
     const preservedProduct=`product-${key()}`,legalItem=`legal-item-${key()}`,legalHold=`legal-hold-${key()}`;
@@ -434,15 +505,15 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("INSERT INTO legal_hold_targets(hold_id,item_id) VALUES(?,?)").bind(legalHold,legalItem),
       db.prepare("INSERT INTO legal_file_preservations(object_key,item_id,source_type,source_id,checksum,created_by,created_at) VALUES(?,?,'attachment',?,'fixture',?,?)").bind(preservedObjectKey,legalItem,preserved.sourceId,actorA.userId,Date.now()),
     ]);
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(preserved.sourceId).first("source_state")).toBe("available");
     await expect(env.H001_FILES.head(preservedObjectKey)).resolves.toBeTruthy();
     await expect(db.prepare("UPDATE attachments SET source_state='destroyed',destroyed_at=? WHERE id=?").bind(Date.now(),preserved.sourceId).run()).rejects.toThrow(/LEGAL_HOLD_BLOCKS_FILE_MUTATION/);
     await expect(db.prepare("UPDATE attachment_storage_ledger SET state='destroyed',destroyed_at=? WHERE attachment_id=? AND state='stored'").bind(Date.now(),preserved.sourceId).run()).rejects.toThrow(/LEGAL_HOLD_BLOCKS_FILE_MUTATION/);
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(preserved.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE legal_holds SET state='released',released_by=?,released_at=? WHERE id=?").bind(peerA.userId,Date.now(),legalHold).run();
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(preserved.sourceId).first("source_state")).toBe("destroyed");
     await expect(db.transaction(async tx=>{
       const lateHold=`legal-hold-${key()}`;
@@ -465,20 +536,20 @@ describe("canonical attachment lifecycle",()=>{
       db.prepare("UPDATE attachment_sets SET retention_policy_key='test-auto',retention_policy_version=1,destruction_mode='automatic',retain_until=? WHERE id=?").bind(boundary+60_000,secondSet.id),
     ]);
     expect(await db.prepare("SELECT max(retain_until) retain_until FROM attachment_sets WHERE id IN (?,?)").bind(firstSet.id,secondSet.id).first("retain_until")).toBe(boundary+60_000);
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE attachment_sets SET destruction_mode='review',retain_until=NULL WHERE id=?").bind(secondSet.id).run();
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE attachment_sets SET destruction_mode='automatic',retain_until=? WHERE id=?").bind(boundary-1,secondSet.id).run();
     await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(shared.sourceId).run();
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("available");
     await db.prepare("UPDATE attachments SET legal_hold=0 WHERE id=?").bind(shared.sourceId).run();
     expect(await db.prepare("SELECT max(retain_until) retain_until FROM attachment_sets WHERE id IN (?,?)").bind(firstSet.id,secondSet.id).first("retain_until")).toBe(boundary-1);
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("destroyed");
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(shared.sourceId).first("source_state")).toBe("destroyed");
   });
 
@@ -498,10 +569,10 @@ describe("canonical attachment lifecycle",()=>{
     ]);
     process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE="true";
     try{
-      await expect(cleanupAttachmentDrafts(db,env.H001_FILES)).resolves.toEqual({expired:0,expiredSets:0,destroyed:0,bytesDeleted:0,deletionFailures:0});
+      await expect(cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).resolves.toEqual({expired:0,expiredSets:0,destroyed:0,bytesDeleted:0,deletionFailures:0});
       expect(await db.prepare("SELECT state FROM attachment_links WHERE id=?").bind(file.attachmentLinkId).first("state")).toBe("draft");
     }finally{delete process.env.ERPX_ATTACHMENT_UPLOAD_FREEZE;}
-    const cleaned=await cleanupAttachmentDrafts(db,env.H001_FILES);
+    const cleaned=await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(cleaned).toMatchObject({expired:1,expiredSets:1,destroyed:1,bytesDeleted:1,deletionFailures:0});
     await expect(env.H001_FILES.head(source!.object_key)).resolves.toBeNull();
     if(source!.preview_object_key)await expect(env.H001_FILES.head(source!.preview_object_key)).resolves.toBeNull();
@@ -602,13 +673,13 @@ describe("canonical attachment lifecycle",()=>{
         return typeof value==="function"?value.bind(target):value;
       },
     });
-    const first=await cleanupAttachmentDrafts(db,failingFiles);
+    const first=await cleanupAttachmentDrafts(db,failingFiles,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(first.deletionFailures).toBeGreaterThanOrEqual(1);
     expect(await db.prepare("SELECT source_state FROM attachments WHERE id=?").bind(file.sourceId).first("source_state")).toBe("destroyed");
     expect(await env.H001_FILES.head(objectKey)).not.toBeNull();
 
     await db.prepare("UPDATE attachments SET legal_hold=1 WHERE id=?").bind(file.sourceId).run();
-    await cleanupAttachmentDrafts(db,env.H001_FILES);
+    await cleanupAttachmentDrafts(db,env.H001_FILES,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(await env.H001_FILES.head(objectKey)).not.toBeNull();
     // Test-fixture teardown only: the cleanup service itself must not cross the
     // hold boundary, while reconciliation must not inherit this test object.
@@ -624,14 +695,14 @@ describe("canonical attachment lifecycle",()=>{
       throw new Error("TEST_OBJECT_DELETE_FAILED_ONCE");
     });
     try{
-      expect((await cleanupAttachmentDrafts(single,files)).deletionFailures).toBeGreaterThanOrEqual(1);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).deletionFailures).toBeGreaterThanOrEqual(1);
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_events WHERE attachment_id=? AND action='source.bytes_deleted'").bind(fixture.sourceId).first("count")).toBe(0);
       for(const objectKey of fixture.keys)expect(await files.head(objectKey)).not.toBeNull();
-      const retry=await cleanupAttachmentDrafts(single,files);expect(retry.deletionFailures).toBe(0);expect(retry.bytesDeleted).toBeGreaterThanOrEqual(1);
+      const retry=await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});expect(retry.deletionFailures).toBe(0);expect(retry.bytesDeleted).toBeGreaterThanOrEqual(1);
       for(const objectKey of fixture.keys)expect(await files.head(objectKey)).toBeNull();
       expect(await single.prepare("SELECT source_state FROM attachments WHERE id=?").bind(fixture.sourceId).first("source_state")).toBe("destroyed");
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_storage_ledger WHERE attachment_id=? AND state<>'destroyed'").bind(fixture.sourceId).first("count")).toBe(0);
-      expect((await cleanupAttachmentDrafts(single,files)).bytesDeleted).toBe(0);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).bytesDeleted).toBe(0);
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_events WHERE attachment_id=? AND action='source.bytes_deleted'").bind(fixture.sourceId).first("count")).toBe(1);
       expect(deletion.mock.calls.filter(([keys])=>(Array.isArray(keys)?keys:[keys]).includes(fixture.keys[0]))).toHaveLength(2);
       expect(single.pool.options.max).toBe(1);expect(single.pool.totalCount).toBe(1);expect(single.pool.waitingCount).toBe(0);
@@ -662,7 +733,7 @@ describe("canonical attachment lifecycle",()=>{
       for(const objectKey of fixture.keys)expect(await files.head(objectKey)).not.toBeNull();
       expect(await single.prepare("SELECT source_state FROM attachments WHERE id=?").bind(fixture.sourceId).first("source_state")).toBe(snapshot);
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_events WHERE attachment_id=? AND action='source.bytes_deleted'").bind(fixture.sourceId).first("count")).toBe(0);
-      expect((await cleanupAttachmentDrafts(single,files)).deletionFailures).toBe(0);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).deletionFailures).toBe(0);
     }finally{await single.close();}
   });
 
@@ -676,7 +747,7 @@ describe("canonical attachment lifecycle",()=>{
         db.prepare("INSERT INTO legal_file_preservations(object_key,item_id,source_type,source_id,checksum,created_by,created_at) VALUES(?,?,'attachment',?,'fixture',?,?)").bind(fixture.keys[0],legalItem,fixture.sourceId,actorA.userId,now),
       ]);
       for(const objectKey of fixture.keys)await single.transaction(async tx=>{await expect(files.delete(objectKey,{database:tx})).rejects.toThrow("LEGAL_HOLD_BLOCKS_FILE_MUTATION");});
-      expect((await cleanupAttachmentDrafts(single,files)).bytesDeleted).toBe(0);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).bytesDeleted).toBe(0);
       for(const objectKey of fixture.keys)expect(await files.head(objectKey)).not.toBeNull();
       expect(await single.prepare("SELECT source_state FROM attachments WHERE id=?").bind(fixture.sourceId).first("source_state")).toBe("available");
       await files.put(orphan,"Original orphan bytes with unresolved owner");
@@ -685,7 +756,7 @@ describe("canonical attachment lifecycle",()=>{
       expect(await (await files.get(orphan))!.text()).toBe("Original orphan bytes with unresolved owner");
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_events WHERE attachment_id=? AND action='source.bytes_deleted'").bind(fixture.sourceId).first("count")).toBe(0);
       await db.prepare("UPDATE legal_holds SET state='released',released_by=?,released_at=? WHERE id=?").bind(peerA.userId,Date.now(),hold).run();
-      expect((await cleanupAttachmentDrafts(single,files)).deletionFailures).toBe(0);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).deletionFailures).toBe(0);
     }finally{await single.close();}
   });
 
@@ -699,16 +770,16 @@ describe("canonical attachment lifecycle",()=>{
       if(fail){fail=false;throw new Error("TEST_REMOTE_DELETE_FAILED_ONCE");}remote.delete(request.Key!);return {};
     }) as never);
     try{
-      expect((await cleanupAttachmentDrafts(single,files)).deletionFailures).toBeGreaterThanOrEqual(1);expect(remote.size).toBe(fixture.keys.length);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).deletionFailures).toBeGreaterThanOrEqual(1);expect(remote.size).toBe(fixture.keys.length);
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_events WHERE attachment_id=? AND action='source.bytes_deleted'").bind(fixture.sourceId).first("count")).toBe(0);
-      expect((await cleanupAttachmentDrafts(single,files)).deletionFailures).toBe(0);expect(remote.size).toBe(0);
+      expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).deletionFailures).toBe(0);expect(remote.size).toBe(0);
       expect(await single.prepare("SELECT COUNT(*)::int count FROM attachment_events WHERE attachment_id=? AND action='source.bytes_deleted'").bind(fixture.sourceId).first("count")).toBe(1);
       const standalone=`standalone/${key()}`;await local.put(standalone,"Local fallback before remote deletion");
       await files.delete(standalone);expect(await local.head(standalone)).toBeNull();
       const guardedKey=`wrong-fallback-owner/${key()}`;await local.put(guardedKey,"Fallback bytes remain scoped");
       const foreignFallback=new MinioFileStore("native-test-bucket",prefix,"http://127.0.0.1:9","synthetic","synthetic","us-east-1",single,new LocalFileStore(env.H001_FILES.root,db)),calls=send.mock.calls.length;
       await expect(foreignFallback.delete(guardedKey)).rejects.toThrow("TRANSACTION_NOT_ACTIVE_OR_OWNED");expect(send.mock.calls).toHaveLength(calls);expect(await (await local.get(guardedKey))!.text()).toBe("Fallback bytes remain scoped");
-      await files.delete(guardedKey);expect((await cleanupAttachmentDrafts(single,files)).bytesDeleted).toBe(0);expect(single.pool.totalCount).toBe(1);expect(single.pool.waitingCount).toBe(0);
+      await files.delete(guardedKey);expect((await cleanupAttachmentDrafts(single,files,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})).bytesDeleted).toBe(0);expect(single.pool.totalCount).toBe(1);expect(single.pool.waitingCount).toBe(0);
     }finally{send.mockRestore();await single.close();}
   });
 
@@ -752,7 +823,7 @@ describe("canonical attachment lifecycle",()=>{
     expect(await db.prepare("SELECT attachment_source_id FROM legal_external_uploads WHERE id=?").bind(externalId).first("attachment_source_id")).toMatch(/^attachment-specialized-/);
     const beforeScan=await reconcileAttachmentStorage(db,env.H001_FILES,{},{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(beforeScan.orphanObjects).not.toEqual(expect.arrayContaining([messageKey,documentKey,externalKey]));
-    let drained=0;while(await drainAttachmentScans(db,env.H001_FILES)){drained++;if(drained>20)throw new Error("SPECIALIZED_SCAN_DID_NOT_DRAIN");}
+    let drained=0;while(await drainAttachmentScans(db,env.H001_FILES,undefined,{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug})){drained++;if(drained>20)throw new Error("SPECIALIZED_SCAN_DID_NOT_DRAIN");}
     expect(drained).toBeGreaterThanOrEqual(3);
     const reconciled=await reconcileAttachmentStorage(db,env.H001_FILES,{verifyChecksums:true},{holdingId:actorA.holdingId,holdingSlug:actorA.holdingSlug});
     expect(reconciled).toMatchObject({unknownOwnership:0,unavailable:0,missingObjects:[],checksumMismatches:[],missingLedger:[],orphanObjects:[],quotaDeltaBytes:0,duplicateLedgerObjects:0});
