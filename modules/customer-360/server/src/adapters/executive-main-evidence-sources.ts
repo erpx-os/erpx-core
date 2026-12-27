@@ -1,5 +1,4 @@
 import "server-only";
-import { headers } from "next/headers";
 import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
@@ -32,6 +31,7 @@ type CustomerActivityTransport = Readonly<{
 
 type ExecutiveCustomerActivityOptions = Readonly<{
     incoming?: Pick<Headers, "get">;
+    incomingHeaders?: () => Promise<Pick<Headers, "get">>;
     transport?: CustomerActivityTransport;
 }>;
 
@@ -49,6 +49,12 @@ function nativeTransport(): CustomerActivityTransport {
         read: (incoming, actor, recordId, filters) =>
             client.read(incoming, actor, recordId, filters),
     };
+}
+
+async function resolveIncoming(options: ExecutiveCustomerActivityOptions): Promise<Pick<Headers, "get">> {
+    const incoming = options.incoming ?? (options.incomingHeaders ? await options.incomingHeaders() : undefined);
+    if (!incoming) throw new ApiError(503, "NATIVE_CUSTOMER_ACTIVITY_CONFIGURATION_REQUIRED", "The native customer activity service is not configured.");
+    return incoming;
 }
 
 function failure(error: unknown): never {
@@ -79,7 +85,7 @@ export function executiveMainEvidenceSources(
             cursor: { at: number; id: string } | null,
         ): Promise<{ rows: CustomerActivityItem[] }> {
             try {
-                const incoming = options.incoming ?? (await headers());
+                const incoming = await resolveIncoming(options);
                 const transport = options.transport ?? nativeTransport();
                 const rows = await transport.search(incoming, actor, {
                     from: Date.parse(input.filters.from),
@@ -100,7 +106,7 @@ export function executiveMainEvidenceSources(
             filters: { from: string; to: string; currency: string },
         ): Promise<{ row: CustomerActivityItem | null }> {
             try {
-                const incoming = options.incoming ?? (await headers());
+                const incoming = await resolveIncoming(options);
                 const transport = options.transport ?? nativeTransport();
                 const row = await transport.read(incoming, actor, recordId, {
                     from: Date.parse(filters.from),
