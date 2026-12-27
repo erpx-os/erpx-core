@@ -1,5 +1,5 @@
 import 'server-only';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import type {FinanceFieldJournalFlowResponse,FinanceFieldJournalFlowCommandResponse} from '@erpx/platform-contracts/finance-journal-read';
 import type {FinancePurchaseControls} from '@erpx/platform-contracts/finance-purchase-controls';
 import type {FlowView} from '@erpx/platform-shared-ui/lib/flow';
@@ -52,7 +52,7 @@ export function createNativeFieldJournalFlowReader(raw:string,transport?:NativeF
 export async function nativeFieldJournalFlowWorkspace(actor:NativeJournalPageContext,holdingSlug:string,id:string){
  const raw=process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_CONFIG;
  if(raw===undefined)throw new NativeFinanceReadError('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
- return createNativeFieldJournalFlowReader(raw)(actor,await headers(),holdingSlug,id);
+ return createNativeFieldJournalFlowReader(raw)(actor,(await currentSession()).requestHeaders,holdingSlug,id);
 }
 function denial(error:unknown):Response{
  const status=error instanceof NativeFinanceReadError&&[401,403,404,409,422].includes(error.status??0)?error.status!:error instanceof NativeFinanceReadError&&error.code==='NATIVE_FINANCE_CONTEXT_CHANGED'?409:503;

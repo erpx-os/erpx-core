@@ -1,7 +1,7 @@
 import 'server-only';
 import { Agent, request as httpRequest } from 'node:http';
 import { Readable } from 'node:stream';
-import { headers } from 'next/headers';
+import { currentSession } from '@erpx/identity-access-server/public/authorization';
 import {
   directHttp,
   NativeFinanceReadError,
@@ -277,7 +277,7 @@ export async function nativeFinanceSetupWorkspace(
   const raw = process.env.ERPX_NATIVE_FINANCE_SETUP_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeFinanceSetupWorkspaceReader(raw)(await headers(), actor, holdingSlug);
+  return createNativeFinanceSetupWorkspaceReader(raw)((await currentSession()).requestHeaders, actor, holdingSlug);
 }
 
 export async function nativeChartAccounts(
@@ -289,7 +289,7 @@ export async function nativeChartAccounts(
   if (!chartId) return undefined;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeFinanceSetupReader(raw)(await headers(), actor, holdingSlug, chartId);
+  return createNativeFinanceSetupReader(raw)((await currentSession()).requestHeaders, actor, holdingSlug, chartId);
 }
 
 function directPost(

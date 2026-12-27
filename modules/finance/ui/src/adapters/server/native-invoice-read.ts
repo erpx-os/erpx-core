@@ -1,5 +1,5 @@
 import 'server-only';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import {
   directHttp,
   NativeFinanceReadError,
@@ -275,7 +275,7 @@ export async function nativeInvoicesPage(
   const raw = process.env.ERPX_NATIVE_FINANCE_INVOICES_READ_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeInvoiceReader(raw).page(await headers(), actor, holdingSlug, query);
+  return createNativeInvoiceReader(raw).page((await currentSession()).requestHeaders, actor, holdingSlug, query);
 }
 
 export async function nativeInvoiceAging(
@@ -288,5 +288,5 @@ export async function nativeInvoiceAging(
   const raw = process.env.ERPX_NATIVE_FINANCE_INVOICES_READ_CONFIG;
   if (raw === undefined) return fail('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
   if (!actor) return fail('NATIVE_FINANCE_CONTEXT_CHANGED');
-  return createNativeInvoiceReader(raw).aging(await headers(), actor, holdingSlug, kind, asOf, chartId);
+  return createNativeInvoiceReader(raw).aging((await currentSession()).requestHeaders, actor, holdingSlug, kind, asOf, chartId);
 }

@@ -1,7 +1,7 @@
 import 'server-only';
 import {createHash} from 'node:crypto';
 import {cache} from 'react';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import type {FinanceRenderedWorkContext} from '@erpx/platform-contracts/finance-journal-read';
 import {createNativeServiceCustomerReceiptRead,NativeFinanceReadError,type NativeFinanceReadTransport,type NativeJournalReadInput} from './native-journal-detail';
 import {nativeFinanceConfiguration,type NativeJournalPageContext} from './native-journal-page';
@@ -45,7 +45,7 @@ export function createNativeServiceCustomerReceiptReader(raw:string,transport?:N
 export const nativeServiceCustomerReceipt=cache(async(actor:NativeJournalPageContext,holdingSlug:string,id:string)=>{
  const raw=process.env.ERPX_NATIVE_FINANCE_SERVICE_PAYMENT_CONFIG;
  if(raw===undefined)throw new NativeFinanceReadError('NATIVE_FINANCE_CONFIGURATION_REQUIRED');
- return createNativeServiceCustomerReceiptReader(raw)(actor,await headers(),holdingSlug,id);
+ return createNativeServiceCustomerReceiptReader(raw)(actor,(await currentSession()).requestHeaders,holdingSlug,id);
 });
 export async function nativeServiceCustomerReceiptReadback(request:Request,actor:NativeJournalPageContext,holdingSlug:string,id:string,exportCopy:boolean):Promise<Response>{
  try{

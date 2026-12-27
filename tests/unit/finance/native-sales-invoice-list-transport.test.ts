@@ -18,6 +18,7 @@ vi.mock('../../../modules/finance/ui/src/adapters/server/native-journal-detail',
 }));
 vi.mock('@erpx/identity-access-server/public/authorization', () => ({
   requireWorkContext: publicReceipt.workContext,
+  currentSession: async () => ({ requestHeaders: await defaultsHeaders() }),
   publicScope: (actor: { holdingSlug: string }) => ({ kind: 'holding', holdingSlug: actor.holdingSlug }),
 }));
 vi.mock('@erpx/identity-access-server/public/iam-permissions', () => ({

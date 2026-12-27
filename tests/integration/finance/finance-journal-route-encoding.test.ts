@@ -11,7 +11,7 @@ import JournalPage from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/
 
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "console-dev-erpx.jesadakorn.com" }) }));
 vi.mock("@erpx/platform-runtime-server/adapters/runtime", () => ({ holdingResources: async () => ({ write: db, files: env.H001_FILES }), runtimeEnv: async () => env }));
-vi.mock("@erpx/identity-access-server/public/authorization", () => ({ requireWorkContext: async () => actor, publicScope: () => ({ kind: "holding", holdingSlug: "test" }) }));
+vi.mock("@erpx/identity-access-server/public/authorization", () => ({ requireWorkContext: async () => actor, currentSession: async () => ({ requestHeaders: new Headers({ host: "console-dev-erpx.jesadakorn.com" }) }), publicScope: () => ({ kind: "holding", holdingSlug: "test" }) }));
 vi.mock("@erpx/work-projection-server/public/page-error", () => ({ pageError: (error: unknown) => { throw error; } }));
 // Owner rows the native Assets register command persists; the TypeScript writer
 // is retired and the native Rust suites own command behavior.

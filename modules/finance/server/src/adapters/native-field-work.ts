@@ -2,7 +2,7 @@ import 'server-only';
 import {Agent,request} from 'node:http';
 import {Readable} from 'node:stream';
 import {cache} from 'react';
-import {headers} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import {holdingHostForHost} from '@erpx/platform-contracts/holding-hosts';
 import type {FieldFinancialWorkContribution,FlowView} from '@erpx/platform-contracts/command-flow';
 import type {FinanceFieldWorkResponse} from '@erpx/platform-contracts/finance-journal-read';
@@ -89,5 +89,5 @@ function createNativeFieldFinancialWorkReader(raw:string,transport:Transport=dir
 export const nativeFieldFinancialWork=cache(async(actor:WorkContext):Promise<FieldFinancialWorkContribution[]|undefined>=>{
  const raw=process.env.ERPX_NATIVE_FINANCE_SERVICE_INVOICE_CONFIG;if(raw===undefined)return undefined;
  if(process.env.NODE_ENV==='production')return fail();
- return createNativeFieldFinancialWorkReader(raw)(await headers(),actor);
+ return createNativeFieldFinancialWorkReader(raw)((await currentSession()).requestHeaders,actor);
 });

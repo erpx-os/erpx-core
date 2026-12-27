@@ -17,7 +17,7 @@ import {createFinanceWorkspace} from '@erpx/finance-server/application/workspace
 import type {PaymentRecord,CountRow,ClosePeriodSource,CloseReadiness,PaymentObligationFilters} from '@erpx/finance-server/domain/workspace';
 import type {SqlDatabase} from '@erpx/platform-runtime-server/public/runtime/types';
 import {financeWorkspacePeoplePayments} from '@erpx/people-payroll-server/public/finance-workspace-sources';
-import {headers as nextHeaders} from 'next/headers';
+import {currentSession} from '@erpx/identity-access-server/public/authorization';
 import {nativePeriodCloseWorkspace} from '@erpx/finance-ui/public/server';
 import {nativeSetupCounts, type SetupCounts} from './native-lane-3/setup-client';
 import {nativeFinanceReadAll,nativeFinanceReadFirst,nativeFinanceReadScalarFirst,nativeFinanceReadStatement} from './native-finance-read';
@@ -37,7 +37,7 @@ export async function periodCloseReadiness(reply:Response|undefined):Promise<Clo
  * workspace transport. The current browser headers carry the session context. */
 export async function nativePeriodCloseReadiness(actor:WorkContext,periodId:string):Promise<CloseReadiness>{
   if(!periodId||periodId.includes('/')||periodId.includes('\\'))return readinessUnavailable(422,'NATIVE_FINANCE_PERIOD_CLOSE_INVALID');
-  const reply=await nativePeriodCloseWorkspace(new Request('http://native-period-close.invalid',{headers:new Headers(await nextHeaders() as unknown as Headers)}),actor as Parameters<typeof nativePeriodCloseWorkspace>[1],actor.holdingSlug,periodId);
+  const reply=await nativePeriodCloseWorkspace(new Request('http://native-period-close.invalid',{headers:new Headers((await currentSession()).requestHeaders)}),actor as Parameters<typeof nativePeriodCloseWorkspace>[1],actor.holdingSlug,periodId);
   return periodCloseReadiness(reply);
 }
 function nativeFinanceWorkspace(provided?:SqlDatabase){let write:SqlDatabase;

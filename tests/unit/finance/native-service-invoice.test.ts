@@ -4,7 +4,9 @@ import {resolve} from 'node:path';
 import {createNativeServiceCustomerReceiptReader} from '../../../modules/finance/ui/src/adapters/server/native-service-customer-receipt';
 import {describe,it,expect,vi} from 'vitest';
 vi.mock('server-only',()=>({}));
-vi.mock('next/headers',()=>({headers:vi.fn()}));
+const requestHeaders=vi.hoisted(()=>vi.fn<()=>Promise<Headers>>());
+vi.mock('next/headers',()=>({headers:requestHeaders}));
+vi.mock('@erpx/identity-access-server/public/authorization',()=>({currentSession:async()=>({requestHeaders:await requestHeaders()})}));
 import {createNativeServicePaymentCommands} from '../../../modules/finance/ui/src/adapters/server/native-service-payment-command';
 import {createNativeServicePaymentReader} from '../../../modules/finance/ui/src/adapters/server/native-service-payment';
 import {createNativeServiceInvoiceReader} from '../../../modules/finance/ui/src/adapters/server/native-service-invoice';
@@ -290,7 +292,7 @@ describe('native Finance setup readiness transport',()=>{
    process.env.ERPX_NATIVE_FINANCE_SETUP_CONFIG='{broken';await expect(nativeFinanceSetupWorkspace(actor,'acme')).rejects.toBeInstanceOf(NativeFinanceReadError);
    process.env.ERPX_NATIVE_FINANCE_SETUP_CONFIG=JSON.stringify(config);
    const branch={...actor,scope:{kind:'branch',branchSlug:'bangkok'}} as typeof actor;
-   const nextHeaders=await import('next/headers');(nextHeaders.headers as unknown as {mockResolvedValue:(v:Headers)=>void}).mockResolvedValue(incoming);
+   requestHeaders.mockResolvedValue(incoming);
    await expect(nativeFinanceSetupWorkspace(branch,'acme')).rejects.toMatchObject({code:'NATIVE_FINANCE_SETUP_UNAVAILABLE'});
   }finally{if(previous===undefined)delete process.env.ERPX_NATIVE_FINANCE_SETUP_CONFIG;else process.env.ERPX_NATIVE_FINANCE_SETUP_CONFIG=previous;}
  });
