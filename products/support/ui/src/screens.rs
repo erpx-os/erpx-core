@@ -2015,6 +2015,22 @@ pub fn desk_request_conflict(error: &SupportError) -> bool {
     matches!(error, SupportError::Conflict(_))
 }
 
+pub fn ticket_owner_conflict(error: &SupportError, change: &TicketChangeInput) -> bool {
+    matches!(error, SupportError::Conflict(_))
+        && matches!(
+            change,
+            TicketChangeInput::Triage { .. } | TicketChangeInput::Reassign { .. }
+        )
+}
+
+pub fn ticket_resolve_reopen_conflict(error: &SupportError, change: &TicketChangeInput) -> bool {
+    matches!(error, SupportError::Conflict(_))
+        && matches!(
+            change,
+            TicketChangeInput::Resolve { .. } | TicketChangeInput::Reopen { .. }
+        )
+}
+
 pub fn desk_request_action_label(action: &str) -> String {
     match action.trim() {
         "submit" => "Submit request".to_owned(),
@@ -4169,6 +4185,15 @@ fn ticket_action_panel(
             refresh_for_retry.call(());
         }
     });
+    let owner_conflict = submit_error
+        .as_ref()
+        .zip(intent.read().clone())
+        .is_some_and(|(error, change)| ticket_owner_conflict(error, &change));
+    let queue_conflict = submit_error
+        .as_ref()
+        .zip(intent.read().clone())
+        .is_some_and(|(error, change)| ticket_resolve_reopen_conflict(error, &change));
+    let conflict_refresh = on_refresh.clone();
     let detail_for_submit = detail.clone();
     rsx! {
         div { class: "sup-actions", aria_label: "Ticket actions",
@@ -4282,7 +4307,27 @@ fn ticket_action_panel(
                     {outcome_unknown_block()}
                 }
                 if let Some(error) = &submit_error {
-                    {fail_block(error, retry_submit)}
+                    if owner_conflict || queue_conflict {
+                        div { class: "sup-load-error",
+                            p { class: "sup-error", role: "alert", "{error_line(error)}" }
+                            button {
+                                class: "sup-btn sup-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    intent.set(None);
+                                    picked.set(None);
+                                    reason.set(String::new());
+                                    validation.set(None);
+                                    let mut s = submit;
+                                    s.restart();
+                                    conflict_refresh.call(());
+                                },
+                                "Reload record"
+                            }
+                        }
+                    } else {
+                        {fail_block(error, retry_submit)}
+                    }
                 }
                 if let Some(done) = &receipt_done {
                     div { class: "sup-done", role: "status",
@@ -4307,9 +4352,9 @@ fn ticket_action_panel(
                     button {
                         class: "sup-btn",
                         type: "button",
-                        disabled: submitting,
+                        disabled: submitting || owner_conflict || queue_conflict,
                         onclick: move |_| {
-                            if pending_now {
+                            if pending_now || owner_conflict || queue_conflict {
                                 return;
                             }
                             let action_now = picked.read().clone();
@@ -14717,6 +14762,68 @@ mod tests {
         assert!(!mutation_in_flight(true, true));
         assert!(!mutation_in_flight(false, false));
         assert!(!mutation_in_flight(false, true));
+    }
+
+    #[test]
+    fn ticket_owner_conflict_only_for_owner_actions_in_conflict() {
+        let triage = TicketChangeInput::Triage {
+            expected_version: 1,
+            reason: "assign".to_owned(),
+            owner_id: "owner-user".to_owned(),
+            due_date: "2026-01-02".to_owned(),
+        };
+        let reassign = TicketChangeInput::Reassign {
+            expected_version: 1,
+            reason: "reassign".to_owned(),
+            owner_id: "owner-user".to_owned(),
+            due_date: "2026-01-02".to_owned(),
+        };
+        let start = TicketChangeInput::Start {
+            expected_version: 1,
+            reason: "start".to_owned(),
+        };
+        let conflict =
+            SupportError::Conflict("Choose a currently eligible Support owner.".to_owned());
+        assert!(ticket_owner_conflict(&conflict, &triage));
+        assert!(ticket_owner_conflict(&conflict, &reassign));
+        assert!(!ticket_owner_conflict(&conflict, &start));
+        assert!(!ticket_owner_conflict(
+            &SupportError::Unavailable("down".to_owned()),
+            &triage
+        ));
+        assert!(!ticket_owner_conflict(
+            &SupportError::Denied("no".to_owned()),
+            &reassign
+        ));
+    }
+
+    #[test]
+    fn ticket_resolve_reopen_conflict_only_for_resolve_reopen_in_conflict() {
+        let resolve = TicketChangeInput::Resolve {
+            expected_version: 1,
+            reason: "resolved".to_owned(),
+        };
+        let reopen = TicketChangeInput::Reopen {
+            expected_version: 1,
+            reason: "reopened".to_owned(),
+        };
+        let start = TicketChangeInput::Start {
+            expected_version: 1,
+            reason: "start".to_owned(),
+        };
+        let conflict =
+            SupportError::Conflict("Review the current ticket state.".to_owned());
+        assert!(ticket_resolve_reopen_conflict(&conflict, &resolve));
+        assert!(ticket_resolve_reopen_conflict(&conflict, &reopen));
+        assert!(!ticket_resolve_reopen_conflict(&conflict, &start));
+        assert!(!ticket_resolve_reopen_conflict(
+            &SupportError::Unavailable("down".to_owned()),
+            &resolve
+        ));
+        assert!(!ticket_resolve_reopen_conflict(
+            &SupportError::Denied("no".to_owned()),
+            &reopen
+        ));
     }
 
     #[test]

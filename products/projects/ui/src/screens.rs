@@ -3101,6 +3101,10 @@ pub fn assign_task_key(nonce: &str) -> String {
     format!("proj-structure-assign-{nonce}")
 }
 
+fn assignable_package(state: &str) -> bool {
+    matches!(state, "planned" | "in_progress")
+}
+
 pub fn unassign_task_key(nonce: &str) -> String {
     format!("proj-structure-unassign-{nonce}")
 }
@@ -3154,6 +3158,12 @@ pub fn assign_task_draft(
     key: &str,
 ) -> Result<AssignTask, String> {
     if !scope_ok(project_id, &milestone.project_id) || expected_version < 1 || milestone.version < 1 {
+        return Err("Reload the work breakdown and try again.".to_owned());
+    }
+    if matches!(milestone.state.as_str(), "completed" | "cancelled") {
+        return Err("Reopen the milestone before assigning tasks to it.".to_owned());
+    }
+    if !assignable_package(&milestone.state) {
         return Err("Reload the work breakdown and try again.".to_owned());
     }
     structure_task_id(task_id)?;
@@ -7921,9 +7931,16 @@ fn TaskAssign(
     let picked_now = picked_task.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
+    let assignable = assignable_package(&milestone.state);
+    let milestone_state = milestone.state.clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
-    let fields_blocked =
-        submitting || held || receipt.is_some() || !tasks_ready || tasks.is_empty() || frozen;
+    let fields_blocked = submitting
+        || held
+        || receipt.is_some()
+        || !tasks_ready
+        || tasks.is_empty()
+        || frozen
+        || !assignable;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
@@ -7947,6 +7964,9 @@ fn TaskAssign(
             }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. Tasks can only be assigned to an active project." }
+            }
+            if !assignable {
+                p { class: "proj-muted", role: "status", "This work package is {milestone_state}. Tasks can only be assigned to a planned or in-progress package." }
             }
             if tasks_ready && tasks.is_empty() {
                 p { class: "proj-muted", role: "status", "No project task can be assigned to this package yet." }
@@ -15838,6 +15858,60 @@ mod tests {
             &unassign_task_key(nonce),
         )
         .is_err());
+    }
+
+    #[test]
+    fn assign_draft_rejects_terminal_package() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = assign_task_key(nonce);
+        for state in ["completed", "cancelled"] {
+            let package = mile(state, 2);
+            assert_eq!(
+                assign_task_draft(
+                    "project-1",
+                    5,
+                    &package,
+                    "task-1",
+                    "1",
+                    "0",
+                    "Bind task to milestone",
+                    &key,
+                )
+                .expect_err("terminal assign"),
+                "Reopen the milestone before assigning tasks to it."
+            );
+        }
+        assert_eq!(
+            assign_task_draft(
+                "project-1",
+                5,
+                &mile("unknown", 2),
+                "task-1",
+                "1",
+                "0",
+                "Bind task to milestone",
+                &key,
+            )
+            .expect_err("unknown-state assign"),
+            "Reload the work breakdown and try again."
+        );
+        for state in ["planned", "in_progress"] {
+            assert!(assignable_package(state));
+            assert!(assign_task_draft(
+                "project-1",
+                5,
+                &mile(state, 2),
+                "task-1",
+                "1",
+                "0",
+                "Bind task to milestone",
+                &key,
+            )
+            .is_ok());
+        }
+        assert!(!assignable_package("completed"));
+        assert!(!assignable_package("cancelled"));
+        assert!(!assignable_package(""));
     }
 
     #[test]
