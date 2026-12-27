@@ -4,8 +4,8 @@
 use crate::field_service_reservation_read::{FieldServiceRenderedContext, context};
 use crate::http_scope::BusinessScopeSlugs;
 use erpx_commercial_server::public::purchases::{
-    CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode, PgCompanyPurchaseReader,
-    PurchaseRequest, lock_commercial_authority_sources,
+    CapabilityAccess, CapabilityPurpose, CommercialCatalogue, PackageEnforcementMode,
+    PgCompanyPurchaseReader, PurchaseRequest, lock_commercial_authority_sources,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
@@ -35,6 +35,27 @@ use sqlx::PgConnection;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
+
+const MOVEMENT_HISTORY_CAPABILITIES: [&str; 2] = ["inventory.stock-core", "supply.stock"];
+
+fn movement_history_request() -> PurchaseRequest {
+    PurchaseRequest {
+        capabilities: MOVEMENT_HISTORY_CAPABILITIES
+            .iter()
+            .map(|capability| (*capability).to_owned())
+            .collect(),
+        purpose: CapabilityPurpose::History,
+        mode: PackageEnforcementMode::Enforced,
+    }
+}
+
+fn movement_history_allowed(access: &[CapabilityAccess]) -> bool {
+    access.iter().any(|entry| {
+        entry.purpose == CapabilityPurpose::History
+            && MOVEMENT_HISTORY_CAPABILITIES.contains(&entry.capability.as_str())
+            && entry.allowed_by_mode
+    })
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -238,17 +259,10 @@ impl<C: Clock + Send + Sync + 'static> InventoryAvailabilityReadService<C> {
                             c,
                             &catalogue,
                         );
-                        reader
-                            .inspect(
-                                &PurchaseRequest {
-                                    capabilities: vec!["inventory.stock-core".into()],
-                                    purpose: CapabilityPurpose::History,
-                                    mode: PackageEnforcementMode::Enforced,
-                                },
-                                now,
-                            )
-                            .await?
-                            .require_allowed()?;
+                        let inspection = reader.inspect(&movement_history_request(), now).await?;
+                        if !movement_history_allowed(&inspection.access) {
+                            inspection.require_allowed()?;
+                        }
                         lock_movement_sources(c).await?;
                         let branch = current
                             .selection()
@@ -480,17 +494,11 @@ impl<C: Clock + Send + Sync + 'static> InventoryDetailReadHttpBackend
                                 c,
                                 &catalogue,
                             );
-                            reader
-                                .inspect(
-                                    &PurchaseRequest {
-                                        capabilities: vec!["inventory.stock-core".into()],
-                                        purpose: CapabilityPurpose::History,
-                                        mode: PackageEnforcementMode::Enforced,
-                                    },
-                                    now,
-                                )
-                                .await?
-                                .require_allowed()?;
+                            let inspection =
+                                reader.inspect(&movement_history_request(), now).await?;
+                            if !movement_history_allowed(&inspection.access) {
+                                inspection.require_allowed()?;
+                            }
                             let actor = detail_actor(current);
                             read_movement_detail_pg(c, &actor, &id).await
                         })
@@ -574,5 +582,101 @@ mod tests {
             resolve(&foreign, None, None).unwrap_err().code,
             "WORK_CONTEXT_CHANGED"
         );
+    }
+
+    use erpx_commercial_server::public::purchases::{PackageDecision, PackageDecisionCode};
+
+    fn movement_access(
+        capability: &str,
+        purpose: CapabilityPurpose,
+        allowed: bool,
+    ) -> CapabilityAccess {
+        CapabilityAccess {
+            capability: capability.to_owned(),
+            purpose,
+            decision: PackageDecision {
+                allowed,
+                code: if allowed {
+                    PackageDecisionCode::Granted
+                } else {
+                    PackageDecisionCode::PackageRequired
+                },
+            },
+            allowed_by_mode: allowed,
+        }
+    }
+
+    #[test]
+    fn movement_history_request_pins_exact_history_capabilities() {
+        let request = movement_history_request();
+        assert_eq!(
+            request
+                .capabilities
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["inventory.stock-core", "supply.stock"]
+        );
+        assert_eq!(request.purpose, CapabilityPurpose::History);
+        assert_eq!(request.mode, PackageEnforcementMode::Enforced);
+    }
+
+    #[test]
+    fn movement_history_allows_supply_stock_only() {
+        let access = [
+            movement_access("inventory.stock-core", CapabilityPurpose::History, false),
+            movement_access("supply.stock", CapabilityPurpose::History, true),
+        ];
+        assert!(movement_history_allowed(&access));
+    }
+
+    #[test]
+    fn movement_history_allows_stock_core_only() {
+        let access = [
+            movement_access("inventory.stock-core", CapabilityPurpose::History, true),
+            movement_access("supply.stock", CapabilityPurpose::History, false),
+        ];
+        assert!(movement_history_allowed(&access));
+    }
+
+    #[test]
+    fn movement_history_allows_both_granted() {
+        let access = [
+            movement_access("inventory.stock-core", CapabilityPurpose::History, true),
+            movement_access("supply.stock", CapabilityPurpose::History, true),
+        ];
+        assert!(movement_history_allowed(&access));
+    }
+
+    #[test]
+    fn movement_history_denies_neither_granted() {
+        let access = [
+            movement_access("inventory.stock-core", CapabilityPurpose::History, false),
+            movement_access("supply.stock", CapabilityPurpose::History, false),
+        ];
+        assert!(!movement_history_allowed(&access));
+        assert!(!movement_history_allowed(&[]));
+    }
+
+    #[test]
+    fn movement_history_denies_other_capability_or_purpose() {
+        let other = [movement_access(
+            "supply.purchasing",
+            CapabilityPurpose::History,
+            true,
+        )];
+        assert!(!movement_history_allowed(&other));
+        let new_work = [movement_access(
+            "supply.stock",
+            CapabilityPurpose::NewWork,
+            true,
+        )];
+        assert!(!movement_history_allowed(&new_work));
+        let settle = [movement_access(
+            "inventory.stock-core",
+            CapabilityPurpose::SettleExisting,
+            true,
+        )];
+        assert!(!movement_history_allowed(&settle));
     }
 }

@@ -34,9 +34,16 @@ fn selection(assignment: &str) -> HoldingWorkspaceRequest {
     }
 }
 
-async fn inventory_setup(
+struct GrantFixture {
+    company: &'static str,
+    package: &'static str,
+    state: &'static str,
+    retained: bool,
+}
+
+async fn inventory_setup_with_grants(
     system: review::account::System,
-    with_purchase: bool,
+    grants: &[GrantFixture],
 ) -> (
     review::Prepared,
     InventoryAvailabilityReadService<TestClock>,
@@ -74,19 +81,39 @@ async fn inventory_setup(
         .await
         .unwrap();
     let mut tx = pool.raw().begin().await.unwrap();
-    if with_purchase {
-        sqlx::query("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at)VALUES('company','sales',1,'active',0,$1,1,'Synthetic reviewed inventory purchase','public synthetic evidence',$2) ON CONFLICT DO NOTHING")
+    for grant in grants {
+        let event = format!(
+            "supply-history-{}-{}-{}",
+            grant.company, grant.package, grant.state
+        );
+        sqlx::query("INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at)VALUES($1,$2,1,$3,0,$4,1,'Synthetic reviewed supply-history proof','public synthetic evidence',$5) ON CONFLICT DO NOTHING")
+        .bind(grant.company)
+        .bind(grant.package)
+        .bind(grant.state)
         .bind(grant_expires)
         .bind(now)
         .execute(&mut *tx)
         .await
         .unwrap();
-        sqlx::query("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT 'inventory-availability-origin-grant','company','sales','fixture-a','synthetic-request',NULL,jsonb_build_object('companyId','company','packageId','sales','packageVersion',1,'state','active','startsAt',0,'endsAt',$1,'version',1,'reason','Synthetic reviewed inventory purchase','evidence','public synthetic evidence'),$2 ON CONFLICT DO NOTHING")
+        sqlx::query("INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at)SELECT $1,$2,$3,'fixture-a','synthetic-request',NULL,jsonb_build_object('companyId',$2,'packageId',$3,'packageVersion',1,'state',$4,'startsAt',0,'endsAt',$5,'version',1,'reason','Synthetic reviewed supply-history proof','evidence','public synthetic evidence'),$6 ON CONFLICT DO NOTHING")
+        .bind(&event)
+        .bind(grant.company)
+        .bind(grant.package)
+        .bind(grant.state)
         .bind(grant_expires)
         .bind(now)
         .execute(&mut *tx)
         .await
         .unwrap();
+        if grant.retained {
+            sqlx::query("INSERT INTO company_package_history_rights(company_id,package_id,package_version,source_event_id,source_image,source_grant_version,retained_at)VALUES($1,$2,1,$3,'after',1,0)")
+            .bind(grant.company)
+            .bind(grant.package)
+            .bind(&event)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        }
     }
     tx.commit().await.unwrap();
     let service = InventoryAvailabilityReadService {
@@ -97,6 +124,26 @@ async fn inventory_setup(
         clock: Arc::new(TestClock(p.system.scenario.clock.clone())),
     };
     (p, service)
+}
+
+async fn inventory_setup(
+    system: review::account::System,
+    with_purchase: bool,
+) -> (
+    review::Prepared,
+    InventoryAvailabilityReadService<TestClock>,
+) {
+    let grants: &[GrantFixture] = if with_purchase {
+        &[GrantFixture {
+            company: "company",
+            package: "sales",
+            state: "active",
+            retained: false,
+        }]
+    } else {
+        &[]
+    };
+    inventory_setup_with_grants(system, grants).await
 }
 
 async fn seed_masters(pool: &DatabasePool) {
@@ -453,6 +500,350 @@ async fn inventory_movement_detail_http_route_matches_list_row() {
             serde_json::json!({"error": {"code": "WORK_CONTEXT_CHANGED", "message": "Your work role changed. Reload and review before submitting."}})
         );
         assert!(!String::from_utf8_lossy(&forged_body).contains("NUMBER-move-detail"));
+    })
+    .await;
+}
+
+fn movement_router(
+    p: &review::Prepared,
+    service: InventoryAvailabilityReadService<TestClock>,
+) -> axum::Router {
+    use erpx_inventory_server::public::native_inventory_detail_reads::{
+        InventoryDetailReadTarget, router as detail_router,
+    };
+    use erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders;
+    use erpx_platform_composition::inventory_availability_http::{
+        InventoryAvailabilityHttpTarget, inventory_availability_http_router,
+    };
+    use erpx_platform_composition::inventory_availability_read::InventoryDetailReadBackend;
+    let detail_backend = Arc::new(InventoryDetailReadBackend {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        scopes: Arc::new(FieldServiceReadScopeHeaders),
+        authorizer: p.authorizer.clone(),
+        holding: HoldingId::new("h001").unwrap(),
+        company: CompanyId::new("company").unwrap(),
+        catalogue: Arc::new(current_package_catalogue().unwrap()),
+        clock: Arc::new(TestClock(p.system.scenario.clock.clone())),
+    });
+    inventory_availability_http_router(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FieldServiceReadScopeHeaders),
+        vec![InventoryAvailabilityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            service: Arc::new(service),
+        }],
+    )
+    .unwrap()
+    .merge(
+        detail_router(vec![InventoryDetailReadTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            backend: detail_backend,
+        }])
+        .unwrap(),
+    )
+}
+
+async fn http_get(
+    router: &axum::Router,
+    token: &str,
+    uri: &str,
+) -> (axum::http::StatusCode, serde_json::Value, String) {
+    use axum::body::{Body, to_bytes};
+    use axum::http::Request;
+    use tower::ServiceExt;
+    let request = Request::builder()
+        .method("GET")
+        .uri(uri)
+        .header("host", "acme.example.test")
+        .header("cookie", format!("__Host-erpx-product={token}"))
+        .header("origin", "https://acme.example.test")
+        .header("x-erpx-context-company", "company")
+        .header("x-erpx-context-assignment", "inventory-fixture-a")
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", "3")
+        .body(Body::empty())
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 128 * 1024).await.unwrap();
+    let text = String::from_utf8_lossy(&body).into_owned();
+    let value: serde_json::Value = serde_json::from_slice(&body).unwrap_or(serde_json::Value::Null);
+    (status, value, text)
+}
+
+async fn assert_movement_allowed(
+    p: &review::Prepared,
+    service: &InventoryAvailabilityReadService<TestClock>,
+    router: &axum::Router,
+    token: &str,
+    id: &str,
+) {
+    let listed = service
+        .read_movements(
+            "acme.example.test",
+            p.maker.clone(),
+            || Ok(selection("inventory-fixture-a")),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(listed.data.len(), 1);
+    assert_eq!(listed.data[0].id, id);
+    let (list_status, list_value, _) =
+        http_get(router, token, "/api/v1/holdings/acme/inventory/movements").await;
+    assert_eq!(list_status, axum::http::StatusCode::OK);
+    assert_eq!(list_value["data"][0]["id"], id);
+    let (detail_status, detail_value, _) = http_get(
+        router,
+        token,
+        &format!("/api/v1/holdings/acme/inventory/movements/{id}"),
+    )
+    .await;
+    assert_eq!(detail_status, axum::http::StatusCode::OK);
+    assert_eq!(detail_value["data"], list_value["data"][0]);
+}
+
+async fn assert_movement_denied(
+    p: &review::Prepared,
+    service: &InventoryAvailabilityReadService<TestClock>,
+    router: &axum::Router,
+    token: &str,
+    id: &str,
+) {
+    match service
+        .read_movements(
+            "acme.example.test",
+            p.maker.clone(),
+            || Ok(selection("inventory-fixture-a")),
+            None,
+        )
+        .await
+    {
+        Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(
+            error,
+        )) => {
+            assert_eq!(
+                error.kind,
+                erpx_platform_shared_server::public::FailureKind::Forbidden
+            );
+            assert_eq!(error.code, "PACKAGE_REQUIRED");
+        }
+        other => panic!("missing History purchase must fail list: {other:?}"),
+    }
+    let (detail_status, detail_value, detail_text) = http_get(
+        router,
+        token,
+        &format!("/api/v1/holdings/acme/inventory/movements/{id}"),
+    )
+    .await;
+    assert_eq!(detail_status, axum::http::StatusCode::FORBIDDEN);
+    assert_eq!(detail_value["error"]["code"], "PACKAGE_REQUIRED");
+    assert!(!detail_text.contains(&format!("NUMBER-{id}")));
+}
+
+async fn seed_proof_movement(p: &review::Prepared) {
+    let pool = &p.system.holdings[0];
+    seed_masters(pool).await;
+    seed_movement(pool, "move-supply-proof", "inv-wh", "sale", 100).await;
+}
+
+fn proof_token(p: &review::Prepared) -> String {
+    format!("{}", p.maker_token.expose())
+}
+
+#[tokio::test]
+async fn supply_only_grant_reads_movement_list_and_detail() {
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup_with_grants(
+            system,
+            &[GrantFixture {
+                company: "company",
+                package: "supply",
+                state: "active",
+                retained: false,
+            }],
+        )
+        .await;
+        seed_proof_movement(&p).await;
+        let router = movement_router(&p, service.clone());
+        assert_movement_allowed(&p, &service, &router, &proof_token(&p), "move-supply-proof").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn stock_core_only_grant_reads_movement_list_and_detail() {
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup_with_grants(
+            system,
+            &[GrantFixture {
+                company: "company",
+                package: "sales",
+                state: "active",
+                retained: false,
+            }],
+        )
+        .await;
+        seed_proof_movement(&p).await;
+        let router = movement_router(&p, service.clone());
+        assert_movement_allowed(&p, &service, &router, &proof_token(&p), "move-supply-proof").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn no_grant_denies_movement_list_and_detail() {
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup_with_grants(system, &[]).await;
+        seed_proof_movement(&p).await;
+        let router = movement_router(&p, service.clone());
+        assert_movement_denied(&p, &service, &router, &proof_token(&p), "move-supply-proof").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn other_company_supply_grant_denies_movement_list_and_detail() {
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup_with_grants(
+            system,
+            &[GrantFixture {
+                company: "another-company",
+                package: "supply",
+                state: "active",
+                retained: false,
+            }],
+        )
+        .await;
+        seed_proof_movement(&p).await;
+        let router = movement_router(&p, service.clone());
+        assert_movement_denied(&p, &service, &router, &proof_token(&p), "move-supply-proof").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_supply_without_retained_right_denies_movement_list_and_detail() {
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup_with_grants(
+            system,
+            &[GrantFixture {
+                company: "company",
+                package: "supply",
+                state: "inactive",
+                retained: false,
+            }],
+        )
+        .await;
+        seed_proof_movement(&p).await;
+        let router = movement_router(&p, service.clone());
+        assert_movement_denied(&p, &service, &router, &proof_token(&p), "move-supply-proof").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn revoked_supply_with_retained_right_reads_movement_history() {
+    review::account::with_system(|system| async move {
+        let (p, service) = inventory_setup_with_grants(
+            system,
+            &[GrantFixture {
+                company: "company",
+                package: "supply",
+                state: "inactive",
+                retained: true,
+            }],
+        )
+        .await;
+        seed_proof_movement(&p).await;
+        let router = movement_router(&p, service.clone());
+        assert_movement_allowed(&p, &service, &router, &proof_token(&p), "move-supply-proof").await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn supply_only_purchase_probe_separates_capability_and_purpose() {
+    use erpx_commercial_server::public::purchases::{
+        CapabilityPurpose, PackageDecisionCode, PackageEnforcementMode, PgCompanyPurchaseReader,
+        PurchaseRequest,
+    };
+    // The movement branches pin History/Enforced internally and expose no
+    // purpose parameter, so wrong-purpose rejection of the movement gate is
+    // unit-covered in supplyhistory155 (`movement_history_allowed`); this
+    // probe proves the DB-backed reader separation underneath it: a Supply
+    // grant offers supply.stock for History and never inventory.stock-core
+    // under any purpose.
+    review::account::with_system(|system| async move {
+        let (p, _service) = inventory_setup_with_grants(
+            system,
+            &[GrantFixture {
+                company: "company",
+                package: "supply",
+                state: "active",
+                retained: false,
+            }],
+        )
+        .await;
+        let pool = &p.system.holdings[0];
+        let now = p.system.scenario.clock.now();
+        let catalogue = current_package_catalogue().unwrap();
+        let mut tx = pool
+            .raw()
+            .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+            .await
+            .unwrap();
+        let mut reader = PgCompanyPurchaseReader::new(
+            HoldingId::new("h001").unwrap(),
+            CompanyId::new("company").unwrap(),
+            &mut *tx,
+            &catalogue,
+        );
+        let history_supply = reader
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["supply.stock".into()],
+                    purpose: CapabilityPurpose::History,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        assert!(history_supply.access[0].allowed_by_mode);
+        history_supply.require_allowed().unwrap();
+        let history_stock_core = reader
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["inventory.stock-core".into()],
+                    purpose: CapabilityPurpose::History,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        assert!(!history_stock_core.access[0].allowed_by_mode);
+        assert_eq!(
+            history_stock_core.access[0].decision.code,
+            PackageDecisionCode::PackageRequired
+        );
+        let new_work_stock_core = reader
+            .inspect(
+                &PurchaseRequest {
+                    capabilities: vec!["inventory.stock-core".into()],
+                    purpose: CapabilityPurpose::NewWork,
+                    mode: PackageEnforcementMode::Enforced,
+                },
+                now,
+            )
+            .await
+            .unwrap();
+        assert!(!new_work_stock_core.access[0].allowed_by_mode);
+        drop(reader);
+        tx.rollback().await.unwrap();
     })
     .await;
 }
