@@ -3,7 +3,7 @@ import type { WorkContext } from '@erpx/identity-access-server/public/authorizat
 
 const { incoming } = vi.hoisted(() => ({ incoming: new Headers({ cookie: 'erpx-session=actual' }) }));
 vi.mock('server-only', () => ({}));
-vi.mock('next/headers', () => ({ headers: async () => incoming }));
+vi.mock('@erpx/identity-access-server/public/authorization', () => ({ currentSession: async () => ({ requestHeaders: incoming }) }));
 
 import { createNextNativeSupportReader } from '../../../modules/sales/ui/src/adapters/server/next-native-support-read';
 
