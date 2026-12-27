@@ -366,7 +366,6 @@
     "./lib/native-invoice-read": "./src/lib/native-invoice-read.ts",
     "./lib/native-finance-setup": "./src/lib/native-finance-setup.ts",
     "./lib/native-finance-report": "./src/lib/native-finance-report.ts",
-    "./lib/native-finance-bank": "./src/lib/native-finance-bank.ts",
     "./lib/native-finance-bank-read": "./src/lib/native-finance-bank-read.ts",
     "./public/native/native-finance-owner-envelope": "./src/public/native/native-finance-owner-envelope.ts"
   },
