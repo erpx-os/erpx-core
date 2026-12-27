@@ -16,7 +16,7 @@ import { queryMetric } from "@erpx/platform-runtime-server/public/executive/metr
 import "server-only";
 import { isDomainRecordKind, recordDomainData } from "@erpx/records-server/public/record-domain-details";
 import {commerceOverview,commercePermissions} from '@erpx/commerce-server/public/commerce';
-import type { WorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, type WorkContext } from "@erpx/identity-access-server/public/authorization";
 import { requirePermission } from "@erpx/identity-access-server/public/iam-permissions";
 import {bankWorkspace,bankStatementDetail,financeChartListNative,aging,reportDateSchema,trialBalance,statements} from '@erpx/finance-server/public/finance';
 import {nativeChartAccounts} from '@erpx/finance-ui/public/server';
@@ -134,8 +134,7 @@ async function supplementWorkspaceRecord(actor: WorkContext, target: RecordTarge
     const page = args.detailPage === undefined ? 1 : /^\d+$/.test(args.detailPage) ? Number(args.detailPage) : Number.NaN;
     try {
         const client = createNativeRecordDetailsClient(nativeRecordDetailsConfiguration(raw));
-        const { headers: requestHeaders } = await import('next/headers');
-        return await client.supplement(await requestHeaders(), {
+        return await client.supplement((await currentSession()).requestHeaders, {
             userId: actor.userId,
             holdingId: actor.holdingId,
             holdingSlug: actor.holdingSlug,
