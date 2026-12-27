@@ -1431,7 +1431,12 @@ pub fn draft_prep_rate(
     })
 }
 
-pub fn profile_options(view: &ProfileView, chart_id: &str, field: &str) -> Vec<ProfileAccount> {
+pub fn profile_options(
+    view: &ProfileView,
+    chart_id: &str,
+    field: &str,
+    mapped_inventory: Option<&str>,
+) -> Vec<ProfileAccount> {
     let chart = view
         .charts
         .iter()
@@ -1446,7 +1451,13 @@ pub fn profile_options(view: &ProfileView, chart_id: &str, field: &str) -> Vec<P
                 && account.status == "active"
                 && account.control_kind == "none"
                 && match field {
-                    "wipAccountId" => account.category == "asset",
+                    "inventoryAccountId" => {
+                        mapped_inventory.is_none_or(|mapped| account.id == mapped)
+                    }
+                    "wipAccountId" => {
+                        account.category == "asset"
+                            && mapped_inventory.is_none_or(|mapped| account.id != mapped)
+                    }
                     "scrapAccountId" => matches!(account.category.as_str(), "expense" | "other_expense"),
                     "laborAccountId" | "overheadAccountId" => {
                         matches!(account.category.as_str(), "liability" | "expense")
@@ -1494,7 +1505,7 @@ pub fn draft_prep_profile(
         ("scrapAccountId", "Scrap account", scrap),
     ];
     for (field, label, chosen) in picks {
-        let offered = profile_options(view, &chart.id, field);
+        let offered = profile_options(view, &chart.id, field, mapped_inventory);
         if chosen.trim().is_empty() || !offered.iter().any(|account| account.id == chosen.trim()) {
             return Err(format!("Choose an actual {label}."));
         }
@@ -11591,7 +11602,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         value: "{f_inv.read()}",
                                         onchange: move |event| f_inv.set(event.value()),
                                         option { value: "", "Choose an actual account" }
-                                        for account in profile_options(page, &f_pchart.read(), "inventoryAccountId") {
+                                        for account in profile_options(page, &f_pchart.read(), "inventoryAccountId", mapped_inventory.as_deref()) {
                                             option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
                                         }
                                     }
@@ -11605,7 +11616,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         value: "{f_wip.read()}",
                                         onchange: move |event| f_wip.set(event.value()),
                                         option { value: "", "Choose an actual account" }
-                                        for account in profile_options(page, &f_pchart.read(), "wipAccountId") {
+                                        for account in profile_options(page, &f_pchart.read(), "wipAccountId", mapped_inventory.as_deref()) {
                                             option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
                                         }
                                     }
@@ -11619,7 +11630,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         value: "{f_labor.read()}",
                                         onchange: move |event| f_labor.set(event.value()),
                                         option { value: "", "Choose an actual account" }
-                                        for account in profile_options(page, &f_pchart.read(), "laborAccountId") {
+                                        for account in profile_options(page, &f_pchart.read(), "laborAccountId", mapped_inventory.as_deref()) {
                                             option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
                                         }
                                     }
@@ -11633,7 +11644,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         value: "{f_overhead.read()}",
                                         onchange: move |event| f_overhead.set(event.value()),
                                         option { value: "", "Choose an actual account" }
-                                        for account in profile_options(page, &f_pchart.read(), "overheadAccountId") {
+                                        for account in profile_options(page, &f_pchart.read(), "overheadAccountId", mapped_inventory.as_deref()) {
                                             option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
                                         }
                                     }
@@ -11647,7 +11658,7 @@ pub fn PostingPreparation(port: Arc<dyn ManufacturingPort>, holding_slug: String
                                         value: "{f_scrap.read()}",
                                         onchange: move |event| f_scrap.set(event.value()),
                                         option { value: "", "Choose an actual account" }
-                                        for account in profile_options(page, &f_pchart.read(), "scrapAccountId") {
+                                        for account in profile_options(page, &f_pchart.read(), "scrapAccountId", mapped_inventory.as_deref()) {
                                             option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
                                         }
                                     }

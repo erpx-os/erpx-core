@@ -6369,7 +6369,6 @@ fn ingredients(
     if quantity_milli <= 0 || parts.len() > 1000 {
         return Err(invalid());
     }
-    // Combine base and modifier ingredients before scaling and rounding once.
     let mut combined = std::collections::BTreeMap::<String, i64>::new();
     for part in parts {
         let id = part
@@ -6382,19 +6381,28 @@ fn ingredients(
             .and_then(serde_json::Value::as_i64)
             .filter(|v| *v > 0)
             .ok_or_else(invalid)?;
+        let conversion = match part.get("conversionMicros") {
+            None => 1_000_000,
+            Some(value) => value
+                .as_i64()
+                .filter(|v| (1..=1_000_000_000_000).contains(v))
+                .ok_or_else(invalid)?,
+        };
+        let converted = scaled(base, conversion, 1_000_000)?;
+        let amount = scaled(converted, quantity_milli, 1000)?;
+        if amount <= 0
+            || converted > crate::domain::read::MAX_SAFE_INTEGER
+            || amount > crate::domain::read::MAX_SAFE_INTEGER
+        {
+            return Err(invalid());
+        }
         let total = combined.entry(id.to_owned()).or_default();
-        *total = total.checked_add(base).ok_or_else(invalid)?;
+        *total = total
+            .checked_add(amount)
+            .filter(|v| *v <= crate::domain::read::MAX_SAFE_INTEGER)
+            .ok_or_else(invalid)?;
     }
-    combined
-        .into_iter()
-        .map(|(id, base)| {
-            let quantity = scaled(base, quantity_milli, 1000)?;
-            if quantity <= 0 {
-                return Err(invalid());
-            }
-            Ok((id, quantity))
-        })
-        .collect()
+    Ok(combined.into_iter().collect())
 }
 
 /// A strict one-hop transition. Frozen recipe quantities concern food, never guests.
@@ -9837,5 +9845,67 @@ mod customer_bootstrap_tests {
         assert_eq!(shift.3, "2026-01-15");
         let err = run_period_open(&seller, &mut repo, &open_cmd).await.unwrap_err();
         assert_eq!(err.code, "POS_REGISTER_OPEN");
+    }
+}
+
+#[cfg(test)]
+mod ingredients_tests {
+    use super::*;
+
+    #[test]
+    fn applies_conversion_micros_per_part() {
+        let recipe = r#"[{"productId":"p1","quantityMilli":1000,"conversionMicros":500000}]"#;
+        assert_eq!(
+            ingredients(recipe, 1000).unwrap(),
+            vec![("p1".to_owned(), 500)]
+        );
+    }
+
+    #[test]
+    fn defaults_conversion_and_scales_by_quantity() {
+        let recipe = r#"[{"productId":"p1","quantityMilli":250}]"#;
+        assert_eq!(
+            ingredients(recipe, 2000).unwrap(),
+            vec![("p1".to_owned(), 500)]
+        );
+    }
+
+    #[test]
+    fn rounds_each_part_before_summing_duplicates() {
+        let recipe =
+            r#"[{"productId":"p1","quantityMilli":1},{"productId":"p1","quantityMilli":1}]"#;
+        assert_eq!(
+            ingredients(recipe, 500).unwrap(),
+            vec![("p1".to_owned(), 2)]
+        );
+    }
+
+    #[test]
+    fn rejects_parts_below_precision() {
+        let by_quantity = r#"[{"productId":"p1","quantityMilli":1}]"#;
+        assert!(ingredients(by_quantity, 1).is_err());
+        let by_conversion = r#"[{"productId":"p1","quantityMilli":1,"conversionMicros":499999}]"#;
+        assert!(ingredients(by_conversion, 1000).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_conversion_micros() {
+        for recipe in [
+            r#"[{"productId":"p1","quantityMilli":10,"conversionMicros":0}]"#,
+            r#"[{"productId":"p1","quantityMilli":10,"conversionMicros":1000000000001}]"#,
+            r#"[{"productId":"p1","quantityMilli":10,"conversionMicros":1.5}]"#,
+            r#"[{"productId":"p1","quantityMilli":10,"conversionMicros":"500000"}]"#,
+        ] {
+            assert!(ingredients(recipe, 1000).is_err());
+        }
+    }
+
+    #[test]
+    fn sorts_by_product_and_sums_mixed_conversions() {
+        let recipe = r#"[{"productId":"p2","quantityMilli":100},{"productId":"p1","quantityMilli":100,"conversionMicros":1500000},{"productId":"p1","quantityMilli":100}]"#;
+        assert_eq!(
+            ingredients(recipe, 1000).unwrap(),
+            vec![("p1".to_owned(), 250), ("p2".to_owned(), 100)]
+        );
     }
 }

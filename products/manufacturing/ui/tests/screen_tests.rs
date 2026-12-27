@@ -7261,9 +7261,30 @@ fn prep_drafts_and_role_gates_match_server() {
         "Give the reviewed amount per USD."
     );
     let profiles = profiles_sample();
-    assert_eq!(profile_options(&profiles, "chart1", "wipAccountId").len(), 2);
-    assert_eq!(profile_options(&profiles, "chart1", "scrapAccountId").len(), 2);
-    assert!(profile_options(&profiles, "missing", "wipAccountId").is_empty());
+    assert_eq!(
+        profile_options(&profiles, "chart1", "wipAccountId", Some("acct-inv"))
+            .iter()
+            .map(|account| account.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["acct-wip"]
+    );
+    assert_eq!(
+        profile_options(&profiles, "chart1", "inventoryAccountId", Some("acct-inv"))
+            .iter()
+            .map(|account| account.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["acct-inv"]
+    );
+    assert_eq!(
+        profile_options(&profiles, "chart1", "inventoryAccountId", None)
+            .iter()
+            .map(|account| account.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["acct-inv", "acct-wip", "acct-labor", "acct-overhead", "acct-scrap"]
+    );
+    assert_eq!(profile_options(&profiles, "chart1", "wipAccountId", None).len(), 2);
+    assert_eq!(profile_options(&profiles, "chart1", "scrapAccountId", Some("acct-inv")).len(), 2);
+    assert!(profile_options(&profiles, "missing", "wipAccountId", Some("acct-inv")).is_empty());
     let profile = draft_prep_profile(
         &profiles,
         Some("acct-inv"),
@@ -7280,6 +7301,11 @@ fn prep_drafts_and_role_gates_match_server() {
         draft_prep_profile(&profiles, Some("acct-inv"), "chart1", "acct-wip", "acct-wip", "acct-labor", "acct-overhead", "acct-scrap")
             .expect_err("mapped inventory mismatch must fail"),
         "Inventory must match the saved Company mapping."
+    );
+    assert_eq!(
+        draft_prep_profile(&profiles, Some("acct-inv"), "chart1", "acct-inv", "acct-inv", "acct-labor", "acct-overhead", "acct-scrap")
+            .expect_err("mapped inventory as WIP must fail"),
+        "Choose an actual WIP account."
     );
     assert_eq!(
         draft_prep_profile(&profiles, None, "chart1", "acct-inv", "acct-labor", "acct-labor", "acct-overhead", "acct-scrap")
