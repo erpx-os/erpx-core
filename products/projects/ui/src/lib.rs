@@ -84,7 +84,7 @@ pub use screens::{
     source_remaining_minor, step_tab, submit_placement_draft, supersede_option_row,
     supersede_options, tab_id, tab_label, transition_draft, transition_key, unassign_task_draft,
     unassign_options, unassign_task_key, unassign_task_option_draft, upload_file_ok, upload_media_type, upload_status_row, wbs_milestone_sub,
-    work_log_key, work_log_row, work_log_rows, worker_account_row, worker_account_rows,
+    work_log_key, work_log_row, work_log_rows, work_log_totals_line, worker_account_row, worker_account_rows,
     worker_action_label, worker_actions, worker_person_row, worker_person_rows,
     worker_denied, worker_readiness_text, access_owner, access_write, link_panel_visible,
     linkable_actual_options, list_denied, owner_write_visible, project_edit_denied,

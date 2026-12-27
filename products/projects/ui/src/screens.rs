@@ -6,7 +6,8 @@ use crate::port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
     BindAttachment, CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource,
     CostSourcePage, CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask,
-    CreateProjectTaskReceipt, DecideCost, DecideHandoff, DecideWorkLog, DelegateProjectTask,
+    CreateProjectTaskReceipt, DecideCost, DecideHandoff, DecideReceipt, DecideWorkLog,
+    DelegateProjectTask,
     GraphActual, GraphPackage,
     GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
     MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
@@ -1306,6 +1307,38 @@ pub fn decide_draft(
         reason: reason.to_owned(),
         key: key.to_owned(),
     })
+}
+
+pub fn work_log_totals_line(
+    project_id: &str,
+    before: &WorkLog,
+    receipt: &DecideReceipt,
+    log: &WorkLog,
+    graph: &ProjectGraph,
+) -> Option<String> {
+    if project_id.is_empty()
+        || receipt.id.is_empty()
+        || receipt.state != "approved"
+        || before.state != "submitted"
+        || before.project_id != project_id
+        || log.project_id != project_id
+        || log.id != receipt.id
+        || before.id != receipt.id
+        || log.version != receipt.version
+        || before.version.checked_add(1) != Some(receipt.version)
+        || log.state != receipt.state
+        || log.minutes != before.minutes
+        || log.work_date != before.work_date
+        || log.user_id != before.user_id
+        || graph.totals.approved_minutes < 0
+        || !graph_scoped(graph, project_id)
+    {
+        return None;
+    }
+    Some(format!(
+        "Recorded project totals: {}",
+        graph_totals_line(graph)
+    ))
 }
 
 pub fn cost_actions(alloc: &CostAllocation) -> Vec<&'static str> {
@@ -5941,21 +5974,46 @@ fn WorkLogDecide(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<DecideWorkLog>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_log = log.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(DecideReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_log.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.decide_work_log(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.decide_work_log(&draft).await?;
+                    let readback = match p.list_work_logs(&draft.project_id).await {
+                        Ok(page) => find_work_log(&page, &receipt.id).cloned(),
+                        _ => None,
+                    };
+                    let totals_line = match &readback {
+                        Some(found) if draft.action == "approve" => {
+                            match p.get_project_graph(&draft.project_id).await {
+                                Ok(Some(graph)) => work_log_totals_line(
+                                    &draft.project_id,
+                                    &prior,
+                                    &receipt,
+                                    found,
+                                    &graph,
+                                ),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    Ok(Some((receipt, totals_line)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, totals_line, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -5989,6 +6047,9 @@ fn WorkLogDecide(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Time entry reviewed" }
                     p { class: "proj-muted", "Entry {done.id} is now {done.state} (version {done.version}). Reload to review time entries." }
+                    if let Some(line) = &totals_line {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -18513,6 +18574,98 @@ mod tests {
         );
         assert_eq!(
             assignee_readback_line("task-1", 3, "in_progress", "", &detail),
+            None
+        );
+    }
+
+    #[test]
+    fn work_log_totals_line_confirms_only_the_recorded_approval() {
+        let before = log("submitted", 1, false, true);
+        let receipt = DecideReceipt {
+            id: "log-1".to_owned(),
+            version: 2,
+            state: "approved".to_owned(),
+        };
+        let after = log("approved", 2, false, true);
+        let mut graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: Vec::new(),
+            tasks: Vec::new(),
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 480,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &after, &graph).as_deref(),
+            Some("Recorded project totals: 480 approved minutes")
+        );
+        graph.can_read_costs = true;
+        graph.totals.cost_by_currency = vec![("THB".to_owned(), 7501)];
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &after, &graph).as_deref(),
+            Some("Recorded project totals: 480 approved minutes \u{b7} THB 7501")
+        );
+        graph.can_read_costs = false;
+        graph.totals.cost_by_currency = Vec::new();
+        let rejected = DecideReceipt {
+            id: "log-1".to_owned(),
+            version: 2,
+            state: "rejected".to_owned(),
+        };
+        assert_eq!(
+            work_log_totals_line(
+                "project-1",
+                &before,
+                &rejected,
+                &log("rejected", 2, false, true),
+                &graph
+            ),
+            None
+        );
+        let mut stale = after.clone();
+        stale.version = 3;
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &stale, &graph),
+            None
+        );
+        let mut moved = after.clone();
+        moved.state = "submitted".to_owned();
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &moved, &graph),
+            None
+        );
+        let mut foreign = after.clone();
+        foreign.id = "log-2".to_owned();
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &foreign, &graph),
+            None
+        );
+        let mut other_project = after.clone();
+        other_project.project_id = "project-2".to_owned();
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &other_project, &graph),
+            None
+        );
+        let mut changed = after.clone();
+        changed.minutes = 360;
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &changed, &graph),
+            None
+        );
+        let mut foreign_graph = graph.clone();
+        foreign_graph.project.id = "project-2".to_owned();
+        assert_eq!(
+            work_log_totals_line("project-1", &before, &receipt, &after, &foreign_graph),
+            None
+        );
+        assert_eq!(
+            work_log_totals_line("", &before, &receipt, &after, &graph),
             None
         );
     }

@@ -260,6 +260,21 @@ pub fn dispatch_reason_invalid(reason: &str) -> bool {
     !reason.trim().is_empty() && !(3..=3000).contains(&reason_len)
 }
 
+pub fn dispatch_readback_line(done: &Job) -> String {
+    let technician = if done.technician.is_empty() {
+        "—"
+    } else {
+        done.technician.as_str()
+    };
+    format!(
+        "{} · Technician {} · Scheduled {} · version {}",
+        done.status,
+        technician,
+        stamp(&done.scheduled_at),
+        done.version
+    )
+}
+
 pub fn visit_replay_held(
     held: Option<&VisitDraft>,
     job_id: &str,
@@ -3212,7 +3227,7 @@ fn dispatch_view(
             if let Some(done) = saved {
                 div { class: "svc-notice", role: "status",
                     p { class: "svc-notice-title", "Saved" }
-                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    p { class: "svc-muted", "{dispatch_readback_line(done)}. Refresh to reload parts, history and billing." }
                     div { class: "svc-actions",
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
@@ -17104,6 +17119,22 @@ mod tests {
         assert!(!dispatch_reason_invalid("Book it"));
         assert!(dispatch_reason_invalid("no"));
         assert!(dispatch_reason_invalid(&"x".repeat(3001)));
+    }
+
+    #[test]
+    fn dispatch_readback_line_confirms_saved_assignment() {
+        let mut done = job("j1", "scheduled");
+        done.version = 4;
+        assert_eq!(
+            dispatch_readback_line(&done),
+            "scheduled · Technician tech1 · Scheduled 2023-11-14T23:13:20 · version 4"
+        );
+        done.technician = String::new();
+        done.scheduled_at = None;
+        assert_eq!(
+            dispatch_readback_line(&done),
+            "scheduled · Technician — · Scheduled — · version 4"
+        );
     }
 
     #[test]
