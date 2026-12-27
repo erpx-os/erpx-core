@@ -553,8 +553,15 @@ function createProjectSsrReader(
 
 /** Next throws synchronously outside a request scope, so `.catch` alone
  * never runs; read inside try/catch and treat absence as no headers. */
-async function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null> {
-  try { return await headers(); } catch { return null; }
+export function incomingHeaders(mode: "required"): Promise<Awaited<ReturnType<typeof headers>>>;
+export function incomingHeaders(): Promise<Awaited<ReturnType<typeof headers>> | null>;
+export async function incomingHeaders(mode?: "required"): Promise<Awaited<ReturnType<typeof headers>> | null> {
+  try {
+    return await headers();
+  } catch (error) {
+    if (mode === "required") throw error;
+    return null;
+  }
 }
 
 /** Reader bound to the current Next request headers. */
@@ -572,7 +579,7 @@ async function readSelectedProjectRows(
   environment: Readonly<Record<string, string | undefined>>,
   transport: ActualsTransport,
 ): Promise<unknown[]> {
-  const incoming = supplied === undefined ? await headers() : supplied;
+  const incoming = supplied === undefined ? await incomingHeaders("required") : supplied;
   if (!identifier(projectId)) return unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
   const config = configuration(environment[ENV]);
   const holding = selectHolding(config, actor, incoming, true);

@@ -1,7 +1,7 @@
 import {describe,it,expect,vi,afterEach} from 'vitest';
 vi.mock('server-only',()=>({}));
-const readerHeadersState=vi.hoisted(()=>({value:new Headers()}));
-vi.mock('next/headers',()=>({headers:async()=>readerHeadersState.value}));
+const readerHeadersState=vi.hoisted(()=>({value:new Headers(),fail:false}));
+vi.mock('next/headers',()=>({headers:async()=>{if(readerHeadersState.fail)throw new Error("outside request scope");return readerHeadersState.value;}}));
 import {nativeProjectGraph} from '../../../modules/projects/server/src/adapters/native-project-graph';
 import {
   createNativeProjectsClient,
@@ -366,7 +366,10 @@ describe('native Projects graph read (retire.projects.read-tail-followup)',()=>{
    expect(result).toMatchObject({project:{id:'project'},packages:[],canReadCosts:false});
    expect(seen[0]?.url).toBe('/api/v1/holdings/acme/projects/project/graph');
    expect(seen[0]?.headers['x-erpx-context-revision']).toBe('7');
-  }finally{await close();}
+   readerHeadersState.fail=true;
+   await expect(nativeProjectGraph(graphActor(),'project')).rejects.toThrow('outside request scope');
+   expect(seen).toHaveLength(1);
+  }finally{readerHeadersState.fail=false;await close();}
  });
 
  it('rejects a changed native context with WORK_CONTEXT_CHANGED',async()=>{

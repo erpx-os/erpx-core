@@ -1,7 +1,7 @@
 import 'server-only';
 import { Agent, request as httpRequest, type IncomingMessage } from 'node:http';
 import { Readable } from 'node:stream';
-import { headers } from 'next/headers';
+import { incomingHeaders } from './native-lane-27/client';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { ProjectGraph } from '@erpx/projects-server/domain/graph';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
@@ -224,5 +224,5 @@ function createNativeProjectGraphReader(
 
 /** Native Projects graph read bound to the current Next request headers. */
 export async function nativeProjectGraph(actor: WorkContext, projectId: string): Promise<ProjectGraph> {
-  return createNativeProjectGraphReader(await headers())(actor, projectId);
+  return createNativeProjectGraphReader(await incomingHeaders('required'))(actor, projectId);
 }
