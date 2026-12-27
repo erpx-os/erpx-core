@@ -1,10 +1,9 @@
 import { Suspense } from "react";
-import {headers} from "next/headers";
 import {notFound} from "next/navigation";
 import {holdingOrigin, holdingUiUrl, originProfile} from "@erpx/platform-runtime-ui/lib/holding-hosts";
 import { SocialPage } from "@erpx/collaboration-ui/components/social-page";
 import { oasisDemoStagingEnabled } from "@erpx/platform-contracts/holding-hosts";
-import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { OasisFeed } from "./oasis-feed";
 import { EzzeDocumentsPage, EzzeExecutivePage, EzzeFeedHeader, EzzeFeedRail, nativeEzzeMetrics } from "./ezze-demo";
@@ -13,7 +12,7 @@ import { InboxEntry } from "./inbox-entry";
 export default async function Home({params,searchParams}:{ params: Promise<{ holdingSlug: string;  }>; searchParams: Promise<Record<string,string|string[]|undefined>> }) {
   const {holdingSlug}=await params;
   const actor = await requireWorkContext(holdingSlug);
-  const incoming=await headers();
+  const incoming=(await currentSession()).requestHeaders;
   const pluginId=incoming.get("x-erpx-plugin-id");
   if(pluginId){
     const scope=publicScope(actor);
