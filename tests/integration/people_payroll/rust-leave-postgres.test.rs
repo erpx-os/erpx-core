@@ -384,6 +384,7 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -412,6 +413,7 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -435,6 +437,7 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -460,6 +463,7 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -485,6 +489,7 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -512,6 +517,7 @@ async fn create_is_atomic_idempotent_and_company_scoped() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -545,6 +551,7 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
                     route: &mut FakeRoute,
                     approval: &mut FakeApproval::final_decision(),
                     evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
                     now: NOW,
                 })
                 .await
@@ -567,6 +574,7 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -576,15 +584,6 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
             .unwrap();
         assert_eq!(submitted.state, "pending_approval");
         assert_eq!(submitted.version, 2);
-        sqlx::query(
-            "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,\
-             request_id,kind,units,effective_date,command_key,note,created_by,created_at) \
-             VALUES('reservation-1','company','engagement','type','leave-typed-create-1',\
-             'reservation',-3,'2026-01-01','reserved','Pending leave reservation','owner',0)",
-        )
-        .execute(pool.raw())
-        .await
-        .unwrap();
         let approved = uow
             .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
                 Box::pin(async move {
@@ -651,6 +650,7 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
                     route: &mut FakeRoute,
                     approval: &mut FakeApproval::final_decision(),
                     evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
                     now: NOW,
                 })
                 .await
@@ -672,20 +672,12 @@ async fn approved_cancellation_review_and_reversal_commit_together() {
                     route: &mut FakeRoute,
                     approval: &mut FakeApproval::final_decision(),
                     evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
                     now: NOW,
                 })
                 .await
             })
         })
-        .await
-        .unwrap();
-        sqlx::query(
-            "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,\
-             request_id,kind,units,effective_date,command_key,note,created_by,created_at) \
-             VALUES('cancel-reservation','company','engagement','type','leave-cancel-create-1',\
-             'reservation',-3,'2026-01-01','reserved','Pending leave reservation','owner',0)",
-        )
-        .execute(pool.raw())
         .await
         .unwrap();
         uow.run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
@@ -804,6 +796,7 @@ async fn foreign_company_cannot_submit_another_requests_leave() {
                     route: &mut FakeRoute,
                     approval: &mut FakeApproval::final_decision(),
                     evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
                     now: NOW,
                 })
                 .await
@@ -835,6 +828,7 @@ async fn foreign_company_cannot_submit_another_requests_leave() {
                         route: &mut FakeRoute,
                         approval: &mut FakeApproval::final_decision(),
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -866,6 +860,7 @@ async fn default_approval_port_fails_closed_before_owner_rows_change() {
                     route: &mut FakeRoute,
                     approval: &mut NoLeaveApprovalPort,
                     evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
                     now: NOW,
                 })
                 .await
@@ -894,6 +889,7 @@ async fn default_approval_port_fails_closed_before_owner_rows_change() {
                         route: &mut FakeRoute,
                         approval: &mut NoLeaveApprovalPort,
                         evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
                         now: NOW,
                     })
                     .await
@@ -984,6 +980,7 @@ async fn read_row_returns_none_for_another_company() {
                     route: &mut FakeRoute,
                     approval: &mut FakeApproval::final_decision(),
                     evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
                     now: NOW,
                 })
                 .await

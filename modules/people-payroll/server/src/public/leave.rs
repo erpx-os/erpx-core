@@ -12,6 +12,7 @@ pub use crate::application::leave::{
     LeaveApprovalView, LeaveCancelWrite, LeaveCancellationInsert, LeaveCancellationWrite,
     LeaveCommandFuture, LeaveCommandRepository, LeaveDecisionFact, LeaveDecisionWrite,
     LeaveEmployeeInsert, LeaveEvidencePort, LeaveInsert, LeaveLedgerEntry, LeaveRequestView,
+    LeaveReservationAccount, LeaveReservationWrite,
     LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort, LeaveUpdate,
     NoLeaveApprovalPort, NoLeaveEvidencePort, NoLeaveRoutePort, NoLeaveStaffPort, SaveLeave,
     StoredLeaveReceipt, TransitionLeave, assert_leave_attachment_access, create_leave, decide_leave,

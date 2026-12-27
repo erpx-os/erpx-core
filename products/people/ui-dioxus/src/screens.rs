@@ -17,7 +17,7 @@ use crate::port::{
     EvaluationWorkspace, ExplorerDetail, HR_TOPICS,
     HrTopicData, HrTopicRow, LEAVE_DECIDE_ACTIONS,
     LeaveAdminData, LeaveCalendar, LeaveCalendarCreate, LeaveCancel, LeaveCommand, LeaveCreate,
-    LeaveDetail, LeaveHolidayCreate, LeaveItem, LeavePreview,
+    LeaveDetail, LeaveHolidayCreate, LeaveItem, LeavePreview, LeaveSubmit,
     LeavePreviewRequest, LeaveSettingsData, LeaveSummary, LeaveType, LeaveTypeCreate,
     LifecycleClearanceOwners, LifecycleData, LifecycleInput,
     LifecyclePreview, LifecycleTask, LIFECYCLE_DEPARTURE_REASONS, LIFECYCLE_KINDS,
@@ -5076,6 +5076,65 @@ pub fn plan_leave_decide(
     Some(LeaveDecideDraft { req, key })
 }
 
+pub fn can_submit_leave(detail: &LeaveDetail) -> bool {
+    detail
+        .permitted_actions
+        .iter()
+        .any(|action| action == "submit")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveSubmitDraft {
+    pub req: LeaveSubmit,
+    pub key: String,
+}
+
+fn mint_submit_key() -> Option<String> {
+    let nonce = erpx_client::new_intent_nonce()?;
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let key = format!("people-leave-submit:{nonce}");
+    if key_ok(&key) { Some(key) } else { None }
+}
+
+pub fn plan_leave_submit(
+    current: &Option<LeaveSubmitDraft>,
+    detail: &LeaveDetail,
+    asked_id: &str,
+) -> Option<LeaveSubmitDraft> {
+    if detail.id != asked_id || !can_submit_leave(detail) || detail.version < 1 {
+        return None;
+    }
+    if !(1..=365).contains(&detail.days) {
+        return None;
+    }
+    if let Some(units) = detail.units {
+        if !units.is_finite() || units <= 0.0 || units > 365.0 {
+            return None;
+        }
+    }
+    if detail.handover_note.encode_utf16().count() > 2048 {
+        return None;
+    }
+    let req = LeaveSubmit {
+        id: detail.id.clone(),
+        start_date: detail.start_date.clone(),
+        end_date: detail.end_date.clone(),
+        days: detail.days,
+        calculated_units: detail.units,
+        handover_note: detail.handover_note.clone(),
+        expected_version: detail.version,
+    };
+    if let Some(held) = current {
+        if held.req == req && key_ok(&held.key) {
+            return Some(held.clone());
+        }
+    }
+    let key = mint_submit_key()?;
+    Some(LeaveSubmitDraft { req, key })
+}
+
 fn leave_item_row(item: &LeaveItem) -> Row {
     let title = item
         .leave_type_name
@@ -5146,6 +5205,8 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let mut decide_note = use_signal(String::new);
     let mut decide_held = use_signal(|| None::<LeaveDecideDraft>);
     let mut decide_error = use_signal(String::new);
+    let mut submit_held = use_signal(|| None::<LeaveSubmitDraft>);
+    let mut submit_error = use_signal(String::new);
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now);
         type_pick.set(String::new());
@@ -5154,6 +5215,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         manage_for.set(None);
         cancel_held.set(None);
         decide_held.set(None);
+        submit_held.set(None);
     }
     let fourth = port.clone();
     let detail = use_resource(move || {
@@ -5188,6 +5250,20 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             match decide_held.read().clone() {
                 Some(draft) => {
                     let result = p.decide_leave(&draft.req, &draft.key).await;
+                    Some((draft, result))
+                }
+                None => None,
+            }
+        }
+    });
+    let seventh = port.clone();
+    let submit = use_resource(move || {
+        let p = seventh.clone();
+        async move {
+            let _ = *scope_sig.read();
+            match submit_held.read().clone() {
+                Some(draft) => {
+                    let result = p.submit_leave(&draft.req, &draft.key).await;
                     Some((draft, result))
                 }
                 None => None,
@@ -5425,6 +5501,36 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
     let manage_busy = cancelling || deciding;
     let decide_note_text = decide_note.read().clone();
     let decide_note_err = decide_error.read().clone();
+    let submit_held_now = submit_held.read().clone();
+    let got_submit = submit.read();
+    let submit_paired = (*got_submit).clone().flatten();
+    let submit_result = match (&submit_paired, &submit_held_now) {
+        (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+            Some(result.clone())
+        }
+        _ => None,
+    };
+    let submitted = match &submit_result {
+        Some(Ok(done)) => Some(done.clone()),
+        _ => None,
+    };
+    let submit_call_error = match &submit_result {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = submit_held_now.is_some() && submit_result.is_none();
+    let submit_unknown =
+        matches!(submit_result, Some(Err(PeopleError::Unavailable(_))));
+    let manage_busy = manage_busy || submitting;
+    let submit_note = submit_error.read().clone();
+    let detail_balance = match (&detail_ready, &summary_val) {
+        (Some(found), Some(summary)) => found
+            .leave_type_id
+            .as_deref()
+            .and_then(|tid| summary.balances.iter().find(|b| b.id == tid))
+            .cloned(),
+        _ => None,
+    };
     let retry_detail = Callback::new(move |_: ()| {
         let mut r = detail;
         r.restart();
@@ -5437,10 +5543,15 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let mut r = decide;
         r.restart();
     });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut r = submit;
+        r.restart();
+    });
     let manage_now = {
         let detail_res = detail;
         let cancel_res = cancel;
         let decide_res = decide;
+        let submit_res = submit;
         Callback::new(move |id: String| {
             manage_for.set(Some(id));
             cancel_reason.set(String::new());
@@ -5449,10 +5560,14 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             decide_note.set(String::new());
             decide_held.set(None);
             decide_error.set(String::new());
+            submit_held.set(None);
+            submit_error.set(String::new());
             let mut e = decide_res;
             e.restart();
             let mut c = cancel_res;
             c.restart();
+            let mut s = submit_res;
+            s.restart();
             let mut d = detail_res;
             d.restart();
         })
@@ -5461,15 +5576,20 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let detail_res = detail;
         let cancel_res = cancel;
         let decide_res = decide;
+        let submit_res = submit;
         Callback::new(move |_: ()| {
             cancel_held.set(None);
             cancel_error.set(String::new());
             decide_held.set(None);
             decide_error.set(String::new());
+            submit_held.set(None);
+            submit_error.set(String::new());
             let mut e = decide_res;
             e.restart();
             let mut c = cancel_res;
             c.restart();
+            let mut s = submit_res;
+            s.restart();
             let mut d = detail_res;
             d.restart();
         })
@@ -5478,6 +5598,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
         let detail_res = detail;
         let cancel_res = cancel;
         let decide_res = decide;
+        let submit_res = submit;
         let list_res = list;
         Callback::new(move |refresh: bool| {
             manage_for.set(None);
@@ -5487,10 +5608,14 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             decide_note.set(String::new());
             decide_held.set(None);
             decide_error.set(String::new());
+            submit_held.set(None);
+            submit_error.set(String::new());
             let mut e = decide_res;
             e.restart();
             let mut c = cancel_res;
             c.restart();
+            let mut s = submit_res;
+            s.restart();
             let mut d = detail_res;
             d.restart();
             if refresh {
@@ -5606,6 +5731,69 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
             }
         })
     };
+    let confirm_submit = {
+        let submit_res = submit;
+        let cancel_res = cancel;
+        let decide_res = decide;
+        let ready = detail_ready.clone();
+        let want = manage_id.clone();
+        let done_now = submitted.clone();
+        Callback::new(move |_: ()| {
+            if submit_held.read().is_some() && (*submit_res.read()).is_none() {
+                return;
+            }
+            let sib_held = cancel_held.read().clone();
+            let sib_paired = (*cancel_res.read()).clone().flatten();
+            let sib_result = match (&sib_paired, &sib_held) {
+                (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+                    Some(result.clone())
+                }
+                _ => None,
+            };
+            if sibling_blocked(sib_held.is_some(), &sib_result) {
+                return;
+            }
+            let sib2_held = decide_held.read().clone();
+            let sib2_paired = (*decide_res.read()).clone().flatten();
+            let sib2_result = match (&sib2_paired, &sib2_held) {
+                (Some((draft, result)), Some(held_draft)) if draft == held_draft => {
+                    Some(result.clone())
+                }
+                _ => None,
+            };
+            if sibling_blocked(sib2_held.is_some(), &sib2_result) {
+                return;
+            }
+            if done_now.is_some() {
+                return;
+            }
+            submit_error.set(String::new());
+            let (Some(found), Some(want_id)) = (&ready, &want) else {
+                return;
+            };
+            let held_now = submit_held.read().clone();
+            match plan_leave_submit(&held_now, found, want_id) {
+                Some(draft) => {
+                    let paired = (*submit_res.read()).clone().flatten();
+                    let replacing = held_now.as_ref() != Some(&draft);
+                    if !submit_blocked(&paired, &held_now, replacing) {
+                        let same = !replacing;
+                        submit_held.set(Some(draft));
+                        if same {
+                            let mut r = submit_res;
+                            r.restart();
+                        }
+                    }
+                }
+                None => {
+                    submit_error.set(
+                        "This request cannot be submitted. Reload it and try again."
+                            .to_owned(),
+                    );
+                }
+            }
+        })
+    };
     let new_request = {
         let list_res = list;
         let preview_res = preview;
@@ -5657,7 +5845,12 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                 div { class: "ppl-row ppl-row-static", key: "{balance.id}",
                                     span {
                                         span { class: "ppl-row-title", "{balance.name}" }
-                                        span { class: "ppl-row-sub", "{balance.code}" }
+                                        span { class: "ppl-row-sub",
+                                            "{balance.code}"
+                                            if balance.tracked {
+                                                " · {units_text(balance.used)} used · {units_text(balance.reserved)} reserved · {units_text(balance.accrued)} accrued"
+                                            }
+                                        }
                                     }
                                     span { class: "ppl-row-amount",
                                         if balance.tracked {
@@ -5734,6 +5927,11 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                         }
                                     }
                                 }
+                                if let Some(balance) = &detail_balance {
+                                    if balance.tracked {
+                                        p { class: "ppl-muted", "{balance.name}: {units_text(balance.available)} available · {units_text(balance.reserved)} reserved · {units_text(balance.used)} used · {units_text(balance.accrued)} accrued" }
+                                    }
+                                }
                                 if let Some(done) = &cancelled {
                                     div { class: "ppl-notice", role: "status",
                                         p { class: "ppl-notice-title", "Leave request updated" }
@@ -5743,6 +5941,16 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                                 " Cancellation is pending review."
                                             }
                                         }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            onclick: move |_| close_manage.call(true),
+                                            "Back to your leave"
+                                        }
+                                    }
+                                } else if let Some(done) = &submitted {
+                                    div { class: "ppl-notice", role: "status",
+                                        p { class: "ppl-notice-title", "Leave request updated" }
+                                        p { class: "ppl-muted", "Request {done.id} is {done.state}." }
                                         button {
                                             class: "ppl-btn ppl-btn-ghost",
                                             onclick: move |_| close_manage.call(true),
@@ -5765,6 +5973,34 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                         }
                                     }
                                 } else {
+                                    if can_submit_leave(found) {
+                                    p { class: "ppl-muted", "Submitting sends this request for approval and reserves its working days from your balance." }
+                                    if !submit_note.is_empty() {
+                                        p { class: "ppl-error", role: "alert", "{submit_note}" }
+                                    }
+                                    if let Some(error) = &submit_call_error {
+                                        {fail_block(error, retry_submit)}
+                                        p { class: "ppl-muted", "Retrying sends this same submission with the same reference." }
+                                        button {
+                                            class: "ppl-btn ppl-btn-ghost",
+                                            disabled: submitting,
+                                            onclick: move |_| reload_detail.call(()),
+                                            "Reload request"
+                                        }
+                                    }
+                                    div { class: "ppl-form-actions",
+                                        button {
+                                            class: "ppl-btn",
+                                            disabled: manage_busy || cancel_unknown || decide_unknown,
+                                            onclick: move |_| confirm_submit.call(()),
+                                            if submitting {
+                                                "Submitting…"
+                                            } else {
+                                                "Submit leave request"
+                                            }
+                                        }
+                                    }
+                                    }
                                     if can_cancel(found) {
                                     p { class: "ppl-muted",
                                         if cancel_needs_reason(found) {
@@ -5807,7 +6043,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                     div { class: "ppl-form-actions",
                                         button {
                                             class: "ppl-btn",
-                                            disabled: manage_busy || decide_unknown,
+                                            disabled: manage_busy || decide_unknown || submit_unknown,
                                             onclick: move |_| confirm_cancel.call(()),
                                             if cancelling {
                                                 "Cancelling…"
@@ -5850,7 +6086,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                                 button {
                                                     key: "{action}",
                                                     class: "ppl-btn",
-                                                    disabled: manage_busy || cancel_unknown,
+                                                    disabled: manage_busy || cancel_unknown || submit_unknown,
                                                     onclick: move |_| confirm_decide.call(action.to_owned()),
                                                     if deciding {
                                                         "Updating…"
@@ -5861,7 +6097,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                             }
                                         }
                                     }
-                                    if !can_cancel(found) && leave_decide_actions(found).is_empty() {
+                                    if !can_cancel(found) && !can_submit_leave(found) && leave_decide_actions(found).is_empty() {
                                         div { class: "ppl-notice", role: "note",
                                             p { class: "ppl-notice-title", "Cannot cancel here" }
                                             p { class: "ppl-muted", "This request cannot be cancelled from your leave list." }
@@ -6011,7 +6247,7 @@ pub fn LeaveList(port: Arc<dyn PeoplePort>, holding_slug: String) -> Element {
                                         div { class: "ppl-row ppl-row-static", key: "{account.year}",
                                             span {
                                                 span { class: "ppl-row-title", "{account.year}" }
-                                                span { class: "ppl-row-sub", "{units_text(account.available)} available → {units_text(account.available - account.units)} remaining" }
+                                                span { class: "ppl-row-sub", "{units_text(account.available)} available · {units_text(account.reserved)} reserved → {units_text(account.available - account.units)} remaining" }
                                             }
                                             span { class: "ppl-row-amount", "{units_text(account.units)} requested" }
                                         }

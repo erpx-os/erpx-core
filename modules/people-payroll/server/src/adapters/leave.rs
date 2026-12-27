@@ -9,7 +9,7 @@
 use crate::application::leave::{
     LeaveCancelWrite, LeaveCancellationInsert, LeaveCancellationWrite, LeaveCommandFuture,
     LeaveCommandRepository, LeaveDecisionWrite, LeaveEmployeeInsert, LeaveInsert, LeaveLedgerEntry,
-    LeaveUpdate, StoredLeaveReceipt,
+    LeaveReservationWrite, LeaveUpdate, StoredLeaveReceipt,
 };
 use crate::domain::leave::{
     LEAVE_APPROVE_OPERATION, LEAVE_CANCELLATION_APPROVE_OPERATION, LEAVE_CANCELLATION_OPERATION,
@@ -803,6 +803,38 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
                 .await
                 .map_err(write_error)?
                 .rows_affected())
+        })
+    }
+
+    fn insert_reservation<'a>(
+        &'a mut self,
+        command: &'a LeaveReservationWrite<'a>,
+    ) -> LeaveCommandFuture<'a, u64, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            Ok(sqlx::query(
+                "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,\
+                 request_id,kind,units,effective_date,entitlement_year,command_key,note,\
+                 created_by,created_at) \
+                 SELECT $1,$2,$3,$4,$5,'reservation',$6,$7,$8,$9,$10,$11,$12 \
+                 WHERE EXISTS(SELECT 1 FROM leave_types WHERE id=$4 AND company_id=$2 AND tracked=true)",
+            )
+            .bind(command.id)
+            .bind(command.company_id)
+            .bind(command.engagement_id)
+            .bind(command.leave_type_id)
+            .bind(command.request_id)
+            .bind(command.units)
+            .bind(command.effective_date)
+            .bind(command.entitlement_year)
+            .bind(command.command_key)
+            .bind(command.note)
+            .bind(command.actor)
+            .bind(command.now)
+            .execute(&mut *self.connection)
+            .await
+            .map_err(write_error)?
+            .rows_affected())
         })
     }
 

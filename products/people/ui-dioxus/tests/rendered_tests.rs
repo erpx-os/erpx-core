@@ -724,6 +724,8 @@ fn sample_leave_detail() -> LeaveDetail {
         state: "pending".to_owned(),
         cancellation_state: None,
         decision_note: None,
+        leave_type_id: Some("type-1".to_owned()),
+        handover_note: String::new(),
         version: 2,
         permitted_actions: vec![
             "cancel".to_owned(),

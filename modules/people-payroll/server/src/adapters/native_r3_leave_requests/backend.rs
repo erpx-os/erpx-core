@@ -80,7 +80,8 @@ use crate::adapters::native_read_sql::{
 use crate::application::leave::{
     CreateLeave, DecideCancellation, DecideLeave, LeaveApprovalInstance,
     LeaveApprovalPort as ApplicationApprovalPort, LeaveApprovalView, LeaveDecisionFact,
-    LeaveEvidencePort, LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort,
+    LeaveEvidencePort, LeaveReservationAccount, LeaveRoute, LeaveRoutePort, LeaveRouteStep,
+    LeaveStaffFacts, LeaveStaffPort,
     SaveLeave, TransitionLeave, create_leave, decide_leave, decide_leave_cancellation, get_leave,
     save_or_submit_leave, transition_leave,
 };
@@ -2004,6 +2005,58 @@ struct CommandPorts<'a, S, R, A, E> {
     evidence: &'a Arc<dyn Fn() -> E + Send + Sync>,
 }
 
+fn reservation_accounts_from_preview(value: &Value) -> Vec<LeaveReservationAccount> {
+    if value
+        .get("leaveType")
+        .and_then(|kind| kind.get("tracked"))
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
+        return Vec::new();
+    }
+    let Some(accounts) = value.get("accounts").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    accounts
+        .iter()
+        .filter_map(|account| {
+            let year = i32::try_from(account.get("year")?.as_i64()?).ok()?;
+            let units = account.get("units")?.as_f64()?;
+            (units.is_finite() && units > 0.0).then_some(LeaveReservationAccount { year, units })
+        })
+        .collect()
+}
+
+async fn reservation_accounts(
+    connection: &mut PgConnection,
+    workforce: &WorkforceCommandActor,
+    body: &Value,
+    exclude_id: Option<&str>,
+) -> Vec<LeaveReservationAccount> {
+    if body.get("leaveTypeId").and_then(Value::as_str).is_none()
+        || body.get("endDate").and_then(Value::as_str).is_none()
+    {
+        return Vec::new();
+    }
+    let mut preview_body = body.clone();
+    if let Some(id) = exclude_id
+        && let Some(object) = preview_body.as_object_mut()
+    {
+        object.insert("id".to_owned(), json!(id));
+    }
+    match preview::preview_leave(connection, workforce, &preview_body).await {
+        Ok(value) => reservation_accounts_from_preview(&value),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn create_submits(body: &Value) -> bool {
+    match body.get("submit") {
+        Some(Value::Bool(value)) => *value,
+        _ => body.get("saveOnly") == Some(&Value::Bool(false)),
+    }
+}
+
 async fn command_with<S, R, A, E>(
     ports: CommandPorts<'_, S, R, A, E>,
     connection: &mut PgConnection,
@@ -2048,6 +2101,15 @@ where
     let mut route_g = (ports.route)();
     let mut approval_g = (ports.approval)();
     let mut evidence_g = (ports.evidence)();
+    let reservation_accounts = match kind {
+        LeaveCommandKind::Create if create_submits(body) => {
+            reservation_accounts(connection, workforce, body, None).await
+        }
+        LeaveCommandKind::Edit if body.get("saveOnly") != Some(&Value::Bool(true)) => {
+            reservation_accounts(connection, workforce, body, required_id).await
+        }
+        _ => Vec::new(),
+    };
     let mut repository = PgLeaveCommand::new(connection, workforce);
     let result = match kind {
         LeaveCommandKind::Create => {
@@ -2060,6 +2122,7 @@ where
                 route: &mut route_g,
                 approval: &mut approval_g,
                 evidence: &mut evidence_g,
+                reservation_accounts: &reservation_accounts,
                 now: timestamp,
             })
             .await
@@ -2075,6 +2138,7 @@ where
                 route: &mut route_g,
                 approval: &mut approval_g,
                 evidence: &mut evidence_g,
+                reservation_accounts: &reservation_accounts,
                 now: timestamp,
             })
             .await

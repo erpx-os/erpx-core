@@ -517,6 +517,8 @@ pub struct LeaveDetail {
     pub state: String,
     pub cancellation_state: Option<String>,
     pub decision_note: Option<String>,
+    pub leave_type_id: Option<String>,
+    pub handover_note: String,
     pub version: i64,
     pub permitted_actions: Vec<String>,
 }
@@ -559,6 +561,17 @@ pub struct LeaveCommanded {
     pub state: String,
     pub cancellation_state: Option<String>,
     pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeaveSubmit {
+    pub id: String,
+    pub start_date: String,
+    pub end_date: Option<String>,
+    pub days: i64,
+    pub calculated_units: Option<f64>,
+    pub handover_note: String,
+    pub expected_version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4314,6 +4327,17 @@ pub trait PeoplePort: Send + Sync {
             ))
         })
     }
+    fn submit_leave<'a>(
+        &'a self,
+        _req: &'a LeaveSubmit,
+        _key: &'a str,
+    ) -> Fut<'a, LeaveCommanded> {
+        Box::pin(async {
+            Err(PeopleError::Unavailable(
+                "leave submit is unavailable".into(),
+            ))
+        })
+    }
     fn get_leave_admin<'a>(&'a self) -> Fut<'a, LeaveAdminData> {
         Box::pin(async {
             Err(PeopleError::Unavailable(
@@ -6038,6 +6062,57 @@ impl<T: Transport> HttpPeoplePort<T> {
     ) -> Result<TransportResponse, PeopleError> {
         let reply = self
             .post_raw(suffix, body, key)
+            .map_err(FetchError::into_error)?;
+        data_of(&reply.body)?;
+        Ok(reply)
+    }
+
+    fn patch_raw(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> Result<TransportResponse, FetchError> {
+        if self.slug.is_empty() {
+            return Err(FetchError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        if let Some(key) = key {
+            if !key_ok(key) {
+                return Err(FetchError::Invalid(
+                    "Use a valid Idempotency-Key for this action.".into(),
+                ));
+            }
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        }
+        let reply = self
+            .transport
+            .patch(&self.url(suffix), &headers, body)
+            .map_err(FetchError::Transport)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            });
+        }
+        Ok(reply)
+    }
+
+    fn patch(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: Option<&str>,
+    ) -> Result<TransportResponse, PeopleError> {
+        let reply = self
+            .patch_raw(suffix, body, key)
             .map_err(FetchError::into_error)?;
         data_of(&reply.body)?;
         Ok(reply)
@@ -7871,6 +7946,17 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
             return None;
         }
     }
+    let leave_type_id = opt_text_of(data, "leave_type_id")?;
+    if leave_type_id
+        .as_deref()
+        .is_some_and(|value| value.trim().is_empty())
+    {
+        return None;
+    }
+    let handover_note = opt_text_of(data, "handover_note")?.unwrap_or_default();
+    if handover_note.encode_utf16().count() > 2048 {
+        return None;
+    }
     let mut permitted_actions = Vec::new();
     let rows = data.get("permittedActions")?.as_array()?;
     if rows.len() > 16 {
@@ -7904,6 +7990,8 @@ fn leave_detail_of(data: &Value, want_id: &str) -> Option<LeaveDetail> {
         state,
         cancellation_state: opt_text_of(data, "cancellation_state")?,
         decision_note: opt_text_of(data, "decision_note")?,
+        leave_type_id,
+        handover_note,
         version,
         permitted_actions,
     })
@@ -16345,6 +16433,73 @@ impl<T: Transport + Send + Sync> PeoplePort for HttpPeoplePort<T> {
             };
             if !paired {
                 return Err(PeopleError::Unavailable("malformed decision result".into()));
+            }
+            Ok(LeaveCommanded {
+                id: req.id.clone(),
+                state,
+                cancellation_state,
+                version: req.expected_version + 1,
+            })
+        })
+    }
+
+    fn submit_leave<'a>(
+        &'a self,
+        req: &'a LeaveSubmit,
+        key: &'a str,
+    ) -> Fut<'a, LeaveCommanded> {
+        Box::pin(async move {
+            if !query_id_ok(&req.id) {
+                return Err(PeopleError::Invalid("leave id is required".into()));
+            }
+            if req.expected_version < 1 {
+                return Err(PeopleError::Invalid(
+                    "Reload this request before submitting.".into(),
+                ));
+            }
+            if !valid_date(&req.start_date) {
+                return Err(PeopleError::Invalid("Use valid leave dates.".into()));
+            }
+            if let Some(end) = &req.end_date {
+                if !valid_date(end) || end < &req.start_date {
+                    return Err(PeopleError::Invalid("Use valid leave dates.".into()));
+                }
+            }
+            if !(1..=365).contains(&req.days) {
+                return Err(PeopleError::Invalid("Use a valid day count.".into()));
+            }
+            if let Some(units) = req.calculated_units {
+                if !units.is_finite() || units <= 0.0 || units > 365.0 {
+                    return Err(PeopleError::Invalid("Use a valid day count.".into()));
+                }
+            }
+            if req.handover_note.encode_utf16().count() > 2048 {
+                return Err(PeopleError::Invalid("Handover note is too long.".into()));
+            }
+            let mut value = serde_json::json!({
+                "startDate": req.start_date,
+                "days": req.days,
+                "handoverNote": req.handover_note,
+                "expectedVersion": req.expected_version,
+                "saveOnly": false,
+            });
+            if let Some(end) = &req.end_date {
+                value["endDate"] = serde_json::json!(end);
+            }
+            if let Some(units) = req.calculated_units {
+                value["calculatedUnits"] = serde_json::json!(units);
+            }
+            let body = value.to_string();
+            let suffix = format!("/leave-requests/{}", escape(&req.id));
+            let reply = self.patch(&suffix, &body, Some(key))?;
+            let data = data_of(&reply.body)?;
+            let Some((state, cancellation_state)) =
+                leave_write_of(&data, &req.id, req.expected_version + 1)
+            else {
+                return Err(PeopleError::Unavailable("malformed submit result".into()));
+            };
+            if state != "pending_approval" || cancellation_state.is_some() {
+                return Err(PeopleError::Unavailable("malformed submit result".into()));
             }
             Ok(LeaveCommanded {
                 id: req.id.clone(),

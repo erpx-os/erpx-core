@@ -14,7 +14,7 @@ use erpx_people_product_ui::port::{
     BenefitElection, BenefitElectionCreate, BenefitEvent, BenefitPayrollInput, BenefitPlan,
     BenefitPurchase, BenefitWindow, BenefitWorkspace, Fut, HttpPeoplePort, LeaveAdminCreated,
     LeaveCancel, LeaveCommand, LeaveCreate, LeaveDay, LeaveDetail, LeavePreview,
-    LeavePreviewRequest, LeaveSettingsData, LeaveType, LeaveTypeCreate,
+    LeavePreviewRequest, LeaveSettingsData, LeaveSubmit, LeaveType, LeaveTypeCreate,
     ORG_DRAFT_SAVE_ACTIONS, ORG_MOVE_STATUSES, ORG_MOVE_TARGET_KINDS, OrgDraft, OrgDraftContinue,
     OrgDraftDefinition, OrgDraftItem, OrgDraftPreview, OrgDraftPreviewRequest, OrgDraftSave,
     OrgDraftSubmit, OrgLegacyCase, OrgMove, OrgMoveCancel, OrgMoveInput, OrgMoveManager,
@@ -39,7 +39,7 @@ use erpx_people_product_ui::screens::{
     benefit_purchase_note, can_approve_run, can_benefit_dependent, can_benefit_election,
     can_benefit_plan, can_benefit_window, can_cancel_org_move, can_continue_org_draft,
     can_decide_overtime, can_edit_org_draft, can_edit_relationship_subject, can_export,
-    can_leave_decide, can_manage_relationships, can_open_explorer_tab, can_open_hr_topic,
+    can_leave_decide, can_submit_leave, can_manage_relationships, can_open_explorer_tab, can_open_hr_topic,
     can_overtime,
     can_submit_org_draft,
     can_submit_org_move, can_submit_relationship, classifications_of, component_rows,
@@ -54,7 +54,7 @@ use erpx_people_product_ui::screens::{
     overtime_row, overtime_rows, hr_topic_rows, pay_groups_of, payment_text, payslip_period,
     payslip_row,
     payslip_rows, person_rows, plan_actions, plan_benefit_dependent, plan_benefit_election,
-    plan_benefit_election_action, plan_benefit_record_action, plan_cancel, plan_leave,
+    plan_benefit_election_action, plan_benefit_record_action, plan_cancel, plan_leave, plan_leave_submit,
     plan_leave_decide, plan_leave_type_create, LeaveTypeForm, leave_type_created_found,
     leave_type_rows, plan_org_draft_continue, plan_org_draft_preview, plan_org_draft_save,
     plan_org_draft_submit, plan_org_move_cancel, plan_org_move_preview, plan_org_move_submit,
@@ -1905,7 +1905,7 @@ fn http_get_leave_summary_errors() {
     );
 }
 
-const LEAVE_DETAIL: &str = r#"{"id":"leave-1","number":"LV-1","start_date":"2026-12-20","end_date":"2026-12-22","calculated_units":3.0,"days":3,"state":"approved","cancellation_state":null,"decision_note":"ok","version":2,"approval":{"canView":true,"canDecide":false,"canOverride":false,"blockedReason":null},"permittedActions":["cancel"]}"#;
+const LEAVE_DETAIL: &str = r#"{"id":"leave-1","number":"LV-1","start_date":"2026-12-20","end_date":"2026-12-22","calculated_units":3.0,"days":3,"state":"approved","cancellation_state":null,"decision_note":"ok","leave_type_id":"type-1","handover_note":"Cover my desk","version":2,"approval":{"canView":true,"canDecide":false,"canOverride":false,"blockedReason":null},"permittedActions":["cancel"]}"#;
 
 #[test]
 fn http_get_leave_parse_detail() {
@@ -1922,6 +1922,8 @@ fn http_get_leave_parse_detail() {
     assert_eq!(detail.state, "approved");
     assert_eq!(detail.cancellation_state, None);
     assert_eq!(detail.decision_note.as_deref(), Some("ok"));
+    assert_eq!(detail.leave_type_id.as_deref(), Some("type-1"));
+    assert_eq!(detail.handover_note, "Cover my desk");
     assert_eq!(detail.version, 2);
     assert_eq!(detail.permitted_actions, vec!["cancel"]);
     let calls = rec.calls();
@@ -2430,6 +2432,8 @@ fn leave_decide_plan_gates() {
         state: "pending_approval".to_owned(),
         cancellation_state: None,
         decision_note: None,
+        leave_type_id: Some("type-1".to_owned()),
+        handover_note: String::new(),
         version: 2,
         permitted_actions: vec![
             "approve".to_owned(),
@@ -3939,6 +3943,8 @@ fn leave_detail(state: &str, permitted: Vec<&str>) -> LeaveDetail {
         state: state.to_owned(),
         cancellation_state: None,
         decision_note: None,
+        leave_type_id: Some("type-1".to_owned()),
+        handover_note: "Cover my desk".to_owned(),
         version: 2,
         permitted_actions: permitted.iter().map(|action| action.to_string()).collect(),
     }
@@ -4215,6 +4221,84 @@ fn cancel_plan_gates_and_result_unknown_lock() {
         header_on(&calls[1], "idempotency-key"),
         Some(draft.key.as_str())
     );
+}
+
+#[test]
+fn leave_submit_plan_gates() {
+    let detail = leave_detail("draft", vec!["submit"]);
+    let draft = plan_leave_submit(&None, &detail, "leave-1").expect("submit plan");
+    assert_eq!(draft.req.id, "leave-1");
+    assert_eq!(draft.req.start_date, "2026-12-20");
+    assert_eq!(draft.req.end_date.as_deref(), Some("2026-12-22"));
+    assert_eq!(draft.req.days, 3);
+    assert_eq!(draft.req.calculated_units, Some(3.0));
+    assert_eq!(draft.req.handover_note, "Cover my desk");
+    assert_eq!(draft.req.expected_version, 2);
+    assert!(erpx_people_product_ui::port::key_ok(&draft.key));
+    assert_eq!(
+        plan_leave_submit(&Some(draft.clone()), &detail, "leave-1"),
+        Some(draft.clone())
+    );
+    assert_eq!(plan_leave_submit(&None, &detail, "leave-2"), None);
+    let unpermitted = leave_detail("pending_approval", vec!["cancel"]);
+    assert_eq!(plan_leave_submit(&None, &unpermitted, "leave-1"), None);
+    let mut stale = detail.clone();
+    stale.version = 0;
+    assert_eq!(plan_leave_submit(&None, &stale, "leave-1"), None);
+    assert!(can_submit_leave(&detail));
+    assert!(!can_submit_leave(&unpermitted));
+}
+
+#[test]
+fn http_submit_leave_request_shape_and_parse() {
+    let req = LeaveSubmit {
+        id: "leave-1".to_owned(),
+        start_date: "2026-12-20".to_owned(),
+        end_date: Some("2026-12-22".to_owned()),
+        days: 3,
+        calculated_units: Some(3.0),
+        handover_note: "Cover my desk".to_owned(),
+        expected_version: 2,
+    };
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"pending_approval","version":3}}"#,
+    );
+    let port = http(rec.clone());
+    let submitted = run(port.submit_leave(&req, "cmd-key-9")).expect("submitted");
+    assert_eq!(submitted.id, "leave-1");
+    assert_eq!(submitted.state, "pending_approval");
+    assert_eq!(submitted.cancellation_state, None);
+    assert_eq!(submitted.version, 3);
+    let calls = rec.calls();
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/leave-requests/leave-1"
+    );
+    assert_eq!(header_on(&calls[0], "idempotency-key"), Some("cmd-key-9"));
+    let body = calls[0].0.strip_prefix("PATCH ").expect("patch call");
+    assert!(body.contains(r#""startDate":"2026-12-20""#), "gave {body}");
+    assert!(body.contains(r#""endDate":"2026-12-22""#), "gave {body}");
+    assert!(body.contains(r#""days":3"#), "gave {body}");
+    assert!(body.contains(r#""calculatedUnits":3.0"#), "gave {body}");
+    assert!(body.contains(r#""handoverNote":"Cover my desk""#), "gave {body}");
+    assert!(body.contains(r#""expectedVersion":2"#), "gave {body}");
+    assert!(body.contains(r#""saveOnly":false"#), "gave {body}");
+    let port = http(Rec::new(
+        200,
+        r#"{"data":{"id":"leave-1","state":"pending_approval","version":2}}"#,
+    ));
+    let err = run(port.submit_leave(&req, "cmd-key-9")).expect_err("stale version");
+    assert!(matches!(err, PeopleError::Unavailable(_)), "gave {err:?}");
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    let stale = LeaveSubmit {
+        expected_version: 0,
+        ..req.clone()
+    };
+    let err = run(port.submit_leave(&stale, "cmd-key-9")).expect_err("no version");
+    assert!(matches!(err, PeopleError::Invalid(_)), "gave {err:?}");
+    assert!(rec.calls().is_empty());
 }
 
 #[test]

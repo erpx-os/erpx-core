@@ -499,6 +499,28 @@ pub struct LeaveCancelWrite<'a> {
     pub now: i64,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct LeaveReservationAccount {
+    pub year: i32,
+    pub units: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct LeaveReservationWrite<'a> {
+    pub id: &'a str,
+    pub company_id: &'a str,
+    pub engagement_id: &'a str,
+    pub leave_type_id: &'a str,
+    pub request_id: &'a str,
+    pub units: f64,
+    pub effective_date: &'a str,
+    pub entitlement_year: i32,
+    pub command_key: &'a str,
+    pub note: &'a str,
+    pub actor: &'a str,
+    pub now: i64,
+}
+
 pub trait LeaveCommandRepository: Send {
     type Error: From<BusinessError> + Send;
 
@@ -591,6 +613,10 @@ pub trait LeaveCommandRepository: Send {
     fn insert_balance<'a>(
         &'a mut self,
         command: &'a LeaveBalanceWrite<'a>,
+    ) -> LeaveCommandFuture<'a, u64, Self::Error>;
+    fn insert_reservation<'a>(
+        &'a mut self,
+        command: &'a LeaveReservationWrite<'a>,
     ) -> LeaveCommandFuture<'a, u64, Self::Error>;
     fn accrual_due<'a>(
         &'a mut self,
@@ -694,6 +720,7 @@ pub struct CreateLeave<'a, R, S, P, A, E> {
     pub route: &'a mut P,
     pub approval: &'a mut A,
     pub evidence: &'a mut E,
+    pub reservation_accounts: &'a [LeaveReservationAccount],
     pub now: TimestampMillis,
 }
 
@@ -717,6 +744,7 @@ where
         route,
         approval,
         evidence,
+        reservation_accounts,
         now,
     } = input;
     require_self_service(actor, now)?;
@@ -876,6 +904,22 @@ where
             now: now.get(),
         })
         .await?;
+    if input.submit {
+        reserve_balance(
+            repository,
+            key,
+            &actor.user_id,
+            actor.company_id.as_str(),
+            &staff_facts.engagement_id,
+            input.leave_type_id.as_deref(),
+            &id,
+            &input.start_date,
+            units,
+            reservation_accounts,
+            now,
+        )
+        .await?;
+    }
     Ok(result)
 }
 
@@ -889,6 +933,7 @@ pub struct SaveLeave<'a, R, S, P, A, E> {
     pub route: &'a mut P,
     pub approval: &'a mut A,
     pub evidence: &'a mut E,
+    pub reservation_accounts: &'a [LeaveReservationAccount],
     pub now: TimestampMillis,
 }
 
@@ -913,6 +958,7 @@ where
         route,
         approval,
         evidence,
+        reservation_accounts,
         now,
     } = input;
     require_self_service(actor, now)?;
@@ -1074,6 +1120,22 @@ where
             now: now.get(),
         })
         .await?;
+    if !input.save_only {
+        reserve_balance(
+            repository,
+            key,
+            &actor.user_id,
+            actor.company_id.as_str(),
+            &staff_facts.engagement_id,
+            leave_type_id,
+            id,
+            &input.start_date,
+            units,
+            reservation_accounts,
+            now,
+        )
+        .await?;
+    }
     Ok(result)
 }
 
@@ -1563,6 +1625,58 @@ where
         apply_balance(repository, &row, key, &actor.user_id, action, now).await?;
     }
     Ok(result)
+}
+
+async fn reserve_balance<R: LeaveCommandRepository>(
+    repository: &mut R,
+    key: &CommandKey,
+    actor: &str,
+    company_id: &str,
+    engagement_id: &str,
+    leave_type_id: Option<&str>,
+    request_id: &str,
+    start_date: &str,
+    total_units: f64,
+    accounts: &[LeaveReservationAccount],
+    now: TimestampMillis,
+) -> Result<(), R::Error> {
+    let Some(leave_type_id) = leave_type_id else {
+        return Ok(());
+    };
+    let fallback = LeaveReservationAccount {
+        year: crate::domain::leave::year_of(start_date),
+        units: total_units,
+    };
+    let accounts = if accounts.is_empty() {
+        std::slice::from_ref(&fallback)
+    } else {
+        accounts
+    };
+    for account in accounts {
+        if !account.units.is_finite() || account.units <= 0.0 {
+            continue;
+        }
+        let effective_date = format!("{:04}-01-01", account.year);
+        let command_key = format!("{}:{}", key.as_str(), account.year);
+        let id = format!("{}:reservation:{}", key.as_str(), account.year);
+        repository
+            .insert_reservation(&LeaveReservationWrite {
+                id: &id,
+                company_id,
+                engagement_id,
+                leave_type_id,
+                request_id,
+                units: -account.units,
+                effective_date: &effective_date,
+                entitlement_year: account.year,
+                command_key: &command_key,
+                note: "Pending leave reservation",
+                actor,
+                now: now.get(),
+            })
+            .await?;
+    }
+    Ok(())
 }
 
 async fn apply_balance<R: LeaveCommandRepository>(

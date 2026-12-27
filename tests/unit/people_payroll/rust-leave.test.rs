@@ -12,7 +12,7 @@ use erpx_people_payroll_server::public::leave::{
     LeaveCancellationWrite, LeaveCommandFuture, LeaveCommandRepository, LeaveDecisionFact,
     LeaveDecisionWrite, LeaveEmployeeInsert, LeaveEvidenceBindRequest, LeaveEvidenceManifest,
     LeaveEvidenceManifestWrite, LeaveEvidencePolicyRule, LeaveInsert, LeaveLedgerEntry,
-    LeaveRequestRow, LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort,
+    LeaveRequestRow, LeaveReservationWrite, LeaveRoute, LeaveRoutePort, LeaveRouteStep, LeaveStaffFacts, LeaveStaffPort,
     LeaveUpdate,
     NoLeaveApprovalPort, NoLeaveEvidencePort, SaveLeave, StoredLeaveReceipt, TransitionLeave,
     create_leave, decide_leave, decide_leave_cancellation, run_leave_accruals, save_or_submit_leave,
@@ -312,6 +312,12 @@ impl LeaveCommandRepository for FakeRepo {
             Ok(1)
         })
     }
+    fn insert_reservation<'a>(
+        &'a mut self,
+        _: &'a LeaveReservationWrite<'a>,
+    ) -> LeaveCommandFuture<'a, u64, Self::Error> {
+        Box::pin(async move { Ok(1) })
+    }
     fn accrual_due<'a>(
         &'a mut self,
         _: &'a str,
@@ -579,6 +585,7 @@ async fn create_is_idempotent_and_writes_once() {
         route: &mut route,
         approval: &mut approval,
         evidence: &mut evidence,
+        reservation_accounts: &[],
         now: NOW,
     })
     .await
@@ -592,6 +599,7 @@ async fn create_is_idempotent_and_writes_once() {
         route: &mut route,
         approval: &mut approval,
         evidence: &mut evidence,
+        reservation_accounts: &[],
         now: NOW,
     })
     .await
@@ -632,6 +640,7 @@ async fn submit_requires_the_requester_and_current_version() {
         route: &mut route,
         approval: &mut approval,
         evidence: &mut evidence,
+        reservation_accounts: &[],
         now: NOW,
     })
     .await
@@ -662,6 +671,7 @@ async fn submit_requires_the_requester_and_current_version() {
         route: &mut FakeRoute(LeaveRoute::default()),
         approval: &mut FakeApproval::default(),
         evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
         now: NOW,
     })
     .await
@@ -682,6 +692,7 @@ async fn submit_requires_the_requester_and_current_version() {
         route: &mut FakeRoute(LeaveRoute::default()),
         approval: &mut FakeApproval::default(),
         evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
         now: NOW,
     })
     .await
@@ -912,6 +923,7 @@ async fn default_ports_fail_closed() {
         route: &mut FakeRoute(LeaveRoute::default()),
         approval: &mut NoLeaveApprovalPort,
         evidence: &mut NoLeaveEvidencePort,
+        reservation_accounts: &[],
         now: NOW,
     })
     .await
