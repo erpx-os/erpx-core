@@ -393,11 +393,44 @@ pub struct StockCountLine {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountLotLine {
+    pub id: String,
+    pub lot_code: Option<String>,
+    pub serial_number: Option<String>,
+    pub source_lot_id: Option<String>,
+    pub snapshot_quantity_milli: i64,
+    pub counted_quantity_milli: i64,
+    pub snapshot_value_minor: i64,
+    pub counted_value_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountDecision {
+    pub id: String,
+    pub action: String,
+    pub actor_name: String,
+    pub reason: String,
+    pub reviewed_version: i64,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StockCountHistoryEntry {
+    pub id: String,
+    pub action: String,
+    pub actor_name: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StockCountDetail {
     pub count: StockCount,
     pub currency: String,
     pub quality_hold_id: Option<String>,
     pub lines: Vec<StockCountLine>,
+    pub lot_lines: Vec<StockCountLotLine>,
+    pub decisions: Vec<StockCountDecision>,
+    pub history: Vec<StockCountHistoryEntry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4396,6 +4429,90 @@ fn count_line_of(row: &Value) -> Option<StockCountLine> {
         || !bounded_at_least_zero(item.snapshot_value_minor)
         || !bounded_at_least_zero(item.counted_value_minor)
     {
+        return None;
+    }
+    Some(item)
+}
+
+fn count_lot_line_of(row: &Value) -> Option<StockCountLotLine> {
+    let id = req_text(row, "id")?;
+    if !valid_stock_id(&id) {
+        return None;
+    }
+    let tracking_mode = req_text(row, "tracking_mode")?;
+    let lot_code = opt_required_text(row, "lot_code", 200)?;
+    let serial_number = opt_required_text(row, "serial_number", 200)?;
+    let identity_ok = match tracking_mode.as_str() {
+        "lot" => lot_code.is_some(),
+        "serial" => serial_number.is_some(),
+        _ => false,
+    };
+    if !identity_ok {
+        return None;
+    }
+    let source_lot_id = match row.get("source_lot_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if valid_stock_id(value) => Some(value.clone()),
+        _ => return None,
+    };
+    let item = StockCountLotLine {
+        id,
+        lot_code,
+        serial_number,
+        source_lot_id,
+        snapshot_quantity_milli: req_minor(row, "snapshot_quantity_milli")?,
+        counted_quantity_milli: req_minor(row, "counted_quantity_milli")?,
+        snapshot_value_minor: req_minor(row, "snapshot_value_minor")?,
+        counted_value_minor: req_minor(row, "counted_value_minor")?,
+    };
+    if !bounded_at_least_zero(item.snapshot_quantity_milli)
+        || !bounded_at_least_zero(item.counted_quantity_milli)
+        || !bounded_at_least_zero(item.snapshot_value_minor)
+        || !bounded_at_least_zero(item.counted_value_minor)
+    {
+        return None;
+    }
+    Some(item)
+}
+
+fn count_decision_of(row: &Value) -> Option<StockCountDecision> {
+    let id = req_text(row, "id")?;
+    let action = req_text(row, "action")?;
+    let actor_name = req_text(row, "actor_name")?;
+    if !valid_stock_id(&id)
+        || !matches!(action.as_str(), "approve" | "post" | "reject" | "cancel")
+        || actor_name.is_empty()
+    {
+        return None;
+    }
+    let item = StockCountDecision {
+        id,
+        action,
+        actor_name,
+        reason: req_text(row, "reason")?,
+        reviewed_version: req_minor(row, "reviewed_version")?,
+        created_at: req_minor(row, "created_at")?,
+    };
+    if !transit_version_ok(item.reviewed_version) || !bounded_at_least_zero(item.created_at) {
+        return None;
+    }
+    Some(item)
+}
+
+fn count_history_entry_of(row: &Value) -> Option<StockCountHistoryEntry> {
+    let id = req_text(row, "id")?;
+    let action = req_text(row, "action")?;
+    let actor_name = req_text(row, "actor_name")?;
+    if !valid_stock_id(&id) || action.is_empty() || actor_name.is_empty() {
+        return None;
+    }
+    let item = StockCountHistoryEntry {
+        id,
+        action,
+        actor_name,
+        created_at: req_minor(row, "created_at")?,
+    };
+    if !bounded_at_least_zero(item.created_at) {
         return None;
     }
     Some(item)
@@ -9425,11 +9542,50 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                     })
                 })
                 .collect::<Result<Vec<StockCountLine>, SupplyError>>()?;
+            let lot_rows = data
+                .get("lotLines")
+                .and_then(Value::as_array)
+                .ok_or_else(|| SupplyError::Unavailable("missing lotLines".into()))?;
+            let lot_lines = lot_rows
+                .iter()
+                .map(|row| {
+                    count_lot_line_of(row).ok_or_else(|| {
+                        SupplyError::Unavailable("malformed stock count lot line row".into())
+                    })
+                })
+                .collect::<Result<Vec<StockCountLotLine>, SupplyError>>()?;
+            let decision_rows = data
+                .get("decisions")
+                .and_then(Value::as_array)
+                .ok_or_else(|| SupplyError::Unavailable("missing decisions".into()))?;
+            let decisions = decision_rows
+                .iter()
+                .map(|row| {
+                    count_decision_of(row).ok_or_else(|| {
+                        SupplyError::Unavailable("malformed stock count decision row".into())
+                    })
+                })
+                .collect::<Result<Vec<StockCountDecision>, SupplyError>>()?;
+            let history_rows = data
+                .get("history")
+                .and_then(Value::as_array)
+                .ok_or_else(|| SupplyError::Unavailable("missing history".into()))?;
+            let history = history_rows
+                .iter()
+                .map(|row| {
+                    count_history_entry_of(row).ok_or_else(|| {
+                        SupplyError::Unavailable("malformed stock count history row".into())
+                    })
+                })
+                .collect::<Result<Vec<StockCountHistoryEntry>, SupplyError>>()?;
             Ok(Some(StockCountDetail {
                 count,
                 currency,
                 quality_hold_id,
                 lines,
+                lot_lines,
+                decisions,
+                history,
             }))
         })
     }

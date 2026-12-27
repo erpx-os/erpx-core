@@ -27,7 +27,8 @@ use crate::port::{
     QualitySpecMetricInput, QualitySpecSaveInput, QualityWorkspace, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqReceipt, RfqSupplierOption, RfqTransitionInput, StockCount,
-    StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountPageQuery,
+    StockCountDecision, StockCountDetail, StockCountHistoryEntry, StockCountLine,
+    StockCountLotLine, StockCountOptions, StockCountPage, StockCountPageQuery,
     StockCountSaveAllocation,
     StockCountSaveInput, StockCountSaveLine, StockCountSaveSeed, StockCountTransitionInput,
     StockRegister, StockRegisterCount, StockRegisterLot, Supplier, SupplierPage,
@@ -8602,7 +8603,7 @@ fn count_lines_view(lines: Vec<StockCountLine>, currency: &str) -> Element {
                 {
                     let net = line
                         .counted_value_minor
-                        .saturating_sub(line.snapshot_value_minor);
+                        - line.snapshot_value_minor;
                     let sub = format!(
                         "{} on hand · {} counted",
                         qty_text(line.snapshot_quantity_milli, &line.unit),
@@ -8624,6 +8625,119 @@ fn count_lines_view(lines: Vec<StockCountLine>, currency: &str) -> Element {
     }
 }
 
+fn count_lot_identity(line: &StockCountLotLine) -> String {
+    line.lot_code
+        .clone()
+        .or_else(|| line.serial_number.clone())
+        .unwrap_or_else(|| line.id.clone())
+}
+
+fn count_lot_result(line: &StockCountLotLine) -> &'static str {
+    match (&line.source_lot_id, line.counted_quantity_milli) {
+        (None, _) => "Found during count",
+        (Some(_), 0) => "Depleted",
+        (Some(_), _) => "Adjusted",
+    }
+}
+
+fn count_lot_lines_view(detail: &StockCountDetail) -> Element {
+    if detail.lot_lines.is_empty() {
+        rsx! {}
+    } else {
+        rsx! {
+            h3 { class: "sup-h3", "Lot and serial count evidence" }
+            div { class: "sup-rows",
+                for line in detail.lot_lines.clone() {
+                    {
+                        let sub = format!(
+                            "{} recorded \u{b7} {} counted \u{b7} {}",
+                            plain_milli(line.snapshot_quantity_milli),
+                            plain_milli(line.counted_quantity_milli),
+                            count_lot_result(&line)
+                        );
+                        let net = line
+                            .counted_value_minor
+                            - line.snapshot_value_minor;
+                        rsx! {
+                            div { class: "sup-row", key: "{line.id}",
+                                span {
+                                    span { class: "sup-row-title", "{count_lot_identity(&line)}" }
+                                    span { class: "sup-row-sub", "{sub}" }
+                                }
+                                span { class: "sup-row-tag", "{money(net, &detail.currency)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn count_decisions_view(detail: &StockCountDetail) -> Element {
+    if detail.decisions.is_empty() {
+        rsx! {
+            h3 { class: "sup-h3", "Review decisions" }
+            p { class: "sup-muted", "No review decisions yet." }
+        }
+    } else {
+        rsx! {
+            h3 { class: "sup-h3", "Review decisions" }
+            div { class: "sup-rows",
+                for decision in detail.decisions.clone() {
+                    {
+                        let sub = format!(
+                            "{} \u{b7} Reviewed version {}",
+                            decision.reason, decision.reviewed_version
+                        );
+                        rsx! {
+                            div { class: "sup-row", key: "{decision.id}",
+                                span {
+                                    span { class: "sup-row-title", "{decision.action} \u{b7} {decision.actor_name}" }
+                                    span { class: "sup-row-sub", "{sub}" }
+                                }
+                                span { class: "sup-row-tag", "{landed_event_time(decision.created_at)}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn count_history_view(detail: &StockCountDetail) -> Element {
+    if detail.history.is_empty() {
+        rsx! {
+            h3 { class: "sup-h3", "Activity" }
+        }
+    } else {
+        rsx! {
+            h3 { class: "sup-h3", "Activity" }
+            div { class: "sup-rows",
+                for entry in detail.history.clone() {
+                    {
+                        let title = entry.action.replace('.', " ");
+                        let sub = format!(
+                            "{} \u{b7} {}",
+                            entry.actor_name,
+                            landed_event_time(entry.created_at)
+                        );
+                        rsx! {
+                            div { class: "sup-row", key: "{entry.id}",
+                                span {
+                                    span { class: "sup-row-title", "{title}" }
+                                    span { class: "sup-row-sub", "{sub}" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn count_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: StockCountDetail,
@@ -8631,12 +8745,18 @@ fn count_record_sections(
     current: bool,
 ) -> Element {
     let heading = if current { "Counted lines" } else { "" };
+    let lot_evidence = count_lot_lines_view(&detail);
+    let decisions = count_decisions_view(&detail);
+    let activity = count_history_view(&detail);
     rsx! {
         {count_detail_view(&detail)}
         h3 { class: "sup-h3", "{heading}" }
         {count_lines_view(detail.lines.clone(), &detail.currency)}
+        {lot_evidence}
         StockCountReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned: on_transitioned.clone() }
         StockCountTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_transitioned }
+        {decisions}
+        {activity}
     }
 }
 
@@ -26120,6 +26240,37 @@ mod tests {
     }
 
     #[test]
+    fn count_evidence_labels_mirror_legacy_sections() {
+        let found = StockCountLotLine {
+            id: "lot-line-1".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            source_lot_id: None,
+            snapshot_quantity_milli: 0,
+            counted_quantity_milli: 2_000,
+            snapshot_value_minor: 0,
+            counted_value_minor: 1_200,
+        };
+        assert_eq!(count_lot_identity(&found), "LOT-1");
+        assert_eq!(count_lot_result(&found), "Found during count");
+        let depleted = StockCountLotLine {
+            source_lot_id: Some("lot-1".to_owned()),
+            counted_quantity_milli: 0,
+            ..found.clone()
+        };
+        assert_eq!(count_lot_result(&depleted), "Depleted");
+        let serial = StockCountLotLine {
+            lot_code: None,
+            serial_number: Some("SN-9".to_owned()),
+            source_lot_id: Some("lot-2".to_owned()),
+            counted_quantity_milli: 1_000,
+            ..found
+        };
+        assert_eq!(count_lot_identity(&serial), "SN-9");
+        assert_eq!(count_lot_result(&serial), "Adjusted");
+    }
+
+    #[test]
     fn count_supplement_scope_rejects_stale_and_denied_detail() {
         let detail = StockCountDetail {
             count: StockCount {
@@ -26135,6 +26286,9 @@ mod tests {
             currency: "THB".to_owned(),
             quality_hold_id: None,
             lines: Vec::new(),
+            lot_lines: Vec::new(),
+            decisions: Vec::new(),
+            history: Vec::new(),
         };
         let stale_ok: (String, Result<Option<StockCountDetail>, SupplyError>) =
             ("count-1".to_owned(), Ok(Some(detail.clone())));

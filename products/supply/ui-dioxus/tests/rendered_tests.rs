@@ -23,7 +23,8 @@ use erpx_supply_product_ui::port::{
     QualityReceipt, Rfq, RfqActInput,
     RfqActReceipt, RfqCreateInput, RfqCurrentOffer,
     RfqDetail, RfqDetailLine, RfqPage, RfqReceipt, RfqSupplierOption, RfqSupplierOptions,
-    StockCount, StockCountDetail, StockCountLine, StockCountOptions, StockCountPage, StockCountPageQuery,
+    StockCount, StockCountDecision, StockCountDetail, StockCountHistoryEntry, StockCountLine,
+    StockCountLotLine, StockCountOptions, StockCountPage, StockCountPageQuery,
     StockCountSaveInput, StockCountSaveReceipt, StockCountSaveSeed, StockCountSaveSeedLine,
     StockRegister, StockRegisterCount, StockRegisterLot, StockRegisterTotals,
     StockCountTransitionInput, StockCountTransitionReceipt, SupplyError, SupplyPort, Transit,
@@ -1018,6 +1019,30 @@ fn sample_count_detail(count: &StockCount) -> StockCountDetail {
             counted_quantity_milli: 9_000,
             snapshot_value_minor: 60_000,
             counted_value_minor: 54_000,
+        }],
+        lot_lines: vec![StockCountLotLine {
+            id: "lotline1".to_owned(),
+            lot_code: Some("LOT-1".to_owned()),
+            serial_number: None,
+            source_lot_id: Some("lot1".to_owned()),
+            snapshot_quantity_milli: 10_000,
+            counted_quantity_milli: 9_000,
+            snapshot_value_minor: 60_000,
+            counted_value_minor: 54_000,
+        }],
+        decisions: vec![StockCountDecision {
+            id: "dec1".to_owned(),
+            action: "approve".to_owned(),
+            actor_name: "Bee".to_owned(),
+            reason: "Verified".to_owned(),
+            reviewed_version: 2,
+            created_at: 1_799_971_200_000,
+        }],
+        history: vec![StockCountHistoryEntry {
+            id: "hist1".to_owned(),
+            action: "inventory.count.submit".to_owned(),
+            actor_name: "Bee".to_owned(),
+            created_at: 1_799_971_200_000,
         }],
     }
 }
@@ -3230,6 +3255,16 @@ fn stock_count_record_renders_detail_and_lines() {
     assert_has(&rendered, "Counted lines");
     assert_has(&rendered, "Chairs");
     assert_has(&rendered, "10 pcs on hand · 9 pcs counted");
+    assert_has(&rendered, "Lot and serial count evidence");
+    assert_has(&rendered, "LOT-1");
+    assert_has(&rendered, "10 recorded · 9 counted · Adjusted");
+    assert_has(&rendered, "Review decisions");
+    assert_has(&rendered, "approve · Bee");
+    assert_has(&rendered, "Verified · Reviewed version 2");
+    assert_has(&rendered, "2027-01-15 00:00");
+    assert_has(&rendered, "Activity");
+    assert_has(&rendered, "inventory count submit");
+    assert!(rendered.texts.iter().filter(|text| text.as_str() == "-60.00 THB").count() >= 2);
 }
 
 #[test]

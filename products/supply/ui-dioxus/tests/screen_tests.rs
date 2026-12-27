@@ -18,7 +18,8 @@ use erpx_supply_product_ui::port::{
     QualityDetail, QualityHoldRow, Rfq, RfqActInput,
     RfqCreateInput, RfqCreateLine,
     RfqCurrentOffer, RfqDetail, RfqDetailLine, RfqOfferInput, RfqOfferLineInput, RfqPage,
-    RfqSupplierOption, RfqTransitionInput, StockCount, StockCountDetail, StockCountLine,
+    RfqSupplierOption, RfqTransitionInput, StockCount, StockCountDecision, StockCountDetail,
+    StockCountHistoryEntry, StockCountLine, StockCountLotLine,
     StockCountOptions,
     StockCountPageQuery,
     StockCountSaveInput, StockRegister, StockRegisterCount, StockRegisterLot, StockRegisterTotals,
@@ -614,6 +615,9 @@ fn sample_count_detail() -> StockCountDetail {
         currency: "THB".to_owned(),
         quality_hold_id: None,
         lines: Vec::new(),
+        lot_lines: Vec::new(),
+        decisions: Vec::new(),
+        history: Vec::new(),
     }
 }
 
@@ -1226,7 +1230,7 @@ fn http_get_bill_detail_parse_and_url() {
 fn http_get_stock_count_detail_parse_and_url() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB"},"lines":[{"product_id":"prod1","description":"Chairs","unit":"pcs","snapshot_quantity_milli":10000,"counted_quantity_milli":9000,"snapshot_value_minor":600,"counted_value_minor":540}],"lotLines":[],"history":[],"decisions":[]}}"#,
+        r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB"},"lines":[{"product_id":"prod1","description":"Chairs","unit":"pcs","snapshot_quantity_milli":10000,"counted_quantity_milli":9000,"snapshot_value_minor":600,"counted_value_minor":540}],"lotLines":[{"id":"lotline1","count_line_id":"line1","source_lot_id":"lot1","result_lot_id":"lot1","tracking_mode":"lot","lot_code":"LOT-1","serial_number":null,"snapshot_quantity_milli":10000,"counted_quantity_milli":9000,"snapshot_value_minor":600,"counted_value_minor":540}],"history":[{"id":"hist1","action":"inventory.count.submit","actor_name":"Bee","created_at":1799971200000}],"decisions":[{"id":"dec1","count_id":"cnt1","command_id":"cmd1","action":"approve","actor_id":"u1","actor_name":"Bee","reviewed_version":2,"reason":"Verified","created_at":1799971200000}]}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_stock_count_detail("cnt1")).expect("count detail");
@@ -1237,6 +1241,14 @@ fn http_get_stock_count_detail_parse_and_url() {
     assert_eq!(detail.quality_hold_id, None);
     assert_eq!(detail.lines.len(), 1);
     assert_eq!(detail.lines[0].counted_quantity_milli, 9000);
+    assert_eq!(detail.lot_lines.len(), 1);
+    assert_eq!(detail.lot_lines[0].lot_code.as_deref(), Some("LOT-1"));
+    assert_eq!(detail.lot_lines[0].counted_quantity_milli, 9000);
+    assert_eq!(detail.decisions.len(), 1);
+    assert_eq!(detail.decisions[0].action, "approve");
+    assert_eq!(detail.decisions[0].reviewed_version, 2);
+    assert_eq!(detail.history.len(), 1);
+    assert_eq!(detail.history[0].action, "inventory.count.submit");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -1275,6 +1287,22 @@ fn http_get_stock_count_detail_allowed_then_wrong_id_rejected() {
         );
         assert_eq!(header(&call.2, "x-erpx-context-company"), Some("co1"));
     }
+}
+
+#[test]
+fn http_get_stock_count_detail_malformed_sections_fail_closed() {
+    let bad_decision = r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB"},"lines":[],"lotLines":[],"history":[],"decisions":[{"id":"dec1","action":"explode","actor_name":"Bee","reason":"Verified","reviewed_version":2,"created_at":1799971200000}]}}"#.to_owned();
+    let bad_lot = r#"{"data":{"count":{"id":"cnt1","number":"SC-1","status":"draft","version":2,"warehouse_name":"Main","count_date":"2027-01-15","reason":"cycle","net_value_minor":500,"currency":"THB"},"lines":[],"lotLines":[{"id":"lotline1","tracking_mode":"serial","serial_number":null,"snapshot_quantity_milli":0,"counted_quantity_milli":1000,"snapshot_value_minor":0,"counted_value_minor":10}],"history":[],"decisions":[]}}"#.to_owned();
+    let rec = SeqRec::new(vec![(200, bad_decision), (200, bad_lot)]);
+    let port = seq_http(rec);
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt1")).expect_err("bad decision action must fail"),
+        SupplyError::Unavailable("malformed stock count decision row".to_owned())
+    );
+    assert_eq!(
+        run(port.get_stock_count_detail("cnt1")).expect_err("serial lot without serial must fail"),
+        SupplyError::Unavailable("malformed stock count lot line row".to_owned())
+    );
 }
 
 #[test]
@@ -6522,6 +6550,9 @@ fn alias_count(id: &str, number: &str) -> StockCountDetail {
             snapshot_value_minor: 60_000,
             counted_value_minor: 54_000,
         }],
+        lot_lines: Vec::new(),
+        decisions: Vec::new(),
+        history: Vec::new(),
     }
 }
 
