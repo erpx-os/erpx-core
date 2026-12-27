@@ -146,13 +146,13 @@ export function supportExecutiveMainEvidenceSources(db: SqlDatabase) {
             return { rows };
         }, async factsSearchSupportTicketEvidence(input: { filters: { from: string; to: string; currency: string }; query: string; limit: number; metric: "open-support-tickets" | "overdue-support-sla"; cursor?: string | undefined }, cursor: SupportEvidenceCursor, overdue: boolean, actor: WorkContext): Promise<{ rows: SupportTicketEvidenceRow[] }> {
             if (!(await nativeSupportRuntime(actor, db).purchase(overdue ? "support.sla" : "support.tickets")).history) return { rows: [] };
-            const source = await supportTicketSourceIdSets(actor, db);
+            const source = await supportTicketSourceIdSets(actor, db, headers);
             const optional = (value: string) => value || null;
             const rows = (await nativeSupportReadAll<SupportTicketEvidenceRow>(overdue ? "support_rd_exec_ticket_evidence_search_overdue" : "support_rd_exec_ticket_evidence_search_open", [...supportEvidenceScope(actor), actor.assignmentId, actor.userId, actor.role, JSON.stringify(source.posSale), JSON.stringify(source.asset), JSON.stringify(source.pmsRecord), optional(input.query), optional(input.query), ...supportEvidenceCursorValues(cursor), input.limit + 1], db)).results;
             return { rows };
         }, async factsReadSupportTicketEvidence(overdue: boolean, metric: "open-support-tickets" | "overdue-support-sla", id: string, actor: WorkContext): Promise<{ row: SupportTicketEvidenceRow | null }> {
             if (!(await nativeSupportRuntime(actor, db).purchase(overdue ? "support.sla" : "support.tickets")).history) return { row: null };
-            const source = await supportTicketSourceIdSets(actor, db);
+            const source = await supportTicketSourceIdSets(actor, db, headers);
             const row = (await nativeSupportReadAll<SupportTicketEvidenceRow>(overdue ? "support_rd_exec_ticket_evidence_read_overdue" : "support_rd_exec_ticket_evidence_read_open", [id, ...supportEvidenceScope(actor), actor.assignmentId, actor.userId, actor.role, JSON.stringify(source.posSale), JSON.stringify(source.asset), JSON.stringify(source.pmsRecord)], db)).results[0] ?? null;
             return { row };
         } };

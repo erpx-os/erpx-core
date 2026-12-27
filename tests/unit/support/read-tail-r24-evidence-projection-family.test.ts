@@ -61,7 +61,7 @@ describe('Support read-tail r24 evidence projection family', () => {
     test('runtime consumer selects one closed kind per ticket search variant', () => {
         expect(evidence).toContain('"support_rd_exec_ticket_evidence_search_overdue" : "support_rd_exec_ticket_evidence_search_open"');
         expect(evidence).toContain('JSON.stringify(source.posSale), JSON.stringify(source.asset), JSON.stringify(source.pmsRecord)');
-        expect(evidence).toContain('supportTicketSourceIdSets(actor, db)');
+        expect(evidence.split('supportTicketSourceIdSets(actor, db, headers)')).toHaveLength(3);
     });
 
     test('runtime consumer selects the native by-id read kind and preserves bind order', () => {

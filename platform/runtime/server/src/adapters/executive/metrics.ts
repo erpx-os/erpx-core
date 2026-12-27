@@ -108,7 +108,7 @@ export async function readSupportExecutiveMetricProjection(sourceDb: SqlDatabase
     const overdue = id === "overdue-support-sla" ? 1 : 0;
     let plan: { values: readonly unknown[]; results: RawMetricRow[] };
     if (ticket) {
-        const source = await supportTicketSourceIdSets(a, sourceDb);
+        const source = await supportTicketSourceIdSets(a, sourceDb, headers);
         plan = await nativeSupportReadPlan<RawMetricRow>("support_rd_exec_ticket_metric", [label, label, label, overdue, a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role, JSON.stringify(source.posSale), JSON.stringify(source.asset), JSON.stringify(source.pmsRecord), overdue], sourceDb);
     } else {
         plan = await nativeSupportReadPlan<RawMetricRow>("support_rd_exec_incident_metric", [label, label, label, label, a.companyId, a.branchId, a.branchId, a.departmentId, a.departmentId, a.assignmentId, a.userId, a.role], sourceDb);

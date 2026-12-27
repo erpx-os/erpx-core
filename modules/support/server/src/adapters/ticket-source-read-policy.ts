@@ -2,7 +2,6 @@ import type { WorkContext } from "@erpx/identity-access-server/public/authorizat
 import type { SqlDatabase } from "@erpx/platform-runtime-server/public/runtime/types";
 import { readableRecordSourceIds as posSources } from "@erpx/pos-server/public/records-source-facts";
 import { readablePmsSourceIds } from "@erpx/pms-server/public/pms/source";
-import { headers } from 'next/headers';
 import { createHash } from 'node:crypto';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { posPackageEnforcementMode } from "@erpx/commercial-server/public/development-package-enforcement";
@@ -48,7 +47,7 @@ function assetIdsConfig(raw: string): AssetIdsSettings {
     }
     return value as AssetIdsSettings;
 }
-async function readAssetSources(settings: AssetIdsSettings, actor: WorkContext, incoming: Headers): Promise<{ ids: string[]; digest: string }> {
+async function readAssetSources(settings: AssetIdsSettings, actor: WorkContext, incoming: Pick<Headers, 'get'>): Promise<{ ids: string[]; digest: string }> {
     const target = settings.holdings.find(h => h.holdingSlug === actor.holdingSlug && h.holdingId === actor.holdingId);
     if (!target || !actor.authority || !actor.iam) return fail(409, 'WORK_CONTEXT_CHANGED');
     const host = incoming.get('host');
@@ -104,11 +103,12 @@ async function readAssetSources(settings: AssetIdsSettings, actor: WorkContext, 
     image.sort((a, b) => a[0].localeCompare(b[0]));
     return { ids, digest: createHash('sha256').update(JSON.stringify(image)).digest('hex') };
 }
-async function nativeAssetSourceIds(actor: WorkContext): Promise<string[]> {
+type ReadIncoming = () => Promise<Pick<Headers, 'get'>>;
+async function nativeAssetSourceIds(actor: WorkContext, request: ReadIncoming): Promise<string[]> {
     const raw = process.env.ERPX_NATIVE_ASSETS_CONFIG;
     if (raw === undefined) return fail(503, 'NATIVE_ASSET_SOURCE_READ_UNAVAILABLE');
     const settings = assetIdsConfig(raw);
-    const incoming = await headers();
+    const incoming = await request();
     const first = await readAssetSources(settings, actor, incoming);
     // Recheck the native source set: a changed digest fails closed rather than
     // widening or narrowing an aggregate reader's source authority.
@@ -124,9 +124,9 @@ async function nativeAssetSourceIds(actor: WorkContext): Promise<string[]> {
  * adapter emits no owner SQL and only the resulting ids cross to the native
  * read as scalar JSON binds. Denied ports gate on their structured `denied`
  * flag; their sentinel sql text is never inspected or executed here. */
-export async function supportTicketSourceIdSets(actor: WorkContext, db: SqlDatabase) {
+export async function supportTicketSourceIdSets(actor: WorkContext, db: SqlDatabase, request: ReadIncoming) {
   const [pos, asset, pms] = await Promise.all([
-    posSources(actor), nativeAssetSourceIds(actor), readablePmsSourceIds(actor),
+    posSources(actor), nativeAssetSourceIds(actor, request), readablePmsSourceIds(actor),
   ]);
   const posIds = async (): Promise<string[]> => {
     if (pos.denied) return [];
