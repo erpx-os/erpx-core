@@ -1116,6 +1116,11 @@ pub fn build_lead_filter(search: &str, stage: &str) -> Result<(String, Option<St
     Ok((search.to_owned(), Some(stage.to_owned())))
 }
 
+fn search_key(key: &Key) -> bool {
+    matches!(key, Key::Named(NamedKey::Enter))
+        || matches!(key, Key::Character(text) if text.as_str() == " ")
+}
+
 pub fn append_leads(into: &mut Vec<Lead>, page: &LeadPage) {
     for lead in &page.items {
         if !into.iter().any(|seen| seen.id == lead.id) {
@@ -8903,6 +8908,16 @@ fn ScopedLeadList(port: HomePort, holding_slug: String) -> Element {
                         class: "crm-btn",
                         type: "button",
                         onclick: move |_| apply_filter.call(()),
+                        onkeydown: move |evt| {
+                            let key = evt.key();
+                            if search_key(&key) {
+                                evt.prevent_default();
+                                evt.stop_propagation();
+                                if !evt.is_auto_repeating() {
+                                    apply_filter.call(());
+                                }
+                            }
+                        },
                         "Search"
                     }
                     button {
@@ -11499,6 +11514,37 @@ mod tests {
         assert!(build_lead_filter("a\u{1}b", "").is_err());
         assert!(build_lead_filter(&"x".repeat(LEAD_SEARCH_LIMIT + 1), "").is_err());
         assert!(build_lead_filter(&"ก".repeat(LEAD_SEARCH_LIMIT), "won").is_ok());
+    }
+
+    #[test]
+    fn lead_search_key_matches_enter_and_space_only() {
+        use super::search_key;
+        use dioxus::prelude::{Key, NamedKey};
+        assert!(search_key(&Key::Named(NamedKey::Enter)));
+        assert!(search_key(&Key::Character(" ".to_owned())));
+        assert!(!search_key(&Key::Character("a".to_owned())));
+        assert!(!search_key(&Key::Named(NamedKey::Escape)));
+        assert!(!search_key(&Key::Named(NamedKey::Tab)));
+        assert!(!search_key(&Key::Named(NamedKey::ArrowDown)));
+    }
+
+    #[test]
+    fn lead_search_button_keydown_precedes_default_activation() {
+        let src = include_str!("screens.rs");
+        let start = src.find("fn ScopedLeadList").expect("ScopedLeadList");
+        let rest = &src[start..];
+        let end = rest.find("\"Capture lead\"").expect("capture button");
+        let slice = &rest[..end];
+        assert!(slice.contains("onclick: move |_| apply_filter.call(())"));
+        let key_start = slice.find("onkeydown:").expect("search onkeydown");
+        let keys = &slice[key_start..];
+        assert!(keys.contains("search_key(&key)"));
+        assert!(keys.contains("evt.prevent_default()"));
+        assert!(keys.contains("evt.stop_propagation()"));
+        assert!(keys.contains("evt.is_auto_repeating()"));
+        let blocked = keys.find("evt.prevent_default()").expect("prevent_default");
+        let applied = keys.find("apply_filter.call(())").expect("apply_filter");
+        assert!(blocked < applied);
     }
 
     #[test]
