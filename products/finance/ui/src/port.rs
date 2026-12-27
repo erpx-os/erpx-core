@@ -65,6 +65,25 @@ pub struct DocumentInvoicePage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivableAgingBucketRow {
+    pub id: String,
+    pub number: String,
+    pub counterparty: String,
+    pub currency: String,
+    pub due_date: String,
+    pub bucket: String,
+    pub as_of: String,
+    pub outstanding_minor: i64,
+    pub legacy_date_evidence: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivableAgingBucketPage {
+    pub items: Vec<ReceivableAgingBucketRow>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JournalPage {
     pub items: Vec<Journal>,
     pub next_cursor: Option<String>,
@@ -4791,6 +4810,27 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn list_receivable_aging_bucket<'a>(
+        &'a self,
+        bucket: &'a str,
+        as_of: &'a str,
+    ) -> Fut<'a, ReceivableAgingBucketPage> {
+        Box::pin(async move {
+            if !matches!(bucket, "current" | "1-30" | "31-60" | "61-90" | "90+") {
+                return Err(FinanceError::Invalid(
+                    "choose a receivable aging bucket".into(),
+                ));
+            }
+            if !valid_date(as_of.trim()) {
+                return Err(FinanceError::Invalid(
+                    "Use a valid aging date (YYYY-MM-DD).".into(),
+                ));
+            }
+            Err(FinanceError::Unavailable(
+                "receivable aging bucket is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>>;
     fn list_journals<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, JournalPage>;
     fn get_journal<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Journal>>;
@@ -7240,6 +7280,51 @@ impl<T: Transport> HttpFinancePort<T> {
             next_cursor: next,
             access,
         })
+    }
+
+    fn receivable_aging_bucket_data(
+        &self,
+        bucket: &str,
+        as_of: &str,
+    ) -> Result<ReceivableAgingBucketPage, FinanceError> {
+        if !matches!(bucket, "current" | "1-30" | "31-60" | "61-90" | "90+") {
+            return Err(FinanceError::Invalid(
+                "choose a receivable aging bucket".into(),
+            ));
+        }
+        let as_of = as_of.trim();
+        if !valid_date(as_of) {
+            return Err(FinanceError::Invalid(
+                "Use a valid aging date (YYYY-MM-DD).".into(),
+            ));
+        }
+        let suffix = format!("/invoices/aging?kind=receivable&asOf={}", escape(as_of));
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let reply = self.get(&suffix)?;
+        invoice_page_context_of(&reply.body, company.as_deref(), user.as_deref())?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing invoice aging list".into()))?;
+        for row in rows {
+            row_company_scoped(row, company.as_deref(), "invoice aging row")?;
+        }
+        let malformed = || FinanceError::Unavailable("malformed invoice aging row".into());
+        let mut items = Vec::new();
+        for row in rows {
+            let parsed = receivable_aging_bucket_of(row, as_of).ok_or_else(malformed)?;
+            if parsed.bucket == bucket {
+                items.push(parsed);
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        if items.iter().any(|item| !seen.insert(item.id.clone())) {
+            return Err(malformed());
+        }
+        let access = access_of_body(&reply.body).unwrap_or_default();
+        Ok(ReceivableAgingBucketPage { items, access })
     }
 
     fn journal_page(&self, cursor: Option<&str>) -> Result<JournalPage, FinanceError> {
@@ -10505,6 +10590,40 @@ fn opt_str(row: &Value, key: &str) -> Option<String> {
         Some(Value::String(value)) => Some(value.clone()),
         Some(_) => None,
     }
+}
+
+fn receivable_aging_bucket_of(row: &Value, as_of: &str) -> Option<ReceivableAgingBucketRow> {
+    if req_text(row, "kind").as_deref() != Some("receivable") {
+        return None;
+    }
+    let bucket = req_text(row, "bucket")?;
+    if !matches!(bucket.as_str(), "current" | "1-30" | "31-60" | "61-90" | "90+") {
+        return None;
+    }
+    let returned_as_of = req_text(row, "asOf").or_else(|| req_text(row, "as_of"))?;
+    if returned_as_of != as_of {
+        return None;
+    }
+    let due_date = req_text(row, "due_date")?;
+    if !valid_date(&due_date) {
+        return None;
+    }
+    let legacy_date_evidence = match row.get("legacy_date_evidence") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(_) => return None,
+    };
+    Some(ReceivableAgingBucketRow {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        number: req_text(row, "invoice_number")?,
+        counterparty: req_text(row, "party_name")?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        due_date,
+        bucket,
+        as_of: returned_as_of,
+        outstanding_minor: req_minor(row, "outstanding_minor").filter(|value| *value > 0)?,
+        legacy_date_evidence,
+    })
 }
 
 fn document_invoice_of(row: &Value, kind: &str) -> Option<DocumentInvoice> {
@@ -22153,6 +22272,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.document_invoice_page_data(kind, cursor) })
     }
 
+    fn list_receivable_aging_bucket<'a>(
+        &'a self,
+        bucket: &'a str,
+        as_of: &'a str,
+    ) -> Fut<'a, ReceivableAgingBucketPage> {
+        Box::pin(async move { self.receivable_aging_bucket_data(bucket, as_of) })
+    }
+
     fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>> {
         Box::pin(async move { Ok(self.invoice_by_id(id)?.map(|detail| detail.invoice)) })
     }
@@ -23787,6 +23914,97 @@ mod detail_tests {
             run(held(journal_detail.to_owned()).with_context_user("u-1").get_journal_detail("j1"))
                 .expect_err("foreign journal user"),
             stale
+        );
+    }
+
+    #[test]
+    fn receivable_bucket_http_filters_posted_settlement_balance() {
+        let body = r#"{"data":[{"id":"inv-1","company_id":"co-a","invoice_number":"AR-1","party_name":"CustomerCo","party_code":"CUS-1","kind":"receivable","status":"partially_paid","due_date":"2026-03-01","total_minor":100000,"outstanding_minor":60000,"currency":"THB","bucket":"31-60","asOf":"2026-04-15","as_of":"2026-04-15","legacy_date_evidence":false},{"id":"inv-2","company_id":"co-a","invoice_number":"AR-2","party_name":"OtherCustomer","party_code":"CUS-2","kind":"receivable","status":"posted","due_date":"2026-02-01","total_minor":50000,"outstanding_minor":50000,"currency":"THB","bucket":"61-90","asOf":"2026-04-15","as_of":"2026-04-15","legacy_date_evidence":true}],"context":{"companyId":"co-a","userId":"u-1","permissions":["finance.read"]}}"#;
+        let (port, seen) = get_port(vec![reply(body)]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
+        let page = run(port.list_receivable_aging_bucket("31-60", "2026-04-15"))
+            .expect("receivable bucket after partial settlement");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "inv-1");
+        assert_eq!(page.items[0].number, "AR-1");
+        assert_eq!(page.items[0].outstanding_minor, 60000);
+        assert_eq!(page.items[0].bucket, "31-60");
+        assert_eq!(page.items[0].as_of, "2026-04-15");
+        assert!(!page.items[0].legacy_date_evidence);
+        assert!(page.access.read && !page.access.can_write());
+        let calls = seen.lock().expect("lock");
+        assert!(
+            calls[0].contains("/invoices/aging?kind=receivable&asOf=2026-04-15"),
+            "{}",
+            calls[0]
+        );
+        drop(calls);
+        let (port, _seen) = get_port(vec![reply(body)]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
+        let page = run(port.list_receivable_aging_bucket("61-90", "2026-04-15"))
+            .expect("receivable bucket 61-90");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "inv-2");
+        assert!(page.items[0].legacy_date_evidence);
+    }
+
+    #[test]
+    fn receivable_bucket_http_rejects_foreign_and_bad_inputs() {
+        let authorized = |row_kind: &str, company_id: &str, context_company: &str| {
+            let body = format!(
+                r#"{{"data":[{{"id":"inv-1","company_id":"{company_id}","invoice_number":"AR-1","party_name":"CustomerCo","party_code":"CUS-1","kind":"{row_kind}","status":"partially_paid","due_date":"2026-03-01","total_minor":100000,"outstanding_minor":60000,"currency":"THB","bucket":"31-60","asOf":"2026-04-15","as_of":"2026-04-15","legacy_date_evidence":false}}],"context":{{"companyId":"{context_company}","userId":"u-1","permissions":["finance.read"]}}}}"#
+            );
+            let (port, seen) = get_port(vec![reply(&body)]);
+            let port = port
+                .with_context(
+                    Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+                )
+                .with_context_user("u-1");
+            (port, seen)
+        };
+        let malformed = FinanceError::Unavailable("malformed invoice aging row".into());
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let (port, _seen) = authorized("payable", "co-a", "co-a");
+        assert_eq!(
+            run(port.list_receivable_aging_bucket("31-60", "2026-04-15"))
+                .expect_err("wrong kind receivable"),
+            malformed
+        );
+        let (port, _seen) = authorized("receivable", "co-b", "co-a");
+        assert_eq!(
+            run(port.list_receivable_aging_bucket("31-60", "2026-04-15"))
+                .expect_err("foreign row"),
+            stale
+        );
+        let (port, _seen) = authorized("receivable", "co-a", "co-b");
+        assert_eq!(
+            run(port.list_receivable_aging_bucket("31-60", "2026-04-15"))
+                .expect_err("foreign context"),
+            stale
+        );
+        let (port, seen) = authorized("receivable", "co-a", "co-a");
+        assert_eq!(
+            run(port.list_receivable_aging_bucket("91+", "2026-04-15")).expect_err("invalid bucket"),
+            FinanceError::Invalid("choose a receivable aging bucket".into())
+        );
+        assert_eq!(
+            run(port.list_receivable_aging_bucket("31-60", "2026-02-30")).expect_err("invalid date"),
+            FinanceError::Invalid("Use a valid aging date (YYYY-MM-DD).".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+        assert!(matches!(
+            run(SummaryOnly.list_receivable_aging_bucket("31-60", "2026-04-15"))
+                .expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+        assert_eq!(
+            run(SummaryOnly.list_receivable_aging_bucket("91+", "2026-04-15"))
+                .expect_err("default invalid bucket"),
+            FinanceError::Invalid("choose a receivable aging bucket".into())
         );
     }
 

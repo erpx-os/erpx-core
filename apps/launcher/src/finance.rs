@@ -355,6 +355,15 @@ fn clean_id(text: &str) -> Option<String> {
     id_ok(text).then(|| text.to_owned())
 }
 
+fn aging_bucket_id_ok(text: &str) -> bool {
+    id_ok(text) || text.trim() == "90+"
+}
+
+fn clean_aging_bucket_id(text: &str) -> Option<String> {
+    let text = text.trim();
+    aging_bucket_id_ok(text).then(|| text.to_owned())
+}
+
 fn detail_stamp(context: &erpx_client::Context, user: Option<&str>) -> String {
     erpx_client::ContextIdentity::stamp_with_user(&Some(context.clone()), user)
 }
@@ -1095,7 +1104,7 @@ fn entry_for_aging_bucket(path: &str, slug: &str) -> Option<Entry> {
         return Some(Entry::Unavailable);
     }
     let id = parts[id_at];
-    if id.trim() != id || !id_ok(id) {
+    if id.trim() != id || !aging_bucket_id_ok(id) {
         return Some(Entry::Unavailable);
     }
     let section = if parts.len() == id_at + 2 {
@@ -2905,7 +2914,11 @@ fn lookup(
     text: Signal<String>,
     picked: Signal<Option<String>>,
 ) -> Element {
-    lookup_with(title, open, text, picked, None, None)
+    lookup_with(title, open, text, picked, None, None, false)
+}
+
+fn aging_bucket_lookup(text: Signal<String>, picked: Signal<Option<String>>) -> Element {
+    lookup_with("Aging bucket", "Open aging bucket", text, picked, None, None, true)
 }
 
 fn cash_forecast_lookup(
@@ -2921,6 +2934,7 @@ fn cash_forecast_lookup(
         picked,
         Some(chart),
         Some(as_of),
+        false,
     )
 }
 
@@ -2931,6 +2945,7 @@ fn lookup_with(
     mut picked: Signal<Option<String>>,
     clear_chart: Option<Signal<Option<String>>>,
     clear_as_of: Option<Signal<Option<String>>>,
+    allow_plus: bool,
 ) -> Element {
     let value = text.read().clone();
     rsx! {
@@ -2946,7 +2961,11 @@ fn lookup_with(
                     oninput: move |evt| text.set(evt.value()),
                     onkeydown: move |event| {
                         if event.key() == Key::Named(NamedKey::Enter) {
-                            if let Some(query) = clean_id(&text.read()) {
+                            if let Some(query) = if allow_plus {
+                                clean_aging_bucket_id(&text.read())
+                            } else {
+                                clean_id(&text.read())
+                            } {
                                 picked.set(Some(query));
                                 if let Some(mut cleared) = clear_chart {
                                     cleared.set(None);
@@ -2961,9 +2980,13 @@ fn lookup_with(
                 button {
                     class: "fin-btn fin-btn-ghost",
                     type: "button",
-                    disabled: !id_ok(&value),
+                    disabled: !(id_ok(&value) || (allow_plus && value.trim() == "90+")),
                     onclick: move |_| {
-                        if let Some(query) = clean_id(&text.read()) {
+                        if let Some(query) = if allow_plus {
+                            clean_aging_bucket_id(&text.read())
+                        } else {
+                            clean_id(&text.read())
+                        } {
                             picked.set(Some(query));
                             if let Some(mut cleared) = clear_chart {
                                 cleared.set(None);
@@ -5505,7 +5528,7 @@ pub fn FinanceStandalone() -> Element {
             }
         },
         Screen::AgingBucket => rsx! {
-            { lookup("Aging bucket", "Open aging bucket", aging_bucket_text, aging_bucket_id) }
+            { aging_bucket_lookup(aging_bucket_text, aging_bucket_id) }
             if let Some(id) = &open_aging_bucket {
                 div { key: "{aging_bucket_key}",
                     AgingBucketView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_aging_bucket_section.clone() }
@@ -5657,7 +5680,7 @@ pub fn FinanceStandalone() -> Element {
 mod screen_tests {
     use super::{
         AppView, Entry, FinancePort, Gate, Link, Port, RET_DEFAULT, SCREEN_TAB_IDS, Screen,
-        accrual_section, clean_id, detail_key, detail_stamp, entry_for, expense_ret_href, follow,
+        accrual_section, clean_aging_bucket_id, clean_id, detail_key, detail_stamp, entry_for, expense_ret_href, follow,
         gate, id_ok, launch_key, pct_decode, port_scope, ret_filters, role_choice_key, rove,
     };
     use crate::role_choice::RoleEntry;
@@ -6964,6 +6987,40 @@ mod screen_tests {
         assert!(source.contains("entry_for_aging_bucket(path, slug)"));
         assert!(source.contains("Link::AgingBucket(id.to_owned(), section)"));
         assert!(source.contains("AgingBucketRecordSection(port.0, slug, id, Some(section))"));
+    }
+
+    #[test]
+    fn canonical_aging_bucket_ninety_plus_opens_and_bad_plus_forms_fail_closed() {
+        let plus = Entry::Link(Link::AgingBucket("90+".to_owned(), "overview".to_owned()));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/finance/accounting/records/aging_bucket/90+/overview".to_owned())
+            ),
+            plus
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/finance/accounting/records/aging_bucket/90+".to_owned())
+            ),
+            plus
+        );
+        for bad in ["90++", "90%", "90%2B", "+90", "90+ "] {
+            assert_eq!(
+                entry_for(
+                    "acme",
+                    Some(format!(
+                        "/holdings/acme/finance/accounting/records/aging_bucket/{bad}/overview"
+                    ))
+                ),
+                Entry::Unavailable,
+                "{bad}"
+            );
+        }
+        assert!(clean_aging_bucket_id("90+").is_some());
+        assert!(clean_aging_bucket_id("90++").is_none());
+        assert!(clean_aging_bucket_id("bucket-1").is_some());
     }
 
     #[test]

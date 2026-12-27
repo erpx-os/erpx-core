@@ -21,6 +21,7 @@ pub use port::{
     DueDraftScheduleInput, EditedJournal, EngineWorkspace, ExpenseCreateInput, FinanceError, FinancePort,
     HttpFinancePort, Invoice,
     InvoiceDetail, InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine,
+    ReceivableAgingBucketPage, ReceivableAgingBucketRow,
     JournalLineDraft, JournalPage, AllocatedPayment, Payment, PaymentAllocation, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodClosePeriod, PeriodCloseReadiness,
     PeriodCloseResult, PeriodCloseWorkspace,
