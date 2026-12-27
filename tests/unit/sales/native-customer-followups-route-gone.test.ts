@@ -63,7 +63,7 @@ describe('L07 customer-followups route-gone (native-owned)', () => {
     const strictClient = read('modules/sales/ui/src/public/native-sales-followups.ts');
     expect(presenter).not.toContain('customerFollowupDetail');
     expect(presenter).not.toContain('@erpx/sales-server/public/customer-followups');
-    expect(presenter).toContain('nativeCustomerFollowupDetailRead(a,id,await headers())');
+    expect(presenter).toContain('nativeCustomerFollowupDetailRead(a,id,(await currentSession()).requestHeaders)');
     expect(strictClient).toContain('nativeCustomerFollowupDetailRead');
     expect(strictClient).toContain('client.detail(incoming, pageContext(actor), id, signal)');
     expect(detailDomain).toContain('pub const DETAIL_PATH: &str = "/api/v1/holdings/{holding_slug}/customer-followups/{followup_id}"');

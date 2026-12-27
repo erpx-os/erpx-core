@@ -1,6 +1,6 @@
 import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-registry";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import {
@@ -8,7 +8,6 @@ import {
   nativeMarketingLeadFailure,
 } from "@erpx/marketing-ui/public/native-marketing-lead";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { headers } from "next/headers";
 import { MarketingConsole } from "@erpx/records-ui/components/loaders/modules--marketing-console";
 import { PageContent, Card } from "@erpx/platform-ui/components/foundation";
 export const dynamic = "force-dynamic";
@@ -20,7 +19,7 @@ export default async function Page({
   const { holdingSlug, id } = await params,
     a = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(a)),
-    data = await nativeMarketingLeadDetail(await headers(), a, id).catch((e) => {
+    data = await nativeMarketingLeadDetail((await currentSession()).requestHeaders, a, id).catch((e) => {
       const failure = nativeMarketingLeadFailure(e);
       if (failure) throw new ApiError(failure.status, failure.code, failure.message);
       return pageError(e, holdingSlug);

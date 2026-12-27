@@ -14,8 +14,7 @@ import { PageHeader, StatusBadge } from "@erpx/platform-ui/components/primitives
 import { CountEditor } from "@erpx/inventory-ui/components/lazy-count-editor";
 import { minorToDecimal } from "@erpx/finance-ui/lib/finance-money";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
-import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
-import { headers } from "next/headers";
+import { publicScope, currentSession, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import { canPrepareCounts } from "@erpx/inventory-server/public/inventory-counts";
 import { nativeCountList, nativeCountPage } from "@erpx/inventory-server/public/native-count-read";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
@@ -33,7 +32,7 @@ export default async function Counts({
     actor = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(actor));
   const search = await searchParams;
-  const nativeRequest = new Request(`http://erp.invalid/api/v1/holdings/${encodeURIComponent(holdingSlug)}/stock-counts`, { headers: await headers() });
+  const nativeRequest = new Request(`http://erp.invalid/api/v1/holdings/${encodeURIComponent(holdingSlug)}/stock-counts`, { headers: (await currentSession()).requestHeaders });
   const [page, options, purchase] = await Promise.all([
     nativeCountPage(nativeRequest, holdingSlug, { q: search.q, status: search.status, cursor: search.cursor }).catch((error: unknown) => pageError(error, holdingSlug)),
     search.new === "1" && canPrepareCounts(actor)

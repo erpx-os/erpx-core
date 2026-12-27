@@ -2,7 +2,7 @@ import { canonicalUiHref } from "@erpx/work-projection-ui/lib/destination-regist
 import { ActionLink as UiActionLink } from "@erpx/platform-ui/components/foundation";
 import { Table } from "@erpx/platform-ui/components/foundation";
 import { RecordLink as Link } from "@erpx/records-ui/components/record-link";
-import { requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
+import { currentSession, requireWorkContext, publicScope } from "@erpx/identity-access-server/public/authorization";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
 import { pageError } from "@erpx/work-projection-server/public/page-error";
 import { marketingWorkspace } from "@erpx/marketing-server/public/marketing";
@@ -13,7 +13,6 @@ import {
   nativeMarketingLeadFailure,
 } from "@erpx/marketing-ui/public/native-marketing-lead";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
-import { headers } from "next/headers";
 import {
   marketingAnalytics,
   analyticsOptions,
@@ -48,7 +47,7 @@ export default async function Page({
     nativeCampaigns = await nativeMarketingCampaignReport(a).catch((e) =>
       pageError(e, holdingSlug),
     ),
-    nativeAssets = await nativeMarketingAssetProfiles(await headers(), a).catch((e) => {
+    nativeAssets = await nativeMarketingAssetProfiles((await currentSession()).requestHeaders, a).catch((e) => {
       const failure = nativeMarketingLeadFailure(e);
       if (failure) throw new ApiError(failure.status, failure.code, failure.message);
       return pageError(e, holdingSlug);

@@ -1,4 +1,3 @@
-import {headers} from 'next/headers';
 import {serviceCountWriterOwner} from '@erpx/inventory-server/public/service-initial-physical-stock-count';
 import {serviceCountRead} from '../../../../../../lib/service-count-native-read';
 import {countPurchaseControls} from "@erpx/inventory-server/public/count-purchases";
@@ -20,7 +19,7 @@ import { RecordNextAction } from "@erpx/platform-workplace/components/record-nex
 import { WorkReturn } from "@erpx/records-ui/components/loaders/workplace--work-return";
 import { minorToDecimal } from "@erpx/finance-ui/lib/finance-money";
 import { workspaceBase } from "@erpx/work-projection-ui/lib/workspace";
-import { publicScope, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
+import { publicScope, currentSession, requireWorkContext } from "@erpx/identity-access-server/public/authorization";
 import {
   canEditCount,
   canPrepareCounts,
@@ -41,7 +40,7 @@ export default async function Count({
     actor = await requireWorkContext(holdingSlug),
     base = workspaceBase(publicScope(actor));
   const serviceOwned=await serviceCountWriterOwner(actor,id).catch((e)=>pageError(e,holdingSlug));
-  const requestHeaders=await headers();
+  const requestHeaders=(await currentSession()).requestHeaders;
   const nativeRequest=new Request(`http://erp.invalid/api/v1/holdings/${encodeURIComponent(holdingSlug)}/stock-counts/${encodeURIComponent(id)}`,{headers:requestHeaders});
   const purchase=await countPurchaseControls(actor,id);
   const [detail, options] = await Promise.all([
