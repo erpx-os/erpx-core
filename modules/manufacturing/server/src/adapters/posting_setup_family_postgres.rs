@@ -1208,6 +1208,11 @@ impl FamilyCommandRepository for PgPostingFamilyCommand<'_> {
     ) -> FamilyFuture<'a, Option<String>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
+            if operation == PostingKind::Rate.operation() {
+                sqlx::query("LOCK TABLE company_fx_rates IN ROW EXCLUSIVE MODE")
+                    .execute(&mut *self.connection)
+                    .await?;
+            }
             let record_id = sqlx::query_scalar::<_, String>(RECEIPT_RECORD_SQL)
                 .bind(key)
                 .bind(operation)

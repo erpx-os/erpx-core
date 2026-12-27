@@ -13,7 +13,7 @@ use erpx_manufacturing_product_ui::port::{
     HttpManufacturingPort, InitialBranch, InitialDecision, InitialFlow, InitialFlowStep,
     InitialProduct, InitialReadiness, InitialReceipt, InitialRecord, InitialSelection,
     InitialView, InitialWarehouse, ManufacturingError, ManufacturingPort, MasterProduct,
-    MasterWarehouse, MaterialAllocation, Order, OrderEvent, OrderEventPage, OrderPage,
+    MasterWarehouse, MaterialAllocation, Order, OrderDetail, OrderEvent, OrderEventPage, OrderPage,
     OutputAllocation, PostingAccount, PostingChart, PostingCommand, PostingConfig,
     PostingDefaults, PostingInput, PostingView, PrepAccountInput, PrepAccountReceipt,
     PrepChartInput, PrepChartReceipt, PrepCommand, PrepDecisionInput, PrepPeriod, PrepPeriodInput,
@@ -779,6 +779,32 @@ impl ManufacturingPort for Mock {
                 Some(error) => Err(error),
                 None => Ok(found),
             }
+        })
+    }
+
+    fn order_detail<'a>(&'a self, id: &'a str) -> Fut<'a, OrderDetail> {
+        let found = self.orders.iter().find(|order| order.id == id).cloned();
+        let items: Vec<OrderEvent> = self
+            .order_events
+            .iter()
+            .filter(|event| event.order_id == id)
+            .cloned()
+            .collect();
+        let access = self.access.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            let order = found.ok_or(ManufacturingError::NotFound)?;
+            if !access.read {
+                return Err(ManufacturingError::Forbidden);
+            }
+            Ok(OrderDetail {
+                order,
+                events: items,
+                access,
+            })
         })
     }
 
@@ -6206,6 +6232,39 @@ fn initial_tracked_prepare_sums_lots() {
     let allocations = draft_initial_allocations(lots).expect("lot lines parse");
     assert_eq!(allocations.len(), 2);
     assert_eq!(allocations[1].expiry_date, "");
+    view.products.push(InitialProduct {
+        id: "prod3".to_owned(),
+        sku: "SKU-3".to_owned(),
+        name: "Widget C".to_owned(),
+        unit: "each".to_owned(),
+        tracking_mode: "serial".to_owned(),
+    });
+    view.selection.product_id = Some("prod3".to_owned());
+    assert!(draft_prepare(
+        &view, "wh1", "prod3", "2026-09-01", "opening physical count", "", "", ",SN-1,,,2,10"
+    )
+    .is_err());
+    assert!(draft_prepare(
+        &view, "wh1", "prod3", "2026-09-01", "opening physical count", "", "", ",SN-1,,,0.5,10"
+    )
+    .is_err());
+    assert!(draft_prepare(
+        &view, "wh1", "prod3", "2026-09-01", "opening physical count", "", "", ",SN-1,,,0,10"
+    )
+    .is_err());
+    let serial = draft_prepare(
+        &view,
+        "wh1",
+        "prod3",
+        "2026-09-01",
+        "opening physical count",
+        "",
+        "",
+        ",SN-1,,,1,10\n,SN-2,,,1.000,10",
+    )
+    .expect("serial prepare draft");
+    assert_eq!(serial.lines[0].counted_quantity, "2.000");
+    assert_eq!(serial.lines[0].allocations.len(), 2);
 }
 
 #[test]

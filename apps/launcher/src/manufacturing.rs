@@ -8,12 +8,12 @@ use crate::select::{Gate, gate, record_section_from_raw, record_section_query_ok
 
 use dioxus::prelude::*;
 use erpx_manufacturing_product_ui::screens::{
-    OrderRecordSection, RecommendationRecord, ScenarioRecordSection, SpecRecordSection,
+    OrderRecordSection, RecommendationRecord, ScenarioRecordSection, SpecRecordSection, initial_stock_link,
 };
 use erpx_manufacturing_product_ui::{
-    Access, ExistingPostingSetup, HttpManufacturingPort, InitialStockRecord, InitialStockSettings,
-    ManufacturingHome, ManufacturingPort, ManufacturingSettings, OrderList, OrderPanel,
-    PostingPreparation, PostingSettings, ResourceList, ScenarioList, SpecList,
+    Access, ExistingPostingSetup, HttpManufacturingPort, InitialSelection, InitialStockRecord,
+    InitialStockSettings, ManufacturingHome, ManufacturingPort, ManufacturingSettings, OrderList,
+    OrderPanel, PostingPreparation, PostingSettings, ResourceList, ScenarioList, SpecList,
 };
 
 #[derive(Clone)]
@@ -173,7 +173,7 @@ enum Link {
     OrderPane(String, &'static str),
     PostingSettings,
     Planning,
-    InitialStock,
+    InitialStock(InitialSelection),
     InitialStockRecord(String),
     RoleChoice(RoleEntry),
 }
@@ -280,10 +280,14 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
     }
     let mut at = 3;
     let mut scoped = false;
+    let mut branch_only = false;
     if parts.get(at) == Some(&"branches") {
         scoped = true;
         match parts.get(at + 1).and_then(|seg| link_id(seg)) {
-            Some(_) => at += 2,
+            Some(_) => {
+                at += 2;
+                branch_only = true;
+            }
             None => {
                 return if scoped_posting_settings(&parts)
                     || scoped_production(&parts)
@@ -297,7 +301,10 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
         }
         if parts.get(at) == Some(&"departments") {
             match parts.get(at + 1).and_then(|seg| link_id(seg)) {
-                Some(_) => at += 2,
+                Some(_) => {
+                    at += 2;
+                    branch_only = false;
+                }
                 None => {
                     return if scoped_posting_settings(&parts)
                         || scoped_production(&parts)
@@ -383,14 +390,17 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
         };
     }
     if rest.len() == 2 && rest[0] == "settings" && rest[1] == "initial-stock" {
-        return if parts[2] == slug && !scoped {
-            Entry::Link(Link::InitialStock)
+        return if parts[2] == slug && (!scoped || branch_only) {
+            match initial_stock_link(raw, decode_id) {
+                Some(selection) => Entry::Link(Link::InitialStock(selection)),
+                None => Entry::Unavailable,
+            }
         } else {
             Entry::Unavailable
         };
     }
     if rest.len() == 3 && rest[0] == "settings" && rest[1] == "initial-stock" {
-        return if parts[2] == slug && !scoped {
+        return if parts[2] == slug && (!scoped || branch_only) {
             match link_id(rest[2]) {
                 Some(id) if order_section_from_query(raw).is_ok() => {
                     Entry::Link(Link::InitialStockRecord(id))
@@ -528,7 +538,10 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Link(Link::PostingSettings);
     }
     if parts.len() == 4 && parts[2] == slug && parts[3] == "initial-stock" {
-        return Entry::Link(Link::InitialStock);
+        return match initial_stock_link(&raw, decode_id) {
+            Some(selection) => Entry::Link(Link::InitialStock(selection)),
+            None => Entry::Unavailable,
+        };
     }
     if parts.len() == 5 && parts[2] == slug && parts[3] == "settings" && parts[4] == "posting" {
         return Entry::Link(Link::PostingSettings);
@@ -593,7 +606,7 @@ fn entry_screen(entry: &Entry) -> Screen {
         | Entry::Link(Link::OrderPane(..)) => Screen::Order,
         Entry::Link(Link::PostingSettings) => Screen::PostingSettings,
         Entry::Link(Link::Planning) => Screen::Scenarios,
-        Entry::Link(Link::InitialStock) => Screen::InitialStock,
+        Entry::Link(Link::InitialStock(_)) => Screen::InitialStock,
         Entry::Link(Link::InitialStockRecord(_)) => Screen::InitialStockRecord,
         Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
         Entry::Nav | Entry::Unavailable => Screen::Home,
@@ -617,7 +630,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 }
                 Link::PostingSettings => Screen::PostingSettings,
                 Link::Planning => Screen::Scenarios,
-                Link::InitialStock => Screen::InitialStock,
+                Link::InitialStock(_) => Screen::InitialStock,
                 Link::InitialStockRecord(_) => Screen::InitialStockRecord,
                 Link::RoleChoice(_) => Screen::RoleChoice,
             },
@@ -1007,8 +1020,8 @@ fn ExistingPostingSetupView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn InitialStockView(port: Port, slug: String) -> Element {
-    InitialStockSettings(port.0, slug)
+fn InitialStockView(port: Port, slug: String, selection: InitialSelection) -> Element {
+    InitialStockSettings(port.0, slug, selection)
 }
 
 #[component]
@@ -1302,6 +1315,10 @@ pub fn ManufacturingStandalone() -> Element {
         Entry::Link(Link::InitialStockRecord(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_stock_selection = match &entry {
+        Entry::Link(Link::InitialStock(selection)) => Some(selection.clone()),
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
     let mut spec_text = use_signal(|| linked_spec.clone().unwrap_or_default());
     let mut spec_id = use_signal(|| linked_spec.clone());
@@ -1319,6 +1336,7 @@ pub fn ManufacturingStandalone() -> Element {
     let mut scenario_section_hold = use_signal(|| linked_scenario_section);
     let mut stock_text = use_signal(|| linked_stock.clone().unwrap_or_default());
     let mut stock_id = use_signal(|| linked_stock.clone());
+    let mut stock_selection_hold = use_signal(|| linked_stock_selection.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     let mut seen_stamp = use_signal(|| stamp.clone());
     if seen_stamp.read().clone() != stamp {
@@ -1341,6 +1359,7 @@ pub fn ManufacturingStandalone() -> Element {
         order_pane.set(linked_order_pane.clone());
         stock_text.set(linked_stock.clone().unwrap_or_default());
         stock_id.set(linked_stock.clone());
+        stock_selection_hold.set(linked_stock_selection.clone());
     }
     let effect_entry = entry.clone();
     let effect_tick = route_tick;
@@ -1435,7 +1454,8 @@ pub fn ManufacturingStandalone() -> Element {
                         spec_pane.set(None);
                         scenario_pane.set(None);
                     }
-                    Some(Link::InitialStock) => {
+                    Some(Link::InitialStock(selection)) => {
+                        stock_selection_hold.set(Some(selection));
                         order_section_hold.set(None);
                         order_pane.set(None);
                         spec_pane.set(None);
@@ -1471,6 +1491,8 @@ pub fn ManufacturingStandalone() -> Element {
     let open_recommendation = recommendation_id.read().clone();
     let open_order = order_id.read().clone();
     let open_stock = stock_id.read().clone();
+    let open_stock_selection = stock_selection_hold.read().clone().unwrap_or_default();
+    let stock_key = format!("{open_stock_selection:?}");
     let open_role = match &entry {
         Entry::Link(Link::RoleChoice(role)) => Some(role.clone()),
         _ => None,
@@ -1785,8 +1807,8 @@ pub fn ManufacturingStandalone() -> Element {
             }
         },
         Screen::InitialStock => rsx! {
-            div { key: "{active.key()}-{stamp}",
-                InitialStockView { port: view.clone(), slug: slug.clone() }
+            div { key: "{active.key()}-{stamp}-{stock_key}",
+                InitialStockView { port: view.clone(), slug: slug.clone(), selection: open_stock_selection.clone() }
             }
         },
         Screen::InitialStockRecord => rsx! {
@@ -1840,7 +1862,7 @@ pub fn ManufacturingStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, account_login_href, clean_id, detail_stamp, entry_for,
+        Entry, Gate, InitialSelection, Link, Screen, account_login_href, clean_id, detail_stamp, entry_for,
         entry_screen, follow, gate, id_ok, login_expired, login_next, login_path, order_section,
         port_key, role_row_key,
     };
@@ -4036,11 +4058,12 @@ mod tests {
 
     #[test]
     fn initial_stock_links_open_typed_screens_and_fail_closed_on_foreign_or_malformed() {
-        let list = Entry::Link(Link::InitialStock);
+        let list = Entry::Link(Link::InitialStock(InitialSelection::default()));
         for raw in [
             "/holdings/acme/production/manufacturing/settings/initial-stock",
             "/holdings/acme/@record/production/manufacturing/settings/initial-stock",
-            "/holdings/acme/production/manufacturing/settings/initial-stock?warehouseId=w1",
+            "/holdings/acme/branches/main/production/manufacturing/settings/initial-stock",
+            "/holdings/acme/branches/main/@record/production/manufacturing/settings/initial-stock",
             "/manufacturing/acme/initial-stock",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), list, "{raw}");
@@ -4050,10 +4073,20 @@ mod tests {
                 "{raw}"
             );
         }
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/production/manufacturing/settings/initial-stock?warehouseId=w1&productId=p1&countDate=2026-12-31".to_owned())),
+            Entry::Link(Link::InitialStock(InitialSelection {
+                warehouse_id: Some("w1".to_owned()),
+                product_id: Some("p1".to_owned()),
+                count_date: Some("2026-12-31".to_owned()),
+            }))
+        );
         let record = Entry::Link(Link::InitialStockRecord("stk1".to_owned()));
         for raw in [
             "/holdings/acme/production/manufacturing/settings/initial-stock/stk1",
             "/holdings/acme/@record/production/manufacturing/settings/initial-stock/stk1",
+            "/holdings/acme/branches/main/production/manufacturing/settings/initial-stock/stk1",
+            "/holdings/acme/branches/main/@record/production/manufacturing/settings/initial-stock/stk1",
             "/manufacturing/acme/initial-stock/stk1",
             "/manufacturing/acme/initial-stock/stk1?recordSection=overview",
             "/manufacturing/acme/initial-stock/stk1?tab=lines",
@@ -4091,6 +4124,18 @@ mod tests {
             "/manufacturing/acme/initial-stock/stk1?recordSection=history",
             "/manufacturing/acme/initial-stock/stk1?recordSection=%zz",
             "/manufacturing/acme/initial-stock/stk1?recordSection=overview&recordSection=overview",
+            "/holdings/acme/departments/ops/production/manufacturing/settings/initial-stock",
+            "/holdings/acme/departments/ops/production/manufacturing/settings/initial-stock/stk1",
+            "/holdings/acme/branches/main/departments/ops/production/manufacturing/settings/initial-stock",
+            "/holdings/acme/branches/main/departments/ops/production/manufacturing/settings/initial-stock/stk1",
+            "/holdings/acme/branches/main/production/manufacturing/settings/initial-stock/stk1?recordSection=history",
+            "/holdings/acme/production/manufacturing/settings/initial-stock?warehouseId=w1&warehouseId=w2",
+            "/holdings/acme/production/manufacturing/settings/initial-stock?warehouseId=",
+            "/holdings/acme/production/manufacturing/settings/initial-stock?countDate=2026-02-30",
+            "/manufacturing/acme/initial-stock?warehouseId=w1&warehouseId=w1",
+            "/manufacturing/acme/initial-stock?warehouseId=w1&%77arehouseId=w2",
+            "/manufacturing/acme/initial-stock?productId=bad%2Fitem",
+            "/manufacturing/acme/initial-stock?countDate=2026-11-31",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -4101,7 +4146,7 @@ mod tests {
         let root = entry_for("acme", Some("/manufacturing/acme".to_owned()));
         assert_eq!(
             follow(&root, &list),
-            Some((Screen::InitialStock, Some(Link::InitialStock)))
+            Some((Screen::InitialStock, Some(Link::InitialStock(InitialSelection::default()))))
         );
         assert_eq!(
             follow(&list, &record),
@@ -4110,7 +4155,7 @@ mod tests {
                 Some(Link::InitialStockRecord("stk1".to_owned()))
             ))
         );
-        assert_eq!(follow(&record, &list), Some((Screen::InitialStock, Some(Link::InitialStock))));
+        assert_eq!(follow(&record, &list), Some((Screen::InitialStock, Some(Link::InitialStock(InitialSelection::default())))));
         assert_eq!(follow(&record, &root), Some((Screen::Home, None)));
         assert_eq!(follow(&record, &record), None);
         let foreign = entry_for(

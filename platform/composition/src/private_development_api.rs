@@ -30402,6 +30402,8 @@ if !finance_payment_export_stub_targets.is_empty() {
             let mut initial_read_targets = Vec::new();
             let mut initial_command_targets = Vec::new();
             let mut pos_initial_stock_targets = Vec::new();
+            #[cfg(feature = "existing-business")]
+            let mut manufacturing_initial_stock_targets = Vec::new();
             let mut reorder_read_targets = Vec::new();
             let mut reorder_targets = Vec::new();
             let mut transit_read_targets = Vec::new();
@@ -30709,6 +30711,25 @@ if !finance_payment_export_stub_targets.is_empty() {
                         }),
                     },
                 );
+                let initial_reads = Arc::new(crate::inventory_initial_physical_reads::InventoryInitialPhysicalReadBackend {
+                    policy: config.policy.clone(),
+                    scopes: Arc::new(FieldServiceReadScopeHeaders),
+                    authorizer: authorizer.clone(),
+                    holding: holding_id.clone(),
+                    companies: companies.iter().cloned().collect(),
+                    catalogue: catalogue.clone(),
+                    clock: Arc::new(SharedClock(clock.clone())),
+                    commands: initial_commands,
+                });
+                let initial_writes = Arc::new(crate::inventory_initial_physical_commands::InventoryInitialPhysicalCommandBackend {
+                    policy: config.policy.clone(),
+                    scopes: Arc::new(FieldServiceReadScopeHeaders),
+                    authorizer: authorizer.clone(),
+                    holding: holding_id.clone(),
+                    companies: companies.iter().cloned().collect(),
+                    catalogue: catalogue.clone(),
+                    clock: Arc::new(SharedClock(clock.clone())),
+                });
                 if let Some(company) = companies.first() {
                     pos_initial_stock_targets.push(
                         erpx_pos_server::public::initial_physical_stock_http::PosInitialStockHttpTarget {
@@ -30716,59 +30737,39 @@ if !finance_payment_export_stub_targets.is_empty() {
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
                             backend: Arc::new(crate::pos_initial_stock::PosInitialStockBackend::new(
-                                Arc::new(crate::inventory_initial_physical_reads::InventoryInitialPhysicalReadBackend {
-                                    policy: config.policy.clone(),
-                                    scopes: Arc::new(FieldServiceReadScopeHeaders),
-                                    authorizer: authorizer.clone(),
-                                    holding: holding_id.clone(),
-                                    companies: companies.iter().cloned().collect(),
-                                    catalogue: catalogue.clone(),
-                                    clock: Arc::new(SharedClock(clock.clone())),
-                                    commands: initial_commands.clone(),
-                                }),
-                                Arc::new(crate::inventory_initial_physical_commands::InventoryInitialPhysicalCommandBackend {
-                                    policy: config.policy.clone(),
-                                    scopes: Arc::new(FieldServiceReadScopeHeaders),
-                                    authorizer: authorizer.clone(),
-                                    holding: holding_id.clone(),
-                                    companies: companies.iter().cloned().collect(),
-                                    catalogue: catalogue.clone(),
-                                    clock: Arc::new(SharedClock(clock.clone())),
-                                }),
+                                initial_reads.clone(),
+                                initial_writes.clone(),
                                 company.as_str().to_owned(),
                             )),
                         },
                     );
                 }
+                #[cfg(feature = "existing-business")]
+                manufacturing_initial_stock_targets.push(
+                    erpx_manufacturing_server::public::production_subtrees::InitialStockTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            crate::manufacturing_initial_stock::ManufacturingInitialStockBackend {
+                                reads: initial_reads.clone(),
+                                commands: initial_writes.clone(),
+                            },
+                        ),
+                    },
+                );
                 initial_read_targets.push(
                     erpx_inventory_server::public::native_initial_physical_reads::InitialPhysicalReadTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
-                        backend: Arc::new(crate::inventory_initial_physical_reads::InventoryInitialPhysicalReadBackend {
-                            policy: config.policy.clone(),
-                            scopes: Arc::new(FieldServiceReadScopeHeaders),
-                            authorizer: authorizer.clone(),
-                            holding: holding_id.clone(),
-                            companies: companies.iter().cloned().collect(),
-                            catalogue: catalogue.clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                            commands: initial_commands,
-                        }),
+                        backend: initial_reads,
                     },
                 );
                 initial_command_targets.push(
                     erpx_inventory_server::public::native_initial_physical_commands::InitialPhysicalCommandTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
-                        backend: Arc::new(crate::inventory_initial_physical_commands::InventoryInitialPhysicalCommandBackend {
-                            policy: config.policy.clone(),
-                            scopes: Arc::new(FieldServiceReadScopeHeaders),
-                            authorizer: authorizer.clone(),
-                            holding: holding_id.clone(),
-                            companies: companies.iter().cloned().collect(),
-                            catalogue: catalogue.clone(),
-                            clock: Arc::new(SharedClock(clock.clone())),
-                        }),
+                        backend: initial_writes,
                     },
                 );
             }
@@ -30857,6 +30858,15 @@ if !finance_payment_export_stub_targets.is_empty() {
                         pos_initial_stock_targets,
                     )
                     .map_err(|_| "PRIVATE_API_POS_INITIAL_STOCK_CONFIGURATION_INVALID")?,
+                );
+            }
+            #[cfg(feature = "existing-business")]
+            if !manufacturing_initial_stock_targets.is_empty() {
+                router = router.merge(
+                    erpx_manufacturing_server::public::production_subtrees::initial_stock_router(
+                        manufacturing_initial_stock_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_MANUFACTURING_INITIAL_STOCK_CONFIGURATION_INVALID")?,
                 );
             }
             if !transfer_targets.is_empty() {

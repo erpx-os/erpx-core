@@ -187,6 +187,25 @@ impl PostingPrereqPurchasePort for PostingPrereqPurchaseAdapter {
         company_id: &'a str,
         capabilities: &'a [&'static str],
     ) -> PgWorkFuture<'a, BTreeMap<String, FinancePurchasedAccess>, BusinessError> {
+        let now = TimestampMillis::new(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_millis().min(i64::MAX as u128) as i64)
+                .unwrap_or(0),
+        );
+        self.read_at(connection, mode, company_id, capabilities, now)
+    }
+}
+
+impl PostingPrereqPurchaseAdapter {
+    pub(crate) fn read_at<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        mode: FinanceEnforcementMode,
+        company_id: &'a str,
+        capabilities: &'a [&'a str],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, BTreeMap<String, FinancePurchasedAccess>, BusinessError> {
         Box::pin(async move {
             let catalogue = current_package_catalogue()?;
             let company = CompanyId::new(company_id.to_owned())?;
@@ -195,12 +214,6 @@ impl PostingPrereqPurchasePort for PostingPrereqPurchaseAdapter {
                 FinanceEnforcementMode::Shadow => PackageEnforcementMode::Shadow,
                 FinanceEnforcementMode::Enforced => PackageEnforcementMode::Enforced,
             };
-            let now = TimestampMillis::new(
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_millis().min(i64::MAX as u128) as i64)
-                    .unwrap_or(0),
-            );
             let mut reader = PgCompanyPurchaseReader::new(
                 self.holding.clone(),
                 company,

@@ -8,6 +8,7 @@ pub use port::{
     InitialFlowStep, InitialLine, InitialLot, InitialProduct, InitialReadiness, InitialReceipt,
     InitialRecord, InitialSelection, InitialView, InitialWarehouse, ManufacturingError,
     ManufacturingPort, MasterProduct, MasterWarehouse, MaterialAllocation, Order, OrderCommand,
+    OrderDetail,
     OrderEvent, OrderEventPage, OrderPage, OutputAllocation, PostingAccount, PostingChart,
     PostingCommand, PostingConfig, PostingDefaults, PostingInput, PostingView, PrepAccountInput,
     PrepAccountReceipt, PrepChartInput, PrepChartReceipt, PrepCommand, PrepDecisionInput,

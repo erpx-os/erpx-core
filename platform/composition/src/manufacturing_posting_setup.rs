@@ -56,6 +56,19 @@ use erpx_finance_server::public::native_r3_posting_prereq::{
 use erpx_identity_access_server::public::AccountPolicy;
 #[cfg(feature = "private-field-api")]
 use erpx_identity_access_server::public::effective_authority::HoldingWorkAuthorizer;
+#[cfg(feature = "private-field-api")]
+use erpx_manufacturing_server::public::production_subtrees::{
+    PgPostingSubtreeBackend, PurchaseFlags, SubtreeActor, SubtreePurchasePort,
+    SubtreeSessionPort,
+};
+#[cfg(feature = "private-field-api")]
+use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
+#[cfg(feature = "private-field-api")]
+use erpx_platform_shared_server::public::{HoldingId, TimestampMillis};
+#[cfg(feature = "private-field-api")]
+use std::future::Future;
+#[cfg(feature = "private-field-api")]
+use std::pin::Pin;
 use erpx_manufacturing_server::public::native_r3_posting_setup::{
     PostingSetupHttpBackend, PostingSetupHttpFuture, PostingSetupHttpRequest,
 };
@@ -1453,6 +1466,108 @@ pub(crate) fn manufacturing_posting_setup_backend(
         // D1: reuse the finance prerequisites session/purchase binds as-is.
         Arc::new(crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(authorizer, policy)),
         Arc::new(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(holding)),
+    ))
+}
+
+#[cfg(feature = "private-field-api")]
+struct SubtreeSessionAdapter {
+    inner: crate::posting_prereq_bind::PostingPrereqSessionAdapter,
+}
+
+#[cfg(feature = "private-field-api")]
+impl SubtreeSessionPort for SubtreeSessionAdapter {
+    fn resolve<'a>(
+        &'a self,
+        host: &'a str,
+        holding_slug: &'a str,
+        headers: &'a HeaderMap,
+    ) -> Pin<Box<dyn Future<Output = Result<SubtreeActor, BusinessError>> + Send + 'a>> {
+        Box::pin(async move {
+            let session = self.inner.resolve(host, holding_slug, headers).await?;
+            let actor = session.actor;
+            Ok(SubtreeActor {
+                holding_id: session.holding_id,
+                company_id: actor.company_id,
+                user_id: actor.user_id,
+                assignment_id: actor.assignment_id,
+                role: actor.role,
+                branch_id: actor.branch_id,
+                department_id: actor.department_id,
+                scope_kind: actor.scope_kind,
+                scope_node_id: actor.scope_node_id,
+                session_id: actor.session_id,
+                revision: actor.revision,
+                assignment_version: actor.assignment_version,
+                authority: session.authority,
+                iam_json: actor.iam_json,
+                queued_assignment_version: session.queued_assignment_version,
+                identity_version: session.identity_version,
+                role_revision: session.role_revision,
+                hr_appointment_version: session.hr_appointment_version,
+                permissions: session.permissions,
+                person_user_ids: session.person_user_ids,
+            })
+        })
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+struct SubtreePurchaseAdapter(crate::posting_prereq_bind::PostingPrereqPurchaseAdapter);
+
+#[cfg(feature = "private-field-api")]
+impl SubtreePurchasePort for SubtreePurchaseAdapter {
+    fn accesses<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        company_id: &'a str,
+        capabilities: &'a [&'a str],
+        now: TimestampMillis,
+    ) -> PgWorkFuture<'a, BTreeMap<String, PurchaseFlags>, BusinessError> {
+        Box::pin(async move {
+            let accesses = self
+                .0
+                .read_at(
+                    connection,
+                    FinanceEnforcementMode::Enforced,
+                    company_id,
+                    capabilities,
+                    now,
+                )
+                .await?;
+            Ok(accesses
+                .into_iter()
+                .map(|(capability, access)| {
+                    let flags = PurchaseFlags {
+                        history: access.history,
+                        new_work: access.new_work,
+                        settle_existing: access.settle_existing,
+                    };
+                    (capability, flags)
+                })
+                .collect())
+        })
+    }
+}
+
+#[cfg(feature = "private-field-api")]
+pub(crate) fn manufacturing_posting_subtree_backend(
+    pool: DatabasePool,
+    clock: Arc<dyn Clock + Send + Sync>,
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    policy: Arc<AccountPolicy>,
+    holding: HoldingId,
+) -> Arc<PgPostingSubtreeBackend> {
+    Arc::new(PgPostingSubtreeBackend::new(
+        pool,
+        clock,
+        Arc::new(SubtreeSessionAdapter {
+            inner: crate::posting_prereq_bind::PostingPrereqSessionAdapter::new(
+                authorizer, policy,
+            ),
+        }),
+        Arc::new(SubtreePurchaseAdapter(
+            crate::posting_prereq_bind::PostingPrereqPurchaseAdapter::new(holding),
+        )),
     ))
 }
 

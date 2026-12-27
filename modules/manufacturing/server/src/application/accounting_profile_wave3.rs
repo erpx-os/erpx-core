@@ -34,7 +34,12 @@ pub struct ProfileActor {
 
 impl ProfileActor {
     pub fn requires(&self, permission: &str) -> Result<(), BusinessError> {
-        if self.authority_json.contains(permission) {
+        let authority = serde_json::from_str::<Value>(&self.authority_json).unwrap_or(Value::Null);
+        if authority
+            .get("permissions")
+            .and_then(Value::as_array)
+            .is_some_and(|grants| grants.iter().any(|grant| grant.as_str() == Some(permission)))
+        {
             Ok(())
         } else {
             Err(BusinessError::new(
@@ -296,6 +301,13 @@ mod tests {
     fn permission_check_reads_caller_authority() {
         assert!(actor("maker").requires("finance.write").is_ok());
         let mut denied = actor("maker");
+        denied.authority_json = json!({
+            "company_id": "finance.write",
+            "permissions": ["finance.write.other", "finance.approve"],
+        })
+        .to_string();
+        assert!(denied.requires("finance.write").is_err());
+        assert!(denied.requires("finance.approve").is_ok());
         denied.authority_json = "{}".into();
         assert!(denied.requires("finance.write").is_err());
     }

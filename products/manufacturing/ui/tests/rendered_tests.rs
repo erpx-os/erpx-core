@@ -13,7 +13,8 @@ use erpx_manufacturing_product_ui::port::{
     Access, ExistingSales, ExistingView, FlowAssign, Fut, InitialBranch, InitialDecision,
     InitialFlow, InitialFlowStep, InitialProduct, InitialReadiness, InitialReceipt, InitialRecord,
     InitialSelection, InitialView, InitialWarehouse, ManufacturingError, ManufacturingPort,
-    MasterProduct, MasterWarehouse, Order, OrderCommand, OrderEvent, OrderEventPage, OrderPage,
+    MasterProduct, MasterWarehouse, Order, OrderCommand, OrderDetail, OrderEvent, OrderEventPage,
+    OrderPage,
     PostingAccount, PostingChart, PostingCommand, PostingConfig, PostingDefaults, PostingInput,
     PostingView, PrepareInitial, PrepRate, PrepView, ProfileView, Recommendation,
     RecommendationPage, ReportOrder, Resource,
@@ -114,7 +115,7 @@ fn settings(props: RootProps) -> Element {
 }
 
 fn initial_settings(props: RootProps) -> Element {
-    InitialStockSettings(props.port.0, props.slug)
+    InitialStockSettings(props.port.0, props.slug, InitialSelection::default())
 }
 
 fn initial_record(props: RootProps) -> Element {
@@ -275,6 +276,7 @@ struct Fake {
     order_events: Vec<OrderEvent>,
     posting: PostingView,
     initial: InitialView,
+    initial_reads: Arc<Mutex<Vec<InitialSelection>>>,
     flow: InitialFlow,
     resources: Vec<Resource>,
     prep: PrepView,
@@ -619,6 +621,7 @@ impl Fake {
             }],
             posting: posting_rendered(),
             initial: initial_rendered(),
+            initial_reads: Arc::new(Mutex::new(Vec::new())),
             flow: initial_flow_rendered(),
             resources: vec![Resource {
                 id: "res1".to_owned(),
@@ -860,6 +863,45 @@ impl ManufacturingPort for Fake {
         self.ready(found)
     }
 
+    fn order_detail<'a>(&'a self, id: &'a str) -> Fut<'a, OrderDetail> {
+        let found = self.orders.iter().find(|order| order.id == id).cloned();
+        let mut events: Vec<OrderEvent> = self
+            .order_events
+            .iter()
+            .filter(|event| event.order_id == id)
+            .cloned()
+            .collect();
+        events.extend(
+            self.extra_events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| event.order_id == id)
+                .cloned()
+                .collect::<Vec<OrderEvent>>(),
+        );
+        let access = self.access.clone();
+        let fail = self.fail.clone();
+        let latch = self.latch.clone();
+        Box::pin(async move {
+            if let Some(latch) = latch {
+                latch.wait().await;
+            }
+            if let Some(error) = fail {
+                return Err(error);
+            }
+            let order = found.ok_or(ManufacturingError::NotFound)?;
+            if !access.read {
+                return Err(ManufacturingError::Forbidden);
+            }
+            Ok(OrderDetail {
+                order,
+                events,
+                access,
+            })
+        })
+    }
+
     fn report_order<'a>(
         &'a self,
         id: &'a str,
@@ -905,7 +947,8 @@ impl ManufacturingPort for Fake {
         })
     }
 
-    fn initial_view<'a>(&'a self, _selection: &'a InitialSelection) -> Fut<'a, InitialView> {
+    fn initial_view<'a>(&'a self, selection: &'a InitialSelection) -> Fut<'a, InitialView> {
+        self.initial_reads.lock().unwrap().push(selection.clone());
         self.ready(self.initial.clone())
     }
 
@@ -1965,6 +2008,25 @@ fn manufacturing_settings_alias_renders_posting_form() {
 }
 
 #[test]
+fn initial_stock_settings_seeds_the_first_authorized_read() {
+    fn linked(props: RootProps) -> Element {
+        let selection = erpx_manufacturing_product_ui::screens::initial_stock_link(
+            "/manufacturing/acme/initial-stock?warehouseId=wh1&productId=prod1&countDate=2026-12-31",
+            |raw| Some(raw.to_owned()),
+        ).unwrap();
+        InitialStockSettings(props.port.0, props.slug, selection)
+    }
+    let fake = Fake::sample();
+    let reads = fake.initial_reads.clone();
+    let _ = render(linked, props(fake, ""));
+    assert_eq!(reads.lock().unwrap().first(), Some(&InitialSelection {
+        warehouse_id: Some("wh1".to_owned()),
+        product_id: Some("prod1".to_owned()),
+        count_date: Some("2026-12-31".to_owned()),
+    }));
+}
+
+#[test]
 fn initial_stock_settings_renders_review_and_role_gates() {
     let out = render(initial_settings, props(Fake::sample(), ""));
     for needle in [
@@ -2253,7 +2315,7 @@ fn initial_settings_switch_root(props: SwitchProps) -> Element {
     } else {
         props.first.clone()
     };
-    InitialStockSettings(port.0, props.slug.clone())
+    InitialStockSettings(port.0, props.slug.clone(), InitialSelection::default())
 }
 
 fn resources_switch_root(props: SwitchProps) -> Element {

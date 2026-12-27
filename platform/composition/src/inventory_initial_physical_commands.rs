@@ -43,7 +43,9 @@ use erpx_identity_access_server::public::{
 use erpx_inventory_server::public::counts::{
     lock_count_sources, lock_count_transition_guard_sources,
 };
-use erpx_inventory_server::public::marked_count_authority::PgMarkedCountAuthorityPort;
+use erpx_inventory_server::public::marked_count_authority::{
+    MarkedCountKind, PgMarkedCountAuthorityPort,
+};
 use erpx_inventory_server::public::native_initial_physical_commands::{
     AssignCtx, CountActionInput, FlowAssignInput, InitialActionHttpFuture,
     InitialActionHttpRequest, InitialCommandFlowPort, InitialCommandTransitionPort,
@@ -113,7 +115,7 @@ fn next_id() -> String {
 }
 
 #[derive(Clone)]
-struct InitialCommandSources;
+pub(crate) struct InitialCommandSources;
 
 impl HoldingWorkSourcePreparation for InitialCommandSources {
     fn prepare<'c>(
@@ -486,6 +488,7 @@ impl PgOwnerCommandEffects for FlowAssignEffects<'_, '_> {
 /// Flow port: retained replay probe (`RD_COMMAND_REPLAY` binds) plus
 /// the sales `flow.assign` ledger unit above.
 struct InitialFlowPortImpl<'a, C> {
+    kind: MarkedCountKind,
     current: &'a AuthorizedWorkContext,
     clock: Arc<C>,
     holding: HoldingId,
@@ -540,6 +543,7 @@ impl<C: Clock + Sync + Send> InitialCommandFlowPort for InitialFlowPortImpl<'_, 
                 flow_participants(connection, self.current, &record, &basis_view, now).await?;
             let company_admin = flow_company_admin(connection, self.current, now).await?;
             let allowed = flow_purchase_allowed(
+                self.kind,
                 connection,
                 &record,
                 self.holding.clone(),
@@ -698,7 +702,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         }
     }
 
-    fn proof_and_workspace(
+    pub(crate) fn proof_and_workspace(
         &self,
         headers: &HeaderMap,
     ) -> Result<(DeviceProof, CapturedHoldingMutation, CompanyId), BusinessError> {
@@ -721,8 +725,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         Ok((inbound.into_proof(), captured, company))
     }
 
-    async fn execute_transition(
+    pub(crate) async fn execute_transition(
         &self,
+        kind: MarkedCountKind,
         host: &str,
         headers: &HeaderMap,
         id: String,
@@ -790,6 +795,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                             action,
                             &input,
                             TransitionCtx {
+                                kind,
                                 key: &key,
                                 now,
                                 facts: &facts,
@@ -806,8 +812,9 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
             .map_err(business)
     }
 
-    async fn execute_assign(
+    pub(crate) async fn execute_assign(
         &self,
+        kind: MarkedCountKind,
         host: &str,
         headers: &HeaderMap,
         id: String,
@@ -856,6 +863,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                         };
                         let marked = PgMarkedCountAuthorityPort::new();
                         let port = InitialFlowPortImpl {
+                            kind,
                             current,
                             clock: clock.clone(),
                             holding: holding.clone(),
@@ -867,6 +875,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
                             &id,
                             &input,
                             AssignCtx {
+                                kind,
                                 key: &key,
                                 now,
                                 facts: &facts,
@@ -896,7 +905,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         input: FlowAssignInput,
         key: String,
     ) -> Result<serde_json::Value, BusinessError> {
-        self.execute_assign(host, headers, id, input, key).await
+        self.execute_assign(MarkedCountKind::Pos, host, headers, id, input, key)
+            .await
     }
 
     /// POS Count transition (`nativeStockCountTransition`): identical
@@ -911,7 +921,8 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandBackend<C>
         input: CountActionInput,
         key: String,
     ) -> Result<serde_json::Value, BusinessError> {
-        self.execute_transition(host, headers, id, action, input, key).await
+        self.execute_transition(MarkedCountKind::Pos, host, headers, id, action, input, key)
+            .await
     }
 }
 
@@ -924,6 +935,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandHttpBacken
     ) -> InitialActionHttpFuture<'a> {
         Box::pin(async move {
             self.execute_assign(
+                MarkedCountKind::Initial,
                 request.host,
                 request.headers,
                 request.id.to_owned(),
@@ -940,6 +952,7 @@ impl<C: Clock + Send + Sync + 'static> InventoryInitialPhysicalCommandHttpBacken
     ) -> InitialActionHttpFuture<'a> {
         Box::pin(async move {
             self.execute_transition(
+                MarkedCountKind::Initial,
                 request.host,
                 request.headers,
                 request.id.to_owned(),

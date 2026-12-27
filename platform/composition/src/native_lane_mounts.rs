@@ -5005,6 +5005,40 @@ pub fn mount(
         )
         .map_err(|_| "PRIVATE_API_MANUFACTURING_ORDER_EVENTS_INVALID")?,
     );
+    let mut manufacturing_posting_targets = Vec::new();
+    for (i, holding) in config.holdings.iter().enumerate() {
+        let authorizer = Arc::new(
+            HoldingWorkAuthorizer::new(
+                pools[0].clone(),
+                pools[i + 1].clone(),
+                holding.registration.holding_id.clone(),
+                (*config.account_policy()).clone(),
+                Arc::new(SystemAccountClock),
+                config.configured_holdings(),
+            )
+            .map_err(|_| "PRIVATE_API_MANUFACTURING_POSTING_SUBTREE_INVALID")?,
+        );
+        manufacturing_posting_targets.push(
+            erpx_manufacturing_server::public::production_subtrees::PostingSubtreeTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                origin: format!("https://{}", holding.host),
+                backend: crate::manufacturing_posting_setup::manufacturing_posting_subtree_backend(
+                    pools[i + 1].clone(),
+                    Arc::new(SystemAccountClock),
+                    authorizer,
+                    config.account_policy(),
+                    holding.registration.holding_id.clone(),
+                ),
+            },
+        );
+    }
+    router = router.merge(
+        erpx_manufacturing_server::public::production_subtrees::posting_setup_subtree_router(
+            manufacturing_posting_targets,
+        )
+        .map_err(|_| "PRIVATE_API_MANUFACTURING_POSTING_SUBTREE_INVALID")?,
+    );
 
     // People & Payroll lane 10: active leave-policy settings read.
     router = router.merge(

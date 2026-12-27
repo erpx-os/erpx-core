@@ -11236,7 +11236,8 @@ enum ManufacturingRecord {
     Order(String),
     PostingSettings,
     Planning,
-    InitialStock,
+    Home,
+    InitialStock(erpx_manufacturing_product_ui::InitialSelection),
     InitialStockRecord(String),
 }
 
@@ -11284,11 +11285,14 @@ fn mfg_holding_record(path: &str, slug: &str, href: &str) -> Option<Manufacturin
     }
     let mut at = 3;
     let mut scoped = false;
+    let mut branch_only = false;
     if parts.get(at) == Some(&"branches") {
         scoped = true;
+        branch_only = true;
         mfg_link_id(parts.get(at + 1)?)?;
         at += 2;
         if parts.get(at) == Some(&"departments") {
+            branch_only = false;
             mfg_link_id(parts.get(at + 1)?)?;
             at += 2;
         }
@@ -11327,17 +11331,18 @@ fn mfg_holding_record(path: &str, slug: &str, href: &str) -> Option<Manufacturin
     }
     let rest = &parts[base + 2..];
     if rest.is_empty() {
-        return None;
+        return Some(ManufacturingRecord::Home);
     }
     if (rest.len() == 1 && rest[0] == "settings" && !pane && !scoped)
         || (rest.len() == 2 && rest[0] == "settings" && rest[1] == "posting" && !scoped)
     {
         return Some(ManufacturingRecord::PostingSettings);
     }
-    if rest.len() == 2 && rest[0] == "settings" && rest[1] == "initial-stock" && !scoped {
-        return Some(ManufacturingRecord::InitialStock);
+    if rest.len() == 2 && rest[0] == "settings" && rest[1] == "initial-stock" && (!scoped || branch_only) {
+        return erpx_manufacturing_product_ui::screens::initial_stock_link(href, pct_decode)
+            .map(ManufacturingRecord::InitialStock);
     }
-    if rest.len() == 3 && rest[0] == "settings" && rest[1] == "initial-stock" && !scoped {
+    if rest.len() == 3 && rest[0] == "settings" && rest[1] == "initial-stock" && (!scoped || branch_only) {
         return if mfg_section_ok(
             erpx_manufacturing_product_ui::screens::order_record_section,
             None,
@@ -11394,7 +11399,8 @@ fn mfg_short_record(path: &str, slug: &str, href: &str) -> Option<ManufacturingR
         return Some(ManufacturingRecord::PostingSettings);
     }
     if parts.len() == 4 && parts[3] == "initial-stock" {
-        return Some(ManufacturingRecord::InitialStock);
+        return erpx_manufacturing_product_ui::screens::initial_stock_link(href, pct_decode)
+            .map(ManufacturingRecord::InitialStock);
     }
     if parts.len() == 5 && parts[3] == "settings" && parts[4] == "posting" {
         return Some(ManufacturingRecord::PostingSettings);
@@ -11542,8 +11548,12 @@ fn MfgExistingPostingSetupView(port: ManufacturingPort, slug: String) -> Element
 }
 
 #[component]
-fn MfgInitialStockSettingsView(port: ManufacturingPort, slug: String) -> Element {
-    erpx_manufacturing_product_ui::InitialStockSettings(port.0, slug)
+fn MfgInitialStockSettingsView(
+    port: ManufacturingPort,
+    slug: String,
+    selection: erpx_manufacturing_product_ui::InitialSelection,
+) -> Element {
+    erpx_manufacturing_product_ui::InitialStockSettings(port.0, slug, selection)
 }
 
 #[component]
@@ -11559,6 +11569,11 @@ fn MfgRecommendationView(port: ManufacturingPort, slug: String, id: String) -> E
 #[component]
 fn ManufacturingPanel(port: ManufacturingPort, slug: String, record: Option<ManufacturingRecord>) -> Element {
     let mut screen = use_signal(|| MfgScreen::Home);
+    let stock_selection = match &record {
+        Some(ManufacturingRecord::InitialStock(selection)) => selection.clone(),
+        _ => erpx_manufacturing_product_ui::InitialSelection::default(),
+    };
+    let stock_key = format!("{stock_selection:?}");
     let mut spec_text = use_signal(String::new);
     let mut spec_id = use_signal(|| None::<String>);
     let mut scenario_text = use_signal(String::new);
@@ -11837,7 +11852,9 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String, record: Option<Manu
                     MfgExistingPostingSetupView { port: port.clone(), slug: slug.clone() }
                 },
                 MfgScreen::InitialStock => rsx! {
-                    MfgInitialStockSettingsView { port: port.clone(), slug: slug.clone() }
+                    div { key: "manufacturing-stock-{slug}-{stock_key}",
+                        MfgInitialStockSettingsView { port: port.clone(), slug: slug.clone(), selection: stock_selection.clone() }
+                    }
                 },
                 MfgScreen::InitialStockRecord => rsx! {
                     div {
@@ -11893,8 +11910,13 @@ fn ManufacturingPanel(port: ManufacturingPort, slug: String, record: Option<Manu
                 Some(ManufacturingRecord::Planning) if now != MfgScreen::Scenarios => rsx! {
                     MfgScenarioListView { port: port.clone(), slug: slug.clone() }
                 },
-                Some(ManufacturingRecord::InitialStock) if now != MfgScreen::InitialStock => rsx! {
-                    MfgInitialStockSettingsView { port: port.clone(), slug: slug.clone() }
+                Some(ManufacturingRecord::Home) if now != MfgScreen::Home => rsx! {
+                    MfgHomeView { port: port.clone(), slug: slug.clone() }
+                },
+                Some(ManufacturingRecord::InitialStock(selection)) if now != MfgScreen::InitialStock => rsx! {
+                    div { key: "manufacturing-record-initial-stock-{slug}-{stock_key}",
+                        MfgInitialStockSettingsView { port: port.clone(), slug: slug.clone(), selection: selection.clone() }
+                    }
                 },
                 Some(ManufacturingRecord::InitialStockRecord(id)) if !(now == MfgScreen::InitialStockRecord && stock.as_ref() == Some(id)) => rsx! {
                     div { key: "manufacturing-record-initial-stock-{slug}-{id}",
@@ -40599,7 +40621,7 @@ mod tests {
             fin_item(1, "Posting", "manufacturing · posting", Some("/holdings/acme/production/manufacturing/settings/posting"), None),
             fin_item(2, "Posting", "manufacturing · posting", Some("/holdings/acme/production/manufacturing/settings"), None),
             fin_item(3, "Posting pane", "manufacturing · posting", Some("/holdings/acme/@record/production/manufacturing/settings/posting"), None),
-            fin_item(4, "Initial stock settings", "manufacturing · stock", Some("/holdings/acme/production/manufacturing/settings/initial-stock"), None),
+            fin_item(4, "Initial stock settings", "manufacturing · stock", Some("/holdings/acme/production/manufacturing/settings/initial-stock?warehouseId=w1&countDate=2026-12-31"), None),
             fin_item(5, "Initial stock", "manufacturing · stock", Some("/holdings/acme/production/manufacturing/settings/initial-stock/stock-1"), Some("stock-1")),
             fin_item(6, "Spec", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1"), Some("spec-1")),
             fin_item(7, "Spec overview", "manufacturing · spec", Some("/holdings/acme/production/manufacturing/records/manufacturing_spec/spec-1/overview"), Some("spec-1")),
@@ -40645,7 +40667,7 @@ mod tests {
         assert_eq!(manufacturing_record(&rows[0], "acme"), Some(ManufacturingRecord::PostingSettings));
         assert_eq!(manufacturing_record(&rows[1], "acme"), Some(ManufacturingRecord::PostingSettings));
         assert_eq!(manufacturing_record(&rows[2], "acme"), Some(ManufacturingRecord::PostingSettings));
-        assert_eq!(manufacturing_record(&rows[3], "acme"), Some(ManufacturingRecord::InitialStock));
+        assert_eq!(manufacturing_record(&rows[3], "acme"), Some(ManufacturingRecord::InitialStock(erpx_manufacturing_product_ui::InitialSelection { warehouse_id: Some("w1".to_owned()), product_id: None, count_date: Some("2026-12-31".to_owned()) })));
         assert_eq!(manufacturing_record(&rows[4], "acme"), Some(ManufacturingRecord::InitialStockRecord("stock-1".to_owned())));
         assert_eq!(manufacturing_record(&rows[5], "acme"), Some(ManufacturingRecord::Spec("spec-1".to_owned())));
         assert_eq!(manufacturing_record(&rows[6], "acme"), Some(ManufacturingRecord::Spec("spec-1".to_owned())));
@@ -40659,7 +40681,7 @@ mod tests {
         assert_eq!(manufacturing_record(&rows[14], "acme"), Some(ManufacturingRecord::Order("order-1".to_owned())));
         assert_eq!(manufacturing_record(&rows[15], "acme"), Some(ManufacturingRecord::PostingSettings));
         assert_eq!(manufacturing_record(&rows[16], "acme"), Some(ManufacturingRecord::PostingSettings));
-        assert_eq!(manufacturing_record(&rows[17], "acme"), Some(ManufacturingRecord::InitialStock));
+        assert_eq!(manufacturing_record(&rows[17], "acme"), Some(ManufacturingRecord::InitialStock(Default::default())));
         assert_eq!(manufacturing_record(&rows[18], "acme"), Some(ManufacturingRecord::InitialStockRecord("stock-9".to_owned())));
         assert_eq!(manufacturing_record(&rows[19], "acme"), Some(ManufacturingRecord::Spec("spec-2".to_owned())));
         assert_eq!(manufacturing_record(&rows[20], "acme"), Some(ManufacturingRecord::Scenario("scn-2".to_owned())));
@@ -40669,7 +40691,12 @@ mod tests {
         assert_eq!(manufacturing_record(&rows[0], ""), None);
         assert_eq!(manufacturing_record(&rows[0], "other"), None);
         assert_eq!(manufacturing_record(&rows[15], "other"), None);
-        for row in &rows[24..] {
+        assert_eq!(manufacturing_record(&rows[38], "acme"), Some(ManufacturingRecord::Home));
+        assert_eq!(manufacturing_record(&rows[38], "other"), None);
+        for (index, row) in rows[24..].iter().enumerate() {
+            if index == 14 {
+                continue;
+            }
             assert_eq!(manufacturing_record(row, "acme"), None, "{}", row.title);
         }
         let long180 = "x".repeat(180);
@@ -40712,6 +40739,11 @@ mod tests {
             fin_item(70, "Recommendation query", "manufacturing · recommendation", Some("/manufacturing/acme/recommendation/rec-9?recordSection=overview"), Some("rec-9")),
             fin_item(71, "Recommendation bad query", "manufacturing · recommendation", Some("/manufacturing/acme/recommendation/rec-9?recordSection=history"), Some("rec-9")),
             fin_item(72, "Short stock bad query", "manufacturing · stock", Some("/manufacturing/acme/initial-stock/stk-9?recordSection=history"), Some("stk-9")),
+            fin_item(73, "Branch initial stock", "manufacturing · stock", Some("/holdings/acme/branches/main/production/manufacturing/settings/initial-stock"), None),
+            fin_item(74, "Branch initial stock record", "manufacturing · stock", Some("/holdings/acme/branches/main/production/manufacturing/settings/initial-stock/stk-4"), Some("stk-4")),
+            fin_item(75, "Branch pane initial stock record", "manufacturing · stock", Some("/holdings/acme/branches/main/@record/production/manufacturing/settings/initial-stock/stk-5"), Some("stk-5")),
+            fin_item(76, "Branch department initial stock record", "manufacturing · stock", Some("/holdings/acme/branches/main/departments/ops/production/manufacturing/settings/initial-stock/stk-6"), Some("stk-6")),
+            fin_item(77, "Branch initial stock bad query", "manufacturing · stock", Some("/holdings/acme/branches/main/production/manufacturing/settings/initial-stock/stk-4?recordSection=history"), Some("stk-4")),
         ]);
         assert_eq!(manufacturing_record(&scoped_rows[0], "acme"), Some(ManufacturingRecord::Order("ord1".to_owned())));
         assert_eq!(manufacturing_record(&scoped_rows[1], "acme"), Some(ManufacturingRecord::Order("ord1".to_owned())));
@@ -40719,12 +40751,27 @@ mod tests {
         assert_eq!(manufacturing_record(&scoped_rows[3], "acme"), Some(ManufacturingRecord::Scenario("scn-3".to_owned())));
         assert_eq!(manufacturing_record(&scoped_rows[4], "acme"), Some(ManufacturingRecord::Planning));
         assert_eq!(manufacturing_record(&scoped_rows[10], "acme"), Some(ManufacturingRecord::Recommendation("rec-9".to_owned())));
-        for row in [&scoped_rows[5], &scoped_rows[6], &scoped_rows[7], &scoped_rows[8], &scoped_rows[9], &scoped_rows[11], &scoped_rows[12]] {
+        assert_eq!(manufacturing_record(&scoped_rows[13], "acme"), Some(ManufacturingRecord::InitialStock(Default::default())));
+        assert_eq!(manufacturing_record(&scoped_rows[14], "acme"), Some(ManufacturingRecord::InitialStockRecord("stk-4".to_owned())));
+        assert_eq!(manufacturing_record(&scoped_rows[15], "acme"), Some(ManufacturingRecord::InitialStockRecord("stk-5".to_owned())));
+        for row in [&scoped_rows[5], &scoped_rows[6], &scoped_rows[7], &scoped_rows[8], &scoped_rows[9], &scoped_rows[11], &scoped_rows[12], &scoped_rows[16], &scoped_rows[17]] {
             assert_eq!(manufacturing_record(row, "acme"), None, "{}", row.title);
         }
+        let home_rows = snapshot(&[
+            fin_item(80, "Branch manufacturing home", "manufacturing · home", Some("/holdings/acme/branches/main/production/manufacturing"), None),
+            fin_item(81, "Pane manufacturing home", "manufacturing · home", Some("/holdings/acme/@record/production/manufacturing"), None),
+            fin_item(82, "Manufacturing home query", "manufacturing · home", Some("/holdings/acme/production/manufacturing?recordSection=overview"), None),
+            fin_item(83, "Trailing slash home", "manufacturing · home", Some("/holdings/acme/production/manufacturing/"), None),
+        ]);
+        assert_eq!(manufacturing_record(&home_rows[0], "acme"), Some(ManufacturingRecord::Home));
+        assert_eq!(manufacturing_record(&home_rows[1], "acme"), Some(ManufacturingRecord::Home));
+        assert_eq!(manufacturing_record(&home_rows[2], "acme"), Some(ManufacturingRecord::Home));
+        assert_eq!(manufacturing_record(&home_rows[3], "acme"), None);
+        assert_eq!(manufacturing_record(&home_rows[0], "other"), None);
         let source = include_str!("foundation.rs");
         assert!(source.contains("fn ManufacturingPanel(port: ManufacturingPort, slug: String, record: Option<ManufacturingRecord>)"));
         assert!(source.contains("record: active_manufacturing_record.clone()"));
+        assert!(source.contains("Some(ManufacturingRecord::Home) if now != MfgScreen::Home"));
     }
 
     #[test]

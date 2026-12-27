@@ -1769,6 +1769,46 @@ pub fn initial_expected_status(action: &str) -> Option<&'static str> {
     })
 }
 
+pub fn initial_stock_link(
+    raw: &str,
+    decode: fn(&str) -> Option<String>,
+) -> Option<InitialSelection> {
+    let mut result = InitialSelection::default();
+    let bare = raw.split('#').next().unwrap_or_default();
+    let Some((_, query)) = bare.split_once('?') else {
+        return Some(result);
+    };
+    for pair in query.split('&').filter(|part| !part.is_empty()) {
+        let (key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = decode(key)?;
+        let slot = match key.as_str() {
+            "warehouseId" => &mut result.warehouse_id,
+            "productId" => &mut result.product_id,
+            "countDate" => &mut result.count_date,
+            _ => continue,
+        };
+        if slot.is_some() {
+            return None;
+        }
+        let value = decode(&raw_value.replace('+', " "))?;
+        if value.is_empty() || value.trim() != value {
+            return None;
+        }
+        if key == "countDate" {
+            if !date_ok(&value) {
+                return None;
+            }
+        } else if clean_id(&value).is_none()
+            || matches!(value.as_str(), "." | "..")
+            || value.contains(['/', '\\'])
+        {
+            return None;
+        }
+        *slot = Some(value);
+    }
+    Some(result)
+}
+
 pub fn selection_draft(
     warehouse: &str,
     product: &str,
@@ -1925,6 +1965,11 @@ pub fn draft_prepare(
             }
             if tracked_mode == "serial" && allocation.serial_number.is_none() {
                 return Err("Give a serial number for each counted item.".to_owned());
+            }
+            if tracked_mode == "serial"
+                && qty_milli(&allocation.counted_quantity) != Some(1000)
+            {
+                return Err("Each serial number must be counted as one unit.".to_owned());
             }
         }
         let mut total: i64 = 0;
@@ -2364,6 +2409,9 @@ pub fn require_output_allocations(
                 .is_some_and(|text| !text.trim().is_empty())
         {
             return Err("Give a serial number for each output item.".to_owned());
+        }
+        if tracking_mode == "serial" && qty_milli(&allocation.quantity) != Some(1000) {
+            return Err("Each output serial must identify one unit.".to_owned());
         }
     }
     Ok(())
@@ -8286,7 +8334,7 @@ pub fn OrderRecord(
                     if pair_stale(&live, &p, &want) {
                         continue;
                     }
-                    p.get_order(&want).await
+                    p.order_detail(&want).await.map(Some)
                 } else {
                     Ok(None)
                 };
@@ -8328,7 +8376,7 @@ pub fn OrderRecord(
     });
     let matched = !scope_changed
         && match (*got).as_ref() {
-            Some(Ok(Some(order))) => order_record_matches(Some(order.id.as_str()), &id),
+            Some(Ok(Some(detail))) => order_record_matches(Some(detail.order.id.as_str()), &id),
             _ => false,
         };
     let data_visible =
@@ -8345,9 +8393,10 @@ pub fn OrderRecord(
                     View::Fail(error) if order_record_denied(error) => rsx! {
                         p { class: "mfg-error", role: "alert", "This record is unavailable in your current work scope." }
                     },
+                    View::Fail(error) if *error == ManufacturingError::NotFound && access_read => not_found("Work order not found"),
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(order)) if data_visible => rsx! {
-                        {order_detail(order)}
+                    View::Ready(Some(detail)) if data_visible => rsx! {
+                        {order_detail(&detail.order)}
                     },
                     View::Ready(Some(_)) if matched && !access_pending => rsx! {},
                     View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", { "Loading…" } } },
@@ -8418,7 +8467,7 @@ pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Elem
                 let p = live_port.read().clone();
                 let want = picked.read().clone();
                 let out = match want.clone() {
-                    Some(id) => p.get_order(&id).await,
+                    Some(id) => p.order_detail(&id).await.map(Some),
                     None => Ok(None),
                 };
                 if !pick_stale(&live_port, &p, &picked, &want) {
@@ -8490,10 +8539,11 @@ pub fn OrderList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Elem
                     h2 { class: "mfg-h2", "Work order {id}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "mfg-muted", "Loading…" } },
+                        View::Fail(error) if *error == ManufacturingError::NotFound && !record.pending() => not_found("Work order not found"),
                         View::Fail(error) if !record.pending() => fail_block(error, retry_record),
                         View::Fail(_) => rsx! { p { class: "mfg-muted", "Loading…" } },
-                        View::Ready(Some(order)) if order.id == *id => rsx! {
-                            {order_detail(order)}
+                        View::Ready(Some(detail)) if detail.order.id == *id => rsx! {
+                            {order_detail(&detail.order)}
                         },
                         View::Ready(Some(_)) => rsx! { p { class: "mfg-muted", "Loading…" } },
                         View::Ready(None) => not_found("Work order not found"),
@@ -8877,8 +8927,13 @@ pub fn PostingSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -
 }
 
 #[allow(non_snake_case)]
-pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> Element {
-    let mut reviewed = use_signal(|| None::<InitialSelection>);
+pub fn InitialStockSettings(
+    port: Arc<dyn ManufacturingPort>,
+    holding_slug: String,
+    selection: InitialSelection,
+) -> Element {
+    let seed = (selection != InitialSelection::default()).then_some(selection);
+    let mut reviewed = use_signal(|| seed.clone());
     let mut live_port = use_signal(|| port.clone());
     let source = use_resource(move || {
         async move {
@@ -8892,9 +8947,9 @@ pub fn InitialStockSettings(port: Arc<dyn ManufacturingPort>, holding_slug: Stri
             }
         }
     });
-    let mut f_wh_sel = use_signal(|| String::new());
-    let mut f_prod_sel = use_signal(|| String::new());
-    let mut f_date_sel = use_signal(|| String::new());
+    let mut f_wh_sel = use_signal(|| seed.as_ref().and_then(|s| s.warehouse_id.clone()).unwrap_or_default());
+    let mut f_prod_sel = use_signal(|| seed.as_ref().and_then(|s| s.product_id.clone()).unwrap_or_default());
+    let mut f_date_sel = use_signal(|| seed.as_ref().and_then(|s| s.count_date.clone()).unwrap_or_default());
     let mut f_reason = use_signal(|| String::new());
     let mut f_qty = use_signal(|| String::new());
     let mut f_cost = use_signal(|| String::new());
@@ -12138,6 +12193,34 @@ mod tests {
             expiry_date: None,
         };
         assert!(require_output_allocations(&[serial], "serial").is_ok());
+        let serial_two = OutputAllocation {
+            quantity: "2".to_owned(),
+            lot_code: None,
+            serial_number: Some("SN-2".to_owned()),
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[serial_two], "serial").is_err());
+        let serial_half = OutputAllocation {
+            quantity: "0.5".to_owned(),
+            lot_code: None,
+            serial_number: Some("SN-3".to_owned()),
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[serial_half], "serial").is_err());
+        let serial_whole = OutputAllocation {
+            quantity: "1.000".to_owned(),
+            lot_code: None,
+            serial_number: Some("SN-4".to_owned()),
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[serial_whole], "serial").is_ok());
+        let lot_bulk = OutputAllocation {
+            quantity: "12.5".to_owned(),
+            lot_code: Some("FG-2".to_owned()),
+            serial_number: None,
+            expiry_date: None,
+        };
+        assert!(require_output_allocations(&[lot_bulk], "lot").is_ok());
     }
 
     #[test]
@@ -13141,8 +13224,14 @@ mod tests {
             .expect("alert");
         assert!(alert < generic);
         assert!(body[..generic].contains("role: \"alert\""));
-        assert!(body.contains("Some(Ok(Some(order))) => order_record_matches"));
-        assert!(body.contains("View::Ready(Some(order)) if data_visible"));
+        assert!(body.contains("Some(Ok(Some(detail)))"));
+        assert!(body.contains("order_record_matches(Some(detail.order.id.as_str()), &id)"));
+        assert!(body.contains("View::Ready(Some(detail)) if data_visible"));
+        let absent = body
+            .find("View::Fail(error) if *error == ManufacturingError::NotFound && access_read")
+            .expect("absent arm");
+        assert!(denied < absent);
+        assert!(absent < generic);
         let gate = body.find("if matched && !access_pending {").expect("panel gate");
         let panel = body
             .find("OrderPanel(port.clone(), Some(id.clone())")
@@ -13236,7 +13325,7 @@ mod tests {
         let body = body.split("pub fn OrderList").next().expect("OrderList");
         let gate = body.find("let data_visible =").expect("data gate");
         let detail = body
-            .find("View::Ready(Some(order)) if data_visible")
+            .find("View::Ready(Some(detail)) if data_visible")
             .expect("detail arm");
         let panel = body
             .find("OrderPanel(port.clone(), Some(id.clone())")
@@ -13254,7 +13343,7 @@ mod tests {
         let read_guard = body
             .find("Some(Ok(found)) if found.read")
             .expect("read guard");
-        let fetch = body.find("p.get_order(&want).await").expect("order fetch");
+        let fetch = body.find("p.order_detail(&want).await").expect("order fetch");
         assert!(read_guard < fetch);
         let stale_guard = body
             .find("if pair_stale(&live, &p, &want) {")

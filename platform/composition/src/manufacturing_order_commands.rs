@@ -128,20 +128,36 @@ fn utc_date(ms: i64) -> String {
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();
-    value.is_ascii()
-        && bytes.len() == 10
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
-        && value[5..7]
-            .parse::<u8>()
-            .is_ok_and(|month| (1..=12).contains(&month))
-        && value[8..10]
-            .parse::<u8>()
-            .is_ok_and(|day| (1..=31).contains(&day))
+    if !value.is_ascii() || bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits =
+        |range: std::ops::Range<usize>| value[range].bytes().all(|byte| byte.is_ascii_digit());
+    if !(digits(0..4) && digits(5..7) && digits(8..10)) {
+        return false;
+    }
+    let year: i64 = value[0..4].parse().unwrap_or(0);
+    let month: u32 = value[5..7].parse().unwrap_or(0);
+    let day: u32 = value[8..10].parse().unwrap_or(0);
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    day <= days[(month - 1) as usize]
 }
 
 fn decimal_minor(value: i64) -> String {
@@ -284,6 +300,29 @@ impl ManufacturingOrderInput {
                 "Select at most five hundred output lots.",
             ));
         }
+        if action == ManufacturingOrderAction::PassQc {
+            let identity_invalid = |identity: &Option<String>| {
+                identity.as_deref().is_some_and(|text| {
+                    let trimmed = text.trim();
+                    trimmed.is_empty() || trimmed.chars().count() > 120
+                })
+            };
+            for allocation in &self.output_lot_allocations {
+                let invalid_expiry = allocation
+                    .expiry_date
+                    .as_deref()
+                    .is_some_and(|expiry| !valid_date(expiry));
+                if identity_invalid(&allocation.lot_code)
+                    || identity_invalid(&allocation.serial_number)
+                    || invalid_expiry
+                {
+                    return Err(invalid(
+                        "MANUFACTURING_LOT_INVALID",
+                        "Select output lot codes and quantities.",
+                    ));
+                }
+            }
+        }
         if action == ManufacturingOrderAction::Cancel
             && (!self.material_lot_allocations.is_empty()
                 || !self.output_lot_allocations.is_empty())
@@ -325,8 +364,8 @@ impl ManufacturingOrderInput {
             .map(|allocation| {
                 erpx_manufacturing_server::public::lots::parse_output_allocation(
                     &allocation.quantity,
-                    allocation.lot_code.as_deref(),
-                    allocation.serial_number.as_deref(),
+                    allocation.lot_code.as_deref().map(str::trim),
+                    allocation.serial_number.as_deref().map(str::trim),
                     allocation.expiry_date.as_deref(),
                 )
                 .ok_or_else(|| {
@@ -2434,7 +2473,10 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ManufacturingOrderAction, REPORT_PERIOD_SQL, issue_stock_version, utc_date, valid_date};
+    use super::{
+        ManufacturingOrderAction, ManufacturingOrderInput, REPORT_PERIOD_SQL, WireOutputAllocation,
+        issue_stock_version, utc_date, valid_date,
+    };
 
     #[test]
     fn cancel_action_uses_the_native_owner_contract() {
@@ -2635,6 +2677,66 @@ mod tests {
         assert!(!valid_date("2026-13-13"));
         assert!(!valid_date("2026-11-3"));
         assert!(!valid_date("13/11/2026"));
+        assert!(!valid_date("2026/11/13"));
+        assert!(!valid_date("2026a11b13"));
+        assert!(!valid_date("2026-02-29"));
+        assert!(valid_date("2028-02-29"));
+        assert!(!valid_date("2026-02-30"));
+        assert!(!valid_date("2026-04-31"));
+        assert!(!valid_date("2026-00-10"));
+        assert!(!valid_date("2026-01-00"));
+    }
+
+    #[test]
+    fn pass_qc_output_allocations_follow_the_retained_schema() {
+        let input = |allocation: WireOutputAllocation| ManufacturingOrderInput {
+            expected_version: 1,
+            reason: Some("accept the reported output".into()),
+            entry_date: None,
+            material_lot_allocations: Vec::new(),
+            output_lot_allocations: vec![allocation],
+            attachment_set_ids: Vec::new(),
+        };
+        let allocation = |lot_code: Option<&str>,
+                          serial_number: Option<&str>,
+                          expiry_date: Option<&str>| {
+            WireOutputAllocation {
+                quantity: "1".into(),
+                lot_code: lot_code.map(str::to_owned),
+                serial_number: serial_number.map(str::to_owned),
+                expiry_date: expiry_date.map(str::to_owned),
+            }
+        };
+        let lot121 = "L".repeat(121);
+        let serial121 = "S".repeat(121);
+        for invalid in [
+            allocation(Some("  "), None, None),
+            allocation(Some(lot121.as_str()), None, None),
+            allocation(None, Some(serial121.as_str()), None),
+            allocation(None, None, Some("2027-02-30")),
+            allocation(None, None, Some("2027/03/01")),
+        ] {
+            let error = input(invalid)
+                .validate(ManufacturingOrderAction::PassQc)
+                .unwrap_err();
+            assert_eq!(error.code, "MANUFACTURING_LOT_INVALID");
+        }
+        let lot120 = "L".repeat(120);
+        input(allocation(Some(lot120.as_str()), None, None))
+            .validate(ManufacturingOrderAction::PassQc)
+            .unwrap();
+        let trimmed = input(allocation(
+            Some("  LOT-1  "),
+            Some("  S1 "),
+            Some("2027-03-01"),
+        ));
+        trimmed
+            .validate(ManufacturingOrderAction::PassQc)
+            .unwrap();
+        let parsed = trimmed.output_allocations().unwrap();
+        assert_eq!(parsed[0].lot_code.as_deref(), Some("LOT-1"));
+        assert_eq!(parsed[0].serial_number.as_deref(), Some("S1"));
+        assert_eq!(parsed[0].expiry_date.as_deref(), Some("2027-03-01"));
     }
 
     #[test]
