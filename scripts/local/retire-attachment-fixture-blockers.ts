@@ -16,10 +16,9 @@ import { resourceSlots, registeredResources } from "@erpx/platform-runtime-ui/li
 import { backfillLegacyAttachments, backfillSpecializedAttachments, reconcileAttachmentStorage } from "@erpx/files-server/public/attachments/migration";
 import { activeHoldingHosts } from "@erpx/platform-runtime-ui/lib/holding-hosts";
 import { billingEvidenceStore } from "@erpx/billing-server/public/billing-attachments";
+import { billingEvidenceSources } from "@erpx/billing-server/adapters/billing-attachments";
 import { createBillingEvidence, type BillingEvidencePorts, type BillingEvidenceRepository } from "@erpx/billing-server/application/evidence";
-import { nativeBillingOwnerQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
-import type { BillingEvidenceSource } from "@erpx/billing-server/domain/evidence";
-import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
+import { nativeBillingOwnerExecutedQuery } from "@erpx/billing-server/adapters/native-billing-owner-write";
 import { attachmentUploadsFrozen, attachmentsV2Enabled } from "@erpx/files-server/public/attachments/feature";
 import type { FileStore } from "@erpx/platform-runtime-server/adapters/runtime/types";
 
@@ -35,15 +34,15 @@ type ObjectTarget = { scope: string; key: string; store: FileStore; expectedSha?
 const env = getRuntime();
 // The retired adapter wrapper built these ports from the runtime env; keep the same owner kinds and store wiring for the application call.
 function reconcileBillingEvidenceStorage(runtimeEnv: Parameters<typeof billingEvidenceStore>[0], options: { verifyChecksums?: boolean }) {
-  const db = runtimeEnv.CONTROL_DB as PostgresDatabase, store = billingEvidenceStore(runtimeEnv);
+  const store = billingEvidenceStore(runtimeEnv);
   const repository: BillingEvidenceRepository = {
-    readinessCounts: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_readiness_counts", [])).rows[0],
-    latestFinalReconciliation: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_latest_final_reconciliation", [])).rows[0],
-    sources: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_sources", [])).rows as BillingEvidenceSource[],
-    sourceLedger: async (row) => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_source_ledger", [row.id, row.holding_id, row.object_key])).rows[0],
-    storedTotals: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_stored_totals", [])).rows[0],
-    pendingScans: async () => (await nativeBillingOwnerQuery(db.pool, "billing_rd_evidence_pending_scans", [])).rows[0],
-    recordReconciliation: ({ id, input: facts, uploadFrozen, ready, report, pending, now }) => nativeBillingOwnerQuery(db.pool, "reconciliation_run", [id, facts.mode, uploadFrozen, facts.verifyChecksums, facts.scanner.engine, facts.scanner.definitionUpdatedAt, ready, JSON.stringify({ scanPending: pending, ...report }), now]),
+    readinessCounts: async () => (await nativeBillingOwnerExecutedQuery("billing_rd_evidence_readiness_counts", [])).rows[0],
+    latestFinalReconciliation: async () => (await nativeBillingOwnerExecutedQuery("billing_rd_evidence_latest_final_reconciliation", [])).rows[0],
+    sources: async () => billingEvidenceSources(),
+    sourceLedger: async (row) => (await nativeBillingOwnerExecutedQuery("billing_rd_evidence_source_ledger", [row.id, row.holding_id, row.object_key])).rows[0],
+    storedTotals: async () => (await nativeBillingOwnerExecutedQuery("billing_rd_evidence_stored_totals", [])).rows[0],
+    pendingScans: async () => (await nativeBillingOwnerExecutedQuery("billing_rd_evidence_pending_scans", [])).rows[0],
+    recordReconciliation: ({ id, input: facts, uploadFrozen, ready, report, pending, now }) => nativeBillingOwnerExecutedQuery("reconciliation_run", [id, facts.mode, uploadFrozen, facts.verifyChecksums, facts.scanner.engine, facts.scanner.definitionUpdatedAt, ready, JSON.stringify({ scanPending: pending, ...report }), now]),
   };
   const ports: BillingEvidencePorts = {
     repository,

@@ -77,7 +77,7 @@ const HEADS = [
     sha256: '685ab5f0dcf3800521c505aa8b70e9f87b7c576c8dfddaf7b74a4282a642d88e',
     binds: 0,
     actual: () => billingProjectionSql("count(*) FILTER (WHERE source_state IN ('legacy_unscanned','quarantined','scanning','scan_error'))::bigint", 'pending'),
-    route: "nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_pending_scans',[])",
+    route: "nativeBillingOwnerExecutedQuery('billing_rd_evidence_pending_scans',[])",
   },
 ] as const;
 

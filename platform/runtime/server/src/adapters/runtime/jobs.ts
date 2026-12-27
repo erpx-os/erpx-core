@@ -172,11 +172,13 @@ export async function billingWork(env: JobEnv) {
     const bindings=(await controlDb.prepare(jobsActiveHoldingBindingsSql)
       .all<{id:string;slug:string}>()).results
       .filter(binding=>resourceSlots(env).some(slot=>slot.id===binding.id));
-    const hosts=new Map<string,string>();
-    for(const host of activeHoldingHosts()) hosts.set(host.holdingSlug,host.hostname);
+    const hosts=new Map<string,{holdingId:string;hostname:string}>();
+    for(const entry of activeHoldingHosts()) hosts.set(entry.holdingSlug,entry);
     const {nativeDrainBillingEvidenceScans}=await import("@erpx/billing-server/public/billing-attachments");
     for(const binding of bindings){
-      const host=hosts.get(binding.slug); if(!host) continue;
+      const registered=hosts.get(binding.slug); if(!registered) continue;
+      if(registered.holdingId!==binding.id){console.warn(JSON.stringify({event:'billing_evidence_scans_failed',holdingId:binding.id,code:'BILLING_EVIDENCE_TARGET_MISMATCH'}));continue;}
+      const host=registered.hostname;
       try {
         const drained=await nativeDrainBillingEvidenceScans(new Headers(),binding.slug,host);
         if(drained.processed>0) console.warn(JSON.stringify({event:'billing_evidence_scans_drained',holdingId:binding.id,processed:drained.processed}));

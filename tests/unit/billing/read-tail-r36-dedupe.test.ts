@@ -90,11 +90,11 @@ const HEADS = [
 const EVIDENCE_HEADS = [
   {
     name: 'sources',
-    kind: 'billing_rd_evidence_sources',
-    full: 'SELECT id,holding_id,object_key,size,sha256,source_state FROM billing_evidence ORDER BY id',
-    sha256: 'b324bbb47122a1652e13fa5c0a1cd81e572b7c736dc05b16be024cce3d50b759',
-    binds: '',
-    route: "nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_sources',[])",
+    kind: 'billing_rd_evidence_sources_page',
+    full: 'SELECT id,holding_id,object_key,size,sha256,source_state FROM billing_evidence WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT 500',
+    sha256: 'f5f122c7c63dc44645469721c858b7052c1704092c3c3c793ec6afd5e451dec1',
+    binds: '$1,$1',
+    route: "nativeBillingOwnerExecutedQuery('billing_rd_evidence_sources_page',[afterId])",
   },
   {
     name: 'storedTotalsInner',
@@ -102,7 +102,7 @@ const EVIDENCE_HEADS = [
     full: `(SELECT count(*)::bigint FROM (${DUP_OBJECTS}) duplicate_objects)`,
     sha256: '118283e2c02bacada5d48713b0fcf7ed5d475ecf06ff22215c19cd757478e5cc',
     binds: '',
-    route: "nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_stored_totals',[])",
+    route: "nativeBillingOwnerExecutedQuery('billing_rd_evidence_stored_totals',[])",
   },
 ] as const;
 

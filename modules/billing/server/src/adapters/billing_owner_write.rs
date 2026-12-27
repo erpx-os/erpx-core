@@ -188,6 +188,8 @@ fn sql(kind: &str) -> Option<&'static str> {
         BILLING_RD_EVIDENCE_READINESS_COUNTS => r####"SELECT count(*) FILTER (WHERE source_state IN ('legacy_unscanned','quarantined','scanning','scan_error'))::bigint pending,count(*) FILTER (WHERE source_state='malware_rejected')::bigint sealed_malware FROM billing_evidence"####,
         BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION => r####"SELECT ready,created_at FROM billing_evidence_reconciliation_runs WHERE mode='final' AND upload_frozen=true AND checksums_verified=true ORDER BY created_at DESC,id DESC LIMIT 1"####,
         BILLING_RD_EVIDENCE_SOURCES => r####"SELECT id,holding_id,object_key,size,sha256,source_state FROM billing_evidence ORDER BY id"####,
+        BILLING_RD_EVIDENCE_SOURCES_PAGE => r####"SELECT id,holding_id,object_key,size,sha256,source_state FROM billing_evidence WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT 500"####,
+        BILLING_RD_EVIDENCE_SOURCES_SNAPSHOT => r####"SELECT count(*)::bigint AS source_count,COALESCE(md5(string_agg(md5(concat_ws(chr(31),id,holding_id,object_key,size::text,sha256,source_state)),'' ORDER BY id)),'') AS digest FROM billing_evidence"####,
         BILLING_RD_EVIDENCE_SOURCE_LEDGER => r####"SELECT bytes FROM billing_evidence_storage_ledger WHERE evidence_id=$1 AND holding_id=$2 AND object_key=$3 AND state='stored'"####,
         BILLING_RD_EVIDENCE_STORED_TOTALS => r####"SELECT COALESCE(sum(bytes),0)::bigint stored_bytes,(SELECT count(*)::bigint FROM (SELECT object_key FROM billing_evidence_storage_ledger WHERE state='stored' GROUP BY object_key HAVING count(*)>1) duplicate_objects) AS duplicate_objects FROM billing_evidence_storage_ledger WHERE state='stored'"####,
         BILLING_RD_EVIDENCE_PENDING_SCANS => r####"SELECT count(*) FILTER (WHERE source_state IN ('legacy_unscanned','quarantined','scanning','scan_error'))::bigint pending FROM billing_evidence"####,
@@ -1092,6 +1094,58 @@ mod tests {
             })
             .is_err(), "{kind} must reject a caller bind");
         }
+    }
+
+    #[test]
+    fn evidence_sources_page_and_snapshot_kinds_are_owner_authored_and_bound() {
+        let holding = HoldingId::new("h001").unwrap();
+        let page = |values: Vec<serde_json::Value>| {
+            billing_owner_statement(
+                &holding,
+                &BillingOwnerWriteInput {
+                    kind: BILLING_RD_EVIDENCE_SOURCES_PAGE.into(),
+                    values,
+                    now: 1,
+                },
+            )
+        };
+        for values in [
+            vec![serde_json::Value::Null],
+            vec![serde_json::json!("ev-1")],
+        ] {
+            let statement = page(values.clone()).unwrap();
+            assert_eq!(
+                statement.sql,
+                r####"SELECT id,holding_id,object_key,size,sha256,source_state FROM billing_evidence WHERE ($1::text IS NULL OR id>$1) ORDER BY id LIMIT 500"####
+            );
+            assert_eq!(statement.values, values);
+        }
+        for wrong in [
+            vec![],
+            vec![
+                serde_json::json!("ev-1"),
+                serde_json::json!("ev-2"),
+            ],
+        ] {
+            assert!(page(wrong).is_err(), "page must reject a wrong bind count");
+        }
+        let snapshot = |values: Vec<serde_json::Value>| {
+            billing_owner_statement(
+                &holding,
+                &BillingOwnerWriteInput {
+                    kind: BILLING_RD_EVIDENCE_SOURCES_SNAPSHOT.into(),
+                    values,
+                    now: 1,
+                },
+            )
+        };
+        let statement = snapshot(vec![]).unwrap();
+        assert_eq!(
+            statement.sql,
+            r####"SELECT count(*)::bigint AS source_count,COALESCE(md5(string_agg(md5(concat_ws(chr(31),id,holding_id,object_key,size::text,sha256,source_state)),'' ORDER BY id)),'') AS digest FROM billing_evidence"####
+        );
+        assert!(statement.values.is_empty());
+        assert!(snapshot(vec![serde_json::json!("h001")]).is_err());
     }
 
     #[test]

@@ -4,7 +4,6 @@ import { createHash,randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { RuntimeEnv } from "@erpx/platform-runtime-server/public/runtime/env";
 import type { FileStore } from "@erpx/platform-runtime-server/public/runtime/types";
-import type { PostgresDatabase } from "@erpx/platform-runtime-server/public/runtime/postgres";
 import { LocalFileStore } from "@erpx/platform-runtime-server/public/runtime/filesystem";
 import { MinioFileStore } from "@erpx/platform-runtime-server/public/runtime/minio";
 import { ApiError } from "@erpx/platform-runtime-server/public/http";
@@ -19,18 +18,38 @@ export function billingEvidenceStore(env: RuntimeEnv): FileStore {
 }
 
 import {createBillingEvidence,type BillingEvidenceRepository} from '@erpx/billing-server/application/evidence';
-import {nativeBillingOwnerQuery} from '@erpx/billing-server/adapters/native-billing-owner-write';
+import {nativeBillingOwnerExecutedQuery} from '@erpx/billing-server/adapters/native-billing-owner-write';
 import type {BillingEvidenceSource} from '@erpx/billing-server/domain/evidence';
 export {billingEvidenceReconciliationReady} from '@erpx/billing-server/domain/evidence';
-function nativeEvidence(env:RuntimeEnv){const db=env.CONTROL_DB as PostgresDatabase,store=billingEvidenceStore(env);const repository:BillingEvidenceRepository={
-readinessCounts:async()=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_readiness_counts',[])).rows[0],
-latestFinalReconciliation:async()=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_latest_final_reconciliation',[])).rows[0],
-sources:async()=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_sources',[])).rows as BillingEvidenceSource[],
-sourceLedger:async row=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_source_ledger',[row.id,row.holding_id,row.object_key])).rows[0],
-storedTotals:async()=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_stored_totals',[])).rows[0],
-pendingScans:async()=>(await nativeBillingOwnerQuery(db.pool,'billing_rd_evidence_pending_scans',[])).rows[0],
-recordReconciliation:({id,input,uploadFrozen,ready,report,pending,now})=>nativeBillingOwnerQuery(db.pool, 'reconciliation_run', [id,input.mode,uploadFrozen,input.verifyChecksums,input.scanner.engine,input.scanner.definitionUpdatedAt,ready,JSON.stringify({scanPending:pending,...report}),now]),
+function nativeEvidence(env:RuntimeEnv){const store=billingEvidenceStore(env);const repository:BillingEvidenceRepository={
+readinessCounts:async()=>(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_readiness_counts',[])).rows[0],
+latestFinalReconciliation:async()=>(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_latest_final_reconciliation',[])).rows[0],
+sources:async()=>billingEvidenceSources(),
+sourceLedger:async row=>(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_source_ledger',[row.id,row.holding_id,row.object_key])).rows[0],
+storedTotals:async()=>(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_stored_totals',[])).rows[0],
+pendingScans:async()=>(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_pending_scans',[])).rows[0],
+recordReconciliation:({id,input,uploadFrozen,ready,report,pending,now})=>nativeBillingOwnerExecutedQuery('reconciliation_run', [id,input.mode,uploadFrozen,input.verifyChecksums,input.scanner.engine,input.scanner.definitionUpdatedAt,ready,JSON.stringify({scanPending:pending,...report}),now]),
 };return createBillingEvidence({repository,uploadsFrozen:attachmentUploadsFrozen,now:Date.now,id:randomUUID,objectHead:key=>store.head(key),objectBytes:async key=>{const object=await store.get(key);return object?new Uint8Array(await object.arrayBuffer()):null},listObjects:cursor=>store.list({cursor,limit:1000}),hash:bytes=>createHash('sha256').update(bytes).digest('hex')})}
+export async function billingEvidenceSources():Promise<BillingEvidenceSource[]>{
+const invalid=():never=>{throw new ApiError(503,'NATIVE_BILLING_RESPONSE_INVALID','The native Billing owner statement was invalid.')};
+const changed=():never=>{throw new ApiError(503,'NATIVE_BILLING_EVIDENCE_SNAPSHOT_CHANGED','Billing evidence changed during reconciliation; retry the reconciliation.')};
+const snapshot=async():Promise<{count:number;digest:string}>=>{const row=(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_sources_snapshot',[])).rows[0] as {source_count?:unknown;digest?:unknown}|undefined;if(!row||typeof row.source_count!=='number'||!Number.isSafeInteger(row.source_count)||row.source_count<0||typeof row.digest!=='string'||!/^([0-9a-f]{32})?$/.test(row.digest))return invalid();return {count:row.source_count,digest:row.digest}};
+const before=await snapshot(),rows:BillingEvidenceSource[]=[],digest=createHash('md5');let afterId:string|null=null,prev='';
+for(;;){
+const page=(await nativeBillingOwnerExecutedQuery('billing_rd_evidence_sources_page',[afterId])).rows as BillingEvidenceSource[];
+for(const row of page){
+if(typeof row.id!=='string'||!row.id||row.id<=prev||typeof row.holding_id!=='string'||!row.holding_id||typeof row.object_key!=='string'||!row.object_key||typeof row.sha256!=='string'||!row.sha256||typeof row.source_state!=='string'||!row.source_state||(typeof row.size!=='number'&&typeof row.size!=='string'))return invalid();
+prev=row.id;rows.push(row);
+digest.update(createHash('md5').update([row.id,row.holding_id,row.object_key,String(row.size),row.sha256,row.source_state].join('\x1f'),'utf8').digest('hex'),'utf8');
+if(rows.length>before.count)return changed();
+}
+if(page.length<500)break;
+afterId=page[page.length-1].id;
+}
+const after=await snapshot(),accumulated=rows.length?digest.digest('hex'):'';
+if(rows.length!==before.count||after.count!==before.count||after.digest!==before.digest||accumulated!==before.digest)return changed();
+return rows;
+}
 export const billingEvidenceReadiness=(env:RuntimeEnv)=>nativeEvidence(env).billingEvidenceReadiness();
 
 // Native Billing evidence scan-drain client (mirrors the PMS booking-payment
@@ -70,6 +89,10 @@ export async function nativeDrainBillingEvidenceScans(
   const cookie = incoming.get('cookie');
   if (cookie) headers.cookie = cookie;
   for (const name of CONTEXT_HEADERS) { const value = incoming.get(name); if (value) headers[name] = value; }
+  if (!cookie && !CONTEXT_HEADERS.some((name) => incoming.get(name))) {
+    const secret = process.env.ERPX_BILLING_EVIDENCE_SYSTEM_SECRET;
+    if (secret) headers['x-erpx-billing-evidence-system'] = secret;
+  }
   let response: Response;
   try {
     response = await nativeRequest(url, { method: 'POST', headers, body: JSON.stringify({ ...(options.limit !== undefined ? { limit: options.limit } : {}), ...(options.offlineMigration !== undefined ? { offlineMigration: options.offlineMigration } : {}) }) }, config.timeoutMs);

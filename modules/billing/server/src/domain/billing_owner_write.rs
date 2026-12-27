@@ -106,6 +106,8 @@ pub const BILLING_RD_EVIDENCE_READINESS_COUNTS: &str = "billing_rd_evidence_read
 pub const BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION: &str =
     "billing_rd_evidence_latest_final_reconciliation";
 pub const BILLING_RD_EVIDENCE_SOURCES: &str = "billing_rd_evidence_sources";
+pub const BILLING_RD_EVIDENCE_SOURCES_PAGE: &str = "billing_rd_evidence_sources_page";
+pub const BILLING_RD_EVIDENCE_SOURCES_SNAPSHOT: &str = "billing_rd_evidence_sources_snapshot";
 pub const BILLING_RD_EVIDENCE_SOURCE_LEDGER: &str = "billing_rd_evidence_source_ledger";
 pub const BILLING_RD_EVIDENCE_STORED_TOTALS: &str = "billing_rd_evidence_stored_totals";
 pub const BILLING_RD_EVIDENCE_PENDING_SCANS: &str = "billing_rd_evidence_pending_scans";
@@ -123,6 +125,7 @@ pub const FIXED_STATEMENT_KINDS: &[&str] = &[
     BILLING_RD_EVIDENCE_READINESS_COUNTS,
     BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION,
     BILLING_RD_EVIDENCE_SOURCES,
+    BILLING_RD_EVIDENCE_SOURCES_SNAPSHOT,
     BILLING_RD_EVIDENCE_STORED_TOTALS,
     BILLING_RD_EVIDENCE_PENDING_SCANS,
 ];
@@ -232,6 +235,8 @@ pub const OWNER_WRITE_KINDS: &[&str] = &[
     BILLING_RD_EVIDENCE_READINESS_COUNTS,
     BILLING_RD_EVIDENCE_LATEST_FINAL_RECONCILIATION,
     BILLING_RD_EVIDENCE_SOURCES,
+    BILLING_RD_EVIDENCE_SOURCES_PAGE,
+    BILLING_RD_EVIDENCE_SOURCES_SNAPSHOT,
     BILLING_RD_EVIDENCE_SOURCE_LEDGER,
     BILLING_RD_EVIDENCE_STORED_TOTALS,
     BILLING_RD_EVIDENCE_PENDING_SCANS,
@@ -295,10 +300,11 @@ mod tests {
         // retry job, forecast read, native evidence-scan drain, enrollment
         // and admin commands, evidence transfer); the owner-write
         // duplicates were retired fail-closed (152 -> 139 -> 126 -> 106
-        // kinds), then the fixed platform accounts read joined (106 -> 107).
+        // kinds), then the fixed platform accounts read joined (106 -> 107),
+        // then the evidence sources pagination reads joined (107 -> 109).
         // The retired-kind literals and their rejection assertions
         // live in the adapter test so this registry file carries no
         // retired-kind text.
-        assert_eq!(OWNER_WRITE_KINDS.len(), 107);
+        assert_eq!(OWNER_WRITE_KINDS.len(), 109);
     }
 }

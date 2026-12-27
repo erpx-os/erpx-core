@@ -17794,6 +17794,9 @@ async fn assemble_checked(
                                         ),
                                         Arc::new(scan_port),
                                         intake.clone(),
+                                        std::env::var("ERPX_BILLING_EVIDENCE_SYSTEM_SECRET")
+                                            .ok()
+                                            .filter(|secret| !secret.is_empty()),
                                     ),
                                 ),
                             },

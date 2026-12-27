@@ -18,12 +18,9 @@
 //!   `ClamdBillingEvidenceConfig`, readiness facts from the transfer
 //!   scanner) behind [`BoundEvidenceDrainPorts`].
 //!
-//! `BillingEvidenceScanBackend::new(holding, pool, Arc::new(HeaderBillingEvidenceSessionPort),
-//! Arc::new(FilesystemEvidenceByteStore::new(root)),
-//! Arc::new(ClamdBillingEvidenceScanPort::from_env()?),
-//! Arc::new(BillingEvidenceIntake::environment(Arc::new(ClamdBillingEvidenceScanner::from_env()?))))`
-//! with `BillingEvidenceIntake` from the transfer backend.
-//! is the real binding. [`BillingEvidenceScanBackend::fail_closed`] remains
+//! `BillingEvidenceScanBackend::new(holding, pool, session, byte_store, scanner,
+//! intake, system_secret)` (with `BillingEvidenceIntake` from the transfer
+//! backend) is the real binding. [`BillingEvidenceScanBackend::fail_closed`] remains
 //! the unbound placeholder: it resolves no session and opens no work.
 use crate::adapters::evidence_scan_http::{
     BillingEvidenceScanHttpBackend, BillingEvidenceScanHttpFuture, BillingEvidenceScanHttpRequest,
@@ -42,12 +39,51 @@ use crate::application::evidence_transfer::{
     EvidenceByteStore, EvidenceIntakePorts, FailClosedEvidenceIntake, UnavailableEvidenceByteStore,
 };
 use crate::domain::evidence_scan::ScanVerdict;
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId, TimestampMillis};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const SESSION_HEADERS: [&str; 10] = [
+    "cookie",
+    "x-erpx-context-company",
+    "x-erpx-context-assignment",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment-version",
+    "x-erpx-context-user",
+    "x-erpx-context-expires-at",
+    "x-erpx-platform-role",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+];
+
+fn system_proof(headers: &HeaderMap, secret: Option<&str>) -> bool {
+    let mut values = headers.get_all("x-erpx-billing-evidence-system").iter();
+    let shown = values.next().and_then(|value| value.to_str().ok());
+    if values.next().is_some() {
+        return false;
+    }
+    let (Some(shown), Some(secret)) = (shown, secret) else {
+        return false;
+    };
+    if secret.is_empty() || shown.len() != secret.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (left, right) in shown.bytes().zip(secret.bytes()) {
+        diff |= left ^ right;
+    }
+    diff == 0
+}
+
+fn has_session_headers(headers: &HeaderMap) -> bool {
+    SESSION_HEADERS
+        .iter()
+        .any(|name| headers.get_all(*name).iter().next().is_some())
+}
 
 fn backend_unavailable() -> BusinessError {
     BusinessError::new(
@@ -270,6 +306,7 @@ pub struct BillingEvidenceScanBackend {
     session: Arc<dyn BillingEvidenceSessionPort>,
     repository: Option<PgBillingEvidenceScan>,
     ports: Arc<dyn EvidenceDrainPorts>,
+    system_secret: Option<String>,
 }
 
 impl BillingEvidenceScanBackend {
@@ -280,12 +317,14 @@ impl BillingEvidenceScanBackend {
         byte_store: Arc<dyn EvidenceByteStore>,
         scanner: Arc<dyn EvidenceScanPort>,
         intake: Arc<dyn EvidenceIntakePorts>,
+        system_secret: Option<String>,
     ) -> Self {
         Self {
+            repository: Some(PgBillingEvidenceScan::new(pool, holding_id.clone())),
             holding_id,
             session,
-            repository: Some(PgBillingEvidenceScan::new(pool)),
             ports: Arc::new(BoundEvidenceDrainPorts::new(byte_store, scanner, intake)),
+            system_secret,
         }
     }
 
@@ -301,6 +340,7 @@ impl BillingEvidenceScanBackend {
                 Arc::new(FailClosedEvidenceScanPort),
                 Arc::new(FailClosedEvidenceIntake),
             )),
+            system_secret: None,
         }
     }
 
@@ -316,6 +356,32 @@ impl BillingEvidenceScanHttpBackend for BillingEvidenceScanBackend {
         request: BillingEvidenceScanHttpRequest<'a>,
     ) -> BillingEvidenceScanHttpFuture<'a, BillingEvidenceScanHttpResponse> {
         Box::pin(async move {
+            if !has_session_headers(request.headers)
+                && system_proof(request.headers, self.system_secret.as_deref())
+            {
+                if self.holding_id.as_str() == "h003" {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "ERPX_NOT_CUSTOMER",
+                        "ERPX is not a customer billing account.",
+                    ));
+                }
+                let mut repository = self
+                    .repository
+                    .clone()
+                    .ok_or_else(backend_unavailable)?;
+                let processed = drain_billing_evidence_scans(
+                    &mut repository,
+                    self.ports.as_ref(),
+                    &request.command,
+                )
+                .await
+                .map_err(persistence)?;
+                return Ok(BillingEvidenceScanHttpResponse {
+                    processed,
+                    context: serde_json::json!({"holdingId": self.holding_id.as_str(), "system": true}),
+                });
+            }
             let actor = self
                 .session
                 .actor(request.headers, &self.holding_id)
@@ -416,5 +482,113 @@ mod tests {
             Some("application/pdf")
         );
         assert!(!ports.uploads_frozen());
+    }
+
+    fn proof_headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-billing-evidence-system",
+            "s3cr3t-value".parse().unwrap(),
+        );
+        headers
+    }
+
+    fn secret_backend(holding: HoldingId) -> BillingEvidenceScanBackend {
+        let mut backend = BillingEvidenceScanBackend::fail_closed(holding);
+        backend.system_secret = Some("s3cr3t-value".to_owned());
+        backend
+    }
+
+    fn drain_error(
+        backend: &BillingEvidenceScanBackend,
+        headers: &HeaderMap,
+    ) -> BusinessError {
+        let request = BillingEvidenceScanHttpRequest {
+            host: "holding.erpxbrowser.test:3102",
+            holding_slug: "acme",
+            command: crate::domain::evidence_scan::DrainEvidenceScans::default(),
+            headers,
+        };
+        block_on(backend.drain(request)).unwrap_err()
+    }
+
+    #[test]
+    fn system_proof_requires_the_exact_configured_secret() {
+        let headers = proof_headers();
+        assert!(system_proof(&headers, Some("s3cr3t-value")));
+        assert!(!system_proof(&headers, Some("other-value")));
+        assert!(!system_proof(&headers, Some("")));
+        assert!(!system_proof(&headers, None));
+        assert!(!system_proof(&HeaderMap::new(), Some("s3cr3t-value")));
+        let mut duplicate = headers.clone();
+        duplicate.append(
+            "x-erpx-billing-evidence-system",
+            "s3cr3t-value".parse().unwrap(),
+        );
+        assert!(!system_proof(&duplicate, Some("s3cr3t-value")));
+        let mut owner_write = HeaderMap::new();
+        owner_write.insert(
+            "x-erpx-owner-write-system",
+            "s3cr3t-value".parse().unwrap(),
+        );
+        assert!(!system_proof(&owner_write, Some("s3cr3t-value")));
+    }
+
+    #[test]
+    fn session_header_set_mirrors_cookie_and_all_nine_context_headers() {
+        use erpx_platform_runtime_server::public::http_support::HeaderName;
+        for name in SESSION_HEADERS {
+            let mut headers = HeaderMap::new();
+            headers.insert(HeaderName::from_static(name), "x".parse().unwrap());
+            assert!(has_session_headers(&headers), "{name}");
+        }
+        assert!(!has_session_headers(&HeaderMap::new()));
+        assert!(!has_session_headers(&proof_headers()));
+    }
+
+    #[test]
+    fn system_proof_never_opens_the_fail_closed_backend() {
+        let backend = BillingEvidenceScanBackend::fail_closed(holding());
+        let err = drain_error(&backend, &proof_headers());
+        assert_eq!(err.code, "BILLING_EVIDENCE_SESSION_UNAVAILABLE");
+    }
+
+    #[test]
+    fn system_branch_with_injected_secret_hits_the_repository_gate() {
+        let backend = secret_backend(holding());
+        let err = drain_error(&backend, &proof_headers());
+        assert_eq!(err.kind, FailureKind::Unavailable);
+        assert_eq!(err.code, "BILLING_EVIDENCE_SCAN_BACKEND_UNAVAILABLE");
+    }
+
+    #[test]
+    fn system_branch_denies_h003_before_the_repository_gate() {
+        let backend = secret_backend(HoldingId::new("h003").unwrap());
+        let err = drain_error(&backend, &proof_headers());
+        assert_eq!(err.kind, FailureKind::Forbidden);
+        assert_eq!(err.code, "ERPX_NOT_CUSTOMER");
+    }
+
+    #[test]
+    fn wrong_system_proof_falls_through_to_the_session_port() {
+        let backend = secret_backend(holding());
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-erpx-billing-evidence-system",
+            "wr0ng-value".parse().unwrap(),
+        );
+        let err = drain_error(&backend, &headers);
+        assert_eq!(err.code, "BILLING_EVIDENCE_SESSION_UNAVAILABLE");
+    }
+
+    #[test]
+    fn session_headers_take_precedence_over_a_valid_system_proof() {
+        let backend = secret_backend(holding());
+        for name in ["cookie", "x-erpx-context-expires-at", "x-erpx-context-user"] {
+            let mut headers = proof_headers();
+            headers.insert(name, "x".parse().unwrap());
+            let err = drain_error(&backend, &headers);
+            assert_eq!(err.code, "BILLING_EVIDENCE_SESSION_UNAVAILABLE", "{name}");
+        }
     }
 }

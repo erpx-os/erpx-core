@@ -11,13 +11,13 @@ use crate::application::evidence_scan::{
 use crate::domain::evidence_scan::{ScanJob, lease_until};
 use crate::domain::evidence_transfer::EvidenceSource;
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, TimestampMillis};
+use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 use sqlx::{PgPool, Row};
 
 type Error = PgTransactionError<BusinessError>;
 
-pub const CLAIM_SQL: &str = "UPDATE billing_evidence_scan_attempts SET state='running',claimed_at=$1,claim_until=$2,lease_token=$3 WHERE id=(SELECT id FROM billing_evidence_scan_attempts WHERE state IN ('pending','running') AND created_at<=$1 AND (claim_until IS NULL OR claim_until<$1) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING *";
-pub const SOURCE_SQL: &str = "SELECT * FROM billing_evidence WHERE id=$1";
+pub const CLAIM_SQL: &str = "UPDATE billing_evidence_scan_attempts a SET state='running',claimed_at=$1,claim_until=$2,lease_token=$3 WHERE id=(SELECT a.id FROM billing_evidence_scan_attempts a JOIN billing_evidence e ON e.id=a.evidence_id WHERE e.holding_id=$4 AND a.state IN ('pending','running') AND a.created_at<=$1 AND (a.claim_until IS NULL OR a.claim_until<$1) ORDER BY a.created_at,a.id FOR UPDATE OF a SKIP LOCKED LIMIT 1) RETURNING *";
+pub const SOURCE_SQL: &str = "SELECT * FROM billing_evidence WHERE id=$1 AND holding_id=$2";
 pub const MARK_SCANNING_SQL: &str = "UPDATE billing_evidence SET source_state='scanning' WHERE id=$1 AND source_state IN ('legacy_unscanned','quarantined','scan_error')";
 pub const CLEAN_ATTEMPT_SQL: &str = "UPDATE billing_evidence_scan_attempts SET state='clean',scanner_engine=$1,scanner_signature=NULL,scanner_definition_at=$2,completed_at=$3,claim_until=NULL,lease_token=NULL WHERE id=$4 AND lease_token=$5";
 pub const CLEAN_EVIDENCE_SQL: &str = "UPDATE billing_evidence SET source_state='available',detected_mime=$1,scanned_at=$2,scanner_definition_at=$3 WHERE id=$4";
@@ -46,11 +46,12 @@ fn source(row: &sqlx::postgres::PgRow) -> Result<EvidenceSource, Error> {
 #[derive(Clone)]
 pub struct PgBillingEvidenceScan {
     pool: DatabasePool,
+    holding_id: HoldingId,
 }
 
 impl PgBillingEvidenceScan {
-    pub fn new(pool: DatabasePool) -> Self {
-        Self { pool }
+    pub fn new(pool: DatabasePool, holding_id: HoldingId) -> Self {
+        Self { pool, holding_id }
     }
 
     fn raw(&self) -> &PgPool {
@@ -67,11 +68,13 @@ impl BillingEvidenceScanRepository for PgBillingEvidenceScan {
         lease: &'a str,
     ) -> BillingFuture<'a, Option<ScanJob>, Self::Error> {
         let pool = self.raw().clone();
+        let holding_id = self.holding_id.clone();
         Box::pin(async move {
             let row = sqlx::query(CLAIM_SQL)
                 .bind(now.get())
                 .bind(lease_until(now.get()))
                 .bind(lease)
+                .bind(holding_id.as_str())
                 .fetch_optional(&pool)
                 .await?;
             row.as_ref()
@@ -91,9 +94,11 @@ impl BillingEvidenceScanRepository for PgBillingEvidenceScan {
         evidence_id: &'a str,
     ) -> BillingFuture<'a, Option<EvidenceSource>, Self::Error> {
         let pool = self.raw().clone();
+        let holding_id = self.holding_id.clone();
         Box::pin(async move {
             let row = sqlx::query(SOURCE_SQL)
                 .bind(evidence_id)
+                .bind(holding_id.as_str())
                 .fetch_optional(&pool)
                 .await?;
             row.as_ref().map(source).transpose()
@@ -259,9 +264,11 @@ mod tests {
 
     #[test]
     fn sql_shapes_are_pinned() {
-        assert!(CLAIM_SQL.contains("FOR UPDATE SKIP LOCKED LIMIT 1"));
-        assert!(CLAIM_SQL.contains("state IN ('pending','running')"));
-        assert_eq!(SOURCE_SQL, "SELECT * FROM billing_evidence WHERE id=$1");
+        assert!(CLAIM_SQL.contains("FOR UPDATE OF a SKIP LOCKED LIMIT 1"));
+        assert!(CLAIM_SQL.contains("JOIN billing_evidence e ON e.id=a.evidence_id"));
+        assert!(CLAIM_SQL.contains("e.holding_id=$4"));
+        assert!(CLAIM_SQL.contains("a.state IN ('pending','running')"));
+        assert_eq!(SOURCE_SQL, "SELECT * FROM billing_evidence WHERE id=$1 AND holding_id=$2");
         assert!(MARK_SCANNING_SQL.contains("source_state='scanning'"));
         assert!(CLEAN_ATTEMPT_SQL.contains("state='clean'"));
         assert!(CLEAN_ATTEMPT_SQL.contains("lease_token=$5"));

@@ -10,13 +10,16 @@ describe('native Billing evidence scan-drain limit contract', () => {
     const max = /pub const MAX_DRAIN_LIMIT: u32 = (\d+);/.exec(domain);
     expect(max).not.toBeNull();
     const cap = Number(max![1]);
+    expect(cap).toBe(100);
 
     const reconcile = await src('scripts/local/reconcile-attachments.ts');
-    const calls = [...reconcile.matchAll(/nativeDrainBillingEvidenceScans\(new Headers\(\),registered\.holdingSlug,registered\.hostname,\{limit:(\d+),offlineMigration:true\}\)/g)];
+    const calls = [...reconcile.matchAll(/nativeDrainBillingEvidenceScans\(new Headers\(\),slug,host,\{limit:(\d+),offlineMigration:true\}\)/g)];
     expect(calls).toHaveLength(1);
+    expect(reconcile.match(/nativeDrainBillingEvidenceScans\(/g)).toHaveLength(1);
     for (const call of calls) {
       const limit = Number(call[1]);
       expect(limit).toBeGreaterThanOrEqual(1);
+      expect(limit).toBe(100);
       expect(limit).toBeLessThanOrEqual(cap);
     }
     expect(reconcile).toContain('while(batch>0)');
