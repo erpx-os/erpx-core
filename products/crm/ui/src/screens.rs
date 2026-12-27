@@ -423,7 +423,7 @@ pub fn guest_link_purchase_block(ctx: Option<&PurchaseContext>) -> Option<String
 }
 
 pub fn opportunity_source(opp: &Opportunity) -> String {
-    source_fingerprint(&[
+    let mut parts = vec![
         opp.lead_id.clone(),
         opp.opportunity_id.clone().unwrap_or_default(),
         opp.owner_id.clone().unwrap_or_default(),
@@ -445,7 +445,22 @@ pub fn opportunity_source(opp: &Opportunity) -> String {
         opp.reservation_id.clone().unwrap_or_default(),
         opp.property_id.clone().unwrap_or_default(),
         opp.account_customer_id.clone().unwrap_or_default(),
-    ])
+    ];
+    let mut sales: Vec<String> = opp
+        .linked_sales
+        .iter()
+        .map(|sale| format!("{}:{}", sale.id, sale.version))
+        .collect();
+    sales.sort();
+    parts.extend(sales);
+    let mut quotes: Vec<String> = opp
+        .quotes
+        .iter()
+        .map(|quote| format!("{}:{}", quote.id, quote.version))
+        .collect();
+    quotes.sort();
+    parts.extend(quotes);
+    source_fingerprint(&parts)
 }
 
 pub fn capture_source(ctx: &CaptureContext) -> String {
@@ -556,7 +571,7 @@ pub fn opp_receipt_matches_held(
     lead_id: &str,
     change: &OpportunityChange,
 ) -> bool {
-    done.id == lead_id && opportunity_receipt_matches(done, change)
+    opportunity_receipt_matches(done, lead_id, change)
 }
 
 pub fn qualify_receipt_matches_held(
@@ -1184,13 +1199,16 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     let version_note = if ready { String::new() } else { VERSIONS_BLOCKED.to_owned() };
     let owner_note = owner_block(opp);
     let owner_ok = owner_note.is_none();
+    let qualified_ok = opp.status == "qualified";
     let act = |action: &str, label: &str, target: &str, can: bool, blocked: &str| StageAction {
         action: action.to_owned(),
         label: label.to_owned(),
         target: target.to_owned(),
-        ready: can && ready && owner_ok,
+        ready: can && ready && owner_ok && qualified_ok,
         blocked: if !can {
             blocked.to_owned()
+        } else if !qualified_ok {
+            CLOSE_STATUS_BLOCKED.to_owned()
         } else if !owner_ok {
             owner_note.clone().unwrap_or_default()
         } else {
@@ -1203,9 +1221,11 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
             action: "reopen".to_owned(),
             label: "Reopen opportunity".to_owned(),
             target: "discovery".to_owned(),
-            ready: manage_ok && ready,
+            ready: manage_ok && ready && qualified_ok,
             blocked: if !manage_ok {
                 "Reopening needs manager approval access.".to_owned()
+            } else if !qualified_ok {
+                CLOSE_STATUS_BLOCKED.to_owned()
             } else {
                 version_note.clone()
             },
@@ -1329,6 +1349,17 @@ pub fn valid_close_reference(value: &str) -> bool {
         && !trimmed.chars().any(char::is_control)
 }
 
+const CLOSE_STATUS_BLOCKED: &str =
+    "Only a qualified opportunity can change stage. Reload the record before recording a change.";
+
+pub fn close_block(opp: &Opportunity) -> Option<String> {
+    if opp.status == "qualified" {
+        None
+    } else {
+        Some(CLOSE_STATUS_BLOCKED.to_owned())
+    }
+}
+
 pub fn build_close_change(
     opp: &Opportunity,
     outcome: &str,
@@ -1347,6 +1378,9 @@ pub fn build_close_change(
     }
     if !is_open_stage(&opp.stage) {
         return Err("This opportunity is already closed.".to_owned());
+    }
+    if let Some(note) = close_block(opp) {
+        return Err(note);
     }
     if !versions_ready(opp) {
         return Err(VERSIONS_BLOCKED.to_owned());
@@ -1475,6 +1509,9 @@ pub fn build_pms_win_change(
     }
     if !is_open_stage(&opp.stage) {
         return Err("This opportunity is already closed.".to_owned());
+    }
+    if let Some(note) = close_block(opp) {
+        return Err(note);
     }
     if !versions_ready(opp) {
         return Err(VERSIONS_BLOCKED.to_owned());
@@ -4314,6 +4351,7 @@ fn OpportunityWorkspace(port: OppPort, holding_slug: String, lead_id: String, st
                                     class: "crm-btn crm-btn-ghost",
                                     type: "button",
                                     onclick: move |_| {
+                                        source_at.set(None);
                                         intent.set(None);
                                         intent_for.set(None);
                                         forget_intent(&opp_reload_scope);
@@ -4483,6 +4521,7 @@ fn OpportunityWorkspace(port: OppPort, holding_slug: String, lead_id: String, st
                                 class: "crm-btn crm-btn-ghost",
                                 type: "button",
                                 onclick: move |_| {
+                                    source_at.set(None);
                                     ra_intent.set(None);
                                     ra_intent_for.set(None);
                                     forget_intent(&ra_reload_scope);
@@ -4646,6 +4685,7 @@ fn OpportunityWorkspace(port: OppPort, holding_slug: String, lead_id: String, st
                                     class: "crm-btn crm-btn-ghost",
                                     type: "button",
                                     onclick: move |_| {
+                                        source_at.set(None);
                                         ls_intent.set(None);
                                         forget_intent(&ls_dq_reload_scope);
                                         dq_reason.set(String::new());
@@ -4763,6 +4803,7 @@ fn OpportunityWorkspace(port: OppPort, holding_slug: String, lead_id: String, st
                                     class: "crm-btn crm-btn-ghost",
                                     type: "button",
                                     onclick: move |_| {
+                                        source_at.set(None);
                                         ls_intent.set(None);
                                         forget_intent(&ls_ro_reload_scope);
                                         ro_reason.set(String::new());
@@ -11156,7 +11197,7 @@ pub fn ActivityRecord(
 #[cfg(test)]
 mod tests {
     use super::{
-        CANCEL_BLOCKED, COMPLETE_BLOCKED, IDENTITY_CREATE_ROLE_BLOCKED,
+        CANCEL_BLOCKED, CLOSE_STATUS_BLOCKED, COMPLETE_BLOCKED, IDENTITY_CREATE_ROLE_BLOCKED,
         IDENTITY_CREATE_UNKNOWN_BLOCKED, IDENTITY_GUEST_ROLE_BLOCKED,
         IDENTITY_GUEST_UNKNOWN_BLOCKED, IDENTITY_REVIEW_ROLE_BLOCKED,
         IDENTITY_REVIEW_UNKNOWN_BLOCKED, IDENTITY_VERSIONS_BLOCKED, OWNER_BLOCKED, OWNER_UNKNOWN,
@@ -11175,7 +11216,9 @@ mod tests {
         build_disqualify, build_identity_account, build_identity_contact, build_identity_guest_link,
         guest_history_block, guest_history_state, guest_stay_rows, stay_row,
         build_identity_guest_sharing, build_identity_link_finance, build_lead_filter,
+        build_pms_win_change,
         build_qualify, build_reassign, build_reopen, build_report_filters, change_context_state,
+        close_block,
         disqualify_block, identity_create_block, identity_guest_block, identity_review_block,
         qualify_block, reassign_block, reopen_block, report_access_text, report_block,
         report_break_row, report_count_text,
@@ -11190,7 +11233,7 @@ mod tests {
         attachment_opportunity_row, build_attachment_account_query,
         build_attachment_opportunity_query, build_open_opportunities_query,
         build_opportunity_counts_query, open_opportunity_row,
-        open_opportunity_rows, opportunity_count_row, opportunity_count_rows,
+        open_opportunity_rows, opportunity_count_row, opportunity_count_rows, opportunity_source,
         report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
         marketing_candidate_href, marketing_touch_candidate_ids, marketing_touch_lead_ids,
         marketing_touch_title, marketing_unattributed_ids, marketing_unattributed_text,
@@ -12109,6 +12152,83 @@ mod tests {
         let entered = win(&manual, "s7", Some(7)).expect("manual reference entry");
         assert_eq!(entered.sales_id.as_deref(), Some("s7"));
         assert_eq!(entered.sales_version, Some(7));
+    }
+
+    #[test]
+    fn close_actions_require_qualified_status() {
+        let mut opp = sample_opp(Some(true), None, "discovery");
+        opp.status = "open".to_owned();
+        assert_eq!(close_block(&opp).as_deref(), Some(CLOSE_STATUS_BLOCKED));
+        let actions = stage_actions(&opp);
+        assert!(!find(&actions, "win").ready);
+        assert_eq!(find(&actions, "win").blocked, CLOSE_STATUS_BLOCKED);
+        assert!(!find(&actions, "lose").ready);
+        assert_eq!(find(&actions, "lose").blocked, CLOSE_STATUS_BLOCKED);
+        assert_eq!(
+            build_close_change(
+                &opp,
+                "lose",
+                "",
+                None,
+                "",
+                true,
+                "customer declined",
+                Some("price"),
+            )
+            .expect_err("unqualified close must fail closed"),
+            CLOSE_STATUS_BLOCKED
+        );
+        assert_eq!(
+            build_pms_win_change(&opp, "r1", "p1", true, "Confirmed reservation")
+                .expect_err("unqualified PMS win must fail closed"),
+            CLOSE_STATUS_BLOCKED
+        );
+        opp.status = "qualified".to_owned();
+        assert!(close_block(&opp).is_none());
+        let actions = stage_actions(&opp);
+        assert!(find(&actions, "win").ready);
+        assert!(find(&actions, "lose").ready);
+    }
+
+    #[test]
+    fn opportunity_source_tracks_linked_sale_and_quote_versions() {
+        let mut opp = sample_opp(Some(true), None, "discovery");
+        opp.linked_sales = vec![LinkedSales {
+            id: "s1".to_owned(),
+            number: "SO-9".to_owned(),
+            version: 5,
+            state: "confirmed".to_owned(),
+        }];
+        opp.quotes = vec![LinkedQuote {
+            id: "q9".to_owned(),
+            number: "QT-9".to_owned(),
+            version: 4,
+            state: "approved".to_owned(),
+        }];
+        opp.linked_sales.push(LinkedSales {
+            id: "s2".to_owned(),
+            number: "SO-10".to_owned(),
+            version: 7,
+            state: "confirmed".to_owned(),
+        });
+        opp.quotes.push(LinkedQuote {
+            id: "q10".to_owned(),
+            number: "QT-10".to_owned(),
+            version: 2,
+            state: "approved".to_owned(),
+        });
+        let held = opportunity_source(&opp);
+        let mut stale_sale = opp.clone();
+        stale_sale.linked_sales[0].version = 6;
+        assert!(draft_stale(Some(&held), &opportunity_source(&stale_sale)));
+        let mut stale_quote = opp.clone();
+        stale_quote.quotes[0].version = 5;
+        assert!(draft_stale(Some(&held), &opportunity_source(&stale_quote)));
+        assert!(!draft_stale(Some(&held), &opportunity_source(&opp)));
+        let mut reordered = opp.clone();
+        reordered.linked_sales.reverse();
+        reordered.quotes.reverse();
+        assert!(!draft_stale(Some(&held), &opportunity_source(&reordered)));
     }
 
     #[test]

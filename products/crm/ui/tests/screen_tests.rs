@@ -2444,7 +2444,7 @@ fn qualify_readback(lead_id: &str, version: i64, opportunity_id: &str) -> String
 
 fn opp_readback(stage: &str, opportunity_version: i64) -> String {
     format!(
-        r#"{{"data":{{"row":{{"id":"lead1","status":"qualified","stage":"{stage}","opportunity_id":"opp1","version":3,"opportunity_version":{opportunity_version}}},"companyCurrency":"THB","canAct":true,"canManage":false}},"context":{{}}}}"#
+        r#"{{"data":{{"row":{{"id":"lead1","status":"qualified","stage":"{stage}","opportunity_id":"opp1","version":3,"opportunity_version":{opportunity_version},"sales_id":"sales-1","sales_version":3,"reservation_id":"r1","property_id":"p1"}},"companyCurrency":"THB","canAct":true,"canManage":false}},"context":{{}}}}"#
     )
 }
 

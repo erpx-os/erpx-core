@@ -3227,6 +3227,7 @@ fn activity_receipt_of(root: &Value) -> Result<ActivityReceipt, CrmError> {
 
 pub(crate) fn opportunity_receipt_matches(
     receipt: &OpportunityReceipt,
+    lead_id: &str,
     change: &OpportunityChange,
 ) -> bool {
     let stage = match change.action.as_str() {
@@ -3237,7 +3238,8 @@ pub(crate) fn opportunity_receipt_matches(
         "lose" => "lost",
         _ => return false,
     };
-    receipt.stage == stage
+    receipt.id == lead_id
+        && receipt.stage == stage
         && change.expected_version.checked_add(1) == Some(receipt.version)
         && change.lead_version.checked_add(1) == Some(receipt.lead_version)
 }
@@ -3245,9 +3247,30 @@ pub(crate) fn opportunity_receipt_matches(
 pub(crate) fn opportunity_readback_matches(
     receipt: &OpportunityReceipt,
     lead_id: &str,
+    change: &OpportunityChange,
     current: &Opportunity,
 ) -> bool {
-    current.lead_id == lead_id
+    let evidence = match change.action.as_str() {
+        "win" => {
+            let sales_id = change.sales_id.as_deref().map(str::trim);
+            sales_id.is_some_and(|value| !value.is_empty())
+                && current.sales_id.as_deref().map(str::trim) == sales_id
+                && change.sales_version.is_some_and(|value| value >= 1)
+                && current.sales_version == change.sales_version
+        }
+        "win-pms" => {
+            let reservation_id = change.reservation_id.as_deref().map(str::trim);
+            let property_id = change.property_id.as_deref().map(str::trim);
+            reservation_id.is_some_and(|value| !value.is_empty())
+                && property_id.is_some_and(|value| !value.is_empty())
+                && current.reservation_id.as_deref().map(str::trim) == reservation_id
+                && current.property_id.as_deref().map(str::trim) == property_id
+        }
+        _ => true,
+    };
+    evidence
+        && current.status == "qualified"
+        && current.lead_id == lead_id
         && current
             .opportunity_id
             .as_deref()
@@ -4889,7 +4912,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             let root: Value = serde_json::from_str(&reply.body)
                 .map_err(|error| CrmError::Unavailable(error.to_string()))?;
             let receipt = receipt_of(&root)?;
-            if !opportunity_receipt_matches(&receipt, change) {
+            if !opportunity_receipt_matches(&receipt, lead_id, change) {
                 return Err(CrmError::Unavailable(
                     "mismatched opportunity receipt in CRM response".into(),
                 ));
@@ -4899,7 +4922,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 .ok()
                 .flatten()
                 .and_then(|data| data.get("row").and_then(opportunity_of))
-                .is_some_and(|current| opportunity_readback_matches(&receipt, lead_id, &current));
+                .is_some_and(|current| opportunity_readback_matches(&receipt, lead_id, change, &current));
             if !confirmed {
                 return Err(CrmError::Unavailable(
                     "opportunity change outcome is unknown; reload the record before retrying"
@@ -5798,7 +5821,8 @@ mod tests {
         identity_contact_key, identity_contact_receipt_matches, identity_link_finance_key,
         identity_link_finance_receipt_matches, identity_link_guest_key,
         identity_link_guest_receipt_matches, lead_create_key, lead_create_receipt_matches,
-        lead_state_key, lead_state_receipt_matches, opportunity_receipt_matches, qualify_key,
+        lead_state_key, lead_state_receipt_matches, opportunity_readback_matches,
+        opportunity_receipt_matches, qualify_key,
         qualify_receipt_matches, reassign_key, reassign_receipt_matches, valid_command_key,
         case_events_of, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
         validate_activity,
@@ -6257,24 +6281,125 @@ mod tests {
             lead_version: 3,
             stage: "negotiation".to_owned(),
         };
-        assert!(opportunity_receipt_matches(&receipt, &change));
+        assert!(opportunity_receipt_matches(&receipt, "lead-1", &change));
+        let mut wrong_id = receipt.clone();
+        wrong_id.id = "lead-2".to_owned();
+        assert!(!opportunity_receipt_matches(&wrong_id, "lead-1", &change));
         let mut wrong_stage = receipt.clone();
         wrong_stage.stage = "won".to_owned();
-        assert!(!opportunity_receipt_matches(&wrong_stage, &change));
+        assert!(!opportunity_receipt_matches(&wrong_stage, "lead-1", &change));
         let mut wrong_version = receipt.clone();
         wrong_version.version = 3;
-        assert!(!opportunity_receipt_matches(&wrong_version, &change));
+        assert!(!opportunity_receipt_matches(&wrong_version, "lead-1", &change));
         let mut wrong_lead = receipt.clone();
         wrong_lead.lead_version = 2;
-        assert!(!opportunity_receipt_matches(&wrong_lead, &change));
+        assert!(!opportunity_receipt_matches(&wrong_lead, "lead-1", &change));
         let mut reopen = change.clone();
         reopen.action = "reopen".to_owned();
         let mut reopen_receipt = receipt.clone();
         reopen_receipt.stage = "discovery".to_owned();
-        assert!(opportunity_receipt_matches(&reopen_receipt, &reopen));
+        assert!(opportunity_receipt_matches(
+            &reopen_receipt,
+            "lead-1",
+            &reopen
+        ));
         let mut unknown = change.clone();
         unknown.action = "reassign".to_owned();
-        assert!(!opportunity_receipt_matches(&receipt, &unknown));
+        assert!(!opportunity_receipt_matches(&receipt, "lead-1", &unknown));
+    }
+
+    #[test]
+    fn opportunity_readback_matches_only_the_settled_qualified_row() {
+        let mut win = opp("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        win.action = "win".to_owned();
+        win.sales_id = Some("sales-1".to_owned());
+        win.sales_version = Some(3);
+        let receipt = OpportunityReceipt {
+            id: "lead-1".to_owned(),
+            version: 2,
+            lead_version: 3,
+            stage: "won".to_owned(),
+        };
+        let row = |status: &str,
+                   stage: &str,
+                   sales_id: Option<&str>,
+                   sales_version: Option<i64>| {
+            opportunity_of(&serde_json::json!({
+                "id": "lead-1",
+                "status": status,
+                "stage": stage,
+                "opportunity_id": "opportunity-1",
+                "version": 3,
+                "opportunity_version": 2,
+                "sales_id": sales_id,
+                "sales_version": sales_version,
+            }))
+            .expect("opportunity row")
+        };
+        let settled = row("qualified", "won", Some("sales-1"), Some(3));
+        assert!(opportunity_readback_matches(
+            &receipt, "lead-1", &win, &settled
+        ));
+        let other_sale = row("qualified", "won", Some("sales-2"), Some(3));
+        assert!(!opportunity_readback_matches(
+            &receipt, "lead-1", &win, &other_sale
+        ));
+        let stale_sale = row("qualified", "won", Some("sales-1"), Some(4));
+        assert!(!opportunity_readback_matches(
+            &receipt, "lead-1", &win, &stale_sale
+        ));
+        let unqualified = row("open", "won", Some("sales-1"), Some(3));
+        assert!(!opportunity_readback_matches(
+            &receipt, "lead-1", &win, &unqualified
+        ));
+        let mut lose = opp("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        lose.action = "lose".to_owned();
+        let lost_receipt = OpportunityReceipt {
+            id: "lead-1".to_owned(),
+            version: 2,
+            lead_version: 3,
+            stage: "lost".to_owned(),
+        };
+        let lost = row("qualified", "lost", None, None);
+        assert!(opportunity_readback_matches(
+            &lost_receipt, "lead-1", &lose, &lost
+        ));
+        let mut pms = opp("cccccccccccccccccccccccccccccccc");
+        pms.action = "win-pms".to_owned();
+        pms.reservation_id = Some("reservation-1".to_owned());
+        pms.property_id = Some("property-1".to_owned());
+        let pms_row = |reservation_id: Option<&str>, property_id: Option<&str>| {
+            opportunity_of(&serde_json::json!({
+                "id": "lead-1",
+                "status": "qualified",
+                "stage": "won",
+                "opportunity_id": "opportunity-1",
+                "version": 3,
+                "opportunity_version": 2,
+                "reservation_id": reservation_id,
+                "property_id": property_id,
+            }))
+            .expect("opportunity row")
+        };
+        let settled_pms = pms_row(Some("reservation-1"), Some("property-1"));
+        assert!(opportunity_readback_matches(
+            &receipt, "lead-1", &pms, &settled_pms
+        ));
+        let wrong_property = pms_row(Some("reservation-1"), Some("property-2"));
+        assert!(!opportunity_readback_matches(
+            &receipt, "lead-1", &pms, &wrong_property
+        ));
+        let missing_reservation = pms_row(None, Some("property-1"));
+        assert!(!opportunity_readback_matches(
+            &receipt, "lead-1", &pms, &missing_reservation
+        ));
+        let mut unevidenced_win = win.clone();
+        unevidenced_win.sales_id = None;
+        unevidenced_win.sales_version = None;
+        let unevidenced = row("qualified", "won", None, None);
+        assert!(!opportunity_readback_matches(
+            &receipt, "lead-1", &unevidenced_win, &unevidenced
+        ));
     }
 
     struct OppRec {
@@ -6341,7 +6466,7 @@ mod tests {
         serde_json::json!({
             "data": {"row": {
                 "id": "lead-1",
-                "status": "open",
+                "status": "qualified",
                 "stage": "negotiation",
                 "opportunity_id": "opportunity-1",
                 "version": 3,
@@ -6382,7 +6507,7 @@ mod tests {
         let body = serde_json::json!({
             "data": {"row": {
                 "id": "lead-1",
-                "status": "open",
+                "status": "qualified",
                 "stage": "negotiation",
                 "version": 3,
                 "opportunity_version": 2,

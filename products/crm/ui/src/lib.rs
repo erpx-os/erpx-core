@@ -48,7 +48,7 @@ pub use screens::{
     build_calendar_query, build_disqualify, build_lead_create, build_lead_create_linked,
     build_lead_filter,
     build_pms_win_change, build_quote_link_change, build_qualify,
-    build_reassign, build_reopen, build_report_filters, campaign_label, disqualify_block,
+    build_reassign, build_reopen, build_report_filters, campaign_label, close_block, disqualify_block,
     report_access_text, report_block, report_break_row, report_count_text, report_outcome_row,
     report_row, report_rows, report_value_text, reopen_block, stage_filter_label, capture_block,
     capture_accounts, capture_contacts, capture_link_source,
