@@ -852,6 +852,7 @@ enum FinanceRecord {
     StatementPackage(String),
     CollectionCase(String),
     BankProfile(String),
+    Expense(String),
     SetupPolicy,
     Books,
     SalesSettings,
@@ -959,6 +960,12 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
             } else if parts[0] == "finance" && parts[1] == "documents" && parts[2] == "invoices" {
                 let id = parts[3];
                 (FinanceRecord::Invoice(id.to_string()), id, None)
+            } else if parts[0] == "finance" && parts[1] == "documents" && parts[2] == "expenses" {
+                let id = parts[3];
+                if id == "new" {
+                    return None;
+                }
+                (FinanceRecord::Expense(id.to_string()), id, None)
             } else if parts[0] == "finance" && parts[1] == "accounting" && parts[2] == "journals" {
                 let id = parts[3];
                 (FinanceRecord::Journal(id.to_string()), id, None)
@@ -1038,6 +1045,16 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
             {
                 let id = parts[3];
                 (FinanceRecord::Invoice(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == "documents"
+                && parts[2] == "expenses"
+            {
+                let id = parts[3];
+                if id == "new" {
+                    return None;
+                }
+                (FinanceRecord::Expense(id.to_string()), id, Some(parts[4]))
             } else if parts.len() == 5
                 && parts[0] == "finance"
                 && parts[1] == "accounting"
@@ -4726,6 +4743,11 @@ fn BankProfileRecordView(port: FinPort, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn ExpenseRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::screens::ExpenseRecordSection(port.0, slug, id, None)
+}
+
+#[component]
 fn SalesView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::Sales(port.0, slug)
 }
@@ -5479,6 +5501,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 Some(FinanceRecord::BankProfile(id)) => rsx! {
                     BankProfileRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::Expense(id)) => rsx! {
+                    ExpenseRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                 },
                 Some(FinanceRecord::SetupPolicy) if now != FinanceScreen::Setup => rsx! {
                     SetupView { port: port.clone(), slug: slug.clone() }
@@ -8904,6 +8929,7 @@ enum ProjectsScreen {
     Graph,
     Handoffs,
     Tasks,
+    TaskNew,
     Structure,
     Attachments,
     Workers,
@@ -8921,6 +8947,7 @@ fn project_section(text: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProjectsLink {
     Record(String, &'static str),
+    TaskNew(String, Option<String>),
     Worker {
         account: Option<String>,
         person: Option<String>,
@@ -9007,6 +9034,34 @@ fn projects_worker_query(raw: &str) -> Result<(Option<String>, Option<String>), 
         *slot = Some(value);
     }
     Ok((account, person))
+}
+
+fn projects_due_query(raw: &str) -> Option<String> {
+    let bare = raw.split('#').next().unwrap_or_default();
+    let query = bare.split_once('?').map(|(_, query)| query)?;
+    let mut seen: Option<Option<String>> = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if pct_decode(key).as_deref() != Some("dueDate") {
+            continue;
+        }
+        if seen.is_some() {
+            return None;
+        }
+        seen = Some(pct_decode(value).and_then(|value| {
+            let value = value.trim();
+            (!value.is_empty()
+                && value.chars().count() <= 180
+                && !value.contains('/')
+                && !value.contains('\\')
+                && !value.chars().any(|ch| ch.is_control() || ch.is_whitespace()))
+            .then(|| value.to_owned())
+        }));
+    }
+    seen.flatten()
 }
 
 fn projects_scope_seg_ok(raw: &str) -> bool {
@@ -9162,6 +9217,17 @@ fn projects_entry(slug: &str, raw: Option<String>) -> ProjectsEntry {
     };
     if !projects_link_id_ok(&id) {
         return ProjectsEntry::Unavailable;
+    }
+    if parts.len() == 8
+        && pct_decode(parts[6]).as_deref() == Some("tasks")
+        && pct_decode(parts[7]).as_deref() == Some("new")
+    {
+        return match projects_section_query(&raw) {
+            Ok(None) => {
+                ProjectsEntry::Link(ProjectsLink::TaskNew(id, projects_due_query(&raw)))
+            }
+            _ => ProjectsEntry::Unavailable,
+        };
     }
     let path_section = match parts.len() {
         6 => None,
@@ -9603,6 +9669,75 @@ fn projects_entry_fails_closed_on_unscoped_or_malformed_typed_links() {
 
 #[cfg(test)]
 #[test]
+fn projects_entry_task_new_opens_typed_task_new_in_the_matching_workspace() {
+    for (raw, due) in [
+        (
+            "/holdings/acme/projects-routines/projects/p1/tasks/new",
+            None,
+        ),
+        (
+            "/holdings/acme/@record/projects-routines/projects/p1/tasks/new",
+            None,
+        ),
+        (
+            "/holdings/acme/branches/main/projects-routines/projects/p1/tasks/new",
+            None,
+        ),
+        (
+            "/holdings/acme/branches/main/departments/desk/projects-routines/projects/p1/tasks/new",
+            None,
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/%74asks/%6eew",
+            None,
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=2026-01-15",
+            Some("2026-01-15".to_owned()),
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=a&dueDate=b",
+            None,
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=has%20space",
+            None,
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=%zz",
+            None,
+        ),
+        (
+            "/holdings/acme/projects-routines/projects/p1/tasks/new?other=x#?dueDate=2026-01-15",
+            None,
+        ),
+    ] {
+        assert_eq!(
+            projects_entry("acme", Some(raw.to_owned())),
+            ProjectsEntry::Link(ProjectsLink::TaskNew("p1".to_owned(), due)),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/projects-routines/projects/p1/tasks/new",
+        "/holdings/%6fther/projects-routines/projects/p1/tasks/new",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new/extra",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new?recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new?recordSection=bogus",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=2026-01-15&recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/%zz/new",
+        "/holdings/acme/projects-routines/projects/p1/milestones",
+    ] {
+        assert_eq!(
+            projects_entry("acme", Some(raw.to_owned())),
+            ProjectsEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn projects_entry_record_slot_and_scoped_links_open_typed_records() {
     for (raw, section) in [
         (
@@ -9710,6 +9845,9 @@ fn projects_entry_panel_wires_typed_entry_and_back_to_list() {
     assert!(source.contains("section_text.set(String::new());"));
     assert!(source.contains("let mut section_pick: Signal<Option<String>>"));
     assert!(source.contains("linked_record.as_ref().map(|(_, section)| (*section).to_owned())"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::TaskNew(..)) => ProjectsScreen::TaskNew"));
+    assert!(source.contains("ProjectsEntry::Link(ProjectsLink::TaskNew(id, due)) => {"));
+    assert!(source.contains("now == ProjectsScreen::TaskNew && picked_id.is_some()"));
     let unavailable_at = source
         .find("entry == ProjectsEntry::Unavailable")
         .expect("unavailable gate");
@@ -9770,6 +9908,11 @@ fn ProjectHandoffsView(port: ProjectsPort, slug: String, id: String) -> Element 
 #[component]
 fn ProjectTasksView(port: ProjectsPort, slug: String, id: String) -> Element {
     erpx_projects_product_ui::ProjectRecordSection(port.0, slug, id, "tasks".to_owned())
+}
+
+#[component]
+fn ProjectTaskNewView(port: ProjectsPort, slug: String, id: String, due: Option<String>) -> Element {
+    erpx_projects_product_ui::screens::ProjectTaskNew(port.0, slug, id, due)
 }
 
 #[component]
@@ -9924,11 +10067,17 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     let linked_screen = match &entry {
         ProjectsEntry::List => ProjectsScreen::Projects,
         ProjectsEntry::Link(ProjectsLink::Record(_, _)) => ProjectsScreen::Record,
+        ProjectsEntry::Link(ProjectsLink::TaskNew(..)) => ProjectsScreen::TaskNew,
         ProjectsEntry::Link(ProjectsLink::Worker { .. }) => ProjectsScreen::Workers,
         ProjectsEntry::Nav | ProjectsEntry::Unavailable => ProjectsScreen::Home,
     };
     let linked_record = match &entry {
         ProjectsEntry::Link(ProjectsLink::Record(id, section)) => Some((id.clone(), *section)),
+        _ => None,
+    };
+    let linked_id = match &entry {
+        ProjectsEntry::Link(ProjectsLink::Record(id, _)) => Some(id.clone()),
+        ProjectsEntry::Link(ProjectsLink::TaskNew(id, _)) => Some(id.clone()),
         _ => None,
     };
     let linked_person = match &entry {
@@ -9939,19 +10088,19 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
         ProjectsEntry::Link(ProjectsLink::Worker { account, .. }) => account.clone(),
         _ => None,
     };
+    let linked_due = match &entry {
+        ProjectsEntry::Link(ProjectsLink::TaskNew(_, due)) => due.clone(),
+        _ => None,
+    };
     let mut screen = use_signal(|| linked_screen);
-    let mut text = use_signal(|| {
-        linked_record
-            .as_ref()
-            .map(|(id, _)| id.clone())
-            .unwrap_or_default()
-    });
-    let mut picked = use_signal(|| linked_record.as_ref().map(|(id, _)| id.clone()));
+    let mut text = use_signal(|| linked_id.clone().unwrap_or_default());
+    let mut picked = use_signal(|| linked_id.clone());
     let mut section_text = use_signal(String::new);
     let mut section_pick: Signal<Option<String>> =
         use_signal(|| linked_record.as_ref().map(|(_, section)| (*section).to_owned()));
     let mut worker_text = use_signal(|| linked_person.clone().unwrap_or_default());
     let mut worker_pick = use_signal(|| linked_person.clone());
+    let mut task_due = use_signal(|| linked_due.clone());
     let mut seen_slug = use_signal(|| slug.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     let slug_changed = *seen_slug.read() != slug;
@@ -9962,17 +10111,13 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
         seen_entry.set(entry.clone());
         if slug_changed {
             screen.set(linked_screen);
-            text.set(
-                linked_record
-                    .as_ref()
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_default(),
-            );
-            picked.set(linked_record.as_ref().map(|(id, _)| id.clone()));
+            text.set(linked_id.clone().unwrap_or_default());
+            picked.set(linked_id.clone());
             section_text.set(String::new());
             section_pick.set(linked_record.as_ref().map(|(_, section)| (*section).to_owned()));
             worker_text.set(linked_person.clone().unwrap_or_default());
             worker_pick.set(linked_person.clone());
+            task_due.set(linked_due.clone());
         } else if let Some(next) = projects_follow(&prev, &entry) {
             match next {
                 ProjectsEntry::Nav => screen.set(ProjectsScreen::Home),
@@ -9983,6 +10128,14 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                     picked.set(Some(id));
                     section_text.set(String::new());
                     section_pick.set(Some(section.to_owned()));
+                }
+                ProjectsEntry::Link(ProjectsLink::TaskNew(id, due)) => {
+                    screen.set(ProjectsScreen::TaskNew);
+                    text.set(id.clone());
+                    picked.set(Some(id));
+                    section_text.set(String::new());
+                    section_pick.set(None);
+                    task_due.set(due);
                 }
                 ProjectsEntry::Link(ProjectsLink::Worker { person, .. }) => {
                     screen.set(ProjectsScreen::Workers);
@@ -10008,6 +10161,8 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     let picked_section = section_pick.read().clone();
     let worker_value = worker_text.read().clone();
     let worker_picked = worker_pick.read().clone();
+    let task_due_value = task_due.read().clone();
+    let task_due_text = task_due_value.clone().unwrap_or_default();
     let worker_account = linked_account.clone().unwrap_or_default();
     let seed_account = if worker_picked == linked_person {
         linked_account.clone()
@@ -10016,6 +10171,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
     };
     let back_href = projects_back_href(&slug);
     let back_link = if (now == ProjectsScreen::Record && picked_id.is_some())
+        || (now == ProjectsScreen::TaskNew && picked_id.is_some())
         || (now == ProjectsScreen::Workers && worker_picked.is_some())
     {
         back_href.clone()
@@ -10359,6 +10515,32 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
                         }
                     } else {
                         p { class: "fx-muted", "Enter a project ID to open the project tasks." }
+                    }
+                },
+                ProjectsScreen::TaskNew => rsx! {
+                    div {
+                        input {
+                            class: "fx-input",
+                            r#type: "text",
+                            value: "{value}",
+                            placeholder: "Project ID",
+                            aria_label: "Project ID",
+                            oninput: move |evt| text.set(evt.value()),
+                        }
+                        button {
+                            class: "fx-btn",
+                            r#type: "button",
+                            disabled: projects_id(&value).is_none(),
+                            onclick: move |_| picked.set(projects_id(&text.read())),
+                            "Open new task"
+                        }
+                    }
+                    if let Some(id) = &picked_id {
+                        div { key: "task-new-{id}-{task_due_text}",
+                            ProjectTaskNewView { port: port.clone(), slug: slug.clone(), id: id.clone(), due: task_due_value.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Enter a project ID to open the new task." }
                     }
                 },
                 ProjectsScreen::Structure => rsx! {
@@ -13321,11 +13503,16 @@ enum CrmDestination {
     Pipeline,
     Page(String),
     Drawer(String),
+    Activities(String),
     Reports(erpx_crm_product_ui::port::ReportFilters),
 }
 
 fn crm_destination(row: &Row, slug: &str) -> Option<CrmDestination> {
-    let href = row.href.as_deref()?.split('#').next()?;
+    let raw = row.href.as_deref()?;
+    let activities = raw
+        .split_once('#')
+        .is_some_and(|(_, fragment)| fragment == "crm-activities");
+    let href = raw.split('#').next()?;
     let (path, query) = href.split_once('?').unwrap_or((href, ""));
     let segments: Vec<_> = path.strip_prefix('/')?.split('/').collect();
     let scoped = match segments.as_slice() {
@@ -13372,10 +13559,12 @@ fn crm_destination(row: &Row, slug: &str) -> Option<CrmDestination> {
         }
         ["crm", id, tail @ ..] | ["customers-sales", "sales", "pipeline", id, tail @ ..]
             if record_id_ok(id) && !id.contains('%')
-                && row.source_id.as_deref().is_none_or(|source| source == *id)
+                && (activities || row.source_id.as_deref().is_none_or(|source| source == *id))
                 && matches!((tail, section.as_deref()), ([], None | Some("overview")) | (["overview"], None)) =>
         {
-            Some(if drawer {
+            Some(if activities {
+                CrmDestination::Activities((*id).to_owned())
+            } else if drawer {
                 CrmDestination::Drawer((*id).to_owned())
             } else {
                 CrmDestination::Page((*id).to_owned())
@@ -13400,12 +13589,14 @@ fn CrmWindow(port: CrmPort, slug: String, destination: Option<CrmDestination>) -
 fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) -> Element {
     let mut screen = use_signal(|| match &destination {
         Some(CrmDestination::Page(_)) => CrmScreen::Lead,
+        Some(CrmDestination::Activities(_)) => CrmScreen::Activities,
         Some(CrmDestination::Pipeline | CrmDestination::Drawer(_)) => CrmScreen::Leads,
         Some(CrmDestination::Reports(_)) => CrmScreen::Reports,
         None => CrmScreen::Home,
     });
     let page = match &destination {
         Some(CrmDestination::Page(id)) => Some(id.clone()),
+        Some(CrmDestination::Activities(id)) => Some(id.clone()),
         _ => None,
     };
     let filters = match &destination {
@@ -20449,6 +20640,89 @@ fn supply_stock_position_raw_route(slug: &str) -> Option<String> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SupplyPurchaseOrderEntry {
+    Nav,
+    List,
+    Record(String),
+    Unavailable,
+}
+
+fn supply_purchase_orders_href(slug: &str) -> Option<String> {
+    if slug.is_empty()
+        || slug.trim() != slug
+        || slug.contains('/')
+        || slug.contains('\\')
+        || slug.contains('?')
+        || slug.contains('#')
+    {
+        return None;
+    }
+    let href = format!("/holdings/{slug}/purchasing/orders");
+    crate::safe_nav_href(&href).then_some(href)
+}
+
+fn supply_purchase_order_entry(slug: &str, raw: Option<String>) -> SupplyPurchaseOrderEntry {
+    let Some(raw) = raw else {
+        return SupplyPurchaseOrderEntry::Nav;
+    };
+    let bare = raw.split('#').next().unwrap_or_default();
+    let path = bare.split('?').next().unwrap_or_default();
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.len() < at + 2
+        || parts.get(at) != Some(&"purchasing")
+        || parts.get(at + 1) != Some(&"orders")
+    {
+        return SupplyPurchaseOrderEntry::Nav;
+    }
+    if slug.is_empty() || parts.get(2) != Some(&slug) {
+        return SupplyPurchaseOrderEntry::Unavailable;
+    }
+    let id_at = at + 2;
+    if parts.len() == id_at {
+        return SupplyPurchaseOrderEntry::List;
+    }
+    if parts.len() > id_at + 2 {
+        return SupplyPurchaseOrderEntry::Unavailable;
+    }
+    let id = parts[id_at];
+    if id.trim() != id || !supply_count_id_ok(id) {
+        return SupplyPurchaseOrderEntry::Unavailable;
+    }
+    if parts.len() == id_at + 2 && parts[id_at + 1] != "overview" {
+        return SupplyPurchaseOrderEntry::Unavailable;
+    }
+    if supply_count_section_query(&raw).is_err() {
+        return SupplyPurchaseOrderEntry::Unavailable;
+    }
+    SupplyPurchaseOrderEntry::Record(id.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn supply_purchase_order_synthesized_route(slug: &str) -> Option<String> {
+    supply_purchase_orders_href(slug)?;
+    let id = setting("ERPX_SUPPLY_PURCHASE_ORDER_ID")
+        .and_then(|value| supply_count_clean_id(&value))?;
+    Some(format!(
+        "/holdings/{slug}/purchasing/orders/{id}"
+    ))
+}
+
+fn supply_purchase_order_raw_route(slug: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        supply_window_route()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if let Some(route) = setting("ERPX_SUPPLY_PURCHASE_ORDER_ROUTE") {
+            return Some(route);
+        }
+        supply_purchase_order_synthesized_route(slug)
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn supply_count_entry_links_canonical_count_routes() {
@@ -20718,6 +20992,110 @@ fn supply_stock_position_entry_fails_closed_on_unscoped_or_malformed_links() {
             "{raw}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn supply_purchase_order_entry_links_canonical_purchase_order_routes() {
+    assert_eq!(supply_purchase_order_entry("acme", None), SupplyPurchaseOrderEntry::Nav);
+    assert_eq!(
+        supply_purchase_order_entry("acme", Some("/holdings/acme".to_owned())),
+        SupplyPurchaseOrderEntry::Nav
+    );
+    assert_eq!(
+        supply_purchase_order_entry(
+            "acme",
+            Some("/holdings/acme/purchasing/orders".to_owned())
+        ),
+        SupplyPurchaseOrderEntry::List
+    );
+    assert_eq!(
+        supply_purchase_order_entry(
+            "acme",
+            Some("/holdings/acme/@record/purchasing/orders".to_owned())
+        ),
+        SupplyPurchaseOrderEntry::List
+    );
+    for raw in [
+        "/holdings/acme/purchasing/orders/po-1",
+        "/holdings/acme/purchasing/orders/po-1/overview",
+        "/holdings/acme/@record/purchasing/orders/po-1",
+        "/holdings/acme/@record/purchasing/orders/po-1/overview",
+        "/holdings/acme/purchasing/orders/po-1?section=overview",
+        "/holdings/acme/purchasing/orders/po-1?recordSection=overview",
+        "/holdings/acme/purchasing/orders/po-1/overview?section=overview#top",
+    ] {
+        assert_eq!(
+            supply_purchase_order_entry("acme", Some(raw.to_owned())),
+            SupplyPurchaseOrderEntry::Record("po-1".to_owned()),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        supply_purchase_orders_href("acme").as_deref(),
+        Some("/holdings/acme/purchasing/orders")
+    );
+    assert_eq!(supply_purchase_orders_href(""), None);
+    assert_eq!(supply_purchase_orders_href("a/b"), None);
+    let route = format!(
+        "/holdings/acme/purchasing/orders/{}",
+        supply_count_clean_id(" po-1 ").unwrap()
+    );
+    assert_eq!(
+        supply_purchase_order_entry("acme", Some(route)),
+        SupplyPurchaseOrderEntry::Record("po-1".to_owned())
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn supply_purchase_order_entry_fails_closed_on_unscoped_or_malformed_links() {
+    for raw in [
+        "/holdings/other/purchasing/orders",
+        "/holdings/other/purchasing/orders/po-1",
+        "/holdings//purchasing/orders/po-1",
+        "/holdings/acme/purchasing/orders/po 1",
+        "/holdings/acme/purchasing/orders/po-1/bogus",
+        "/holdings/acme/purchasing/orders/po-1/overview/extra",
+        "/holdings/acme/purchasing/orders/po-1/Overview",
+        "/holdings/acme/purchasing/orders/po-1/%6fverview",
+        "/holdings/acme/purchasing/orders/%2e%2e",
+        "/holdings/acme/purchasing/orders/po-1/",
+        "/holdings/acme/purchasing/orders/",
+        "/holdings/acme/purchasing/orders/po-1?recordSection=history",
+        "/holdings/acme/purchasing/orders/po-1/overview?section=history",
+        "/holdings/acme/purchasing/orders/po-1/overview?section=overview&section=overview",
+        "/holdings/acme/purchasing/orders/po-1?recordSection=overview&%73ection=history",
+        "/holdings/acme/purchasing/orders/po-1?recordSection=%zz",
+    ] {
+        assert_eq!(
+            supply_purchase_order_entry("acme", Some(raw.to_owned())),
+            SupplyPurchaseOrderEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn supply_panel_wires_canonical_purchase_order_url_and_back() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("supply_purchase_order_entry(&slug, supply_purchase_order_raw_route(&slug))"));
+    assert!(source.contains("/holdings/{slug}/purchasing/orders"));
+    assert!(source.contains("← Purchase orders"));
+    assert!(source.contains("erpx_supply_product_ui::PurchaseOrderRecord(port.0, slug, id)"));
+    let panel_at = source.find("fn SupplyPanel").expect("panel");
+    let panel_end = panel_at
+        + source[panel_at..]
+            .find("\n#[derive(Clone)]\nstruct LearnPort")
+            .expect("panel end");
+    let panel = &source[panel_at..panel_end];
+    assert!(panel.contains("SupplyScreen::PurchaseOrder"));
+    assert!(panel.contains("SupplyScreen::PurchaseOrders"));
+    assert!(panel.contains("purchase_order_entry == SupplyPurchaseOrderEntry::Unavailable"));
+    assert!(panel.contains(
+        "SupPurchaseOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"
+    ));
 }
 
 #[cfg(test)]
@@ -21271,6 +21649,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let entry = supply_count_entry(&slug, supply_count_raw_route(&slug));
     let rfq_entry = supply_rfq_entry(&slug, supply_rfq_raw_route(&slug));
     let stock_entry = supply_stock_position_entry(&slug, supply_stock_position_raw_route(&slug));
+    let purchase_order_entry = supply_purchase_order_entry(&slug, supply_purchase_order_raw_route(&slug));
     let linked_count = match &entry {
         SupplyCountEntry::Record(id) => Some(id.clone()),
         _ => None,
@@ -21285,6 +21664,10 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
         }
         _ => None,
     };
+    let linked_purchase_order = match &purchase_order_entry {
+        SupplyPurchaseOrderEntry::Record(id) => Some(id.clone()),
+        _ => None,
+    };
     let linked_screen = match &entry {
         SupplyCountEntry::Record(_) => SupplyScreen::Count,
         SupplyCountEntry::List => SupplyScreen::Counts,
@@ -21294,7 +21677,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
             SupplyRfqEntry::Nav | SupplyRfqEntry::Unavailable => match &stock_entry {
                 SupplyStockPositionEntry::Record(..) => SupplyScreen::StockPosition,
                 SupplyStockPositionEntry::Nav | SupplyStockPositionEntry::Unavailable => {
-                    SupplyScreen::Home
+                    match &purchase_order_entry {
+                        SupplyPurchaseOrderEntry::Record(_) => SupplyScreen::PurchaseOrder,
+                        SupplyPurchaseOrderEntry::List => SupplyScreen::PurchaseOrders,
+                        SupplyPurchaseOrderEntry::Nav | SupplyPurchaseOrderEntry::Unavailable => {
+                            SupplyScreen::Home
+                        }
+                    }
                 }
             },
         },
@@ -21321,8 +21710,9 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut movement_id = use_signal(|| None::<String>);
     let mut product_text = use_signal(String::new);
     let mut product_id = use_signal(|| None::<String>);
-    let mut purchase_order_text = use_signal(String::new);
-    let mut purchase_order_id = use_signal(|| None::<String>);
+    let mut purchase_order_text =
+        use_signal(|| linked_purchase_order.clone().unwrap_or_default());
+    let mut purchase_order_id = use_signal(|| linked_purchase_order.clone());
     let mut quality_hold_text = use_signal(String::new);
     let mut quality_hold_id = use_signal(|| None::<String>);
     let mut reorder_policy_text = use_signal(String::new);
@@ -21390,16 +21780,19 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let mut seen_entry = use_signal(|| entry.clone());
     let mut seen_rfq_entry = use_signal(|| rfq_entry.clone());
     let mut seen_stock_entry = use_signal(|| stock_entry.clone());
+    let mut seen_purchase_order_entry = use_signal(|| purchase_order_entry.clone());
     let slug_changed = *seen_slug.read() != slug;
     let entry_changed = *seen_entry.read() != entry;
     let rfq_changed = *seen_rfq_entry.read() != rfq_entry;
     let stock_changed = *seen_stock_entry.read() != stock_entry;
-    if slug_changed || entry_changed || rfq_changed || stock_changed {
+    let purchase_order_changed = *seen_purchase_order_entry.read() != purchase_order_entry;
+    if slug_changed || entry_changed || rfq_changed || stock_changed || purchase_order_changed {
         let prev = seen_entry.read().clone();
         seen_slug.set(slug.clone());
         seen_entry.set(entry.clone());
         seen_rfq_entry.set(rfq_entry.clone());
         seen_stock_entry.set(stock_entry.clone());
+        seen_purchase_order_entry.set(purchase_order_entry.clone());
         if slug_changed {
             count_drawer_open.set(false);
             screen.set(linked_screen);
@@ -21446,6 +21839,8 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     .map(|(_, _, section)| section.clone())
                     .unwrap_or_else(|| "overview".to_owned()),
             );
+            purchase_order_text.set(linked_purchase_order.clone().unwrap_or_default());
+            purchase_order_id.set(linked_purchase_order.clone());
         } else {
             if entry_changed {
                 count_drawer_open.set(supply_count_drawer_for(&prev, &entry));
@@ -21483,6 +21878,17 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                     stock_position_section.set(section.clone());
                 }
             }
+            if purchase_order_changed {
+                match &purchase_order_entry {
+                    SupplyPurchaseOrderEntry::Record(id) => {
+                        screen.set(SupplyScreen::PurchaseOrder);
+                        purchase_order_text.set(id.clone());
+                        purchase_order_id.set(Some(id.clone()));
+                    }
+                    SupplyPurchaseOrderEntry::List => screen.set(SupplyScreen::PurchaseOrders),
+                    _ => {}
+                }
+            }
         }
     }
     if entry == SupplyCountEntry::Unavailable {
@@ -21504,6 +21910,14 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     if stock_entry == SupplyStockPositionEntry::Unavailable {
         return rsx! {
             section { class: "fx-card", aria_label: "Stock position record link unavailable",
+                h2 { class: "fx-h2", "Record link unavailable" }
+                p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
+            }
+        };
+    }
+    if purchase_order_entry == SupplyPurchaseOrderEntry::Unavailable {
+        return rsx! {
+            section { class: "fx-card", aria_label: "Purchase order record link unavailable",
                 h2 { class: "fx-h2", "Record link unavailable" }
                 p { class: "fx-muted", "This record link is unavailable. It may belong to another workspace, or the record id is invalid." }
             }
@@ -21560,6 +21974,7 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
     let count_drawer = *count_drawer_open.read() && count.is_some();
     let count_back_href = supply_counts_href(&slug);
     let rfq_back_href = supply_rfqs_href(&slug);
+    let purchase_order_back_href = supply_purchase_orders_href(&slug);
     let transit = transit_id.read().clone();
     let transit_dispatch = transit_dispatch_id.read().clone();
     let transit_cancel = transit_cancel_id.read().clone();
@@ -22668,6 +23083,13 @@ fn SupplyPanel(port: SupplyPort, slug: String) -> Element {
                             "Open purchase order"
                         }
                     }
+                    if let Some(href) = &purchase_order_back_href {
+                        a {
+                            class: "fx-btn fx-btn-ghost",
+                            href: "{href}",
+                            "← Purchase orders"
+                        }
+                    }
                     if let Some(id) = &purchase_order {
                         div { key: "sup-purchase-order-{id}",
                             SupPurchaseOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
@@ -23557,6 +23979,49 @@ fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
         return LearnEntry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
+    if path.starts_with("/holdings/") {
+        let parts: Vec<&str> = path.split('/').collect();
+        let at = usize::from(parts.get(3) == Some(&"@record"));
+        if parts.len() >= 7 + at
+            && parts.get(1) == Some(&"holdings")
+            && parts.get(3 + at) == Some(&"knowledge")
+            && parts.get(4 + at) == Some(&"learning")
+            && parts.get(5 + at) == Some(&"records")
+            && parts.get(6 + at) == Some(&"learning_course")
+        {
+            if parts[2] != slug || !crate::front_access::valid_return_path(&raw) {
+                return LearnEntry::Unavailable;
+            }
+            if parts.len() != 8 + at && parts.len() != 9 + at {
+                return LearnEntry::Unavailable;
+            }
+            let id = parts[7 + at];
+            if id.trim() != id || learn_clean_id(id).is_none() {
+                return LearnEntry::Unavailable;
+            }
+            let section = if parts.len() == 8 + at {
+                "overview"
+            } else {
+                match erpx_learn_product_ui::record_section(Some(parts[8 + at]))
+                    .filter(|_| !parts[8 + at].is_empty())
+                {
+                    Some(section) => section,
+                    None => return LearnEntry::Unavailable,
+                }
+            };
+            let query_section = match learn_section_query(&raw) {
+                Ok(section) => section,
+                Err(()) => return LearnEntry::Unavailable,
+            };
+            if query_section.as_deref().is_some_and(|query| query != section) {
+                return LearnEntry::Unavailable;
+            }
+            return LearnEntry::Link(LearnLink::Course(
+                id.to_owned(),
+                Some(section.to_owned()),
+            ));
+        }
+    }
     if !path.starts_with("/learn/") {
         return LearnEntry::Nav;
     }
@@ -24029,6 +24494,69 @@ fn learn_entry_product_entry_alias_and_selection_edges() {
         assert_eq!(
             learn_entry("acme", Some(raw.to_owned())),
             LearnEntry::Unavailable,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn learn_entry_opens_holdings_course_records_in_the_matching_workspace() {
+    for raw in [
+        "/holdings/acme/knowledge/learning/records/learning_course/c1",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1/overview",
+        "/holdings/acme/@record/knowledge/learning/records/learning_course/c1",
+        "/holdings/acme/@record/knowledge/learning/records/learning_course/c1/overview",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1?recordSection=overview",
+        "/holdings/acme/@record/knowledge/learning/records/learning_course/c1/overview?section=overview",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Link(LearnLink::Course("c1".to_owned(), Some("overview".to_owned()))),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/knowledge/learning/records/learning_course/c1",
+        "/holdings/other/@record/knowledge/learning/records/learning_course/c1/overview",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1/history",
+        "/holdings/acme/@record/knowledge/learning/records/learning_course/c1/history",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1?recordSection=history",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1/overview?recordSection=history",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1?recordSection=overview&recordSection=overview",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1?recordSection=",
+        "/holdings/acme/knowledge/learning/records/learning_course/has space",
+        "/holdings/acme/knowledge/learning/records/learning_course/",
+        "/holdings/acme/knowledge/learning/records/learning_course/c1/overview/extra",
+        "/holdings/acme/@record/knowledge/learning/records/learning_course/%63%31",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some(format!(
+                "/holdings/acme/@record/knowledge/learning/records/learning_course/{}",
+                "x".repeat(201)
+            ))
+        ),
+        LearnEntry::Unavailable
+    );
+    for raw in [
+        "/holdings/acme/knowledge/learning/assignments/a1",
+        "/holdings/acme/@record/knowledge/learning/assignments/a1",
+        "/holdings/acme/knowledge/learning/settings/learners/p1",
+        "/holdings/acme/knowledge/learning/courses",
+        "/holdings/acme/branches/main/knowledge/learning/records/learning_course/c1",
+        "/holdings/acme/finance/records/c1",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Nav,
             "{raw}"
         );
     }
@@ -25960,8 +26488,24 @@ fn service_record(row: &Row, slug: &str) -> Option<ServiceRecord> {
         return None;
     }
     let mut start = 2;
-    if parts.get(2) == Some(&"@record") {
-        start = 3;
+    if matches!(parts.get(2), Some(&"branches" | &"departments")) {
+        let scope_at = if parts.get(2) == Some(&"branches") && parts.get(4) == Some(&"departments") {
+            6
+        } else {
+            4
+        };
+        let scope_segment_ok =
+            |segment: &str| record_id_ok(segment) && !segment.contains('%') && segment != "@record";
+        if !matches!(parts.get(scope_at), Some(&"services" | &"@record"))
+            || parts.get(3).is_none_or(|segment| !scope_segment_ok(segment))
+            || (scope_at == 6 && parts.get(5).is_none_or(|segment| !scope_segment_ok(segment)))
+        {
+            return None;
+        }
+        start = scope_at;
+    }
+    if parts.get(start) == Some(&"@record") {
+        start += 1;
     }
     let rest = &parts[start..];
     let (id, path_section) = match rest.len() {
@@ -49467,6 +50011,49 @@ mod tests {
     }
 
     #[test]
+    fn finance_shell_resolves_expense_record_links() {
+        for href in [
+            "/holdings/acme/finance/documents/expenses/exp-1",
+            "/holdings/acme/@record/finance/documents/expenses/exp-1/overview",
+            "/finance/documents/expenses/exp-1",
+            "/holdings/acme/finance/documents/expenses/exp-1?recordSection=overview",
+            "/holdings/acme/finance/documents/expenses/exp-1/overview?recordSection=overview",
+        ] {
+            assert_eq!(
+                finance_link(href, Some("exp-1")),
+                Some(FinanceRecord::Expense("exp-1".to_owned())),
+                "{href}"
+            );
+        }
+        for href in [
+            "/holdings/other/finance/documents/expenses/exp-1",
+            "/holdings/acme/finance/documents/expenses/exp-1/history",
+            "/holdings/acme/finance/documents/expenses/exp-1?recordSection=history",
+            "/holdings/acme/finance/documents/expenses/new",
+            "/holdings/acme/finance/documents/expenses/new/overview",
+            "/holdings/acme/finance/documents/expenses/exp-1/extra/deep",
+            "/holdings/acme/finance/documents/expenses/",
+            "/holdings/acme/finance/documents/expenses/has space",
+            "/finance/acme/documents/expenses/exp-1",
+        ] {
+            assert_eq!(finance_link(href, Some("exp-1")), None, "{href}");
+        }
+        assert_eq!(
+            finance_link("/holdings/acme/finance/documents/expenses/exp-9", Some("exp-1")),
+            None
+        );
+        assert_eq!(
+            finance_link("/holdings/acme/finance/documents/expenses/exp-1", None),
+            Some(FinanceRecord::Expense("exp-1".to_owned()))
+        );
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("fn ExpenseRecordView(port: FinPort, slug: String, id: String) -> Element {"));
+        assert!(source.contains("erpx_finance_product_ui::screens::ExpenseRecordSection(port.0, slug, id, None)"));
+        assert!(source.contains("Some(FinanceRecord::Expense(id)) => rsx! {"));
+        assert!(source.contains("ExpenseRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
+    }
+
+    #[test]
     fn finance_shell_journal_drafts_are_window_local() {
         let mut first = finance_window("acme", None);
         let mut second = finance_window("northstar", None);
@@ -49830,6 +50417,54 @@ mod tests {
     }
 
     #[test]
+    fn service_shell_resolves_scoped_job_links_before_rendering() {
+        let expected = Some(ServiceRecord::Job("job1".to_owned(), "overview"));
+        for href in [
+            "/holdings/acme/branches/main/services/field-service/job1",
+            "/holdings/acme/departments/ops/services/field-service/job1/overview",
+            "/holdings/acme/branches/main/departments/ops/services/field-service/job1?recordSection=overview",
+            "/holdings/acme/branches/main/@record/services/field-service/job1",
+            "/holdings/acme/departments/ops/@record/services/field-service/job1/overview",
+            "/holdings/acme/branches/main/departments/ops/@record/services/field-service/job1?recordSection=overview",
+        ] {
+            assert_eq!(service_link(href, Some("job1")), expected, "{href}");
+        }
+        assert_eq!(
+            service_link("/holdings/acme/branches/main/services/field-service/job1", None),
+            expected
+        );
+        let long_branch = format!(
+            "/holdings/acme/branches/{}/services/field-service/job1",
+            "x".repeat(101)
+        );
+        for href in [
+            "/holdings/other/branches/main/services/field-service/job1",
+            "/holdings/acme/branches/%2E%2E/services/field-service/job1",
+            "/holdings/acme/branches/a%2Fb/services/field-service/job1",
+            "/holdings/acme/branches/@record/services/field-service/job1",
+            "/holdings/acme/branches/%40record/services/field-service/job1",
+            "/holdings/acme/branches//services/field-service/job1",
+            "/holdings/acme/branches/main/departments/%zz/services/field-service/job1",
+            "/holdings/acme/branches/main",
+            "/holdings/acme/branches/main/other/job1",
+            "/holdings/acme/branches/main/branches/other/services/field-service/job1",
+            "/holdings/acme/branches/main/services/field-service/job1?recordSection=bogus",
+            "/holdings/acme/branches/main/services/field-service/job1/history",
+            "/holdings/acme/branches/main/services/field-service/settings",
+        ] {
+            assert_eq!(service_link(href, Some("job1")), None, "{href}");
+        }
+        assert_eq!(service_link(&long_branch, None), None);
+        assert_eq!(
+            service_link(
+                "/holdings/acme/branches/main/services/field-service/job1",
+                Some("job9")
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn service_shell_complete_visit_reopens_from_inbox_with_persisted_history() {
         let (port, state) = service_window_port();
         let mut live = service_window(port);
@@ -49982,6 +50617,44 @@ mod tests {
             for bad in ["/holdings/other/crm/l1", "/crm/l2", "/crm?from=bad", "/crm?to=x&to=y"] {
                 assert_eq!(destination(bad), None);
             }
+        }
+
+        #[test]
+        fn crm_shell_activity_deep_link_opens_activities_for_activity_rows() {
+            fn activity_destination(href: &str, source: &str) -> Option<CrmDestination> {
+                let rows = snapshot(&[fin_item(1, "Activity", "CRM", Some(href), Some(source))]);
+                crm_destination(&rows[0], "acme")
+            }
+            for href in [
+                "/crm/l1#crm-activities",
+                "/customers-sales/sales/pipeline/l1#crm-activities",
+                "/holdings/acme/customers-sales/sales/pipeline/l1#crm-activities",
+                "/holdings/acme/@record/customers-sales/sales/pipeline/l1#crm-activities",
+            ] {
+                assert_eq!(
+                    activity_destination(href, "act-1"),
+                    Some(CrmDestination::Activities("l1".to_owned())),
+                    "{href}"
+                );
+            }
+            assert_eq!(
+                destination("/crm/l1#crm-activities"),
+                Some(CrmDestination::Activities("l1".to_owned()))
+            );
+            for bad in [
+                "/holdings/other/crm/l1#crm-activities",
+                "/holdings/other/@record/customers-sales/sales/pipeline/l1#crm-activities",
+                "/crm/l1#history",
+            ] {
+                assert_eq!(activity_destination(bad, "act-1"), None, "{bad}");
+            }
+            assert_eq!(activity_destination("/crm/l1", "act-1"), None);
+            let live = PanelLive::start(
+                root,
+                activity_destination("/crm/l1#crm-activities", "act-1"),
+            );
+            assert!(!live.text().contains("Detail-A-east"), "{}", live.text());
+            assert!(!live.text().contains("List-A-east"), "{}", live.text());
         }
 
         #[test]

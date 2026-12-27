@@ -2139,7 +2139,7 @@ fn entry_for_holding_hr_settings(path: &str, slug: &str, raw: &str) -> Entry {
     }
     if parts.len() != org + 3 {
         if parts.len() == org + 4
-            && matches!(parts.get(org + 3), Some(&"leave") | Some(&"pay-groups"))
+            && matches!(parts.get(org + 3), Some(&"leave") | Some(&"pay-groups") | Some(&"levels"))
         {
             if parts[2] != slug
                 || !roster_scope_ok(&parts[3..org])
@@ -8089,7 +8089,6 @@ mod tests {
         for raw in [
             "/holdings/acme/people-organization/people/hr-settings/lifecyclex",
             "/holdings/acme/people-organization/people/hr-setting/lifecycle",
-            "/holdings/acme/people-organization/people/hr-settings/levels",
             "/holdings/acme/people-organization/people/hr-settings/templates",
             "/holdings/acme/people-organization/talent/app-1/overview",
         ] {
@@ -8229,7 +8228,6 @@ mod tests {
             "/holdings/acme/people-organization/people/hr-settings?recordSection=history"
         ));
         for raw in [
-            "/holdings/acme/people-organization/people/hr-settings/levels",
             "/holdings/acme/people-organization/people/hr-settings/templates",
             "/holdings/acme/people-organization/people/hr-settings/calendars",
             "/holdings/acme/people-organization/people/hr-settings/lifecyclex",
@@ -8297,6 +8295,32 @@ mod tests {
         );
         assert_eq!(follow(&want_pay_groups, &settings), Some((Screen::HrSettings, None)));
         assert_eq!(follow(&want_pay_groups, &want_pay_groups), None);
+        let want_levels = Entry::Link(Link::HrSettings("levels".to_owned()));
+        for raw in [
+            "/holdings/acme/people-organization/people/hr-settings/levels",
+            "/holdings/acme/@record/people-organization/people/hr-settings/levels",
+            "/holdings/acme/branches/main/people-organization/people/hr-settings/levels",
+            "/holdings/acme/departments/ops/people-organization/people/hr-settings/levels",
+            "/holdings/acme/people-organization/people/hr-settings/levels?recordSection=overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want_levels, "{raw}");
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &want_levels),
+            Some((
+                Screen::HrSettings,
+                Some(Link::HrSettings("levels".to_owned()))
+            ))
+        );
+        assert_eq!(
+            follow(&settings, &want_levels),
+            Some((
+                Screen::HrSettings,
+                Some(Link::HrSettings("levels".to_owned()))
+            ))
+        );
+        assert_eq!(follow(&want_levels, &settings), Some((Screen::HrSettings, None)));
+        assert_eq!(follow(&want_levels, &want_levels), None);
         assert_eq!(follow(&want_leave, &want_pay_groups), Some((
             Screen::HrSettings,
             Some(Link::HrSettings("pay-groups".to_owned()))
@@ -8308,6 +8332,20 @@ mod tests {
             "/holdings/acme/people-organization/people/hr-settings/pay-groups?recordSection=%zz",
             "/holdings/acme/branches//people-organization/people/hr-settings/pay-groups",
             "/holdings/acme/branches/main%2Fevil/people-organization/people/hr-settings/pay-groups",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/people-organization/people/hr-settings/levels",
+            "/holdings/ACME/people-organization/people/hr-settings/levels",
+            "/holdings/acme/people-organization/people/hr-settings/levels?recordSection=history",
+            "/holdings/acme/people-organization/people/hr-settings/levels?recordSection=%zz",
+            "/holdings/acme/branches//people-organization/people/hr-settings/levels",
+            "/holdings/acme/branches/main%2Fevil/people-organization/people/hr-settings/levels",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -8364,6 +8402,7 @@ mod tests {
             1
         );
         assert!(production.contains("Some(&\"pay-groups\")"));
+        assert!(production.contains("Some(&\"levels\")"));
         assert!(production.contains("Link::HrSettings(parts[org + 3].to_owned())"));
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];

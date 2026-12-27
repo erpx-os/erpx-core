@@ -467,6 +467,78 @@ fn staff_task_entry(slug: &str, raw: &str) -> Entry {
     Entry::Link(Link::StaffTask(id))
 }
 
+fn executive_report_entry(slug: &str, raw: &str) -> Entry {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 6
+        || parts[1] != "holdings"
+        || parts[3] != "insights"
+        || parts[4] != "executive"
+        || parts[5] != "reports"
+    {
+        return Entry::Nav;
+    }
+    if slug.is_empty() || staff_pct_decode(parts[2]).as_deref() != Some(slug) {
+        return Entry::Unavailable;
+    }
+    if authority_param_present(raw) {
+        return Entry::Unavailable;
+    }
+    if parts.len() == 6 || (parts.len() == 7 && parts[6].is_empty()) {
+        return Entry::Nav;
+    }
+    if parts.len() > 7 || !erpx_ui::valid_return_path(raw) || staff_task_secret_present(raw) {
+        return Entry::Unavailable;
+    }
+    let Some(id) = staff_pct_decode(parts[6]) else {
+        return Entry::Unavailable;
+    };
+    if id.is_empty()
+        || id.trim() != id
+        || id == "."
+        || id == ".."
+        || id.chars().count() > 180
+        || id.contains('/')
+        || id.contains('\\')
+        || id.contains('%')
+        || id
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Entry::Unavailable;
+    }
+    let mut seen = false;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let Some(key) = staff_pct_decode(raw_key) else {
+                return Entry::Unavailable;
+            };
+            if key != "recordSection" && key != "section" {
+                continue;
+            }
+            if seen {
+                return Entry::Unavailable;
+            }
+            seen = true;
+            let Some(value) = staff_pct_decode(raw_value) else {
+                return Entry::Unavailable;
+            };
+            if value != EXECUTIVE_SECTION {
+                return Entry::Unavailable;
+            }
+        }
+    }
+    Entry::Link(Link::Executive(id, EXECUTIVE_SECTION))
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -499,6 +571,13 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         && holding_parts.get(3) == Some(&"projects-routines")
     {
         return staff_task_entry(slug, &raw);
+    }
+    if holding_parts.get(1) == Some(&"holdings")
+        && holding_parts.get(3) == Some(&"insights")
+        && holding_parts.get(4) == Some(&"executive")
+        && holding_parts.get(5) == Some(&"reports")
+    {
+        return executive_report_entry(slug, &raw);
     }
     if !path.starts_with("/apps/") {
         return Entry::Nav;
@@ -3514,6 +3593,155 @@ mod screen_tests {
         );
         assert_eq!(
             entry_for("", Some("/holdings/acme/projects-routines/tasks/t1".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_opens_executive_report_from_canonical_holdings_links() {
+        let base = "/holdings/acme/insights/executive/reports/r1";
+        for raw in [
+            base.to_owned(),
+            format!("{base}?recordSection=overview"),
+            format!("{base}?section=overview"),
+            format!("{base}?tab=overview"),
+            format!("{base}#overview"),
+            "/holdings/%61cme/insights/executive/reports/r1".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Link(Link::Executive("r1".to_owned(), "overview")),
+                "canonical executive report link must open the record: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/insights/executive/reports/a%3Fb".to_owned())
+            ),
+            Entry::Link(Link::Executive("a?b".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/insights/executive/reports/caf%C3%A9".to_owned())
+            ),
+            Entry::Link(Link::Executive("café".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/insights/executive/reports/t%401".to_owned())
+            ),
+            Entry::Link(Link::Executive("t@1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/insights/executive/reports/{}",
+                    "x".repeat(180)
+                ))
+            ),
+            Entry::Link(Link::Executive("x".repeat(180), "overview"))
+        );
+        for raw in [
+            "/holdings/acme/insights/executive",
+            "/holdings/acme/insights/executive/reports",
+            "/holdings/acme/insights/executive/reports/",
+            "/holdings/acme/insights",
+            "/holdings/acme/insights/executive/records/executive_source/s1",
+            "/holdings/acme/finance/journals",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            link_screen(&Link::Executive("r1".to_owned(), "overview")),
+            Screen::ExecutiveRecord
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &Entry::Link(Link::Executive("r1".to_owned(), "overview"))
+            ),
+            Some((
+                Screen::ExecutiveRecord,
+                Some(Link::Executive("r1".to_owned(), "overview"))
+            ))
+        );
+    }
+
+    #[test]
+    fn entry_executive_report_links_fail_closed_without_nav_bypass() {
+        let base = "/holdings/acme/insights/executive/reports/r1";
+        for raw in [
+            "/holdings/other/insights/executive/reports/r1".to_owned(),
+            "/holdings/%6fther/insights/executive/reports/r1".to_owned(),
+            "/holdings//insights/executive/reports/r1".to_owned(),
+            format!("{base}/"),
+            format!("{base}/overview"),
+            format!("{base}/overview/extra"),
+            "/holdings/acme/insights/executive/reports/has space".to_owned(),
+            "/holdings/acme/insights/executive/reports/a%2Fb".to_owned(),
+            "/holdings/acme/insights/executive/reports/%zz".to_owned(),
+            "/holdings/acme/insights/executive/reports/%2e%2e".to_owned(),
+            format!(
+                "/holdings/acme/insights/executive/reports/{}",
+                "x".repeat(181)
+            ),
+            format!("{base}?recordSection=bogus"),
+            format!("{base}?recordSection=record"),
+            format!("{base}?recordSection=%zz"),
+            format!("{base}?recordSection=overview&recordSection=overview"),
+            format!("{base}?section=bogus"),
+            format!("{base}?section=record"),
+            format!("{base}?section=%zz"),
+            format!("{base}?%73ection=bogus"),
+            format!("{base}?recordSection=overview&section=overview"),
+            format!("{base}?section=overview&recordSection=overview"),
+            format!("{base}?token=x"),
+            format!("{base}?error=x"),
+            format!("{base}?x=1;token=SECRET"),
+            format!("{base}?companyId=co-other"),
+            format!("{base}?company=co-other"),
+            format!("{base}?userId=u2"),
+            format!("{base}?actorId=a1"),
+            format!("{base}?role=manager"),
+            format!("{base}?assignmentId=as1"),
+            format!("{base}?principalId=p1"),
+            format!("{base}?subject=s1"),
+            format!("{base}?tenantId=t1"),
+            format!("{base}?tenant=t1"),
+            format!("{base}?%63ompanyId=co-other"),
+            format!("{base}?company%49d=co-other"),
+            format!("{base}?recordSection=overview&companyId=co-other"),
+            format!("{base}#companyId=co-other"),
+            "/holdings/acme/insights/executive/reports/a%3Fb?companyId=co-other".to_owned(),
+            "/holdings/acme/insights/executive/reports/a%25b".to_owned(),
+            "/holdings/acme/insights/executive/reports?companyId=co-other".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "denied executive report link must fail closed, never Nav: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/holdings/acme/insights/executive/reports/r1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "",
+                Some("/holdings/acme/insights/executive/reports/r1".to_owned())
+            ),
             Entry::Unavailable
         );
     }

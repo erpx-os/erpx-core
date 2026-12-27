@@ -17,7 +17,8 @@ use erpx_sales_product_ui::{
 use erpx_sales_product_ui::screens::{
     EcommerceCartRecord, EcommerceChannelRecord, EcommerceList, EcommerceListingRecord,
     SalesCampaignSourcesRecord, SalesCustomerAccessRecord, SalesCustomerContacts,
-    SalesCustomerDuplicateRecord, SalesCustomerIdentityReviews, SalesMarketing, SalesPipelineRecord,
+    SalesCustomerDuplicateRecord, SalesCustomerIdentityReviews, SalesMarketing,
+    SalesMarketingCandidateRecord, SalesPipelineRecord,
 };
 
 use crate::role_choice::{
@@ -109,6 +110,7 @@ enum Screen {
     SalesReports,
     CampaignSources,
     Marketing,
+    MarketingCandidate,
     EcommerceListing,
     EcommerceCart,
     EcommerceChannel,
@@ -182,6 +184,7 @@ impl Screen {
             Screen::SalesReports => "sal-reports",
             Screen::CampaignSources => "sal-campaign-sources",
             Screen::Marketing => "sal-marketing",
+            Screen::MarketingCandidate => "sal-marketing-candidate",
             Screen::EcommerceListing => "sal-ecommerce-listing",
             Screen::EcommerceCart => "sal-ecommerce-cart",
             Screen::EcommerceChannel => "sal-ecommerce-channel",
@@ -221,6 +224,7 @@ impl Screen {
             Screen::SalesReports => "Reports",
             Screen::CampaignSources => "Campaign sources",
             Screen::Marketing => "Marketing",
+            Screen::MarketingCandidate => "Marketing candidate",
             Screen::EcommerceListing => "Ecommerce listing",
             Screen::EcommerceCart => "Ecommerce cart",
             Screen::EcommerceChannel => "Ecommerce channel",
@@ -388,6 +392,7 @@ enum Link {
     CustomerAccess(String, String),
     Pipeline(String, String),
     CampaignSources(String, String),
+    MarketingCandidate(String, String),
     RoleChoice(RoleEntry),
 }
 
@@ -1570,14 +1575,22 @@ fn entry_for_holding_marketing(path: &str, slug: &str, rest: &str) -> Entry {
     if parts.len() > section_at + 1 || section_key_ambiguous(rest) {
         return Entry::Unavailable;
     }
+    if parts[id_at] == "records" {
+        return Entry::Unavailable;
+    }
     let id = parts[id_at];
     if id.contains('%') || id.trim() != id || !id_ok(id) {
         return Entry::Unavailable;
     }
-    if parts.len() == section_at + 1 && parts[section_at] != "overview" {
-        return Entry::Unavailable;
-    }
-    Entry::Nav
+    let section = if parts.len() == section_at + 1 {
+        match parts[section_at] {
+            section @ "overview" => section,
+            _ => return Entry::Unavailable,
+        }
+    } else {
+        "overview"
+    };
+    Entry::Link(Link::MarketingCandidate(id.to_owned(), section.to_owned()))
 }
 
 fn entry_for_holding_today(path: &str, slug: &str, rest: &str) -> Entry {
@@ -1876,6 +1889,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::CustomerAccess(..) => Screen::CustomerAccess,
                 Link::Pipeline(..) => Screen::SalesPipeline,
                 Link::CampaignSources(..) => Screen::CampaignSources,
+                Link::MarketingCandidate(..) => Screen::MarketingCandidate,
                 Link::RoleChoice(_) => Screen::RoleChoice,
             },
             Some(link.clone()),
@@ -1974,6 +1988,13 @@ fn synthesized_route(slug: &str) -> Option<String> {
     {
         return Some(format!(
             "/holdings/{slug}/customers-sales/customers/reviews/access/{id}"
+        ));
+    }
+    if let Some(id) = crate::select::setting("ERPX_SALES_MARKETING_CANDIDATE_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!(
+            "/holdings/{slug}/customers-sales/marketing/{id}/overview"
         ));
     }
     crate::select::setting("ERPX_SALES_ECOMMERCE_CART_ID")
@@ -2339,6 +2360,16 @@ fn MarketingView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn MarketingCandidateRecordView(
+    port: Port,
+    slug: String,
+    id: String,
+    record_section: String,
+) -> Element {
+    SalesMarketingCandidateRecord(port.0, slug, id, record_section)
+}
+
+#[component]
 fn CustomerIdentityReviewsView(port: Port, slug: String) -> Element {
     SalesCustomerIdentityReviews(port.0, slug)
 }
@@ -2641,6 +2672,7 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
         Entry::Link(Link::CustomerAccess(..)) => Screen::CustomerAccess,
         Entry::Link(Link::Pipeline(..)) => Screen::SalesPipeline,
         Entry::Link(Link::CampaignSources(..)) => Screen::CampaignSources,
+        Entry::Link(Link::MarketingCandidate(..)) => Screen::MarketingCandidate,
         Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
         Entry::StockSettings(_) => Screen::InitialStockSettings,
         Entry::Reports(_) => Screen::SalesReports,
@@ -2706,6 +2738,10 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
     };
     let linked_campaigns = match &entry {
         Entry::Link(Link::CampaignSources(id, source)) => Some((id.clone(), source.clone())),
+        _ => None,
+    };
+    let linked_candidate = match &entry {
+        Entry::Link(Link::MarketingCandidate(id, section)) => Some((id.clone(), section.clone())),
         _ => None,
     };
     let linked_role = match &entry {
@@ -2820,6 +2856,12 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
             .clone()
             .map_or_else(String::new, |(_, source)| source)
     });
+    let mut candidate_id = use_signal(|| linked_candidate.clone().map(|(id, _)| id));
+    let mut candidate_section = use_signal(|| {
+        linked_candidate
+            .clone()
+            .map_or_else(|| "overview".to_owned(), |(_, section)| section)
+    });
     let mut seen_entry = use_signal(|| entry.clone());
     let prev_entry = seen_entry.read().clone();
     if prev_entry != entry {
@@ -2886,6 +2928,10 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
                     campaigns_id.set(Some(id));
                     campaigns_source.set(source);
                 }
+                Some(Link::MarketingCandidate(id, section)) => {
+                    candidate_id.set(Some(id));
+                    candidate_section.set(section);
+                }
                 Some(Link::RoleChoice(_)) => {}
                 None => {}
             }
@@ -2912,6 +2958,8 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
     let open_pipeline_section = pipeline_section.read().clone();
     let open_campaigns = campaigns_id.read().clone();
     let open_campaigns_source = campaigns_source.read().clone();
+    let open_candidate = candidate_id.read().clone();
+    let open_candidate_section = candidate_section.read().clone();
     let view = port.clone();
     if entry == Entry::Unavailable {
         return rsx! {
@@ -3104,6 +3152,18 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
                 section { class: "sal-card", aria_label: "Campaign sources record unavailable",
                     h2 { class: "sal-h2", "Campaign sources unavailable" }
                     p { class: "sal-muted", "Open a campaign sources record from a marketing link." }
+                }
+            }
+        },
+        Screen::MarketingCandidate => rsx! {
+            if let Some(id) = &open_candidate {
+                div { key: "sal-marketing-candidate-{id}-{open_candidate_section}",
+                    MarketingCandidateRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), record_section: open_candidate_section.clone() }
+                }
+            } else {
+                section { class: "sal-card", aria_label: "Marketing candidate record unavailable",
+                    h2 { class: "sal-h2", "Marketing candidate unavailable" }
+                    p { class: "sal-muted", "Open a marketing candidate record from a marketing link." }
                 }
             }
         },
@@ -7313,7 +7373,7 @@ mod tests {
     }
 
     #[test]
-    fn marketing_links_are_boundary_validated_and_never_open_a_sales_record() {
+    fn marketing_links_are_boundary_validated_and_open_only_the_candidate_record() {
         assert_eq!(
             entry_for(
                 "acme",
@@ -7328,15 +7388,39 @@ mod tests {
             ),
             Entry::Unavailable
         );
+        let linked = Entry::Link(Link::MarketingCandidate(
+            "cand-1".to_owned(),
+            "overview".to_owned(),
+        ));
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/customers-sales/marketing".to_owned())
+            ),
+            Entry::Nav
+        );
         for raw in [
             "/holdings/acme/customers-sales/marketing/cand-1",
             "/holdings/acme/customers-sales/marketing/cand-1/overview",
             "/holdings/acme/customers-sales/marketing/cand-1/overview?tab=lines&x=1",
-            "/holdings/acme/@record/customers-sales/marketing",
             "/holdings/acme/@record/customers-sales/marketing/cand-1",
             "/holdings/acme/@record/customers-sales/marketing/cand-1/overview",
+            "/holdings/acme/branches/main/customers-sales/marketing/cand-1/overview",
+            "/holdings/acme/departments/ops/@record/customers-sales/marketing/cand-1",
+            "/holdings/acme/branches/main/departments/ops/customers-sales/marketing/cand-1/overview",
         ] {
-            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), linked, "{raw}");
+            assert_eq!(
+                follow(&Entry::Nav, &linked),
+                Some((
+                    Screen::MarketingCandidate,
+                    Some(Link::MarketingCandidate(
+                        "cand-1".to_owned(),
+                        "overview".to_owned(),
+                    )),
+                )),
+                "{raw}"
+            );
             assert_eq!(path_slug(raw).as_deref(), Some("acme"), "{raw}");
             assert_eq!(
                 holding_slug("acme", Some(raw)),
@@ -7409,7 +7493,7 @@ mod tests {
                     "/holdings/acme/customers-sales/marketing/{id}/overview"
                 ))
             ),
-            Entry::Nav
+            Entry::Link(Link::MarketingCandidate(id, "overview".to_owned()))
         );
         assert_eq!(
             holding_slug(
@@ -7425,6 +7509,16 @@ mod tests {
             ),
             None
         );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/marketing/records".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(Screen::MarketingCandidate.key(), "sal-marketing-candidate");
+        assert_eq!(Screen::MarketingCandidate.label(), "Marketing candidate");
+        assert!(!Screen::all().contains(&Screen::MarketingCandidate));
     }
 
     #[test]
@@ -7551,10 +7645,19 @@ mod tests {
         for raw in [
             "/holdings/acme/@record/customers-sales/marketing",
             "/holdings/acme/branches/main/@record/customers-sales/marketing",
-            "/holdings/acme/customers-sales/marketing/cand-1/overview",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
         }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/customers-sales/marketing/cand-1/overview".to_owned())
+            ),
+            Entry::Link(Link::MarketingCandidate(
+                "cand-1".to_owned(),
+                "overview".to_owned()
+            ))
+        );
         assert_eq!(marketing_product_route("acme", Some("/?product=sales")), None);
         assert_eq!(
             entry_for("acme", Some("/?product=sales".to_owned())),
@@ -7951,7 +8054,10 @@ mod tests {
                 format!("/holdings/acme{scope}/customers-sales/marketing/cand-1/overview");
             assert_eq!(
                 entry_for("acme", Some(marketing.clone())),
-                Entry::Nav,
+                Entry::Link(Link::MarketingCandidate(
+                    "cand-1".to_owned(),
+                    "overview".to_owned()
+                )),
                 "{marketing}"
             );
             assert_eq!(path_slug(&marketing).as_deref(), Some("acme"), "{marketing}");

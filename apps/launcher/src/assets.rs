@@ -188,8 +188,9 @@ fn nav_ok(raw: &str) -> bool {
         };
         let checked = match slot {
             Some(at)
-                if parts.get(at + 1) == Some(&"services")
-                    && parts.get(at + 2) == Some(&"assets") =>
+                if (parts.get(at + 1) == Some(&"services")
+                    && parts.get(at + 2) == Some(&"assets"))
+                    || matches!(parts.get(at + 1), Some(&"assets") | Some(&"maintenance")) =>
             {
                 let mut copy = parts.clone();
                 copy[at] = "record";
@@ -524,33 +525,48 @@ fn entry_for_register(path: &str, slug: &str, raw: &str) -> Entry {
     if parts.get(at) == Some(&"choose-work-role") {
         return Entry::Unavailable;
     }
-    if parts.len() < at + 2
-        || parts[1] != "holdings"
-        || parts.get(at) != Some(&"services")
-        || parts.get(at + 1) != Some(&"assets")
+    let tail: Vec<&str> = if parts.get(at) == Some(&"services")
+        && parts.get(at + 1) == Some(&"assets")
     {
-        if parts
-            .windows(2)
-            .any(|window| window == ["services", "assets"])
-        {
-            return Entry::Unavailable;
+        parts[at + 2..].to_vec()
+    } else if parts
+        .windows(2)
+        .any(|window| window == ["services", "assets"])
+    {
+        return Entry::Unavailable;
+    } else {
+        match parts.get(at..).unwrap_or(&[]) {
+            ["assets", rest @ ..] => {
+                let mut tail = vec!["register"];
+                tail.extend_from_slice(rest);
+                tail
+            }
+            ["maintenance", "plans", rest @ ..] => {
+                let mut tail = vec!["plans"];
+                tail.extend_from_slice(rest);
+                tail
+            }
+            ["maintenance", rest @ ..] => {
+                let mut tail = vec!["maintenance"];
+                tail.extend_from_slice(rest);
+                tail
+            }
+            _ => return Entry::Nav,
         }
-        return Entry::Nav;
-    }
+    };
     if bad_scope {
         return Entry::Unavailable;
     }
     if slug.is_empty() || parts[2] != slug {
         return Entry::Unavailable;
     }
-    let tail = &parts[at + 2..];
     if at > base
         && !matches!(tail.len(), 2 | 3)
         && !(tail.len() == 1 && tail[0] == "accounting")
     {
         return Entry::Unavailable;
     }
-    tail_entry(tail, raw)
+    tail_entry(&tail, raw)
 }
 
 fn tail_entry(tail: &[&str], raw: &str) -> Entry {
@@ -2335,6 +2351,118 @@ mod tests {
             ),
             Entry::Link(Link::Plan("plan-9".to_owned()))
         );
+    }
+
+    #[test]
+    fn shorthand_holdings_links_open_the_same_typed_assets_views() {
+        for (raw, want) in [
+            (
+                "/holdings/acme/assets",
+                Entry::Link(Link::Register(String::new())),
+            ),
+            (
+                "/holdings/acme/assets/ast-1",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/assets/ast-1/overview",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/assets/ast-1?recordSection=overview",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            ("/holdings/acme/maintenance", Entry::Link(Link::WorkList)),
+            (
+                "/holdings/acme/maintenance/work-1",
+                Entry::Link(Link::Work("work-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/maintenance/plans",
+                Entry::Link(Link::PlanList),
+            ),
+            (
+                "/holdings/acme/maintenance/plans/plan-1/overview",
+                Entry::Link(Link::Plan("plan-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/assets/ast-1",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/departments/ops/maintenance/work-1",
+                Entry::Link(Link::Work("work-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/maintenance",
+                Entry::Link(Link::WorkList),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/maintenance/plans/plan-1",
+                Entry::Link(Link::Plan("plan-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/@record/assets/ast-1/overview",
+                Entry::Link(Link::Register("ast-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/@record/maintenance/work-1",
+                Entry::Link(Link::Work("work-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/@record/maintenance/plans/plan-1/overview",
+                Entry::Link(Link::Plan("plan-1".to_owned())),
+            ),
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/assets/ast-1".to_owned())
+                )
+            ),
+            Some((Screen::Asset, Some(Link::Register("ast-1".to_owned()))))
+        );
+        for raw in [
+            "/holdings/other/assets/ast-1",
+            "/holdings/other/branches/main/maintenance/work-1",
+            "/holdings/acme/assets/ast-1/bogus",
+            "/holdings/acme/assets/ast-1/history",
+            "/holdings/acme/maintenance/work-1/history",
+            "/holdings/acme/maintenance/plans/plan-1/bogus",
+            "/holdings/acme/assets/ast-1?recordSection=bogus",
+            "/holdings/acme/maintenance/work-1?recordSection=overview&recordSection=overview",
+            "/holdings/acme/@record/assets",
+            "/holdings/acme/@record/maintenance",
+            "/holdings/acme/@record/maintenance/plans",
+            "/holdings/acme/branches/main/@record/assets",
+            "/holdings/acme/assets/",
+            "/holdings/acme/assets/has space",
+            "/holdings/acme/assets/%2e%2e",
+            "/holdings/acme/maintenance/work%2Fevil",
+            "/holdings/acme/assets/ast-1/overview/extra",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/finance/journals",
+            "/holdings/acme/branches/main/finance/journals",
+            "/holdings/acme/assetsx/ast-1",
+            "/holdings/acme/maintenancex",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
     }
 
     #[test]

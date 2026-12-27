@@ -175,6 +175,11 @@ fn clean_id(text: &str) -> Option<String> {
     lookup_ready(text).then(|| text.to_owned())
 }
 
+fn scope_id_ok(value: &str) -> bool {
+    clean_id(value).is_some_and(|clean| clean == value)
+        && !matches!(value, "branches" | "departments" | "@record")
+}
+
 fn case_section_ok(section: &str) -> bool {
     section == "overview"
 }
@@ -634,7 +639,24 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
 
 fn case_entry(path: &str, slug: &str, raw: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
-    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    let mut base = 3;
+    let mut bad_scope = false;
+    for scope in ["branches", "departments"] {
+        if parts.get(base) == Some(&scope) {
+            match parts.get(base + 1).copied() {
+                Some(id) if scope_id_ok(id) => base += 2,
+                _ => {
+                    bad_scope = true;
+                    break;
+                }
+            }
+        }
+    }
+    let at = if parts.get(base) == Some(&"@record") {
+        base + 1
+    } else {
+        base
+    };
     let parts: Vec<&str> = if parts.len() > 1 && parts.last() == Some(&"") {
         let prev = parts[parts.len() - 2];
         if prev == "service"
@@ -651,6 +673,21 @@ fn case_entry(path: &str, slug: &str, raw: &str) -> Entry {
     } else {
         parts
     };
+    let scope_bad = bad_scope
+        || matches!(
+            parts.get(base).copied(),
+            Some("branches" | "departments")
+        );
+    if scope_bad
+        && (parts
+            .windows(2)
+            .any(|window| window == ["services", "desk"])
+            || parts.windows(3).any(|window| {
+                window == ["customers-sales", "customers", "service"]
+            }))
+    {
+        return Entry::Unavailable;
+    }
     if parts.get(at) == Some(&"services") && parts.get(at + 1) == Some(&"desk") {
         if slug.is_empty() || parts.get(2) != Some(&slug) {
             return Entry::Unavailable;
@@ -780,6 +817,35 @@ pub(crate) fn entry_path(path: &str) -> bool {
         .unwrap_or_default()
         .split('/')
         .collect();
+    let bare_parts: Vec<&str> = {
+        let mut scope_base = 3;
+        let mut scope_ok = true;
+        for scope in ["branches", "departments"] {
+            if bare_parts.get(scope_base) == Some(&scope) {
+                match bare_parts.get(scope_base + 1).copied() {
+                    Some(id) if scope_id_ok(id) => scope_base += 2,
+                    _ => {
+                        scope_ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if scope_ok
+            && scope_base > 3
+            && bare_parts.get(1) == Some(&"holdings")
+            && matches!(
+                bare_parts.get(scope_base).copied(),
+                Some("services" | "customers-sales" | "@record")
+            )
+        {
+            let mut norm = vec![bare_parts[0], bare_parts[1], bare_parts[2]];
+            norm.extend(bare_parts[scope_base..].iter().copied());
+            norm
+        } else {
+            bare_parts
+        }
+    };
     let bare_parts: Vec<&str> = if bare_parts.len() > 1
         && bare_parts.get(1) == Some(&"holdings")
         && bare_parts.last() == Some(&"")
@@ -4003,6 +4069,149 @@ mod tests {
         assert!(entry_path("/holdings/acme/services/desk"));
         assert!(entry_path("/holdings/acme/@record/services/desk"));
         assert!(!entry_path("/holdings/ACME/services/desk"));
+    }
+
+    #[test]
+    fn branch_and_department_scoped_links_open_the_same_typed_support_views() {
+        for (raw, want) in [
+            (
+                "/holdings/acme/branches/main/services/desk",
+                Entry::Link(Link::DeskList),
+            ),
+            (
+                "/holdings/acme/branches/main/services/desk/",
+                Entry::Link(Link::DeskList),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/services/desk/req-1",
+                Entry::Link(Link::Desk("req-1".to_owned(), None)),
+            ),
+            (
+                "/holdings/acme/departments/ops/services/desk/req-1/overview",
+                Entry::Link(Link::Desk(
+                    "req-1".to_owned(),
+                    Some("overview".to_owned()),
+                )),
+            ),
+            (
+                "/holdings/acme/branches/main/@record/services/desk/req-1",
+                Entry::Link(Link::Desk("req-1".to_owned(), None)),
+            ),
+            (
+                "/holdings/acme/branches/main/customers-sales/customers/service/cases",
+                Entry::Link(Link::CaseList),
+            ),
+            (
+                "/holdings/acme/departments/ops/customers-sales/customers/service/cases/case-1",
+                Entry::Link(Link::Case("case-1".to_owned(), None)),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/@record/customers-sales/customers/service/incidents/inc-1/overview",
+                Entry::Link(Link::Incident(
+                    "inc-1".to_owned(),
+                    Some("overview".to_owned()),
+                )),
+            ),
+            (
+                "/holdings/acme/branches/main/customers-sales/customers/service/sessions",
+                Entry::Link(Link::SessionList),
+            ),
+            (
+                "/holdings/acme/departments/ops/customers-sales/customers/service/sla",
+                Entry::Link(Link::SlaList),
+            ),
+            (
+                "/holdings/acme/branches/main/customers-sales/customers/service/portal?ticketId=ticket-1",
+                Entry::Link(Link::PortalList(Some("ticket-1".to_owned()))),
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/customers-sales/customers/service/portal/por-1",
+                Entry::Link(Link::PortalRecord("por-1".to_owned())),
+            ),
+            (
+                "/holdings/acme/departments/ops/customers-sales/customers/service",
+                Entry::Link(Link::DeskList),
+            ),
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), want, "{raw}");
+        }
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/branches/main/services/desk".to_owned())
+                )
+            ),
+            Some((Screen::Desk, Some(Link::DeskList)))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for(
+                    "acme",
+                    Some(
+                        "/holdings/acme/departments/ops/customers-sales/customers/service/cases/case-1"
+                            .to_owned()
+                    )
+                )
+            ),
+            Some((
+                Screen::CaseRecord,
+                Some(Link::Case("case-1".to_owned(), None))
+            ))
+        );
+        for path in [
+            "/holdings/acme/branches/main/services/desk",
+            "/holdings/acme/branches/main/services/desk/",
+            "/holdings/acme/branches/main/departments/ops/services/desk/req-1",
+            "/holdings/acme/departments/ops/services/desk/req-1/overview",
+            "/holdings/acme/branches/main/@record/services/desk/req-1",
+            "/holdings/other/branches/main/services/desk",
+            "/holdings/acme/branches/main/customers-sales/customers/service/cases",
+            "/holdings/acme/departments/ops/customers-sales/customers/service/cases/case-1",
+            "/holdings/acme/branches/main/departments/ops/@record/customers-sales/customers/service/incidents/inc-1/overview",
+            "/holdings/acme/branches/main/customers-sales/customers/service/sessions",
+            "/holdings/acme/departments/ops/customers-sales/customers/service/sla",
+            "/holdings/acme/branches/main/customers-sales/customers/service/portal?ticketId=ticket-1",
+            "/holdings/acme/branches/main/departments/ops/customers-sales/customers/service/portal/por-1",
+            "/holdings/acme/departments/ops/customers-sales/customers/service",
+            "/holdings/acme/departments/ops/customers-sales/customers/service/cases/",
+        ] {
+            assert!(entry_path(path), "{path}");
+        }
+        for raw in [
+            "/holdings/other/branches/main/services/desk",
+            "/holdings/other/branches/main/departments/ops/customers-sales/customers/service/cases/case-1",
+            "/holdings/acme/branches//services/desk/req-1",
+            "/holdings/acme/branches/main/departments//services/desk/req-1",
+            "/holdings/acme/departments/ops/branches/main/services/desk/req-1",
+            "/holdings/acme/branches/main/branches/east/services/desk/req-1/overview",
+            "/holdings/acme/branches/main/services/desk/req-1/history",
+            "/holdings/acme/branches/main/customers-sales/customers/service/cases/case-1/history",
+            "/holdings/acme/branches/@record/services/desk/req-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/branches/main/home",
+            "/holdings/acme/branches/main/services/assets/register/ast-1",
+            "/holdings/acme/branches/main/customers-sales/customers/service/bogus",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        for path in [
+            "/holdings/acme/branches//services/desk/req-1",
+            "/holdings/acme/departments/ops/branches/main/services/desk/req-1",
+            "/holdings/acme/branches/main/services/desk/req-1/history",
+            "/holdings/ACME/branches/main/services/desk/req-1",
+        ] {
+            assert!(!entry_path(path), "{path}");
+        }
     }
 
     #[test]

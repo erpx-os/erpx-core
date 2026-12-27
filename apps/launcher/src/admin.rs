@@ -1097,6 +1097,42 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
         }
         return Entry::Link(parts[8].to_owned(), id.to_owned());
     }
+    if parts.len() >= 9
+        && parts[1] == "holdings"
+        && parts.windows(6).any(|w| {
+            w[0] == "administration"
+                && w[1] == "technology"
+                && w[2] == "settings"
+                && w[3] == "groups"
+                && w[4] == "records"
+                && w[5] == "iam_group"
+        })
+        && !(parts[3] == "administration"
+            && parts[4] == "technology"
+            && parts[5] == "settings"
+            && parts[6] == "groups"
+            && parts[7] == "records"
+            && parts[8] == "iam_group")
+    {
+        return Entry::Unavailable;
+    }
+    if parts.len() >= 9
+        && parts[1] == "holdings"
+        && parts[3] == "administration"
+        && parts[4] == "technology"
+        && parts[5] == "settings"
+        && parts[6] == "groups"
+        && parts[7] == "records"
+        && parts[8] == "iam_group"
+    {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 11 || parts[10] != "overview" {
+            return Entry::Unavailable;
+        }
+        return match iam_group_id_decoded(parts[9]) {
+            Some(id) => Entry::Link("iam_group".to_owned(), id),
+            None => Entry::Unavailable,
+        };
+    }
     if parts.len() >= 5
         && parts[1] == "holdings"
         && ((parts[3] == "administration" && parts[4] == "stripe")
@@ -8317,6 +8353,90 @@ mod tests {
                 "",
                 Some(
                     "/holdings/acme/administration/technology/settings/groups/records/iam_assignment/asg-1/overview"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Unavailable,
+            "empty slug"
+        );
+    }
+
+    #[test]
+    fn holding_settings_groups_iam_group_link_opens_typed_record_in_matching_holding() {
+        for raw in [
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview?tab=events",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview#top",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1%3Aext-9/overview",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Link("iam_group".to_owned(), "conn-1:ext-9".to_owned()),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/g-1/overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some("/holdings/acme/administration/technology/settings/groups".to_owned())
+            ),
+            super::Entry::Nav,
+            "groups list unchanged"
+        );
+        assert_eq!(
+            super::entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/administration/technology/settings/groups/records/iam_assignment/asg-1/overview"
+                        .to_owned()
+                )
+            ),
+            super::Entry::Link("iam_assignment".to_owned(), "asg-1".to_owned()),
+            "iam_assignment sibling opens typed record"
+        );
+    }
+
+    #[test]
+    fn holding_settings_groups_iam_group_link_fails_closed_on_wrong_holding_or_section() {
+        for raw in [
+            "/holdings/other/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/ACME/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/history",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/Overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/ overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group//overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/has space/overview",
+            "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview/extra",
+            "/holdings//administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/branches/bangkok/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/departments/sales/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/acme/branches/bangkok/departments/sales/administration/technology/settings/groups/records/iam_group/conn-1%3Aext-9/overview",
+            "/holdings/acme/branches/bangkok/departments/sales/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+            "/holdings/other/branches/bangkok/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for(
+                "",
+                Some(
+                    "/holdings/acme/administration/technology/settings/groups/records/iam_group/conn-1:ext-9/overview"
                         .to_owned()
                 )
             ),
