@@ -4867,9 +4867,9 @@ fn hold_release_form(
             act.holds
                 .iter()
                 .filter_map(|hold| {
-                    if hold.state == "active" && act.can_hold {
+                    if hold.direct && hold.state == "active" && act.can_hold {
                         Some((hold.id.clone(), false))
-                    } else if hold.state == "release_requested" && act.can_release_hold {
+                    } else if hold.direct && hold.state == "release_requested" && act.can_release_hold {
                         Some((hold.id.clone(), true))
                     } else {
                         None
@@ -4880,11 +4880,20 @@ fn hold_release_form(
         .unwrap_or_default();
     let holdable = !actionable.is_empty();
     let awaiting = activity_current.as_ref().is_some_and(|act| {
-        act.holds.iter().any(|hold| hold.state == "release_requested")
+        act.holds
+            .iter()
+            .any(|hold| hold.direct && hold.state == "release_requested")
     });
-    let active = activity_current
-        .as_ref()
-        .is_some_and(|act| act.holds.iter().any(|hold| hold.state == "active"));
+    let active = activity_current.as_ref().is_some_and(|act| {
+        act.holds
+            .iter()
+            .any(|hold| hold.direct && hold.state == "active")
+    });
+    let managed_elsewhere = activity_current.as_ref().is_some_and(|act| {
+        act.holds.iter().any(|hold| {
+            !hold.direct && (hold.state == "active" || hold.state == "release_requested")
+        })
+    });
     let chosen = if actionable.iter().any(|(seen, _)| seen == &hold_now) {
         hold_now.clone()
     } else {
@@ -4998,7 +5007,10 @@ fn hold_release_form(
                     if !awaiting && active {
                         p { class: "leg-muted", role: "status", "Your role cannot request release of this hold." }
                     }
-                    if !awaiting && !active {
+                    if managed_elsewhere {
+                        p { class: "leg-muted", role: "status", "Release is managed on the source record." }
+                    }
+                    if !awaiting && !active && !managed_elsewhere {
                         p { class: "leg-muted", role: "status", "No hold on this record can be released right now." }
                     }
                 }
@@ -5102,7 +5114,7 @@ fn hold_release_form(
                                                     } else if uncertain
                                                         && matches!(&held_intent, Some(held) if held.hold_id == entry_id && held.release == release && held.reason == clean)
                                                         && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state)
-                                                            && act.holds.iter().any(|hold| hold.id == entry_id && hold.state == if release { "release_requested" } else { "active" })
+                                                            && act.holds.iter().any(|hold| hold.direct && hold.id == entry_id && hold.state == if release { "release_requested" } else { "active" })
                                                             && if release { act.can_release_hold } else { act.can_hold })
                                                     {
                                                         validation.set(Some(
@@ -6281,7 +6293,10 @@ fn hold_ack_form(
         .map(|act| {
             act.holds
                 .iter()
-                .filter(|hold| hold.state == "active" && hold.acknowledged_at.is_none())
+                .filter(|hold| {
+                    (hold.state == "active" || hold.state == "release_requested")
+                        && hold.acknowledged_at.is_none()
+                })
                 .map(|hold| hold.id.clone())
                 .collect()
         })
@@ -6289,7 +6304,8 @@ fn hold_ack_form(
     let ackable = !actionable.is_empty();
     let acknowledged = activity_current.as_ref().is_some_and(|act| {
         act.holds.iter().any(|hold| {
-            hold.state == "active" && hold.acknowledged_at.is_some()
+            (hold.state == "active" || hold.state == "release_requested")
+                && hold.acknowledged_at.is_some()
         })
     });
     let has_hold = activity_current
@@ -6491,7 +6507,7 @@ fn hold_ack_form(
                                                     } else if uncertain
                                                         && matches!(&held_intent, Some(held) if held.hold_id == entry_id && held.note == clean)
                                                         && !(matches!(&held_intent, Some(held) if held.expected_version == act.version && held.expected_state == act.state)
-                                                            && act.holds.iter().any(|hold| hold.id == entry_id && hold.state == "active" && hold.acknowledged_at.is_none()))
+                                                            && act.holds.iter().any(|hold| hold.id == entry_id && (hold.state == "active" || hold.state == "release_requested") && hold.acknowledged_at.is_none()))
                                                     {
                                                         validation.set(Some(
                                                             "Check this record before trying again.".to_owned(),

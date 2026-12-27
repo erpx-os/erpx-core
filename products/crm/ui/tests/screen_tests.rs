@@ -1126,6 +1126,29 @@ fn http_get_activity_second_hop_lead_gone_is_none() {
 }
 
 #[test]
+fn http_opportunity_workspace_binds_role_and_purchase_in_one_read() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"lead1","owner_id":"user-1","status":"qualified","stage":"discovery","opportunity_id":"opp1","version":3,"opportunity_version":1},"canAct":false,"canManage":true,"purchase":{"newWork":false,"settleExisting":false,"history":true,"revision":"rev-3"}},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let (record, controls) = run(port.opportunity_workspace("lead1")).unwrap().unwrap();
+    assert_eq!(record.opportunity_id.as_deref(), Some("opp1"));
+    assert_eq!(record.can_act, Some(false));
+    assert_eq!(record.can_manage, Some(true));
+    assert!(!controls.unwrap().settle_allowed());
+    assert_eq!(rec.calls().len(), 1);
+    let malformed = Rec::new(
+        200,
+        r#"{"data":{"row":{"id":"lead1"},"canAct":true,"purchase":{}},"context":{}}"#,
+    );
+    assert!(matches!(
+        run(http(malformed).opportunity_workspace("lead1")),
+        Err(CrmError::Unavailable(_))
+    ));
+}
+
+#[test]
 fn http_get_opportunity_parse_workspace_detail() {
     let rec = Rec::new(
         200,
@@ -1612,6 +1635,7 @@ impl Transport for PostRec {
 struct SeqPostRec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     replies: Arc<Mutex<VecDeque<Result<(u16, String), String>>>>,
+    get_reply: Arc<Result<(u16, String), String>>,
 }
 
 impl SeqPostRec {
@@ -1619,6 +1643,19 @@ impl SeqPostRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            get_reply: Arc::new(Err("get is not used by writes".to_owned())),
+        }
+    }
+
+    fn new_with_get(
+        replies: Vec<Result<(u16, String), String>>,
+        get_status: u16,
+        get_body: &str,
+    ) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            get_reply: Arc::new(Ok((get_status, get_body.to_owned()))),
         }
     }
 
@@ -1634,7 +1671,13 @@ impl Transport for SeqPostRec {
             url.to_owned(),
             headers.to_vec(),
         ));
-        Err("get is not used by writes".to_owned())
+        match self.get_reply.as_ref() {
+            Ok((status, body)) => Ok(TransportResponse {
+                status: *status,
+                body: body.clone(),
+            }),
+            Err(message) => Err(message.clone()),
+        }
     }
 
     fn post(
@@ -1716,7 +1759,16 @@ fn http_qualify_lead_request_shape_and_receipt() {
         r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
         qualify_key("lead1", &qualify)
     );
-    let rec = PostRec::new(200, &body);
+    let rec = PostRec::new_with_get(
+        200,
+        &body,
+        200,
+        &qualify_readback(
+            "lead1",
+            3,
+            &format!("opportunity-{}", qualify_key("lead1", &qualify)),
+        ),
+    );
     let port = http_post(rec.clone());
     let receipt = run(port.qualify_lead("lead1", &qualify)).expect("qualify receipt");
     assert_eq!(receipt.id, "lead1");
@@ -1726,7 +1778,12 @@ fn http_qualify_lead_request_shape_and_receipt() {
         format!("opportunity-{}", qualify_key("lead1", &qualify))
     );
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead1"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/crm/leads/lead1/changes"
@@ -1747,6 +1804,55 @@ fn http_qualify_lead_request_shape_and_receipt() {
     );
     let key = header(&calls[0].2, "idempotency-key").expect("idempotency key");
     assert!((8..=180).contains(&key.len()));
+}
+
+#[test]
+fn http_qualify_lead_unconfirmed_readback_is_unavailable_and_retryable() {
+    let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let opportunity_id = format!("opportunity-{}", qualify_key("lead1", &qualify));
+    let body = format!(
+        r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"{opportunity_id}"}},"context":{{}}}}"#
+    );
+    let stale = r#"{"data":{"row":{"id":"lead1","status":"open","stage":null,"opportunity_id":null,"version":2},"companyCurrency":"THB","canAct":true,"canManage":false},"context":{}}"#;
+    let rec = PostRec::new_with_get(200, &body, 200, stale);
+    let port = http_post(rec.clone());
+    let err = run(port.qualify_lead("lead1", &qualify))
+        .expect_err("stale readback must not report success");
+    assert_eq!(
+        err,
+        CrmError::Unavailable(
+            "lead qualification outcome is unknown; reload the record before retrying"
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 2);
+    let foreign = qualify_readback("lead1", 3, "opportunity-other");
+    let rec = PostRec::new_with_get(200, &body, 200, &foreign);
+    let port = http_post(rec.clone());
+    let err = run(port.qualify_lead("lead1", &qualify))
+        .expect_err("foreign readback must not report success");
+    assert_eq!(
+        err,
+        CrmError::Unavailable(
+            "lead qualification outcome is unknown; reload the record before retrying"
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    let rec = PostRec::new(200, &body);
+    let port = http_post(rec.clone());
+    let err = run(port.qualify_lead("lead1", &qualify))
+        .expect_err("failed readback must not report success");
+    assert_eq!(
+        err,
+        CrmError::Unavailable(
+            "lead qualification outcome is unknown; reload the record before retrying"
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 2);
 }
 
 #[test]
@@ -2189,6 +2295,12 @@ fn opp_change(intent: &str) -> OpportunityChange {
         reason: "Customer requested negotiation".to_owned(),
         intent: intent.to_owned(),
     }
+}
+
+fn qualify_readback(lead_id: &str, version: i64, opportunity_id: &str) -> String {
+    format!(
+        r#"{{"data":{{"row":{{"id":"{lead_id}","status":"qualified","stage":"discovery","opportunity_id":"{opportunity_id}","version":{version}}},"companyCurrency":"THB","canAct":true,"canManage":false}},"context":{{}}}}"#
+    )
 }
 
 fn opp_readback(stage: &str, opportunity_version: i64) -> String {
@@ -2753,7 +2865,16 @@ fn http_command_sends_derived_idempotency_key_once_despite_stale_header() {
         r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
         qualify_key("lead1", &qualify)
     );
-    let rec = PostRec::new(200, &body);
+    let rec = PostRec::new_with_get(
+        200,
+        &body,
+        200,
+        &qualify_readback(
+            "lead1",
+            3,
+            &format!("opportunity-{}", qualify_key("lead1", &qualify)),
+        ),
+    );
     let port = HttpCrmPort::new(
         "http://127.0.0.1:4100",
         "acme",
@@ -2808,22 +2929,31 @@ fn http_qualify_lead_replay_reuses_key_body_and_receipt() {
         r#"{{"data":{{"id":"lead1","version":3,"opportunityId":"opportunity-{}"}},"context":{{}}}}"#,
         qualify_key("lead1", &qualify)
     );
-    let rec = PostRec::new(200, &body);
+    let rec = PostRec::new_with_get(
+        200,
+        &body,
+        200,
+        &qualify_readback(
+            "lead1",
+            3,
+            &format!("opportunity-{}", qualify_key("lead1", &qualify)),
+        ),
+    );
     let port = http_post(rec.clone());
     let first = run(port.qualify_lead("lead1", &qualify)).expect("first receipt");
     let replay = run(port.qualify_lead("lead1", &qualify)).expect("replay receipt");
     assert_eq!(first, replay);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[0].0, calls[1].0);
-    assert_eq!(calls[0].1, calls[1].1);
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[0].0, calls[2].0);
+    assert_eq!(calls[0].1, calls[2].1);
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
         Some(qualify_key("lead1", &qualify).as_str())
     );
     assert_eq!(
         header(&calls[0].2, "idempotency-key"),
-        header(&calls[1].2, "idempotency-key")
+        header(&calls[2].2, "idempotency-key")
     );
 }
 
@@ -2929,10 +3059,19 @@ fn http_qualify_lead_retry_after_ambiguous_failure_reuses_key_body_and_receipt()
     let body = format!(
         r#"{{"data":{{"id":"{lead_id}","version":3,"opportunityId":"opportunity-{key}"}},"context":{{}}}}"#
     );
-    let rec = SeqPostRec::new(vec![
-        Err("connection refused".to_owned()),
-        Ok((200, body.clone())),
-    ]);
+    let readback = qualify_readback(
+        &lead_id,
+        3,
+        &format!("opportunity-{key}"),
+    );
+    let rec = SeqPostRec::new_with_get(
+        vec![
+            Err("connection refused".to_owned()),
+            Ok((200, body.clone())),
+        ],
+        200,
+        &readback,
+    );
     let port = http_seq(rec.clone());
     let err = run(port.qualify_lead(&lead_id, &qualify)).expect_err("lost reply must fail");
     assert_eq!(err, CrmError::Unavailable("connection refused".to_owned()));
@@ -2943,7 +3082,14 @@ fn http_qualify_lead_retry_after_ambiguous_failure_reuses_key_body_and_receipt()
     assert_eq!(receipt.version, 3);
     assert_eq!(receipt.opportunity_id, format!("opportunity-{key}"));
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead1"
+    );
+    assert_eq!(header(&calls[2].2, "idempotency-key"), None);
     assert_eq!(calls[0].0, calls[1].0);
     assert_eq!(calls[0].1, calls[1].1);
     assert_eq!(
@@ -2958,7 +3104,11 @@ fn http_qualify_lead_retry_after_ambiguous_failure_reuses_key_body_and_receipt()
     let mismatched = format!(
         r#"{{"data":{{"id":"{lead_id}","version":3,"opportunityId":"{foreign}"}},"context":{{}}}}"#
     );
-    let rec = SeqPostRec::new(vec![Ok((200, mismatched)), Ok((200, body))]);
+    let rec = SeqPostRec::new_with_get(
+        vec![Ok((200, mismatched)), Ok((200, body))],
+        200,
+        &readback,
+    );
     let port = http_seq(rec.clone());
     let err = run(port.qualify_lead(&lead_id, &qualify))
         .expect_err("foreign opportunity must fail");
@@ -2970,7 +3120,14 @@ fn http_qualify_lead_retry_after_ambiguous_failure_reuses_key_body_and_receipt()
     let receipt = run(port.qualify_lead(&lead_id, &qualify)).expect("retry receipt");
     assert_eq!(receipt.opportunity_id, format!("opportunity-{key}"));
     let calls = rec.calls();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
+    assert!(calls[0].0.starts_with("POST "));
+    assert_eq!(calls[2].0, "GET");
+    assert_eq!(
+        calls[2].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/crm/workspace/lead1"
+    );
+    assert_eq!(header(&calls[2].2, "idempotency-key"), None);
     assert_eq!(calls[0].0, calls[1].0);
     assert_eq!(calls[0].1, calls[1].1);
     assert_eq!(

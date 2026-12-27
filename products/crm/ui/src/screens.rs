@@ -15,7 +15,7 @@ use crate::port::{
     IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadGuestCandidate, LeadGuestContext, LeadPage,
-    LeadQualify, LeadReassign, LeadStateChange,
+    LeadQualify, LeadQualifyReceipt, LeadReassign, LeadStateChange,
     LinkedQuote, LinkedSales, MarketingReportView, MarketingTouch,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
     Opportunity, OpportunityChange, OpportunityReceipt, PurchaseContext, PurchaseControls,
@@ -27,7 +27,7 @@ use crate::port::{
     guest_sharing_key, identity_account_key, identity_contact_key, identity_link_finance_key,
     identity_link_guest_key, identity_link_guest_receipt_matches,
     lead_create_key, lead_create_receipt_matches, lead_state_key, opportunity_receipt_matches,
-    qualify_key, reassign_key,
+    qualify_key, qualify_readback_matches, qualify_receipt_matches, reassign_key,
     valid_activity_date, valid_case_event_id, valid_expected_value, valid_guest_contact_id,
     valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
 };
@@ -425,6 +425,9 @@ pub fn guest_link_purchase_block(ctx: Option<&PurchaseContext>) -> Option<String
 pub fn opportunity_source(opp: &Opportunity) -> String {
     source_fingerprint(&[
         opp.lead_id.clone(),
+        opp.opportunity_id.clone().unwrap_or_default(),
+        opp.owner_id.clone().unwrap_or_default(),
+        format!("{:?}:{:?}", opp.can_act, opp.can_manage),
         opp.status.clone(),
         opp.stage.clone(),
         opp.lead_version.map(|value| value.to_string()).unwrap_or_default(),
@@ -554,6 +557,14 @@ pub fn opp_receipt_matches_held(
     change: &OpportunityChange,
 ) -> bool {
     done.id == lead_id && opportunity_receipt_matches(done, change)
+}
+
+pub fn qualify_receipt_matches_held(
+    done: &LeadQualifyReceipt,
+    lead_id: &str,
+    qualify: &LeadQualify,
+) -> bool {
+    qualify_receipt_matches(done, lead_id, qualify)
 }
 
 thread_local! {
@@ -3360,18 +3371,41 @@ fn LeadOpportunity(port: OppPort, holding_slug: String, lead_id: String) -> Elem
     OpportunityPanel(port.0, holding_slug, lead_id)
 }
 
+fn qualified_target(receipt: &LeadQualifyReceipt, lead: &str, row: &Opportunity) -> bool {
+    receipt.id == lead
+        && qualify_readback_matches(receipt, lead, row)
+        && row.status == "qualified"
+        && (is_open_stage(&row.stage) || is_closed_stage(&row.stage))
+        && versions_ready(row)
+        && row.owner_id.as_deref().is_some_and(|owner| !owner.trim().is_empty())
+        && row.can_act.is_some()
+        && row.can_manage.is_some()
+}
+
 #[allow(non_snake_case)]
 pub fn OpportunityPanel(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
     lead_id: String,
 ) -> Element {
-    let stamp_now = source_fingerprint(&[
-        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
-        port.user_id().unwrap_or_default(),
-        port.scope_ids().join("\u{1f}"),
-        lead_id.clone(),
-    ]);
+    let scope = source_fingerprint(&[lead_scope_key(&port, &holding_slug), lead_id.clone()]);
+    rsx! {
+        for identity in [scope] {
+            OpportunityWorkspace {
+                key: "{identity}",
+                port: OppPort(port.clone()),
+                holding_slug: holding_slug.clone(),
+                lead_id: lead_id.clone(),
+                stamp_now: identity.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn OpportunityWorkspace(port: OppPort, holding_slug: String, lead_id: String, stamp_now: String) -> Element {
+    let port = port.0;
+    let mut opening = use_signal(|| None::<LeadQualifyReceipt>);
     let mut live_stamp = use_signal(|| stamp_now.clone());
     if *live_stamp.read() != stamp_now {
         live_stamp.set(stamp_now.clone());
@@ -3383,7 +3417,18 @@ pub fn OpportunityPanel(
         let want_lead = want_lead.clone();
         async move {
             let stamp = live_stamp.read().clone();
-            (stamp, p.get_opportunity(&want_lead).await)
+            let expected = opening.peek().clone();
+            let result = p.opportunity_workspace(&want_lead).await.and_then(|value| {
+                if let Some(receipt) = &expected {
+                    if !value.as_ref().is_some_and(|(row, _)| qualified_target(receipt, &want_lead, row)) {
+                        return Err(CrmError::Unavailable(
+                            "The new opportunity could not be verified. Reload the record.".into(),
+                        ));
+                    }
+                }
+                Ok(value)
+            });
+            (stamp, (expected, result))
         }
     });
     let mut picked = use_signal(|| None::<String>);
@@ -3472,32 +3517,18 @@ pub fn OpportunityPanel(
         }
     });
     let mut source_at = use_signal(|| None::<String>);
-    let purchase_first = port.clone();
-    let purchase_lead = lead_id.clone();
-    let purchase_res = use_resource(move || {
-        let p = purchase_first.clone();
-        let purchase_lead = purchase_lead.clone();
-        async move {
-            let stamp = live_stamp.read().clone();
-            (stamp, p.get_opportunity_purchase(&purchase_lead).await)
-        }
-    });
     let got_opp_raw = opp_res.read();
-    let got_opp = tenant_record_current((*got_opp_raw).as_ref(), &stamp_now);
+    let pending = *opp_res.state().read() == UseResourceState::Pending;
+    let target = opening.read().clone();
+    let got_opp = tenant_record_current((*got_opp_raw).as_ref(), &stamp_now)
+        .filter(|(expected, _)| !pending && (target.is_none() || expected == &target))
+        .map(|(_, result)| result);
     let opp_waiting = got_opp.is_none();
-    let (opportunity, opp_error, opp_missing) = match got_opp {
-        None => (None, None, false),
-        Some(Ok(Some(opp))) => (Some(opp.clone()), None, false),
-        Some(Ok(None)) => (None, None, true),
-        Some(Err(error)) => (None, Some(error.clone()), false),
-    };
-    let got_purchase_raw = purchase_res.read();
-    let got_purchase = tenant_record_current((*got_purchase_raw).as_ref(), &stamp_now);
-    let purchase_ctx: Option<PurchaseContext> = match got_purchase {
-        Some(Ok(Some(found))) => Some(found.clone()),
-        Some(Ok(None)) => None,
-        Some(Err(_)) => Some(denied_purchase_context()),
-        None => None,
+    let (opportunity, purchase_ctx, opp_error, opp_missing) = match got_opp {
+        None => (None, None, None, false),
+        Some(Ok(Some((opp, controls)))) => (Some(opp.clone()), controls.clone(), None, false),
+        Some(Ok(None)) => (None, None, None, true),
+        Some(Err(error)) => (None, None, Some(error.clone()), false),
     };
     let captured_source = source_at.read().clone();
     let stale = opportunity
@@ -3507,7 +3538,13 @@ pub fn OpportunityPanel(
         let got_raw = opp_res.read();
         let stamp = live_stamp.read().clone();
         let got = tenant_record_current((*got_raw).as_ref(), &stamp);
-        if let Some(Ok(Some(found))) = got {
+        if let Some((expected, Ok(Some((found, _))))) = got {
+            if *opp_res.state().read() == UseResourceState::Pending || *opening.peek() != *expected {
+                return;
+            }
+            if expected.is_some() {
+                opening.set(None);
+            }
             let fingerprint = opportunity_source(found);
             let mut held = source_at;
             if held.read().is_none() {
@@ -3536,8 +3573,6 @@ pub fn OpportunityPanel(
         source_at.set(None);
         let mut o = opp_res;
         o.restart();
-        let mut p = purchase_res;
-        p.restart();
     });
     let got_submit = submit.read();
     let held_change = intent.read().clone();
@@ -3571,7 +3606,9 @@ pub fn OpportunityPanel(
         q_held_change.is_some() && intent_bound(q_held_for.as_deref(), &lead_id);
     let (qualify_receipt, qualify_error) =
         match ((*got_qualify).as_ref(), &q_held_change) {
-            (Some(Ok(Some(done))), Some(_)) if q_held_bound && done.id == lead_id => {
+            (Some(Ok(Some(done))), Some(qualify))
+                if q_held_bound && qualify_receipt_matches_held(done, &lead_id, qualify) =>
+            {
                 (Some(done.clone()), None)
             }
             (Some(Ok(Some(_))), Some(_)) if q_held_bound => (
@@ -3835,6 +3872,16 @@ pub fn OpportunityPanel(
                         }
                     }
                     dl { class: "crm-fields",
+                        if let Some(id) = &opp.opportunity_id {
+                            div { class: "crm-field", dt { "Opportunity" } dd { "{id}" } }
+                            div { class: "crm-field", dt { "Stage access" } dd {
+                                if opp.can_act == Some(true) {
+                                    "Assigned owner"
+                                } else {
+                                    "View only"
+                                }
+                            } }
+                        }
                         div { class: "crm-field", dt { "Stage" } dd { "{stage_label(&opp.stage)}" } }
                         div { class: "crm-field", dt { "Lead status" } dd { "{opp.status}" } }
                         div { class: "crm-field", dt { "Expected" } dd { "{expected_text}" } }
@@ -3868,20 +3915,23 @@ pub fn OpportunityPanel(
                                 button {
                                     class: "crm-btn crm-btn-ghost",
                                     type: "button",
-                                    onclick: move |_| {
-                                        q_intent.set(None);
-                                        q_intent_for.set(None);
-                                        forget_intent(&q_reload_scope);
-                                        q_customer.set(String::new());
-                                        q_value.set(String::new());
-                                        q_close.set(String::new());
-                                        q_reason.set(String::new());
-                                        let mut s = qualify_submit;
-                                        s.restart();
-                                        let mut o = opp_res;
-                                        o.restart();
+                                    onclick: {
+                                        let open_target = done.clone();
+                                        move |_| {
+                                            opening.set(Some(open_target.clone()));
+                                            source_at.set(None);
+                                            q_intent.set(None);
+                                            q_intent_for.set(None);
+                                            forget_intent(&q_reload_scope);
+                                            q_customer.set(String::new());
+                                            q_value.set(String::new());
+                                            q_close.set(String::new());
+                                            q_reason.set(String::new());
+                                            let mut o = opp_res;
+                                            o.restart();
+                                        }
                                     },
-                                    "Reload record"
+                                    "Open opportunity"
                                 }
                             }
                         } else {
@@ -11158,7 +11208,8 @@ mod tests {
         crm_redirect_view, crm_redirect_href, crm_redirect_label, CRM_PIPELINE_VIEW,
         CRM_REPORTS_VIEW, REPORT_DRILLDOWN_LIMIT, report_drilldown_ids, break_drilldown_ids,
         report_row,
-        opp_matches_held, opp_receipt_matches_held, remember_intent, restore_intent,
+        opp_matches_held, opp_receipt_matches_held, qualify_receipt_matches_held,
+        remember_intent, restore_intent,
         stored_intent,
     };
     use crate::port::{
@@ -11169,7 +11220,8 @@ mod tests {
         Identities,
         IdentityAccount,
         IdentityContact, IdentityGuestLink, Lead, LeadGuestCandidate, LeadGuestContext, LeadPage,
-        LinkedQuote, LinkedSales, Opportunity, OpportunityChange, OpportunityReceipt,
+        LinkedQuote, LinkedSales, LeadQualify, LeadQualifyReceipt, Opportunity,
+        OpportunityChange, OpportunityReceipt, qualify_key,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
@@ -12583,6 +12635,53 @@ mod tests {
         let mut wrong_lead_version = done.clone();
         wrong_lead_version.lead_version = 2;
         assert!(!opp_receipt_matches_held(&wrong_lead_version, "lead-1", &prev));
+    }
+
+    #[test]
+    fn opening_qualified_opportunity_binds_row_and_current_access() {
+        let mut row = sample_opp(Some(false), Some(true), "discovery");
+        let receipt = LeadQualifyReceipt {
+            id: row.lead_id.clone(),
+            version: 2,
+            opportunity_id: "opp-1".into(),
+        };
+        assert!(super::qualified_target(&receipt, "lead-1", &row));
+        assert!(!super::qualified_target(&receipt, "lead-2", &row));
+        row.opportunity_id = Some("other".into());
+        assert!(!super::qualified_target(&receipt, "lead-1", &row));
+        row.opportunity_id = Some("opp-1".into());
+        row.can_act = None;
+        assert!(!super::qualified_target(&receipt, "lead-1", &row));
+        row.can_act = Some(true);
+        row.owner_id = None;
+        assert!(!super::qualified_target(&receipt, "lead-1", &row));
+    }
+
+    #[test]
+    fn qualify_receipt_matches_held_binds_opportunity_and_next_version() {
+        let prev = LeadQualify {
+            customer_id: "customer-1".to_owned(),
+            expected_value: "1200.50".to_owned(),
+            close_date: "2026-03-01".to_owned(),
+            expected_version: 1,
+            reason: "Ready".to_owned(),
+            intent: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
+        };
+        let done = LeadQualifyReceipt {
+            id: "lead-1".to_owned(),
+            version: 2,
+            opportunity_id: format!("opportunity-{}", qualify_key("lead-1", &prev)),
+        };
+        assert!(qualify_receipt_matches_held(&done, "lead-1", &prev));
+        let mut wrong_opportunity = done.clone();
+        wrong_opportunity.opportunity_id = "opportunity-other".to_owned();
+        assert!(!qualify_receipt_matches_held(&wrong_opportunity, "lead-1", &prev));
+        let mut wrong_version = done.clone();
+        wrong_version.version = 1;
+        assert!(!qualify_receipt_matches_held(&wrong_version, "lead-1", &prev));
+        let mut foreign = done.clone();
+        foreign.id = "lead-2".to_owned();
+        assert!(!qualify_receipt_matches_held(&foreign, "lead-1", &prev));
     }
 
     #[test]

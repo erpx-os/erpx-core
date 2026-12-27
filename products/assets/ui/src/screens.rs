@@ -12,7 +12,8 @@ use crate::port::{
     FinanceOption,
     FinancialAccountRequest, FinancialAsset, FinancialAssetOutcome, FinancialCancelOutcome,
     FinancialChartRequest, FinancialCreateRequest, FinancialDecideRequest,
-    FinancialDecisionRequest, FinancialDepreciation, FinancialDetailView, FinancialDisposal,
+    FinancialDecisionRequest, FinancialDepreciateOutcome, FinancialDepreciateRequest,
+    FinancialDepreciation, FinancialDetailView, FinancialDisposal,
     FinancialDisposalRequest, FinancialEditRequest, FinancialEvent, FinancialLink, FinancialPage,
     FinancialPeriodRequest, FinancialPrepareOutcome, FinancialPrerequisites, FinancialRateRequest,
     FinancialRecognizeOutcome, FinancialRecognizeRequest, IssuePartRequest, LIST_PAGE_SIZE,
@@ -7662,6 +7663,44 @@ pub fn financial_create_blocker(page: &FinancialPage) -> Option<String> {
     None
 }
 
+fn missing_account(value: &Option<String>) -> bool {
+    value.as_deref().is_none_or(|text| text.trim().is_empty())
+}
+
+fn depreciate_basis(view: &FinancialDetailView) -> Option<i64> {
+    let detail = &view.detail;
+    if detail.status != "in_service"
+        || missing_account(&detail.activation_journal_id)
+        || missing_account(&detail.depreciation_account_id)
+        || missing_account(&detail.depreciation_expense_account_id)
+        || view.disposals.iter().any(|disposal| disposal.status == "draft")
+        || view.depreciations.len() as i64 >= detail.useful_life_months
+        || detail.version < 1
+    {
+        return None;
+    }
+    Some(detail.version)
+}
+
+fn depreciate_blocker_text(view: &FinancialDetailView) -> String {
+    let detail = &view.detail;
+    if detail.status != "in_service" || missing_account(&detail.activation_journal_id) {
+        "Only a recognised in-service asset can post depreciation here. Recognise the acquisition first."
+            .to_owned()
+    } else if view.disposals.iter().any(|disposal| disposal.status == "draft") {
+        "Decide the prepared disposal before posting more depreciation.".to_owned()
+    } else if view.depreciations.len() as i64 >= detail.useful_life_months {
+        "The scheduled depreciation for this asset is complete.".to_owned()
+    } else if missing_account(&detail.depreciation_account_id)
+        || missing_account(&detail.depreciation_expense_account_id)
+    {
+        "Configure both the accumulated depreciation and depreciation expense accounts before posting depreciation."
+            .to_owned()
+    } else {
+        "Refresh the asset, then post depreciation again.".to_owned()
+    }
+}
+
 pub fn financial_action_blocker(view: &FinancialDetailView, action: &str) -> Option<String> {
     let detail = &view.detail;
     match action {
@@ -7680,6 +7719,8 @@ pub fn financial_action_blocker(view: &FinancialDetailView, action: &str) -> Opt
             "Only an in-service recognised asset without a draft disposal can take a new disposal."
                 .to_owned(),
         ),
+        "depreciate" if depreciate_basis(view).is_some() => None,
+        "depreciate" => Some(depreciate_blocker_text(view)),
         _ => Some("That action is not available for this financial asset.".to_owned()),
     }
 }
@@ -7860,6 +7901,7 @@ pub fn financial_action_label(action: &str) -> &'static str {
         "edit" => "Edit draft",
         "cancel" => "Cancel draft",
         "recognize" => "Recognise acquisition",
+        "depreciate" => "Post depreciation",
         _ => "Prepare disposal",
     }
 }
@@ -7980,6 +8022,33 @@ pub fn financial_recognize_input_error(
         Some("Choose an offset account.")
     } else if !(3..=2000).contains(&evidence_ref.trim().chars().count()) {
         Some("Enter evidence between 3 and 2000 characters.")
+    } else if view.dimensions.iter().any(|dimension| {
+        dimension.required
+            && dimensions
+                .get(&dimension.code)
+                .is_none_or(|value| value.trim().is_empty())
+    }) {
+        Some("Choose a value for every required dimension.")
+    } else if dimensions
+        .iter()
+        .any(|(key, value)| key.chars().count() > 80 || value.chars().count() > 160)
+    {
+        Some("Dimension values are too long.")
+    } else {
+        None
+    }
+}
+
+pub fn financial_depreciate_input_error(
+    view: &FinancialDetailView,
+    period_id: &str,
+    entry_date: &str,
+    dimensions: &BTreeMap<String, String>,
+) -> Option<&'static str> {
+    if period_id.trim().is_empty() {
+        Some("Choose an open period.")
+    } else if !valid_date(entry_date.trim()) {
+        Some("Enter a valid entry date.")
     } else if view.dimensions.iter().any(|dimension| {
         dimension.required
             && dimensions
@@ -8131,6 +8200,7 @@ pub enum FinancialIntent {
     Edit(FinancialEditRequest),
     Cancel(FinancialDecisionRequest),
     Recognize(FinancialRecognizeRequest),
+    Depreciate(FinancialDepreciateRequest),
     Prepare(FinancialDisposalRequest),
 }
 
@@ -8140,6 +8210,7 @@ impl FinancialIntent {
             Self::Edit(_) => "edit",
             Self::Cancel(_) => "cancel",
             Self::Recognize(_) => "recognize",
+            Self::Depreciate(_) => "depreciate",
             Self::Prepare(_) => "prepare-disposal",
         }
     }
@@ -8149,6 +8220,7 @@ impl FinancialIntent {
             Self::Edit(request) => request.expected_version,
             Self::Cancel(request) => request.expected_version,
             Self::Recognize(request) => request.expected_version,
+            Self::Depreciate(request) => request.expected_version,
             Self::Prepare(request) => request.expected_version,
         }
     }
@@ -8182,6 +8254,12 @@ pub fn same_financial_intent(held: &FinancialIntent, candidate: &FinancialIntent
                 && a.entry_date.trim() == b.entry_date.trim()
                 && a.offset_account_id.trim() == b.offset_account_id.trim()
                 && a.evidence_ref.trim() == b.evidence_ref.trim()
+                && a.dimensions == b.dimensions
+        }
+        (FinancialIntent::Depreciate(a), FinancialIntent::Depreciate(b)) => {
+            a.expected_version == b.expected_version
+                && a.period_id.trim() == b.period_id.trim()
+                && a.entry_date.trim() == b.entry_date.trim()
                 && a.dimensions == b.dimensions
         }
         (FinancialIntent::Prepare(a), FinancialIntent::Prepare(b)) => {
@@ -9233,6 +9311,7 @@ enum FinancialDone {
     Asset(FinancialAssetOutcome),
     Cancel(FinancialCancelOutcome),
     Recognize(FinancialRecognizeOutcome),
+    Depreciate(FinancialDepreciateOutcome),
     Prepare(FinancialPrepareOutcome),
 }
 
@@ -9254,6 +9333,13 @@ fn financial_done_matches(done: &FinancialDone, held: &FinancialIntent, asset_id
                 && request.expected_version.checked_add(1) == Some(outcome.version)
                 && !outcome.journal_id.trim().is_empty()
         }
+        (FinancialDone::Depreciate(outcome), FinancialIntent::Depreciate(request)) => {
+            outcome.id == asset_id
+                && outcome.status == "posted"
+                && request.expected_version.checked_add(1) == Some(outcome.version)
+                && !outcome.journal_id.trim().is_empty()
+                && decimal_minor_exact(&outcome.amount).is_some_and(|minor| minor > 0)
+        }
         (FinancialDone::Prepare(outcome), FinancialIntent::Prepare(_)) => {
             outcome.asset_id == asset_id && outcome.status == "draft" && outcome.version == 1
         }
@@ -9267,6 +9353,7 @@ impl FinancialDone {
             Self::Asset(done) => &done.id,
             Self::Cancel(done) => &done.id,
             Self::Recognize(done) => &done.id,
+            Self::Depreciate(done) => &done.id,
             Self::Prepare(done) => &done.id,
         }
     }
@@ -9276,6 +9363,7 @@ impl FinancialDone {
             Self::Asset(done) => done.version,
             Self::Cancel(done) => done.version,
             Self::Recognize(done) => done.version,
+            Self::Depreciate(done) => done.version,
             Self::Prepare(done) => done.version,
         }
     }
@@ -9285,6 +9373,7 @@ impl FinancialDone {
             Self::Asset(done) => &done.status,
             Self::Cancel(done) => &done.status,
             Self::Recognize(done) => &done.status,
+            Self::Depreciate(done) => &done.status,
             Self::Prepare(done) => &done.status,
         }
     }
@@ -9306,7 +9395,7 @@ fn FinancialDetailActions(
     on_saved: Callback<()>,
 ) -> Element {
     let mut live_port = use_signal(|| port.clone());
-    let allowed: Vec<&'static str> = ["edit", "cancel", "recognize", "prepare-disposal"]
+    let allowed: Vec<&'static str> = ["edit", "cancel", "recognize", "depreciate", "prepare-disposal"]
         .into_iter()
         .filter(|action| financial_action_blocker(&view, action).is_none())
         .collect();
@@ -9370,6 +9459,10 @@ fn FinancialDetailActions(
                     .recognize_financial(&submit_id, &request)
                     .await
                     .map(|done| Some(FinancialDone::Recognize(done))),
+                Some(FinancialIntent::Depreciate(request)) => p
+                    .depreciate_financial(&submit_id, &request)
+                    .await
+                    .map(|done| Some(FinancialDone::Depreciate(done))),
                 Some(FinancialIntent::Prepare(request)) => p
                     .prepare_financial_disposal(&submit_id, &request)
                     .await
@@ -9669,7 +9762,7 @@ fn FinancialDetailActions(
                         }
                     }
                 }
-                if action_now == "recognize" || action_now == "prepare-disposal" {
+                if action_now == "recognize" || action_now == "depreciate" || action_now == "prepare-disposal" {
                     label { class: "ast-form-label", r#for: "ast-fin-period",
                         "Open period"
                         select {
@@ -9694,7 +9787,8 @@ fn FinancialDetailActions(
                         }
                     }
                 }
-                if action_now == "recognize" {
+                if action_now == "recognize" || action_now == "depreciate" {
+                    if action_now == "recognize" {
                     label { class: "ast-form-label", r#for: "ast-fin-offset",
                         "Offset account"
                         select {
@@ -9707,6 +9801,7 @@ fn FinancialDetailActions(
                                 option { key: "{option.id}", value: "{option.id}", "{financial_account_label(&option)}" }
                             }
                         }
+                    }
                     }
                     for dimension in view.dimensions.clone() {
                         label { class: "ast-form-label", r#for: "ast-fin-dimension-{dimension.code}",
@@ -9887,6 +9982,24 @@ fn FinancialDetailActions(
                                     })),
                                 }
                             }
+                            "depreciate" => {
+                                let period_text = period.read().clone();
+                                let entry_text = entry_date.read().clone();
+                                let dimensions: BTreeMap<String, String> = dimension_values.read().clone().into_iter().filter(|(_, value)| !value.trim().is_empty()).map(|(key, value)| (key, value.trim().to_owned())).collect();
+                                match financial_depreciate_input_error(&view_for_submit, &period_text, &entry_text, &dimensions) {
+                                    Some(message) => {
+                                        validation.set(Some(message.to_owned()));
+                                        None
+                                    }
+                                    None => Some(FinancialIntent::Depreciate(FinancialDepreciateRequest {
+                                        expected_version: view_for_submit.detail.version,
+                                        period_id: period_text.trim().to_owned(),
+                                        entry_date: entry_text.trim().to_owned(),
+                                        dimensions,
+                                        idempotency_key: String::new(),
+                                    })),
+                                }
+                            }
                             "prepare-disposal" => {
                                 let period_text = period.read().clone();
                                 let entry_text = entry_date.read().clone();
@@ -9942,6 +10055,10 @@ fn FinancialDetailActions(
                                             FinancialIntent::Recognize(mut request) => {
                                                 request.idempotency_key = key;
                                                 FinancialIntent::Recognize(request)
+                                            }
+                                            FinancialIntent::Depreciate(mut request) => {
+                                                request.idempotency_key = key;
+                                                FinancialIntent::Depreciate(request)
                                             }
                                             FinancialIntent::Prepare(mut request) => {
                                                 request.idempotency_key = key;
@@ -15531,6 +15648,76 @@ mod pick_screen_tests {
             picked.clone()
         );
         assert_eq!(financial_pick_after_detail(&picked, None), picked);
+    }
+
+    #[test]
+    fn financial_depreciate_blocker_follows_recognised_basis() {
+        let mut view = financial_detail("fa1");
+        assert!(financial_action_blocker(&view, "depreciate").is_some());
+        view.detail.activation_journal_id = Some("jrn-act-1".to_owned());
+        view.detail.depreciation_account_id = Some("acc-dep".to_owned());
+        view.detail.depreciation_expense_account_id = Some("acc-exp".to_owned());
+        assert_eq!(financial_action_blocker(&view, "depreciate"), None);
+        view.disposals.push(FinancialDisposal {
+            id: "disp1".to_owned(),
+            asset_id: "fa1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            asset_version: 1,
+            entry_date: "2026-02-01".to_owned(),
+            proceeds_minor: 0,
+            journal_id: None,
+            can_post: false,
+            can_cancel: false,
+        });
+        assert!(financial_action_blocker(&view, "depreciate").is_some());
+    }
+
+    #[test]
+    fn financial_depreciate_input_intent_and_receipt_match() {
+        let view = financial_detail("fa1");
+        assert_eq!(
+            financial_depreciate_input_error(&view, "per1", "2026-02-15", &BTreeMap::new()),
+            None
+        );
+        assert!(financial_depreciate_input_error(&view, "", "2026-02-15", &BTreeMap::new()).is_some());
+        assert!(financial_depreciate_input_error(&view, "per1", "2026-02-30", &BTreeMap::new()).is_some());
+        let held = FinancialIntent::Depreciate(FinancialDepreciateRequest {
+            expected_version: 2,
+            period_id: "per1".to_owned(),
+            entry_date: "2026-02-15".to_owned(),
+            dimensions: BTreeMap::new(),
+            idempotency_key: "assets-financial-test-key".to_owned(),
+        });
+        assert_eq!(held.action(), "depreciate");
+        assert_eq!(held.expected_version(), 2);
+        let mut same = held.clone();
+        if let FinancialIntent::Depreciate(request) = &mut same {
+            request.period_id = "  per1  ".to_owned();
+            request.idempotency_key = "assets-financial-other-key".to_owned();
+        }
+        assert!(same_financial_intent(&held, &same));
+        let mut changed = held.clone();
+        if let FinancialIntent::Depreciate(request) = &mut changed {
+            request.entry_date = "2026-03-15".to_owned();
+        }
+        assert!(!same_financial_intent(&held, &changed));
+        let done = FinancialDone::Depreciate(FinancialDepreciateOutcome {
+            id: "fa1".to_owned(),
+            status: "posted".to_owned(),
+            version: 3,
+            journal_id: "jrn-dep-1".to_owned(),
+            amount: "31.07".to_owned(),
+        });
+        assert!(financial_done_matches(&done, &held, "fa1"));
+        let zero = FinancialDone::Depreciate(FinancialDepreciateOutcome {
+            id: "fa1".to_owned(),
+            status: "posted".to_owned(),
+            version: 3,
+            journal_id: "jrn-dep-1".to_owned(),
+            amount: "0.00".to_owned(),
+        });
+        assert!(!financial_done_matches(&zero, &held, "fa1"));
     }
 
     #[test]

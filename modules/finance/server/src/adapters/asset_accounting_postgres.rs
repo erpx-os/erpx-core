@@ -347,9 +347,6 @@ pub(crate) fn disposal_prepare_plan(facts: &CommitPrepareDisposal) -> Vec<Value>
     values
 }
 
-/// `collab_asset_disposal_decide` positional values (17). The retire
-/// statement is part of the admitted plan for both actions, exactly as in
-/// `finance-assets.ts`; the disposal status/journal carry the decision.
 pub(crate) fn disposal_decide_plan(facts: &CommitDisposal) -> Vec<Value> {
     let status = if facts.action == DisposalAction::Post {
         "posted"

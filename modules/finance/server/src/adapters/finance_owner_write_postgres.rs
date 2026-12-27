@@ -948,14 +948,20 @@ async fn collaboration_statements(
             if count != 17 {
                 return Err(unavailable());
             }
-            built.push(
-                asset_disposal_retire_statement(
-                    connection,
-                    company,
-                    &statement(&values[..2], None, None)?,
-                )
-                .await,
-            );
+            match values[2].as_str().ok_or_else(unavailable)? {
+                "posted" => {
+                    built.push(
+                        asset_disposal_retire_statement(
+                            connection,
+                            company,
+                            &statement(&values[..2], None, None)?,
+                        )
+                        .await,
+                    );
+                }
+                "cancelled" => {}
+                _ => return Err(unavailable()),
+            }
             built.push(
                 asset_disposal_decision_statement(
                     connection,

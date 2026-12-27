@@ -822,6 +822,18 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn opportunity_workspace<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<(Opportunity, Option<PurchaseContext>)>> {
+        Box::pin(async move {
+            let Some(record) = self.get_opportunity(id).await? else {
+                return Ok(None);
+            };
+            let purchase = self.get_opportunity_purchase(id).await?;
+            Ok(Some((record, purchase)))
+        })
+    }
     fn change_opportunity<'a>(
         &'a self,
         _lead_id: &'a str,
@@ -2624,6 +2636,16 @@ pub(crate) fn qualify_receipt_matches(
     receipt.id == lead_id
         && qualify.expected_version.checked_add(1) == Some(receipt.version)
         && receipt.opportunity_id == format!("opportunity-{}", qualify_key(lead_id, qualify))
+}
+
+pub(crate) fn qualify_readback_matches(
+    receipt: &LeadQualifyReceipt,
+    lead_id: &str,
+    current: &Opportunity,
+) -> bool {
+    current.lead_id == lead_id
+        && current.opportunity_id.as_deref() == Some(receipt.opportunity_id.as_str())
+        && current.lead_version == Some(receipt.version)
 }
 
 pub fn reassign_key(lead_id: &str, reassign: &LeadReassign) -> String {
@@ -4720,6 +4742,15 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
 
     fn get_opportunity<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Opportunity>> {
         Box::pin(async move {
+            Ok(self.opportunity_workspace(id).await?.map(|(record, _)| record))
+        })
+    }
+
+    fn opportunity_workspace<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<(Opportunity, Option<PurchaseContext>)>> {
+        Box::pin(async move {
             if id.is_empty() {
                 return Err(CrmError::Invalid("lead id is required".into()));
             }
@@ -4744,7 +4775,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                     opportunity.recipients = recipients_of(&data);
                     opportunity.company_currency =
                         text_of(&data, &["companyCurrency", "company_currency"]);
-                    Ok(Some(opportunity))
+                    Ok(Some((opportunity, Some(purchase_context_of(&data)?))))
                 }
                 _ => Err(CrmError::Unavailable(
                     "malformed lead row in CRM response".into(),
@@ -4849,6 +4880,18 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             if !qualify_receipt_matches(&receipt, lead_id, qualify) {
                 return Err(CrmError::Unavailable(
                     "mismatched lead qualify receipt in CRM response".into(),
+                ));
+            }
+            let confirmed = self
+                .workspace_data(lead_id)
+                .ok()
+                .flatten()
+                .and_then(|data| data.get("row").and_then(opportunity_of))
+                .is_some_and(|current| qualify_readback_matches(&receipt, lead_id, &current));
+            if !confirmed {
+                return Err(CrmError::Unavailable(
+                    "lead qualification outcome is unknown; reload the record before retrying"
+                        .into(),
                 ));
             }
             Ok(receipt)
@@ -5683,7 +5726,7 @@ mod tests {
         IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
         LeadReassign, LeadReassignReceipt, LeadStateChange, LeadStateReceipt, OpenOpportunitiesQuery,
         OpportunityChange, OpportunityCountsQuery, OpportunityReceipt, open_opportunities_suffix,
-        opportunity_counts_suffix,
+        opportunity_counts_suffix, opportunity_of, qualify_readback_matches,
         activity_change_context_of, activity_change_key, activity_change_receipt_matches,
         activity_reassign_key, activity_reassign_receipt_matches, validate_activity_reassign,
         activity_create_receipt_matches, activity_key, canonical_loss, command_key, guest_sharing_key,
@@ -6456,6 +6499,37 @@ mod tests {
             "lead-1",
             &qualify
         ));
+    }
+
+    #[test]
+    fn qualify_readback_matches_only_bound_opportunity_and_next_lead_version() {
+        let qualify = qual("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let receipt = LeadQualifyReceipt {
+            id: "lead-1".to_owned(),
+            version: 2,
+            opportunity_id: format!("opportunity-{}", qualify_key("lead-1", &qualify)),
+        };
+        let row = |id: &str, opportunity_id: Option<&str>, version: i64| {
+            opportunity_of(&serde_json::json!({
+                "id": id,
+                "status": "qualified",
+                "stage": "discovery",
+                "opportunity_id": opportunity_id,
+                "version": version,
+            }))
+            .expect("opportunity row")
+        };
+        let current = row("lead-1", Some(receipt.opportunity_id.as_str()), 2);
+        assert!(qualify_readback_matches(&receipt, "lead-1", &current));
+        assert!(!qualify_readback_matches(&receipt, "lead-2", &current));
+        let foreign = row("lead-1", Some("opportunity-other"), 2);
+        assert!(!qualify_readback_matches(&receipt, "lead-1", &foreign));
+        let missing = row("lead-1", None, 2);
+        assert!(!qualify_readback_matches(&receipt, "lead-1", &missing));
+        let stale = row("lead-1", Some(receipt.opportunity_id.as_str()), 1);
+        assert!(!qualify_readback_matches(&receipt, "lead-1", &stale));
+        let later = row("lead-1", Some(receipt.opportunity_id.as_str()), 3);
+        assert!(!qualify_readback_matches(&receipt, "lead-1", &later));
     }
 
     fn reassign(intent: &str) -> LeadReassign {

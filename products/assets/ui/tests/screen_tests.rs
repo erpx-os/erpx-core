@@ -9,7 +9,8 @@ use erpx_assets_product_ui::port::{
     CreateRequest, CreateWorkRequest, DimensionOption, DimensionValueOption, DocWithdraw,
     FinanceOption,
     FinancialAccountRequest, FinancialAsset, FinancialChartRequest, FinancialCreateRequest,
-    FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciation, FinancialDetail,
+    FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciateRequest,
+    FinancialDepreciation, FinancialDetail,
     FinancialDetailView, FinancialDisposal, FinancialDisposalRequest, FinancialEditRequest,
     FinancialEvent, FinancialLink, FinancialPage, FinancialPeriodRequest, FinancialPrerequisites,
     FinancialRateRequest, FinancialRecognizeRequest, Fut, HttpAssetsPort, IssuePartRequest,
@@ -6741,6 +6742,16 @@ fn fin_recognize_req() -> FinancialRecognizeRequest {
     }
 }
 
+fn fin_depreciate_req() -> FinancialDepreciateRequest {
+    FinancialDepreciateRequest {
+        expected_version: 1,
+        period_id: "per1".to_owned(),
+        entry_date: "2026-02-15".to_owned(),
+        dimensions: BTreeMap::new(),
+        idempotency_key: ok_key(),
+    }
+}
+
 fn fin_prepare_req() -> FinancialDisposalRequest {
     FinancialDisposalRequest {
         expected_version: 3,
@@ -8279,6 +8290,119 @@ fn http_financial_recognize_residual_validation_and_receipts() {
             mismatch.clone()
         );
     }
+}
+
+#[test]
+fn http_depreciate_financial_posts_real_command() {
+    let mut dimensions = BTreeMap::new();
+    dimensions.insert("dept".to_owned(), "ops".to_owned());
+    let mut request = fin_depreciate_req();
+    request.dimensions = dimensions;
+    let rec = CmdRec::new(
+        200,
+        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn-dep-1","amount":"31.07"},"context":{}}"#,
+    );
+    let port = cmd_http(rec.clone());
+    let outcome =
+        run(port.depreciate_financial("fa1", &request)).expect("depreciate outcome");
+    assert_eq!(outcome.id, "fa1");
+    assert_eq!(outcome.status, "posted");
+    assert_eq!(outcome.version, 2);
+    assert_eq!(outcome.journal_id, "jrn-dep-1");
+    assert_eq!(outcome.amount, "31.07");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/assets/fa1/depreciate"
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(&calls[0].3).expect("depreciate body must be json");
+    assert_eq!(body["expectedVersion"], 1);
+    assert_eq!(body["periodId"], "per1");
+    assert_eq!(body["entryDate"], "2026-02-15");
+    assert_eq!(body["dimensions"]["dept"], "ops");
+    let key = ok_key();
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(key.as_str())
+    );
+    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+}
+
+#[test]
+fn http_depreciate_financial_residual_validation_and_receipts() {
+    let rec = CmdRec::new(200, "{}");
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.depreciate_financial("", &fin_depreciate_req()))
+            .expect_err("depreciate id"),
+        AssetsError::Invalid("financial asset id is required".to_owned())
+    );
+    let mut bad = fin_depreciate_req();
+    bad.expected_version = 0;
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &bad)).expect_err("depreciate version"),
+        AssetsError::Invalid("Refresh to load the current asset version.".to_owned())
+    );
+    let mut bad = fin_depreciate_req();
+    bad.period_id = String::new();
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &bad)).expect_err("depreciate period"),
+        AssetsError::Invalid("Choose an open period.".to_owned())
+    );
+    let mut bad = fin_depreciate_req();
+    bad.entry_date = "2026-02-30".to_owned();
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &bad)).expect_err("depreciate entry date"),
+        AssetsError::Invalid("Enter a valid entry date.".to_owned())
+    );
+    let mut bad = fin_depreciate_req();
+    bad.dimensions.insert("k".repeat(81), "ops".to_owned());
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &bad)).expect_err("depreciate dimension key"),
+        AssetsError::Invalid("Dimension values are too long.".to_owned())
+    );
+    let mut bad = fin_depreciate_req();
+    bad.dimensions.insert("dept".to_owned(), "v".repeat(161));
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &bad)).expect_err("depreciate dimension value"),
+        AssetsError::Invalid("Dimension values are too long.".to_owned())
+    );
+    let mut bad = fin_depreciate_req();
+    bad.idempotency_key = "x".to_owned();
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &bad)).expect_err("depreciate key"),
+        AssetsError::Invalid("Use a valid command key for this action.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+    let mismatch =
+        AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
+    for reply in [
+        r#"{"data":{"id":"fa1","status":"in_service","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"0.00"},"context":{}}"#,
+        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"abc"},"context":{}}"#,
+        r#"{"data":{"id":"fa1","status":"posted","version":9,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"id":"other","status":"posted","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"companyId":"co2","id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+    ] {
+        let port = cmd_http(CmdRec::new(200, reply));
+        assert_eq!(
+            run(port.depreciate_financial("fa1", &fin_depreciate_req()))
+                .expect_err("depreciate receipt mismatch"),
+            mismatch.clone()
+        );
+    }
+    let port = cmd_http(CmdRec::new(
+        200,
+        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1"},"context":{}}"#,
+    ));
+    assert_eq!(
+        run(port.depreciate_financial("fa1", &fin_depreciate_req()))
+            .expect_err("depreciate missing amount"),
+        AssetsError::Unavailable("malformed financial asset command row".to_owned())
+    );
 }
 
 #[test]

@@ -9503,6 +9503,11 @@ impl<T: Transport> HttpLegalPort<T> {
             .iter()
             .find(|seen| seen.id == hold_id)
             .ok_or_else(|| LegalError::Invalid("choose a current Legal hold".into()))?;
+        if !hold.direct {
+            return Err(LegalError::Invalid(
+                "this Legal hold is managed on its source record".into(),
+            ));
+        }
         if hold.state != "active" {
             return Err(LegalError::Invalid(
                 "this Legal hold is not active".into(),
@@ -9542,6 +9547,11 @@ impl<T: Transport> HttpLegalPort<T> {
             .iter()
             .find(|seen| seen.id == hold_id)
             .ok_or_else(|| LegalError::Invalid("choose a current Legal hold".into()))?;
+        if !hold.direct {
+            return Err(LegalError::Invalid(
+                "this Legal hold is managed on its source record".into(),
+            ));
+        }
         if hold.state != "release_requested" {
             return Err(LegalError::Invalid(
                 "this Legal hold is not awaiting release".into(),
@@ -9592,6 +9602,11 @@ impl<T: Transport> HttpLegalPort<T> {
             .iter()
             .find(|seen| seen.id == hold_id)
             .ok_or_else(|| LegalError::Invalid("choose a current Legal hold".into()))?;
+        if !hold.direct {
+            return Err(LegalError::Invalid(
+                "this Legal hold is managed on its source record".into(),
+            ));
+        }
         if hold.state != "active" {
             return Err(LegalError::Invalid(
                 "this Legal hold is not active".into(),
@@ -9638,6 +9653,11 @@ impl<T: Transport> HttpLegalPort<T> {
             .iter()
             .find(|seen| seen.id == hold_id)
             .ok_or_else(|| LegalError::Invalid("choose a current Legal hold".into()))?;
+        if !hold.direct {
+            return Err(LegalError::Invalid(
+                "this Legal hold is managed on its source record".into(),
+            ));
+        }
         if hold.state != "release_requested" {
             return Err(LegalError::Invalid(
                 "this Legal hold is not awaiting release".into(),
@@ -10118,7 +10138,7 @@ impl<T: Transport> HttpLegalPort<T> {
             .iter()
             .find(|seen| seen.id == hold_id)
             .ok_or_else(|| LegalError::Invalid("choose a current Legal hold".into()))?;
-        if hold.state != "active" {
+        if hold.state != "active" && hold.state != "release_requested" {
             return Err(LegalError::Invalid(
                 "this Legal hold is not active".into(),
             ));
@@ -10168,7 +10188,7 @@ impl<T: Transport> HttpLegalPort<T> {
             .iter()
             .find(|seen| seen.id == hold_id)
             .ok_or_else(|| LegalError::Invalid("choose a current Legal hold".into()))?;
-        if hold.state != "active" {
+        if hold.state != "active" && hold.state != "release_requested" {
             return Err(LegalError::Invalid(
                 "this Legal hold is not active".into(),
             ));
@@ -19927,6 +19947,70 @@ mod tests {
     }
 
     #[test]
+    fn http_hold_move_source_managed_hold_stays_local() {
+        let receipt = r#"{"data":{"id":"m1","version":5,"state":"active","holdId":"h1"}}"#;
+        let body = activity_body("release_requested").replace("\"direct\":true", "\"direct\":false");
+        let dual = Dual::new(&body, receipt);
+        let err = run(dual_port(dual.clone()).hold_release_exact(
+            "matter",
+            "m1",
+            "h1",
+            "Evidence preserved and reviewed.",
+            4,
+            "active",
+            &held_release_key(),
+        ))
+        .expect_err("source-managed hold cannot release here");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this Legal hold is managed on its source record".into())
+        );
+        assert_eq!(dual.calls().len(), 1);
+        assert_eq!(dual.calls()[0].0, "GET");
+        let err = run(dual_port(dual.clone()).hold_release_kind(
+            "matter",
+            "m1",
+            "h1",
+            "Evidence preserved and reviewed.",
+        ))
+        .expect_err("source-managed hold cannot release by kind");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this Legal hold is managed on its source record".into())
+        );
+        assert_eq!(dual.calls().len(), 2);
+        let body = activity_body("active").replace("\"direct\":true", "\"direct\":false");
+        let dual = Dual::new(&body, receipt);
+        let err = run(dual_port(dual.clone()).hold_request_exact(
+            "matter",
+            "m1",
+            "h1",
+            "Matter settled with the counterparty.",
+            4,
+            "active",
+            &held_request_key(),
+        ))
+        .expect_err("source-managed hold cannot request release here");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this Legal hold is managed on its source record".into())
+        );
+        assert_eq!(dual.calls().len(), 1);
+        let err = run(dual_port(dual.clone()).hold_request_kind(
+            "matter",
+            "m1",
+            "h1",
+            "Matter settled with the counterparty.",
+        ))
+        .expect_err("source-managed hold cannot request release by kind");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this Legal hold is managed on its source record".into())
+        );
+        assert_eq!(dual.calls().len(), 2);
+    }
+
+    #[test]
     fn mock_default_hold_moves_and_activity_fail_closed() {
         struct Stub;
         impl LegalPort for Stub {
@@ -20106,6 +20190,87 @@ mod tests {
         assert_eq!(
             err,
             LegalError::Invalid("this Legal hold is already acknowledged".into())
+        );
+        assert_eq!(dual.calls().len(), 1);
+    }
+
+    #[test]
+    fn http_hold_ack_release_requested_round_trip() {
+        let receipt = r#"{"data":{"id":"m1","version":5,"state":"active","holdId":"h1"}}"#;
+        let dual = Dual::new(&activity_body("release_requested"), receipt);
+        let done = run(dual_port(dual.clone()).hold_ack_kind(
+            "matter",
+            "m1",
+            "h1",
+            "Preservation notice received.",
+        ))
+        .expect("acknowledge requested hold");
+        assert_eq!(done.hold_id, "h1");
+        assert_eq!(done.version, 5);
+        let calls = dual.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].3.contains("\"action\":\"hold.acknowledge\""));
+        let key = hold_ack_key(
+            "m1",
+            4,
+            "h1",
+            "Preservation notice received.",
+            "0123456789abcdef0123456789abcdef",
+        )
+        .expect("held ack key");
+        let dual = Dual::new(&activity_body("release_requested"), receipt);
+        let done = run(dual_port(dual.clone()).hold_ack_exact(
+            "matter",
+            "m1",
+            "h1",
+            "Preservation notice received.",
+            4,
+            "active",
+            &key,
+        ))
+        .expect("acknowledge requested hold exact");
+        assert_eq!(done.version, 5);
+        assert_eq!(dual.calls().len(), 2);
+        let body = activity_body("release_requested")
+            .replace("\"direct\":true", "\"direct\":false");
+        let dual = Dual::new(&body, receipt);
+        let done = run(dual_port(dual.clone()).hold_ack_kind(
+            "matter",
+            "m1",
+            "h1",
+            "Preservation notice received.",
+        ))
+        .expect("acknowledge source-managed notice");
+        assert_eq!(done.hold_id, "h1");
+        assert_eq!(dual.calls().len(), 2);
+        let acked = activity_body("release_requested").replace(
+            "\"acknowledged_at\":null",
+            "\"acknowledged_at\":1700000300",
+        );
+        let dual = Dual::new(&acked, receipt);
+        let err = run(dual_port(dual.clone()).hold_ack_kind(
+            "matter",
+            "m1",
+            "h1",
+            "Preservation notice received.",
+        ))
+        .expect_err("already acknowledged");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this Legal hold is already acknowledged".into())
+        );
+        assert_eq!(dual.calls().len(), 1);
+        let dual = Dual::new(&activity_body("released"), receipt);
+        let err = run(dual_port(dual.clone()).hold_ack_kind(
+            "matter",
+            "m1",
+            "h1",
+            "Preservation notice received.",
+        ))
+        .expect_err("released hold cannot acknowledge");
+        assert_eq!(
+            err,
+            LegalError::Invalid("this Legal hold is not active".into())
         );
         assert_eq!(dual.calls().len(), 1);
     }

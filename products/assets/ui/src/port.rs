@@ -910,6 +910,24 @@ pub struct FinancialRecognizeOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDepreciateRequest {
+    pub expected_version: i64,
+    pub period_id: String,
+    pub entry_date: String,
+    pub dimensions: std::collections::BTreeMap<String, String>,
+    pub idempotency_key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialDepreciateOutcome {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: String,
+    pub amount: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FinancialPrepareOutcome {
     pub id: String,
     pub asset_id: String,
@@ -1544,6 +1562,18 @@ pub trait AssetsPort: Send + Sync {
         Box::pin(async move {
             Err(AssetsError::Unavailable(
                 "Recognising financial assets is unavailable in this view.".to_owned(),
+            ))
+        })
+    }
+
+    fn depreciate_financial<'a>(
+        &'a self,
+        _id: &'a str,
+        _request: &'a FinancialDepreciateRequest,
+    ) -> Fut<'a, FinancialDepreciateOutcome> {
+        Box::pin(async move {
+            Err(AssetsError::Unavailable(
+                "Posting depreciation is unavailable in this view.".to_owned(),
             ))
         })
     }
@@ -2307,6 +2337,83 @@ impl<T: Transport> HttpAssetsPort<T> {
             || outcome.status != "in_service"
             || outcome.version != next
             || outcome.journal_id.is_empty()
+        {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        Ok(outcome)
+    }
+
+    fn depreciate_financial_post(
+        &self,
+        id: &str,
+        request: &FinancialDepreciateRequest,
+    ) -> Result<FinancialDepreciateOutcome, AssetsError> {
+        if id.is_empty() {
+            return Err(AssetsError::Invalid(
+                "financial asset id is required".into(),
+            ));
+        }
+        Self::fin_version_ok(request.expected_version)?;
+        if request.period_id.trim().is_empty() {
+            return Err(AssetsError::Invalid("Choose an open period.".into()));
+        }
+        let entry_date = request.entry_date.trim();
+        if !valid_date(entry_date) {
+            return Err(AssetsError::Invalid("Enter a valid entry date.".into()));
+        }
+        for (key, value) in &request.dimensions {
+            if key.chars().count() > 80 || value.chars().count() > 160 {
+                return Err(AssetsError::Invalid(
+                    "Dimension values are too long.".into(),
+                ));
+            }
+        }
+        Self::fin_key_ok(&request.idempotency_key)?;
+        let mut body = serde_json::json!({
+            "expectedVersion": request.expected_version,
+            "periodId": request.period_id.trim(),
+            "entryDate": entry_date,
+        });
+        if !request.dimensions.is_empty() {
+            body["dimensions"] = serde_json::to_value(&request.dimensions)
+                .map_err(|_| AssetsError::Invalid("Dimension values are invalid.".into()))?;
+        }
+        let body = body.to_string();
+        let suffix = format!("/finance/assets/{}/depreciate", escape(id));
+        let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
+        let data = data_of(&reply.body)?;
+        let company_bad = match data.get("companyId") {
+            None => false,
+            Some(company) => match company.as_str() {
+                Some(company) if !company.is_empty() => self
+                    .context
+                    .as_ref()
+                    .is_some_and(|context| company != context.company()),
+                _ => true,
+            },
+        };
+        if company_bad {
+            return Err(AssetsError::Unavailable(
+                "financial asset command receipt mismatch".into(),
+            ));
+        }
+        let outcome = FinancialDepreciateOutcome {
+            id: req_text(&data, "id", "financial asset command")?,
+            status: req_text(&data, "status", "financial asset command")?,
+            version: req_minor(&data, "version", "financial asset command")?,
+            journal_id: req_text(&data, "journalId", "financial asset command")?,
+            amount: req_text(&data, "amount", "financial asset command")?,
+        };
+        let next = request.expected_version.checked_add(1).ok_or_else(|| {
+            AssetsError::Unavailable("financial asset command receipt mismatch".into())
+        })?;
+        if outcome.id != id
+            || outcome.status != "posted"
+            || outcome.version != next
+            || outcome.journal_id.is_empty()
+            || decimal_minor_exact(&outcome.amount).is_none_or(|minor| minor <= 0)
         {
             return Err(AssetsError::Unavailable(
                 "financial asset command receipt mismatch".into(),
@@ -5907,6 +6014,14 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
         request: &'a FinancialRecognizeRequest,
     ) -> Fut<'a, FinancialRecognizeOutcome> {
         Box::pin(async move { self.recognize_financial_post(id, request) })
+    }
+
+    fn depreciate_financial<'a>(
+        &'a self,
+        id: &'a str,
+        request: &'a FinancialDepreciateRequest,
+    ) -> Fut<'a, FinancialDepreciateOutcome> {
+        Box::pin(async move { self.depreciate_financial_post(id, request) })
     }
 
     fn prepare_financial_disposal<'a>(
