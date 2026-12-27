@@ -368,6 +368,7 @@ impl RecruitPort for Mock {
                     requisition_id: None,
                     candidate_email: None,
                     retention_until: None,
+                    candidate_status: None,
                     owner_eligible: None,
                     version: None,
                     can_write: None,

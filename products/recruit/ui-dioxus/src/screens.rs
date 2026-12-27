@@ -483,12 +483,34 @@ pub fn purchase_ok(detail: &ApplicationDetail, capability: &str, settlement: boo
     }
 }
 
+pub fn candidate_current(detail: &ApplicationDetail) -> bool {
+    match detail.candidate_status.as_deref() {
+        None => true,
+        Some("active") => match detail.retention_until.as_deref() {
+            None => true,
+            Some(retention) => {
+                let Some(retention_days) =
+                    erpx_client::wire::booking::date_days(retention)
+                else {
+                    return false;
+                };
+                let Some(now) = erpx_client::now_ms() else {
+                    return true;
+                };
+                retention_days >= now.div_euclid(86_400_000)
+            }
+        },
+        Some(_) => false,
+    }
+}
+
 pub fn review_purchase_ok(detail: &ApplicationDetail, action: ProposalAction) -> bool {
-    purchase_ok(
-        detail,
-        "recruit.applications",
-        action == ProposalAction::Reject,
-    )
+    (action == ProposalAction::Reject || candidate_current(detail))
+        && purchase_ok(
+            detail,
+            "recruit.applications",
+            action == ProposalAction::Reject,
+        )
 }
 
 pub fn legal_actions_for(detail: &ApplicationDetail) -> Vec<ApplicationAction> {
@@ -501,6 +523,13 @@ pub fn legal_actions_for(detail: &ApplicationDetail) -> Vec<ApplicationAction> {
     .into_iter()
     .filter(|act| {
         (allowed || *act != ApplicationAction::Reject)
+            && (candidate_current(detail)
+                || !matches!(
+                    act,
+                    ApplicationAction::Interview
+                        | ApplicationAction::Select
+                        | ApplicationAction::Reassign
+                ))
             && (*act != ApplicationAction::Reassign || !detail.owners.is_empty())
             && purchase_ok(
                 detail,
@@ -597,6 +626,7 @@ pub fn review_ok(reason: &str) -> bool {
 
 pub fn can_submit_proposal(detail: &ApplicationDetail) -> bool {
     detail.can_write == Some(true)
+        && candidate_current(detail)
         && purchase_ok(detail, "recruit.applications", false)
         && detail.application.state == "interview"
         && detail.proposal.is_none()
@@ -2434,6 +2464,9 @@ fn application_change_view(
                 if app.state == "applied" && !can_reject(detail) {
                     p { class: "rec-muted", "The person who created this application cannot reject it; an independent reviewer must." }
                 }
+                if !candidate_current(detail) {
+                    p { class: "rec-muted", "Current recruitment consent and retention evidence are required before progressing this application." }
+                }
                 div { class: "rec-filters",
                     if action == Some(ApplicationAction::Reassign) {
                         div { class: "rec-filter",
@@ -2568,6 +2601,9 @@ fn proposal_view(
         let note = match (detail.actor_id.as_deref(), detail.owner_id.as_deref()) {
             (Some(actor), Some(owner)) if !actor.is_empty() && actor != owner => {
                 "Only the application owner can record interview feedback for this candidate."
+            }
+            _ if !candidate_current(detail) => {
+                "Current recruitment consent and retention evidence are required before recording interview feedback for this candidate."
             }
             _ if detail.version.is_none() => {
                 "Refresh the application before recording interview feedback."
@@ -2714,6 +2750,9 @@ fn review_view(
     rsx! {
         div { class: "rec-actions",
             h3 { class: "rec-h3", "Review proposal" }
+            if !candidate_current(detail) {
+                p { class: "rec-muted", "Accepting this proposal needs current recruitment consent and retention evidence for this candidate." }
+            }
             div { class: "rec-stages", role: "group", aria_label: "Proposal review",
                 for act in [ProposalAction::Accept, ProposalAction::Reject] {
                     if review_purchase_ok(detail, act) {
@@ -5679,6 +5718,9 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
             if !can_review_proposal(detail) {
                 return;
             }
+            if !review_purchase_ok(detail, act) {
+                return;
+            }
             let reason = review_reason_pick.read().trim().to_owned();
             if !review_ok(&reason) {
                 return;
@@ -7006,6 +7048,9 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
                 return;
             };
             if !can_review_proposal(detail) {
+                return;
+            }
+            if !review_purchase_ok(detail, act) {
                 return;
             }
             let reason = review_reason_pick.read().trim().to_owned();
@@ -8511,7 +8556,7 @@ mod tests {
     use super::{
         amount_label, amount_minor_of, application_change_key, application_event_line,
         application_handoff_id,
-        can_draft_offer, can_reject,
+        can_draft_offer, can_reject, candidate_current,
         can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
         application_doc_context, application_doc_context_error,
         application_record_section_ok, application_view, candidate_privacy_record_section_ok,
@@ -8693,6 +8738,7 @@ mod tests {
             requisition_id: None,
             candidate_email: None,
             retention_until: None,
+            candidate_status: None,
             owner_eligible: Some(true),
             version: Some(4),
             can_write: Some(true),
@@ -8779,6 +8825,81 @@ mod tests {
             Some("user-1"),
         );
         assert!(!can_review_proposal(&accepted));
+    }
+
+    #[test]
+    fn stage_advancement_requires_current_candidate() {
+        use ApplicationAction::{Interview, Select, Withdraw};
+        let mut withdrawn_applied =
+            detail("applied", None, Some(true), Some("user-1"), Some("user-1"));
+        withdrawn_applied.candidate_status = Some("withdrawn".to_owned());
+        assert!(!candidate_current(&withdrawn_applied));
+        assert!(!legal_actions_for(&withdrawn_applied).contains(&Interview));
+        assert!(legal_actions_for(&withdrawn_applied).contains(&Withdraw));
+        let mut withdrawn_interview = detail(
+            "interview",
+            Some(proposal("accepted", "user-1")),
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        withdrawn_interview.candidate_status = Some("withdrawn".to_owned());
+        assert!(!legal_actions_for(&withdrawn_interview).contains(&Select));
+        assert!(legal_actions_for(&withdrawn_interview).contains(&Withdraw));
+        let mut erased_interview = withdrawn_interview.clone();
+        erased_interview.candidate_status = Some("erased".to_owned());
+        assert!(!candidate_current(&erased_interview));
+        assert!(!legal_actions_for(&erased_interview).contains(&Select));
+        let mut expired = detail(
+            "interview",
+            Some(proposal("accepted", "user-1")),
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        expired.candidate_status = Some("active".to_owned());
+        expired.retention_until = Some("1970-01-01".to_owned());
+        assert!(!candidate_current(&expired));
+        assert!(!legal_actions_for(&expired).contains(&Select));
+        let mut invalid_retention = expired.clone();
+        invalid_retention.retention_until = Some("2027-13-01".to_owned());
+        assert!(!candidate_current(&invalid_retention));
+        let mut current = expired.clone();
+        current.retention_until = Some("2999-01-01".to_owned());
+        assert!(candidate_current(&current));
+        assert!(legal_actions_for(&current).contains(&Select));
+        let absent = detail(
+            "applied",
+            None,
+            Some(true),
+            Some("user-1"),
+            Some("user-1"),
+        );
+        assert!(candidate_current(&absent));
+        assert!(legal_actions_for(&absent).contains(&Interview));
+        let mut blocked_submit =
+            detail("interview", None, Some(true), Some("user-1"), Some("user-1"));
+        blocked_submit.candidate_status = Some("withdrawn".to_owned());
+        assert!(!can_submit_proposal(&blocked_submit));
+        let mut open_submit = blocked_submit.clone();
+        open_submit.candidate_status = Some("active".to_owned());
+        open_submit.retention_until = Some("2999-01-01".to_owned());
+        assert!(can_submit_proposal(&open_submit));
+        let mut blocked_review = detail(
+            "interview",
+            Some(proposal("submitted", "user-1")),
+            Some(true),
+            Some("user-2"),
+            Some("user-1"),
+        );
+        blocked_review.candidate_status = Some("withdrawn".to_owned());
+        assert!(can_review_proposal(&blocked_review));
+        assert!(!review_purchase_ok(&blocked_review, ProposalAction::Accept));
+        assert!(review_purchase_ok(&blocked_review, ProposalAction::Reject));
+        let mut open_review = blocked_review.clone();
+        open_review.candidate_status = Some("active".to_owned());
+        open_review.retention_until = Some("2999-01-01".to_owned());
+        assert!(review_purchase_ok(&open_review, ProposalAction::Accept));
     }
 
     #[test]

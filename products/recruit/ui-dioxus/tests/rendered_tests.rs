@@ -305,6 +305,7 @@ fn sample_detail() -> ApplicationDetail {
         requisition_id: Some("req1".to_owned()),
         candidate_email: Some("jane.doe@example.com".to_owned()),
         retention_until: Some("2028-01-01".to_owned()),
+        candidate_status: Some("active".to_owned()),
         owner_eligible: Some(true),
         version: Some(4),
         can_write: Some(true),

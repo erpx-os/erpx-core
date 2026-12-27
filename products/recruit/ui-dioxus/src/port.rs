@@ -427,6 +427,7 @@ pub struct ApplicationDetail {
     pub requisition_id: Option<String>,
     pub candidate_email: Option<String>,
     pub retention_until: Option<String>,
+    pub candidate_status: Option<String>,
     pub owner_eligible: Option<bool>,
     pub version: Option<i64>,
     pub can_write: Option<bool>,
@@ -2274,6 +2275,20 @@ fn opt_text(row: &Value, key: &str) -> Result<Option<String>, RecruitError> {
     }
 }
 
+fn opt_candidate_status(row: &Value) -> Result<Option<String>, RecruitError> {
+    match row.get("candidate_status") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text))
+            if matches!(text.as_str(), "active" | "withdrawn" | "erased") =>
+        {
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(RecruitError::Unavailable(
+            "malformed application detail".into(),
+        )),
+    }
+}
+
 fn opt_owner_eligible(row: &Value) -> Result<Option<bool>, RecruitError> {
     match row.get("owner_eligible") {
         None | Some(Value::Null) => Ok(None),
@@ -3095,6 +3110,7 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
             opt_text(row, "candidate_email")?
         },
         retention_until: opt_text(row, "retention_until")?,
+        candidate_status: opt_candidate_status(row)?,
         owner_eligible: opt_owner_eligible(row)?,
         version: opt_version(row)?,
         can_write: match data {
@@ -5284,7 +5300,9 @@ mod tests {
                 "candidate_name": "Jane Doe",
                 "status": "interview",
                 "version": 4,
-                "owner_eligible": 0
+                "owner_eligible": 0,
+                "candidate_status": "active",
+                "retention_until": "2999-01-01"
             },
             "proposal": {
                 "id": "talent-proposal-1",
@@ -5306,6 +5324,8 @@ mod tests {
         assert_eq!(detail.owners.len(), 1);
         assert_eq!(detail.owners[0].id, "user-2");
         assert_eq!(detail.owner_eligible, Some(false));
+        assert_eq!(detail.candidate_status.as_deref(), Some("active"));
+        assert_eq!(detail.retention_until.as_deref(), Some("2999-01-01"));
         let proposal = detail.proposal.expect("proposal");
         assert_eq!(proposal.id, "talent-proposal-1");
         assert_eq!(proposal.recommendation, "hire");
@@ -5324,6 +5344,8 @@ mod tests {
             json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"}, "proposal": {"id":"p1","recommendation":"maybe","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}}),
             json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"}, "proposal": {"id":"p1","application_id":"other","recommendation":"hire","score_bps":1,"evidence":"Evidence","status":"submitted","version":1}}),
             json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview"}, "proposal": {"id":"p1","recommendation":"hire","score_bps":10001,"evidence":"Evidence","status":"submitted","version":1}}),
+            json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"applied","candidate_status":"pending"}}),
+            json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"applied","candidate_status":7}}),
         ] {
             assert!(detail_full(&data).is_err(), "data: {data}");
         }
