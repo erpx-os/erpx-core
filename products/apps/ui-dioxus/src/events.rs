@@ -1316,8 +1316,6 @@ pub fn AppointmentActions(
     let occ_tentative = event_occurrence.clone();
     let occ_declined = event_occurrence.clone();
     let occ_cancelled = event_occurrence.clone();
-    let occ_completed = event_occurrence.clone();
-    let occ_no_show = event_occurrence.clone();
     let occ_move = event_occurrence.clone();
     let do_action = {
         let locked_now = locked;
@@ -1370,9 +1368,16 @@ pub fn AppointmentActions(
     let is_conflict = matches!(&apply_error, Some(AppsError::Conflict(_)));
     let show_respond = can_action(&event, "appointment.respond");
     let show_reminder = can_action(&event, "appointment.reminder.set") && !event.redacted;
-    let show_status = can_action(&event, "appointment.status")
+    let show_cancel = can_action(&event, "appointment.cancelled")
         && !event.redacted
         && event.status == "scheduled";
+    let show_completed = can_action(&event, "appointment.completed")
+        && !event.redacted
+        && event.status == "scheduled";
+    let show_no_show = can_action(&event, "appointment.no_show")
+        && !event.redacted
+        && event.status == "scheduled";
+    let show_status = show_cancel || show_completed || show_no_show;
     let show_move = can_action(&event, "appointment.reschedule") && !event.redacted;
     if !show_respond && !show_reminder && !show_status && !show_move {
         return rsx! {};
@@ -1516,46 +1521,56 @@ pub fn AppointmentActions(
                     }
                 }
             }
-            if show_status || show_move {
+            if show_move || show_cancel {
                 {scope_buttons(change_scope_now)}
             }
             if show_status {
                 div { class: "app-scope-row",
-                    button {
-                        class: "app-btn app-btn-ghost",
-                        disabled: submitting,
-                        onclick: move |_| {
-                            do_action.call(CalAction::AppointmentStatus {
-                                status: CalAppointmentStatus::Cancelled,
-                                occurrence_id: occ_cancelled.clone(),
-                                scope: change_scope_now,
-                            });
-                        },
-                        "Cancel appointment"
+                    if show_cancel {
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            disabled: submitting,
+                            onclick: move |_| {
+                                do_action.call(CalAction::AppointmentStatus {
+                                    status: CalAppointmentStatus::Cancelled,
+                                    occurrence_id: occ_cancelled.clone(),
+                                    scope: if occ_cancelled.is_some() {
+                                        change_scope_now
+                                    } else {
+                                        None
+                                    },
+                                });
+                            },
+                            "Cancel appointment"
+                        }
                     }
-                    button {
-                        class: "app-btn app-btn-ghost",
-                        disabled: submitting,
-                        onclick: move |_| {
-                            do_action.call(CalAction::AppointmentStatus {
-                                status: CalAppointmentStatus::Completed,
-                                occurrence_id: occ_completed.clone(),
-                                scope: change_scope_now,
-                            });
-                        },
-                        "Mark completed"
+                    if show_completed {
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            disabled: submitting,
+                            onclick: move |_| {
+                                do_action.call(CalAction::AppointmentStatus {
+                                    status: CalAppointmentStatus::Completed,
+                                    occurrence_id: None,
+                                    scope: None,
+                                });
+                            },
+                            "Mark completed"
+                        }
                     }
-                    button {
-                        class: "app-btn app-btn-ghost",
-                        disabled: submitting,
-                        onclick: move |_| {
-                            do_action.call(CalAction::AppointmentStatus {
-                                status: CalAppointmentStatus::NoShow,
-                                occurrence_id: occ_no_show.clone(),
-                                scope: change_scope_now,
-                            });
-                        },
-                        "Mark no-show"
+                    if show_no_show {
+                        button {
+                            class: "app-btn app-btn-ghost",
+                            disabled: submitting,
+                            onclick: move |_| {
+                                do_action.call(CalAction::AppointmentStatus {
+                                    status: CalAppointmentStatus::NoShow,
+                                    occurrence_id: None,
+                                    scope: None,
+                                });
+                            },
+                            "Mark no-show"
+                        }
                     }
                 }
             }
@@ -1617,7 +1632,11 @@ pub fn AppointmentActions(
                             end_local: end,
                             timezone: move_tz.read().trim().to_owned(),
                             occurrence_id: occ_move.clone(),
-                            scope: change_scope_now,
+                            scope: if occ_move.is_some() {
+                                change_scope_now
+                            } else {
+                                None
+                            },
                         });
                     },
                     "Move appointment"
@@ -2198,7 +2217,11 @@ pub fn AnnouncementActions(
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
     let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     let is_conflict = matches!(&apply_error, Some(AppsError::Conflict(_)));
-    let show_status = can_action(&event, "announcement.status") && event_status.is_some();
+    let show_publish =
+        can_action(&event, "announcement.published") && event_status.is_some();
+    let show_withdraw =
+        can_action(&event, "announcement.withdrawn") && event_status.is_some();
+    let show_status = show_publish || show_withdraw;
     let show_move = can_action(&event, "announcement.reschedule")
         && matches!(
             event_status,
@@ -2212,7 +2235,9 @@ pub fn AnnouncementActions(
             h2 { class: "app-h2", "Announcement actions" }
             if show_status {
                 div { class: "app-scope-row",
-                    if event_status == Some(CalAnnouncementStatus::Draft) || event_status == Some(CalAnnouncementStatus::Withdrawn) {
+                    if show_publish
+                        && (event_status == Some(CalAnnouncementStatus::Draft)
+                            || event_status == Some(CalAnnouncementStatus::Withdrawn)) {
                         button {
                             class: "app-btn",
                             disabled: submitting,
@@ -2224,7 +2249,7 @@ pub fn AnnouncementActions(
                             "Publish announcement"
                         }
                     }
-                    if event_status == Some(CalAnnouncementStatus::Published) {
+                    if show_withdraw && event_status == Some(CalAnnouncementStatus::Published) {
                         button {
                             class: "app-btn app-btn-ghost",
                             disabled: submitting,

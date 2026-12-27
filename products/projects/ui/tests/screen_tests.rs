@@ -228,6 +228,8 @@ fn sample_handoff(id: &str, status: &str) -> HandoffView {
         approved_minutes: 125,
         can_read_costs: true,
         is_project_owner: true,
+        is_recipient: false,
+        is_preparer: true,
     }
 }
 
@@ -4039,19 +4041,23 @@ fn mock_handoff_list_pick_actions_and_prepare_decide() {
     assert_eq!(pick_handoff(&page, "gone"), Pick::Missing("gone".to_owned()));
     assert!(find_handoff(&page, "handoff-1").is_some());
     let view = find_handoff(&page, "handoff-1").expect("view");
-    assert_eq!(handoff_actions(view), vec!["cancel-handoff"]);
+    assert_eq!(handoff_actions(view, Some("handoff_pending")), vec!["cancel-handoff"]);
     let mut recipient = view.clone();
     recipient.is_project_owner = false;
+    recipient.is_preparer = false;
+    recipient.is_recipient = true;
     assert_eq!(
-        handoff_actions(&recipient),
+        handoff_actions(&recipient, Some("handoff_pending")),
         vec!["accept-handoff", "reject-handoff"]
     );
     assert_eq!(handoff_label("accept-handoff"), "Accept");
     let mut accepted = sample_handoff("handoff-2", "accepted");
     accepted.is_project_owner = false;
-    assert_eq!(handoff_actions(&accepted), vec!["reopen"]);
-    assert!(handoff_actions(&sample_handoff("handoff-2", "accepted")).is_empty());
-    assert!(handoff_actions(&sample_handoff("handoff-3", "cancelled")).is_empty());
+    accepted.is_preparer = false;
+    accepted.is_recipient = true;
+    assert_eq!(handoff_actions(&accepted, Some("completed")), vec!["reopen"]);
+    assert!(handoff_actions(&sample_handoff("handoff-2", "accepted"), Some("completed")).is_empty());
+    assert!(handoff_actions(&sample_handoff("handoff-3", "cancelled"), Some("completed")).is_empty());
     let receipt = run(mock.prepare_handoff(&prepare_w())).expect("prepare receipt");
     assert_eq!(receipt.handoff_id, "project-handoff-proj-handoff-key-1");
     assert_eq!(receipt.state, "handoff_pending");
@@ -4065,6 +4071,8 @@ fn mock_handoff_list_pick_actions_and_prepare_decide() {
 fn handoff_drafts_build_and_reject_locally() {
     let mut pending = sample_handoff("handoff-1", "pending");
     pending.is_project_owner = false;
+    pending.is_preparer = false;
+    pending.is_recipient = true;
     let pkey = prepare_handoff_key("0123456789abcdef0123456789abcdef");
     assert_eq!(pkey, "proj-handoff-0123456789abcdef0123456789abcdef");
     let draft = prepare_handoff_draft(
@@ -4097,11 +4105,14 @@ fn handoff_drafts_build_and_reject_locally() {
     assert_eq!(dkey, "proj-handoff-decide-0123456789abcdef0123456789abcdef-v1");
     let mut preparer = pending.clone();
     preparer.is_project_owner = true;
+    preparer.is_preparer = true;
+    preparer.is_recipient = false;
     assert_eq!(
         decide_handoff_draft(
             "project-1",
             6,
             &preparer,
+            Some("handoff_pending"),
             "accept-handoff",
             "Snapshot reviewed",
             &dkey
@@ -4113,6 +4124,7 @@ fn handoff_drafts_build_and_reject_locally() {
         "project-1",
         6,
         &preparer,
+        Some("handoff_pending"),
         "cancel-handoff",
         "Snapshot reviewed",
         &dkey,
@@ -4123,6 +4135,7 @@ fn handoff_drafts_build_and_reject_locally() {
         "project-1",
         6,
         &pending,
+        Some("handoff_pending"),
         "accept-handoff",
         "Snapshot reviewed",
         &dkey,
@@ -4132,17 +4145,20 @@ fn handoff_drafts_build_and_reject_locally() {
     assert_eq!(decide.handoff_version, 1);
     assert_eq!(decide.expected_version, 6);
     assert_eq!(
-        decide_handoff_draft("project-1", 6, &pending, "reopen", "Snapshot reviewed", &dkey)
+        decide_handoff_draft("project-1", 6, &pending, Some("handoff_pending"), "reopen", "Snapshot reviewed", &dkey)
             .expect_err("reopen pending must fail"),
         "Choose an action available for this handoff."
     );
     let mut accepted = sample_handoff("handoff-1", "accepted");
     accepted.is_project_owner = false;
+    accepted.is_preparer = false;
+    accepted.is_recipient = true;
     assert_eq!(
         decide_handoff_draft(
             "project-1",
             6,
             &accepted,
+            Some("completed"),
             "accept-handoff",
             "Snapshot reviewed",
             &dkey
@@ -4151,7 +4167,7 @@ fn handoff_drafts_build_and_reject_locally() {
         "Choose an action available for this handoff."
     );
     assert_eq!(
-        decide_handoff_draft("project-1", 6, &pending, "accept-handoff", " x ", &dkey)
+        decide_handoff_draft("project-1", 6, &pending, Some("handoff_pending"), "accept-handoff", " x ", &dkey)
             .expect_err("short reason"),
         "Enter a reason of 3 to 2000 characters."
     );
@@ -4161,7 +4177,7 @@ fn handoff_drafts_build_and_reject_locally() {
 fn http_list_handoffs_parse_page_and_context() {
     let sha = "a".repeat(64);
     let body = format!(
-        r#"{{"data":[{{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"{sha}","evidence":"All fictional work is ready for acceptance.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{{"project":{{"id":"project-1"}},"packages":[{{"id":"m-root"}}],"actuals":[],"canReadCosts":true,"isProjectOwner":true,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}}}}]}}"#
+        r#"{{"data":[{{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"{sha}","evidence":"All fictional work is ready for acceptance.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{{"project":{{"id":"project-1"}},"packages":[{{"id":"m-root"}}],"actuals":[],"canReadCosts":true,"isProjectOwner":true,"isRecipient":false,"isPreparer":true,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}}}}]}}"#
     );
     let rec = Rec::new(200, &body);
     let page = run(http(rec.clone()).list_handoffs("project-1")).expect("handoff page");
@@ -4355,7 +4371,7 @@ impl HandoffTrip {
     fn row(status: &str, version: i64, decided_by: &str, decided_at: &str, reason: &str) -> String {
         let sha = "a".repeat(64);
         format!(
-            r#"{{"id":"project-handoff-proj-handoff-key-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"{status}","version":{version},"snapshot_sha256":"{sha}","evidence":"All fictional work is ready for acceptance.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":{decided_by},"decided_at":{decided_at},"decision_reason":{reason},"snapshot":{{"project":{{"id":"project-1"}},"packages":[{{"id":"m-root"}}],"actuals":[],"canReadCosts":true,"isProjectOwner":false,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}}}}"#
+            r#"{{"id":"project-handoff-proj-handoff-key-1","company_id":"co1","project_id":"project-1","source_project_version":5,"recipient_id":"user-2","status":"{status}","version":{version},"snapshot_sha256":"{sha}","evidence":"All fictional work is ready for acceptance.","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":{decided_by},"decided_at":{decided_at},"decision_reason":{reason},"snapshot":{{"project":{{"id":"project-1"}},"packages":[{{"id":"m-root"}}],"actuals":[],"canReadCosts":true,"isProjectOwner":false,"isRecipient":true,"isPreparer":false,"totals":{{"approvedMinutes":125,"costByCurrency":{{"THB":"7501"}}}}}}}}"#
         )
     }
 }
@@ -4451,12 +4467,15 @@ fn http_handoff_prepare_accept_reopens_from_list_round_trip() {
     assert_eq!(pending.status, "pending");
     assert_eq!(pending.version, 1);
     assert!(!pending.is_project_owner);
-    assert_eq!(handoff_actions(pending), vec!["accept-handoff", "reject-handoff"]);
+    assert!(pending.is_recipient);
+    assert!(!pending.is_preparer);
+    assert_eq!(handoff_actions(pending, Some("handoff_pending")), vec!["accept-handoff", "reject-handoff"]);
     let dkey = decide_handoff_key("0123456789abcdef0123456789abcdef", pending.version);
     let decide = decide_handoff_draft(
         "project-1",
         prepared.version,
         pending,
+        Some("handoff_pending"),
         "accept-handoff",
         "Snapshot reviewed and accepted.",
         &dkey,
@@ -4476,7 +4495,7 @@ fn http_handoff_prepare_accept_reopens_from_list_round_trip() {
     assert_eq!(found.version, 2);
     assert_eq!(found.decided_by, "user-2");
     assert_eq!(found.decided_at, Some(1_768_435_200_000));
-    assert_eq!(handoff_actions(found), vec!["reopen"]);
+    assert_eq!(handoff_actions(found, Some("completed")), vec!["reopen"]);
     assert_eq!(handoff_label("reopen"), "Reopen");
     assert_eq!(
         pick_handoff(&reopened, &prepared.handoff_id),

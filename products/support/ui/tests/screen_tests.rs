@@ -5540,6 +5540,29 @@ fn desk_assign_and_resolve_build_only_from_offered_actions() {
 }
 
 #[test]
+fn desk_reject_requires_offered_action_and_rejection_note() {
+    let detail = desk_detail_fixture(vec!["reject".to_owned()]);
+    assert_eq!(desk_request_actions(&detail), vec!["reject"]);
+    assert!(desk_request_mutating("reject"));
+    assert_eq!(desk_request_action_label("reject"), "Reject request");
+    assert!(build_desk_request_action(&detail, "reject", "", "", "").is_err());
+    assert!(build_desk_request_action(&detail, "reject", " x ", "", "").is_err());
+    assert_eq!(
+        build_desk_request_action(&detail, "reject", " Not defensible ", "", "")
+            .expect("reject builds"),
+        (
+            "reject".to_owned(),
+            1,
+            "Not defensible".to_owned(),
+            String::new(),
+            String::new()
+        )
+    );
+    let unoffered = desk_detail_fixture(vec!["cancel".to_owned()]);
+    assert!(build_desk_request_action(&unoffered, "reject", "Not defensible", "", "").is_err());
+}
+
+#[test]
 fn desk_fallback_request_covers_ticket_probe_outcomes() {
     let general = ticket_detail("open");
     assert!(desk_fallback_request("t1", &Ok(None)));

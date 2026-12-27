@@ -5015,6 +5015,9 @@ fn hold_release_form(
                     }
                 }
                 if holdable {
+                    if managed_elsewhere {
+                        p { class: "leg-muted", role: "status", "Release is managed on the source record." }
+                    }
                     if let Some(error) = &submit_error {
                         div { class: "leg-load-error",
                             p { class: "leg-error", role: "alert", "{error_line(error)}" }
@@ -9722,6 +9725,14 @@ fn detail_block(detail: &LegalDetail) -> Element {
     }
 }
 
+fn hold_activity_sub(state: &str, acknowledged: bool, direct: bool) -> String {
+    join_bits(&[
+        state,
+        if acknowledged { "Acknowledged" } else { "" },
+        if direct { "" } else { "Release is managed on the source record." },
+    ])
+}
+
 fn activity_block(activity: &RecordActivity) -> Element {
     let empty = activity.documents.is_empty()
         && activity.comments.is_empty()
@@ -9782,7 +9793,7 @@ fn activity_block(activity: &RecordActivity) -> Element {
                         div { class: "leg-row", key: "{hold.id}",
                             span {
                                 span { class: "leg-row-title", "{hold.reason}" }
-                                span { class: "leg-row-sub", "{hold.state}" }
+                                span { class: "leg-row-sub", "{hold_activity_sub(&hold.state, hold.acknowledged_at.is_some(), hold.direct)}" }
                             }
                             span { class: "leg-row-amount", "{hold.id}" }
                         }
@@ -22505,6 +22516,38 @@ mod tests {
         assert_eq!(activity_for(Some(&missing), "r1"), None);
         let failed = Err(LegalError::Forbidden);
         assert_eq!(activity_for(Some(&failed), "r1"), None);
+    }
+
+    #[test]
+    fn activity_holds_show_acknowledged_and_source_managed_release() {
+        let mut activity = sample_activity();
+        activity.holds = vec![
+            RecordHold {
+                id: "h1".to_owned(),
+                reason: "Direct filing hold".to_owned(),
+                state: "active".to_owned(),
+                direct: true,
+                acknowledged_at: Some(1_700_000_300),
+            },
+            RecordHold {
+                id: "h2".to_owned(),
+                reason: "Protected by a related legal hold".to_owned(),
+                state: "release_requested".to_owned(),
+                direct: false,
+                acknowledged_at: None,
+            },
+        ];
+        let texts = render(Fake {
+            activity: Ok(Some(activity)),
+        });
+        assert_has(&texts, "Direct filing hold");
+        assert_has(&texts, "Acknowledged");
+        assert_has(&texts, "Release is managed on the source record.");
+        let texts = render(Fake {
+            activity: Ok(Some(sample_activity())),
+        });
+        assert_lacks(&texts, "Release is managed on the source record.");
+        assert_lacks(&texts, "Acknowledged");
     }
 
     #[test]

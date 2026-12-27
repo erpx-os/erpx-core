@@ -488,7 +488,9 @@ fn sample_cal_appointment() -> CalEvent {
         permitted_actions: vec![
             "appointment.save".to_owned(),
             "appointment.reschedule".to_owned(),
-            "appointment.status".to_owned(),
+            "appointment.cancelled".to_owned(),
+            "appointment.completed".to_owned(),
+            "appointment.no_show".to_owned(),
             "appointment.respond".to_owned(),
             "appointment.reminder.set".to_owned(),
         ],
@@ -542,7 +544,7 @@ fn sample_cal_announcement() -> CalEvent {
         permitted_actions: vec![
             "announcement.save".to_owned(),
             "announcement.reschedule".to_owned(),
-            "announcement.status".to_owned(),
+            "announcement.withdrawn".to_owned(),
         ],
         href: None,
         warnings: Vec::new(),
@@ -5846,6 +5848,8 @@ fn calendar_rows_join_cursor_and_gates() {
     let page = sample_cal_page(vec![sample_cal_appointment(), sample_cal_announcement()], "appointments");
     assert_eq!(event_rows(&page).len(), 2);
     assert!(can_action(&appointment, "appointment.respond"));
+    assert!(can_action(&appointment, "appointment.cancelled"));
+    assert!(!can_action(&appointment, "appointment.status"));
     assert!(!can_action(&appointment, "announcement.status"));
     assert_eq!(status_label("no_show"), "No show");
 

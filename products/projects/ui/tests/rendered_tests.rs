@@ -369,6 +369,8 @@ fn sample_handoff() -> HandoffView {
         approved_minutes: 125,
         can_read_costs: true,
         is_project_owner: true,
+        is_recipient: false,
+        is_preparer: true,
     }
 }
 

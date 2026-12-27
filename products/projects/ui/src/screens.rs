@@ -1508,11 +1508,25 @@ pub fn pick_handoff(page: &HandoffPage, id: &str) -> Pick {
     }
 }
 
-pub fn handoff_actions(handoff: &HandoffView) -> Vec<&'static str> {
+pub fn handoff_actions(handoff: &HandoffView, project_state: Option<&str>) -> Vec<&'static str> {
     match handoff.status.as_str() {
-        "pending" if handoff.is_project_owner => vec!["cancel-handoff"],
-        "pending" => vec!["accept-handoff", "reject-handoff"],
-        "accepted" if !handoff.is_project_owner => vec!["reopen"],
+        "pending" if project_state == Some("handoff_pending") && handoff.is_preparer => {
+            vec!["cancel-handoff"]
+        }
+        "pending"
+            if project_state == Some("handoff_pending")
+                && handoff.is_recipient
+                && !handoff.is_preparer =>
+        {
+            vec!["accept-handoff", "reject-handoff"]
+        }
+        "accepted"
+            if project_state == Some("completed")
+                && handoff.is_recipient
+                && !handoff.is_project_owner =>
+        {
+            vec!["reopen"]
+        }
         _ => Vec::new(),
     }
 }
@@ -1598,6 +1612,7 @@ pub fn decide_handoff_draft(
     project_id: &str,
     expected_version: i64,
     handoff: &HandoffView,
+    project_state: Option<&str>,
     action: &str,
     reason: &str,
     key: &str,
@@ -1605,7 +1620,10 @@ pub fn decide_handoff_draft(
     if !scope_ok(project_id, &handoff.project_id) || expected_version < 1 || handoff.version < 1 {
         return Err("Reload the handoffs and try again.".to_owned());
     }
-    if !handoff_actions(handoff).iter().any(|seen| *seen == action) {
+    if !handoff_actions(handoff, project_state)
+        .iter()
+        .any(|seen| *seen == action)
+    {
         return Err("Choose an action available for this handoff.".to_owned());
     }
     let reason_len = js_trim(reason).chars().count();
@@ -7671,10 +7689,18 @@ fn HandoffDecidePanel(
     port: EditorPort,
     project_id: String,
     project_version: i64,
+    project_state: Option<String>,
     handoff: HandoffView,
     on_saved: Callback<()>,
 ) -> Element {
-    HandoffDecide(port.0, project_id, project_version, handoff, on_saved)
+    HandoffDecide(
+        port.0,
+        project_id,
+        project_version,
+        project_state,
+        handoff,
+        on_saved,
+    )
 }
 
 #[allow(non_snake_case)]
@@ -7682,10 +7708,11 @@ fn HandoffDecide(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
     project_version: i64,
+    project_state: Option<String>,
     handoff: HandoffView,
     on_saved: Callback<()>,
 ) -> Element {
-    let actions = handoff_actions(&handoff);
+    let actions = handoff_actions(&handoff, project_state.as_deref());
     let seed_action = actions
         .first()
         .map(|seen| seen.to_string())
@@ -7730,6 +7757,7 @@ fn HandoffDecide(
     let handoff_id = handoff.id.clone();
     let handoff_version = handoff.version;
     let draft_project = project_id.clone();
+    let draft_state = project_state.clone();
     let draft_handoff = handoff.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Decide handoff",
@@ -7801,6 +7829,7 @@ fn HandoffDecide(
                                         &draft_project,
                                         project_version,
                                         &draft_handoff,
+                                        draft_state.as_deref(),
                                         &action.read().clone(),
                                         &reason.read().clone(),
                                         &key,
@@ -12367,6 +12396,7 @@ fn Handoffs(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                     port: EditorPort(port.clone()),
                                     project_id: project_id.clone(),
                                     project_version,
+                                    project_state: project_state.clone(),
                                     handoff: handoff.clone(),
                                     on_saved: reload_handoffs,
                                 }
@@ -15148,16 +15178,16 @@ mod tests {
         let ok_list: Result<HandoffPage, ProjectsError> =
             Ok(HandoffPage { items: Vec::new() });
         let local_list: Result<HandoffPage, ProjectsError> = Ok(HandoffPage {
-            items: vec![hoff("pending", true)],
+            items: vec![hoff("pending", true, false, true)],
         });
-        let mut foreign_hoff = hoff("pending", true);
+        let mut foreign_hoff = hoff("pending", true, false, true);
         foreign_hoff.id = "handoff-2".to_owned();
         foreign_hoff.project_id = "project-2".to_owned();
         let foreign_list: Result<HandoffPage, ProjectsError> = Ok(HandoffPage {
             items: vec![foreign_hoff.clone()],
         });
         let mixed_list: Result<HandoffPage, ProjectsError> = Ok(HandoffPage {
-            items: vec![hoff("pending", true), foreign_hoff],
+            items: vec![hoff("pending", true, false, true), foreign_hoff],
         });
         let denied_list: Result<HandoffPage, ProjectsError> =
             Err(ProjectsError::Forbidden("no".to_owned()));
@@ -15894,7 +15924,7 @@ mod tests {
         assert!(transition_draft("project-1", &blocked, "cancel", "No longer needed", &key).is_ok());
     }
 
-    fn hoff(status: &str, owner: bool) -> HandoffView {
+    fn hoff(status: &str, preparer: bool, recipient: bool, owner: bool) -> HandoffView {
         HandoffView {
             id: "handoff-1".to_owned(),
             project_id: "project-1".to_owned(),
@@ -15912,23 +15942,43 @@ mod tests {
             approved_minutes: 0,
             can_read_costs: false,
             is_project_owner: owner,
+            is_recipient: recipient,
+            is_preparer: preparer,
         }
     }
 
     #[test]
     fn handoff_actions_split_preparer_and_recipient_sides() {
         assert_eq!(
-            handoff_actions(&hoff("pending", true)),
+            handoff_actions(&hoff("pending", true, false, true), Some("handoff_pending")),
             vec!["cancel-handoff"]
         );
         assert_eq!(
-            handoff_actions(&hoff("pending", false)),
+            handoff_actions(
+                &hoff("pending", false, true, false),
+                Some("handoff_pending")
+            ),
             vec!["accept-handoff", "reject-handoff"]
         );
-        assert_eq!(handoff_actions(&hoff("accepted", false)), vec!["reopen"]);
-        assert!(handoff_actions(&hoff("accepted", true)).is_empty());
-        assert!(handoff_actions(&hoff("cancelled", true)).is_empty());
-        assert!(handoff_actions(&hoff("cancelled", false)).is_empty());
+        assert_eq!(
+            handoff_actions(&hoff("accepted", false, true, false), Some("completed")),
+            vec!["reopen"]
+        );
+        assert!(
+            handoff_actions(&hoff("pending", false, false, false), Some("handoff_pending"))
+                .is_empty()
+        );
+        assert!(handoff_actions(&hoff("accepted", false, true, false), Some("active")).is_empty());
+        assert!(
+            handoff_actions(&hoff("accepted", true, false, true), Some("completed")).is_empty()
+        );
+        assert!(
+            handoff_actions(&hoff("cancelled", true, false, true), Some("handoff_pending"))
+                .is_empty()
+        );
+        assert!(
+            handoff_actions(&hoff("cancelled", false, true, false), Some("completed")).is_empty()
+        );
     }
 
     #[test]
@@ -17193,13 +17243,14 @@ mod tests {
     fn scoped_drafts_reject_records_from_another_project() {
         let nonce = "0123456789abcdef0123456789abcdef";
         let handoff_key = decide_handoff_key(nonce, 1);
-        let mut foreign_handoff = hoff("pending", false);
+        let mut foreign_handoff = hoff("pending", false, true, false);
         foreign_handoff.project_id = "project-2".to_owned();
         assert_eq!(
             decide_handoff_draft(
                 "project-1",
                 5,
                 &foreign_handoff,
+                Some("handoff_pending"),
                 "accept-handoff",
                 "Checked snapshot",
                 &handoff_key,
@@ -17269,6 +17320,7 @@ mod tests {
             "project-1",
             5,
             &foreign_handoff,
+            Some("handoff_pending"),
             "accept-handoff",
             "Checked snapshot",
             &handoff_key,

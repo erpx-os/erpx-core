@@ -547,6 +547,8 @@ pub struct HandoffView {
     pub approved_minutes: i64,
     pub can_read_costs: bool,
     pub is_project_owner: bool,
+    pub is_recipient: bool,
+    pub is_preparer: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2503,6 +2505,14 @@ fn handoff_of(row: &Value) -> Result<HandoffView, ProjectsError> {
         .get("isProjectOwner")
         .and_then(Value::as_bool)
         .ok_or_else(|| malformed("handoff"))?;
+    let is_recipient = snapshot
+        .get("isRecipient")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed("handoff"))?;
+    let is_preparer = snapshot
+        .get("isPreparer")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| malformed("handoff"))?;
     Ok(HandoffView {
         id: req_nonempty(row, "id", "handoff")?,
         project_id: req_nonempty(row, "project_id", "handoff")?,
@@ -2520,6 +2530,8 @@ fn handoff_of(row: &Value) -> Result<HandoffView, ProjectsError> {
         approved_minutes,
         can_read_costs,
         is_project_owner,
+        is_recipient,
+        is_preparer,
     })
 }
 
@@ -10000,7 +10012,7 @@ mod tests {
         assert_eq!(err, bad("project task"));
         let sha = "a".repeat(64);
         let handoff = format!(
-            r#"{{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":2,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"{sha}","evidence":"Ready to hand over","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{{"packages":[],"actuals":[],"canReadCosts":false,"isProjectOwner":true,"totals":{{"approvedMinutes":0,"costByCurrency":{{}}}}}}}}"#
+            r#"{{"id":"handoff-1","company_id":"co1","project_id":"project-1","source_project_version":2,"recipient_id":"user-2","status":"pending","version":1,"snapshot_sha256":"{sha}","evidence":"Ready to hand over","prepared_by":"user-1","prepared_at":1768435200000,"decided_by":null,"decided_at":null,"decision_reason":null,"snapshot":{{"packages":[],"actuals":[],"canReadCosts":false,"isProjectOwner":true,"isRecipient":false,"isPreparer":true,"totals":{{"approvedMinutes":0,"costByCurrency":{{}}}}}}}}"#
         );
         let handoffs = format!(r#"{{"data":[{handoff}]}}"#);
         assert_eq!(

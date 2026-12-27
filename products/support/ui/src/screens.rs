@@ -2068,6 +2068,9 @@ pub fn build_desk_request_action(
     if action == "resolve" && !bounded_text(note, 2, 1_000) {
         return Err("Add a resolution note of at least 2 characters.".to_owned());
     }
+    if action == "reject" && !bounded_text(note, 2, 1_000) {
+        return Err("Add a rejection note of at least 2 characters.".to_owned());
+    }
     let handler = if action == "assign" {
         let wanted = assignee_user_id.trim();
         if !detail.handlers.iter().any(|item| item.user_id == wanted) {

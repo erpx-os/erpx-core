@@ -11148,9 +11148,9 @@ mod handbook_tests {
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
     }
 
-    const APPT_ITEM: &str = r#"{"id":"appt-1","source":"appointments","sourceId":"appt-1","kind":"appointment","title":"Planning","description":"Weekly sync","allDay":false,"startDate":null,"endDate":null,"startsAt":1790000000000,"endsAt":1790003600000,"timezone":"Asia/Bangkok","departmentId":null,"branchId":"branch-1","participants":[{"id":"person-1","name":"Ada"}],"owner":"user-1","status":"scheduled","version":3,"permittedActions":["appointment.reschedule","appointment.status","appointment.respond","appointment.reminder.set"],"warnings":[],"history":[{"action":"appointment.save","actor":"user-1","at":100}],"myResponse":"pending","occurrenceId":null,"seriesId":"series-1","details":{"location":"Room A","meetingUrl":"","guests":[],"private":true,"organizerPersonId":"person-1","attendees":[{"userId":"user-1","name":"Ada","attendance":"organizer","response":"accepted"}]}}"#;
+    const APPT_ITEM: &str = r#"{"id":"appt-1","source":"appointments","sourceId":"appt-1","kind":"appointment","title":"Planning","description":"Weekly sync","allDay":false,"startDate":null,"endDate":null,"startsAt":1790000000000,"endsAt":1790003600000,"timezone":"Asia/Bangkok","departmentId":null,"branchId":"branch-1","participants":[{"id":"person-1","name":"Ada"}],"owner":"user-1","status":"scheduled","version":3,"permittedActions":["appointment.reschedule","appointment.cancelled","appointment.completed","appointment.no_show","appointment.respond","appointment.reminder.set"],"warnings":[],"history":[{"action":"appointment.save","actor":"user-1","at":100}],"myResponse":"pending","occurrenceId":null,"seriesId":"series-1","details":{"location":"Room A","meetingUrl":"","guests":[],"private":true,"organizerPersonId":"person-1","attendees":[{"userId":"user-1","name":"Ada","attendance":"organizer","response":"accepted"}]}}"#;
 
-    const ANN_ITEM: &str = r#"{"id":"ann-1","source":"announcements","sourceId":"ann-1","kind":"announcement","title":"Holiday","allDay":true,"startDate":"2026-12-24","endDate":"2026-12-26","startsAt":null,"endsAt":null,"timezone":"Asia/Bangkok","departmentId":null,"branchId":null,"participants":[],"owner":"user-1","status":"published","version":2,"permittedActions":["announcement.save","announcement.reschedule","announcement.status"],"warnings":[],"history":[]}"#;
+    const ANN_ITEM: &str = r#"{"id":"ann-1","source":"announcements","sourceId":"ann-1","kind":"announcement","title":"Holiday","allDay":true,"startDate":"2026-12-24","endDate":"2026-12-26","startsAt":null,"endsAt":null,"timezone":"Asia/Bangkok","departmentId":null,"branchId":null,"participants":[],"owner":"user-1","status":"published","version":2,"permittedActions":["announcement.save","announcement.reschedule","announcement.withdrawn"],"warnings":[],"history":[]}"#;
 
     fn cal_page_body(item: &str) -> String {
         let mut body = String::from(
@@ -11269,7 +11269,7 @@ mod handbook_tests {
         let mut redacted = APPT_ITEM
             .replace("\"version\":3", "\"version\":0")
             .replace(
-                "\"permittedActions\":[\"appointment.reschedule\",\"appointment.status\",\"appointment.respond\",\"appointment.reminder.set\"]",
+                "\"permittedActions\":[\"appointment.reschedule\",\"appointment.cancelled\",\"appointment.completed\",\"appointment.no_show\",\"appointment.respond\",\"appointment.reminder.set\"]",
                 "\"permittedActions\":[]",
             );
         redacted.pop();

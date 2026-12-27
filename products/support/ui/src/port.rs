@@ -3089,6 +3089,11 @@ fn desk_request_action_body(
             "Add a resolution note of at least 2 characters.",
         ));
     }
+    if action == "reject" && !bounded(note, 2, 1_000) {
+        return Err(invalid(
+            "Add a rejection note of at least 2 characters.",
+        ));
+    }
     let assignee = assignee_user_id.trim();
     if action == "assign" && !bounded(assignee, 1, 160) {
         return Err(invalid("Choose a handler for this request."));
@@ -6508,6 +6513,9 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
                 || (action == "resolve"
                     && (expected_version.checked_add(1) != Some(done.version)
                         || !matches!(done.state.as_str(), "resolved" | "fulfilled")))
+                || (action == "reject"
+                    && (expected_version.checked_add(1) != Some(done.version)
+                        || done.state != "rejected"))
             {
                 return Err(malformed("desk request result"));
             }
@@ -9429,6 +9437,78 @@ mod tests {
         ] {
             assert!(matches!(
                 run(detail_with(bad).get_desk_request_detail("req-9")),
+                Err(SupportError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn http_desk_request_reject_requires_note_and_rejected_receipt() {
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"rejected","version":4},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        let done = run(port.act_desk_request_with_key(
+            "req-9",
+            "reject",
+            3,
+            " Not defensible ",
+            "",
+            "",
+            "support-desk-reject-001",
+        ))
+        .expect("reject");
+        assert_eq!(done.state, "rejected");
+        assert_eq!(done.version, 4);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.contains(r#""action":"reject""#), "{}", calls[0].0);
+        assert!(
+            calls[0].0.contains(r#""note":"Not defensible""#),
+            "{}",
+            calls[0].0
+        );
+        assert!(!calls[0].0.contains("assigneeUserId"), "{}", calls[0].0);
+        assert!(!calls[0].0.contains("purchaseOrderId"), "{}", calls[0].0);
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some("support-desk-reject-001")
+        );
+        let rec = Rec::new(
+            200,
+            r#"{"data":{"id":"req-9","state":"rejected","version":4},"context":{}}"#,
+        );
+        let port = http(rec.clone());
+        assert!(matches!(
+            run(port.act_desk_request_with_key(
+                "req-9",
+                "reject",
+                3,
+                " x ",
+                "",
+                "",
+                "support-desk-reject-002",
+            )),
+            Err(SupportError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
+        for reply in [
+            r#"{"data":{"id":"req-9","state":"returned","version":4},"context":{}}"#,
+            r#"{"data":{"id":"req-9","state":"rejected","version":3},"context":{}}"#,
+            r#"{"data":{"id":"req-9","state":"rejected","version":5},"context":{}}"#,
+        ] {
+            let port = http(Rec::new(200, reply));
+            assert!(matches!(
+                run(port.act_desk_request_with_key(
+                    "req-9",
+                    "reject",
+                    3,
+                    "Not defensible",
+                    "",
+                    "",
+                    "support-desk-reject-003",
+                )),
                 Err(SupportError::Unavailable(_))
             ));
         }
