@@ -121,6 +121,12 @@ pub struct Billing {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillingReleaseReceipt {
+    pub job: Job,
+    pub invoice_href: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryEntry {
     pub version: i64,
     pub action: String,
@@ -1767,6 +1773,11 @@ impl std::error::Error for ServiceError {}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ServiceError>> + Send + 'a>>;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub type VisitFilesFuture<'a> = Fut<'a, VisitFilesPage>;
+#[cfg(target_arch = "wasm32")]
+pub type VisitFilesFuture<'a> = Pin<Box<dyn Future<Output = Result<VisitFilesPage, ServiceError>> + 'a>>;
+
 pub trait ServicePort: Send + Sync {
     fn scope_stamp(&self) -> String {
         String::new()
@@ -1889,7 +1900,7 @@ pub trait ServicePort: Send + Sync {
         _expected_version: i64,
         _reason: &'a str,
         _key: &'a str,
-    ) -> Fut<'a, Job> {
+    ) -> Fut<'a, BillingReleaseReceipt> {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Billing release is not available from this client.".to_owned(),
@@ -2464,7 +2475,7 @@ pub trait ServicePort: Send + Sync {
         _job_id: &'a str,
         _purpose: VisitPurpose,
         _expected_version: i64,
-    ) -> Fut<'a, VisitFilesPage> {
+    ) -> VisitFilesFuture<'a> {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Visit files are not available from this client.".to_owned(),
@@ -2476,6 +2487,22 @@ pub trait ServicePort: Send + Sync {
         Box::pin(async move { Ok(false) })
     }
 
+    fn visit_file_href(&self, _link_id: &str, _preview: bool) -> Option<String> {
+        None
+    }
+
+    fn visit_download_available(&self) -> bool {
+        false
+    }
+
+    fn download_visit_file<'a>(
+        &'a self,
+        _link: &'a VisitLink,
+        _href: &'a str,
+    ) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
+        Box::pin(async { false })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn add_visit_file<'a>(
         &'a self,
@@ -2485,7 +2512,7 @@ pub trait ServicePort: Send + Sync {
         _file: &'a UploadFile,
         _caption: Option<&'a str>,
         _key: &'a str,
-    ) -> Fut<'a, VisitFilesPage> {
+    ) -> VisitFilesFuture<'a> {
         Box::pin(async move {
             Err(ServiceError::Invalid(
                 "Adding visit files is not available in this workspace.".into(),
@@ -2500,7 +2527,7 @@ pub trait ServicePort: Send + Sync {
         _expected_version: i64,
         _set_id: &'a str,
         _key: &'a str,
-    ) -> Fut<'a, VisitFilesPage> {
+    ) -> VisitFilesFuture<'a> {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Visit files are not available from this client.".to_owned(),
@@ -2517,7 +2544,7 @@ pub trait ServicePort: Send + Sync {
         _link_id: &'a str,
         _reason: &'a str,
         _key: &'a str,
-    ) -> Fut<'a, VisitFilesPage> {
+    ) -> VisitFilesFuture<'a> {
         Box::pin(async move {
             Err(ServiceError::Unavailable(
                 "Visit files are not available from this client.".to_owned(),
@@ -2565,6 +2592,7 @@ pub struct HttpServicePort<T: Transport> {
     context: Option<Context>,
     context_user: Option<String>,
     transport: T,
+    #[allow(dead_code)]
     documents: Option<Arc<dyn BytesTransport>>,
 }
 
@@ -2814,18 +2842,56 @@ impl<T: Transport> HttpServicePort<T> {
         Ok(key.to_owned())
     }
 
-    fn visit_files_now(
+    fn visit_can_upload(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let bound = self.documents.is_some();
+        #[cfg(target_arch = "wasm32")]
+        let bound = erpx_client::Browser::field_service_origin_matches(&self.slug, &self.base);
+        bound && self.context.is_some() && self.context_user.is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    async fn visit_request(
+        &self,
+        request: erpx_client::http::VisitRequest<'_>,
+        command: Option<(&str, &str)>,
+    ) -> Result<TransportResponse, FetchError> {
+        let (Some(context), Some(actor)) = (&self.context, self.context_user.as_deref()) else {
+            return Err(FetchError::Invalid("Select a current workspace for visit files.".into()));
+        };
+        let reply = erpx_client::Browser
+            .visit_request(&self.slug, &self.base, context, actor, request, command)
+            .await
+            .map_err(FetchError::Transport)?;
+        if !(200..300).contains(&reply.status) {
+            return Err(FetchError::Http {
+                status: reply.status,
+                code: error_code(&reply.body),
+                message: error_message(&reply.body)
+                    .unwrap_or_else(|| format!("http {}", reply.status)),
+            });
+        }
+        Ok(reply)
+    }
+
+    async fn visit_files_now(
         &self,
         job_id: &str,
         purpose: VisitPurpose,
     ) -> Result<VisitFilesPage, ServiceError> {
         self.check_record(job_id, "job id is required")?;
-        let suffix = format!(
+        #[cfg(not(target_arch = "wasm32"))]
+        let result = self.send(&format!(
             "/attachment-sets?targetType=field_service_visit&targetId={}&purposeKey={}&componentKind=record",
             escape(job_id.trim()),
             escape(purpose.wire()),
-        );
-        let reply = match self.send(&suffix) {
+        ));
+        #[cfg(target_arch = "wasm32")]
+        let result = self.visit_request(
+            erpx_client::http::VisitRequest::List { job: job_id.trim(), purpose: purpose.wire() },
+            None,
+        ).await;
+        let reply = match result {
             Ok(reply) => reply,
             Err(FetchError::Http {
                 status: 404,
@@ -2842,7 +2908,7 @@ impl<T: Transport> HttpServicePort<T> {
         visit_page_of(&reply.body, job_id.trim(), purpose.wire())
     }
 
-    fn visit_create_set_now(
+    async fn visit_create_set_now(
         &self,
         job_id: &str,
         purpose: VisitPurpose,
@@ -2856,7 +2922,15 @@ impl<T: Transport> HttpServicePort<T> {
             "purposeKey": purpose.wire(),
             "expectedTargetVersion": expected_version,
         });
-        let reply = self.post("/attachment-sets", &body.to_string(), key)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reply = {
+            self.post("/attachment-sets", &body.to_string(), key)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let reply = self.visit_request(
+            erpx_client::http::VisitRequest::Create,
+            Some((key, &body.to_string())),
+        ).await.map_err(FetchError::into_error)?;
         let data = data_of(&reply.body)?;
         let set = visit_set_of(&data, job_id.trim(), purpose.wire())
             .ok_or_else(visit_malformed)?;
@@ -2866,7 +2940,7 @@ impl<T: Transport> HttpServicePort<T> {
         Ok(set)
     }
 
-    fn visit_reserve_now(
+    async fn visit_reserve_now(
         &self,
         set_id: &str,
         file: &UploadFile,
@@ -2881,11 +2955,20 @@ impl<T: Transport> HttpServicePort<T> {
         if let Some(caption) = caption {
             body["caption"] = Value::String(caption.to_owned());
         }
-        let suffix = format!("/attachment-sets/{}/files", escape(set_id));
-        let reply = self.post(&suffix, &body.to_string(), key)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reply = {
+            let suffix = format!("/attachment-sets/{}/files", escape(set_id));
+            self.post(&suffix, &body.to_string(), key)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let reply = self.visit_request(
+            erpx_client::http::VisitRequest::Reserve(set_id),
+            Some((key, &body.to_string())),
+        ).await.map_err(FetchError::into_error)?;
         visit_reservation_of(&data_of(&reply.body)?)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn visit_upload_url_for(
         &self,
         reservation: &VisitReservation,
@@ -2908,31 +2991,44 @@ impl<T: Transport> HttpServicePort<T> {
         Err(visit_malformed())
     }
 
-    fn visit_upload_now(
+    async fn visit_upload_now(
         &self,
         reservation: &VisitReservation,
         file: &UploadFile,
     ) -> Result<VisitUpload, ServiceError> {
-        let transport = self.documents.as_ref().ok_or_else(|| {
-            ServiceError::Invalid(
-                "Adding visit files is not available in this workspace.".into(),
-            )
-        })?;
-        let url = self.visit_upload_url_for(reservation)?;
-        let mut headers = self.send_headers();
-        headers.retain(|(name, _)| {
-            !name.eq_ignore_ascii_case("content-type")
-                && !name.eq_ignore_ascii_case("content-length")
-                && !name.eq_ignore_ascii_case("idempotency-key")
-        });
-        headers.push(("content-type".to_owned(), file.media_type.clone()));
-        headers.push((
-            "content-length".to_owned(),
-            file.bytes.len().to_string(),
-        ));
-        let reply = transport
-            .put_bytes(&url, &headers, &file.bytes)
-            .map_err(|message| FetchError::Transport(message).into_error())?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reply = {
+            let transport = self.documents.as_ref().ok_or_else(|| {
+                ServiceError::Invalid(
+                    "Adding visit files is not available in this workspace.".into(),
+                )
+            })?;
+            let url = self.visit_upload_url_for(reservation)?;
+            let mut headers = self.send_headers();
+            headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("content-length")
+                    && !name.eq_ignore_ascii_case("idempotency-key")
+            });
+            headers.push(("content-type".to_owned(), file.media_type.clone()));
+            headers.push((
+                "content-length".to_owned(),
+                file.bytes.len().to_string(),
+            ));
+            transport
+                .put_bytes(&url, &headers, &file.bytes)
+                .map_err(|message| FetchError::Transport(message).into_error())?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let reply = self.visit_request(
+            erpx_client::http::VisitRequest::Upload {
+                intent: &reservation.upload_intent_id,
+                grant: &reservation.upload_url,
+                media: &file.media_type,
+                bytes: file.bytes.as_slice(),
+            },
+            None,
+        ).await.map_err(FetchError::into_error)?;
         if reply.status != 202 {
             return Err(FetchError::Http {
                 status: reply.status,
@@ -2945,7 +3041,7 @@ impl<T: Transport> HttpServicePort<T> {
         visit_upload_of(&data_of(&reply.body)?, reservation)
     }
 
-    fn visit_add_now(
+    async fn visit_add_now(
         &self,
         job_id: &str,
         purpose: VisitPurpose,
@@ -2971,13 +3067,16 @@ impl<T: Transport> HttpServicePort<T> {
                 "Check the filename and caption.".into(),
             ));
         }
-        if self.documents.is_none() {
+        let (Some(context), Some(user)) = (&self.context, &self.context_user) else {
+            return Err(ServiceError::Invalid("Select a current workspace before adding visit files.".into()));
+        };
+        if !self.visit_can_upload() {
             return Err(ServiceError::Invalid(
                 "Adding visit files is not available in this workspace.".into(),
             ));
         }
         let job_id = job_id.trim();
-        let page = self.visit_files_now(job_id, purpose)?;
+        let page = self.visit_files_now(job_id, purpose).await?;
         if !page.available {
             return Err(ServiceError::Unavailable(
                 "Visit files are not available in this workspace.".into(),
@@ -2995,7 +3094,7 @@ impl<T: Transport> HttpServicePort<T> {
                     "service-visit-file-create",
                     &[job_id, purpose.wire(), version.as_str(), key.as_str()],
                 );
-                self.visit_create_set_now(job_id, purpose, expected_version, &create_key)?
+                self.visit_create_set_now(job_id, purpose, expected_version, &create_key).await?
                     .id
             }
         };
@@ -3011,23 +3110,37 @@ impl<T: Transport> HttpServicePort<T> {
                 key.as_str(),
             ],
         );
-        let reservation = self.visit_reserve_now(set_id.as_str(), file, caption, &reserve_key)?;
-        after_write(
-            self.visit_upload_now(&reservation, file),
+        let reservation = self.visit_reserve_now(set_id.as_str(), file, caption, &reserve_key).await?;
+        if !erpx_client::http::attachment_intent_matches(
+            context.company(),
+            user,
+            &reserve_key,
+            &reservation.upload_intent_id,
+            &reservation.attachment_link_id,
+        ) {
+            return Err(ServiceError::Unavailable(
+                "The visit file reservation could not be verified. Refresh the job.".into(),
+            ));
+        }
+        let uploaded = after_write(
+            self.visit_upload_now(&reservation, file).await,
             ServiceError::Unavailable(
                 "Saved, but the visit files could not be re-read. Refresh the job.".into(),
             ),
         )?;
         let page = after_write(
-            self.visit_files_now(job_id, purpose),
+            self.visit_files_now(job_id, purpose).await,
             ServiceError::Unavailable(
                 "Saved, but the visit files could not be re-read. Refresh the job.".into(),
             ),
         )?;
         let appeared = page.items.iter().any(|set| {
-            set.links
-                .iter()
-                .any(|link| link.id == reservation.attachment_link_id)
+            set.id == set_id
+                && set.expected_target_version == expected_version
+                && set.links.iter().any(|link| {
+                    link.id == reservation.attachment_link_id
+                        && link.source_id.as_deref() == Some(uploaded.source_id.as_str())
+                })
         });
         if !appeared {
             return Err(ServiceError::Unavailable(
@@ -3038,7 +3151,7 @@ impl<T: Transport> HttpServicePort<T> {
         Ok(page)
     }
 
-    fn visit_bind_now(
+    async fn visit_bind_now(
         &self,
         job_id: &str,
         purpose: VisitPurpose,
@@ -3051,7 +3164,7 @@ impl<T: Transport> HttpServicePort<T> {
             return Err(ServiceError::Invalid("visit file set is required".into()));
         }
         let job_id = job_id.trim();
-        let page = self.visit_files_now(job_id, purpose)?;
+        let page = self.visit_files_now(job_id, purpose).await?;
         if !page.available {
             return Err(ServiceError::Unavailable(
                 "Visit files are not available in this workspace.".into(),
@@ -3077,8 +3190,16 @@ impl<T: Transport> HttpServicePort<T> {
             .map(|link| link.id.clone())
             .collect();
         let body = serde_json::json!({ "expectedTargetVersion": expected_version });
-        let suffix = format!("/attachment-sets/{}/bind", escape(set_id.trim()));
-        let reply = self.post_root(&suffix, &body.to_string(), &key)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reply = {
+            let suffix = format!("/attachment-sets/{}/bind", escape(set_id.trim()));
+            self.post_root(&suffix, &body.to_string(), &key)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let reply = self.visit_request(
+            erpx_client::http::VisitRequest::Bind(set_id.trim()),
+            Some((&key, &body.to_string())),
+        ).await.map_err(FetchError::into_error)?;
         visit_bind_manifest_ok(
             &data_of(&reply.body)?,
             set_id.trim(),
@@ -3087,7 +3208,7 @@ impl<T: Transport> HttpServicePort<T> {
             &link_ids,
         )?;
         let page = after_write(
-            self.visit_files_now(job_id, purpose),
+            self.visit_files_now(job_id, purpose).await,
             ServiceError::Unavailable(
                 "Saved, but the visit files could not be re-read. Refresh the job.".into(),
             ),
@@ -3107,7 +3228,7 @@ impl<T: Transport> HttpServicePort<T> {
         Ok(page)
     }
 
-    fn visit_withdraw_now(
+    async fn visit_withdraw_now(
         &self,
         job_id: &str,
         purpose: VisitPurpose,
@@ -3128,8 +3249,16 @@ impl<T: Transport> HttpServicePort<T> {
         }
         let job_id = job_id.trim();
         let body = serde_json::json!({ "reason": reason });
-        let suffix = format!("/attachment-links/{}/withdraw", escape(link_id.trim()));
-        let reply = self.post_root(&suffix, &body.to_string(), &key)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let reply = {
+            let suffix = format!("/attachment-links/{}/withdraw", escape(link_id.trim()));
+            self.post_root(&suffix, &body.to_string(), &key)?
+        };
+        #[cfg(target_arch = "wasm32")]
+        let reply = self.visit_request(
+            erpx_client::http::VisitRequest::Withdraw(link_id.trim()),
+            Some((&key, &body.to_string())),
+        ).await.map_err(FetchError::into_error)?;
         let data = data_of(&reply.body)?;
         if req_text(&data, "linkId").as_deref() != Some(link_id.trim())
             || req_text(&data, "linkState").as_deref() != Some("withdrawn")
@@ -3137,7 +3266,7 @@ impl<T: Transport> HttpServicePort<T> {
             return Err(visit_malformed());
         }
         let page = after_write(
-            self.visit_files_now(job_id, purpose),
+            self.visit_files_now(job_id, purpose).await,
             ServiceError::Unavailable(
                 "Saved, but the visit files could not be re-read. Refresh the job.".into(),
             ),
@@ -3221,6 +3350,38 @@ impl<T: Transport> HttpServicePort<T> {
                     && detail.job.status == status =>
             {
                 Ok(detail.job)
+            }
+            Ok(_) => Err(saved()),
+            Err(ServiceError::Unauthorized) => Err(ServiceError::Unauthorized),
+            Err(_) => Err(saved()),
+        }
+    }
+
+    fn saved_billing(
+        &self,
+        id: &str,
+        version: i64,
+    ) -> Result<BillingReleaseReceipt, ServiceError> {
+        let saved = || {
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".into(),
+            )
+        };
+        match self.job_detail_now(id) {
+            Ok(Some(detail))
+                if detail.job.id == id
+                    && detail.job.version == version
+                    && detail.job.status == "billed" =>
+            {
+                let invoice_href = detail
+                    .billing
+                    .as_ref()
+                    .and_then(billing_of)
+                    .and_then(|billing| billing.invoice_href);
+                Ok(BillingReleaseReceipt {
+                    job: detail.job,
+                    invoice_href,
+                })
             }
             Ok(_) => Err(saved()),
             Err(ServiceError::Unauthorized) => Err(ServiceError::Unauthorized),
@@ -9526,7 +9687,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         expected_version: i64,
         reason: &'a str,
         key: &'a str,
-    ) -> Fut<'a, Job> {
+    ) -> Fut<'a, BillingReleaseReceipt> {
         Box::pin(async move {
             self.check_record(id, "job id is required")?;
             if key.trim().is_empty() {
@@ -9534,7 +9695,7 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
             }
             let body = billing_release_body(id, expected_version, reason)?;
             self.post("", &body, key.trim())?;
-            self.saved_job(id, expected_version + 1, "billed")
+            self.saved_billing(id, expected_version + 1)
         })
     }
 
@@ -10883,12 +11044,58 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         job_id: &'a str,
         purpose: VisitPurpose,
         _expected_version: i64,
-    ) -> Fut<'a, VisitFilesPage> {
-        Box::pin(async move { self.visit_files_now(job_id, purpose) })
+    ) -> VisitFilesFuture<'a> {
+        Box::pin(async move { self.visit_files_now(job_id, purpose).await })
     }
 
     fn visit_files_upload_available<'a>(&'a self) -> Fut<'a, bool> {
-        Box::pin(async move { Ok(self.documents.is_some()) })
+        Box::pin(async move {
+            Ok(self.visit_can_upload())
+        })
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn visit_download_available(&self) -> bool {
+        erpx_client::Browser::field_service_origin_matches(&self.slug, "")
+            && self.context.is_some()
+            && self.context_user.is_some()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn download_visit_file<'a>(
+        &'a self,
+        link: &'a VisitLink,
+        href: &'a str,
+    ) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
+        Box::pin(async move {
+            let (Some(context), Some(actor), Some(bytes)) =
+                (&self.context, self.context_user.as_deref(), link.bytes)
+            else {
+                return false;
+            };
+            if !link.ready()
+                || !link.source_id.as_deref().is_some_and(visit_id_ok)
+                || !(1..=VISIT_UPLOAD_MAX_BYTES).contains(&bytes)
+                || self.visit_file_href(&link.id, false).as_deref() != Some(href)
+            {
+                return false;
+            }
+            erpx_client::visit_download::save_original(
+                &self.slug, context, actor, &link.id, href, &link.media_type, bytes as usize,
+            ).await.is_some()
+        })
+    }
+
+    fn visit_file_href(&self, link_id: &str, preview: bool) -> Option<String> {
+        let link_id = link_id.trim();
+        if self.slug.is_empty() || !visit_id_ok(link_id) {
+            return None;
+        }
+        let variant = if preview { "preview" } else { "original" };
+        Some(self.url(&format!(
+            "/attachment-links/{}/content?variant={variant}",
+            escape(link_id)
+        )))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10900,9 +11107,9 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         file: &'a UploadFile,
         caption: Option<&'a str>,
         key: &'a str,
-    ) -> Fut<'a, VisitFilesPage> {
+    ) -> VisitFilesFuture<'a> {
         Box::pin(async move {
-            self.visit_add_now(job_id, purpose, expected_version, file, caption, key)
+            self.visit_add_now(job_id, purpose, expected_version, file, caption, key).await
         })
     }
 
@@ -10913,8 +11120,8 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         expected_version: i64,
         set_id: &'a str,
         key: &'a str,
-    ) -> Fut<'a, VisitFilesPage> {
-        Box::pin(async move { self.visit_bind_now(job_id, purpose, expected_version, set_id, key) })
+    ) -> VisitFilesFuture<'a> {
+        Box::pin(async move { self.visit_bind_now(job_id, purpose, expected_version, set_id, key).await })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10926,9 +11133,9 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         link_id: &'a str,
         reason: &'a str,
         key: &'a str,
-    ) -> Fut<'a, VisitFilesPage> {
+    ) -> VisitFilesFuture<'a> {
         Box::pin(async move {
-            self.visit_withdraw_now(job_id, purpose, expected_version, link_id, reason, key)
+            self.visit_withdraw_now(job_id, purpose, expected_version, link_id, reason, key).await
         })
     }
 
@@ -11038,6 +11245,35 @@ mod tests {
 
     fn port(stub: Stub) -> HttpServicePort<Stub> {
         HttpServicePort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+    }
+
+    #[test]
+    fn http_visit_file_href_scoped_url_and_id_gate() {
+        let http = port(Stub::new(200, "{}"));
+        assert_eq!(
+            http.visit_file_href("link-1", false).as_deref(),
+            Some(
+                "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/attachment-links/link-1/content?variant=original"
+            )
+        );
+        assert_eq!(
+            http.visit_file_href("link-1", true).as_deref(),
+            Some(
+                "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/attachment-links/link-1/content?variant=preview"
+            )
+        );
+        assert_eq!(
+            http.visit_file_href(" link-1 ", false),
+            http.visit_file_href("link-1", false)
+        );
+        assert_eq!(http.visit_file_href("", false), None);
+        assert_eq!(http.visit_file_href("   ", false), None);
+        assert_eq!(http.visit_file_href("../evil", false), None);
+        assert_eq!(http.visit_file_href("a/b", false), None);
+        assert_eq!(http.visit_file_href("a\\b", false), None);
+        let unscoped =
+            HttpServicePort::new("http://127.0.0.1:4100", "", vec![], Stub::new(200, "{}"));
+        assert_eq!(unscoped.visit_file_href("link-1", false), None);
     }
 
     #[test]
@@ -12641,16 +12877,17 @@ mod tests {
             200,
             r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"open","invoice_id":null}},"context":{}}"#,
         );
-        let job = run(port(stub.clone()).release_billing(
+        let receipt = run(port(stub.clone()).release_billing(
             "job1",
             5,
             "Evidence reviewed and priced",
             "key-billing-1",
         ))
         .expect("job");
-        assert_eq!(job.status, "billed");
-        assert_eq!(job.version, 6);
-        assert!(job.can_release_billing);
+        assert_eq!(receipt.job.status, "billed");
+        assert_eq!(receipt.job.version, 6);
+        assert!(receipt.job.can_release_billing);
+        assert_eq!(receipt.invoice_href, None);
         let calls = stub.calls();
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0].0, "POST");
@@ -12670,6 +12907,43 @@ mod tests {
         assert_eq!(sent["action"], "release-billing");
         assert_eq!(sent["expectedVersion"], 5);
         assert_eq!(calls[1].0, "GET");
+    }
+
+    #[test]
+    fn billing_release_carries_confirmed_invoice_href_with_finance_read() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"released","invoice_id":"field-invoice-k1"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#,
+        );
+        let receipt = run(port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect("receipt");
+        assert_eq!(receipt.job.status, "billed");
+        assert_eq!(
+            receipt.invoice_href.as_deref(),
+            Some("/finance/invoices/field-invoice-k1")
+        );
+    }
+
+    #[test]
+    fn billing_release_withholds_invoice_href_without_finance_read() {
+        let stub = Stub::new(
+            200,
+            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"released","invoice_id":"field-invoice-k1"}},"context":{"companyId":"co1","permissions":["records.read"]}}"#,
+        );
+        let receipt = run(port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect("receipt");
+        assert_eq!(receipt.job.status, "billed");
+        assert_eq!(receipt.invoice_href, None);
     }
 
     #[test]
@@ -17015,13 +17289,39 @@ mod tests {
     }
 
     fn visit_port(stub: StubSeq, bytes: BytesStub) -> HttpServicePort<StubSeq> {
-        seq_port(stub).with_document_transport(Arc::new(bytes))
+        seq_port(stub)
+            .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+            .with_context_user("user1")
+            .with_document_transport(Arc::new(bytes))
     }
 
     fn visit_upload_reply() -> BytesStub {
+        scoped_visit_upload_reply("68248af4994721e8d8c9ea3382fea2a7")
+    }
+
+    fn visit_reservation_text(suffix: &str) -> String {
+        serde_json::json!({
+            "data": {
+                "uploadIntentId": format!("attachment-upload-{suffix}"),
+                "attachmentLinkId": format!("attachment-link-{suffix}"),
+                "uploadUrl": format!("/api/v1/holdings/acme/field-service/uploads/attachment-upload-{suffix}/content"),
+                "expiresAt": 1700001000000_i64,
+            }
+        }).to_string()
+    }
+
+    fn scoped_visit_upload_reply(suffix: &str) -> BytesStub {
         BytesStub::new(
             202,
-            r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","sourceId":"src-1","state":"quarantined","status":"scan_pending"}}"#,
+            &serde_json::json!({
+                "data": {
+                    "uploadIntentId": format!("attachment-upload-{suffix}"),
+                    "attachmentLinkId": format!("attachment-link-{suffix}"),
+                    "sourceId": "src-1",
+                    "state": "quarantined",
+                    "status": "scan_pending",
+                }
+            }).to_string(),
         )
     }
 
@@ -17064,9 +17364,11 @@ mod tests {
 
     #[test]
     fn visit_add_creates_reserves_uploads_and_rereads() {
+        let suffix = "68248af4994721e8d8c9ea3382fea2a7";
+        let reservation = visit_reservation_text(suffix);
         let listed = format!(
             "{{\"data\":[{}]}}",
-            visit_set_text("draft", "draft", "available", "\"src-1\"")
+            visit_set_text("draft", "draft", "available", "\"src-1\"").replace("link-1", &format!("attachment-link-{suffix}"))
         );
         let created = format!("{{\"data\":{}}}", visit_empty_set_text());
         let stub = StubSeq::new(&[
@@ -17074,7 +17376,7 @@ mod tests {
             (201, created.as_str()),
             (
                 201,
-                r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"/api/v1/holdings/acme/field-service/uploads/up-1/content","expiresAt":1700001000000}}"#,
+                reservation.as_str(),
             ),
             (200, listed.as_str()),
         ]);
@@ -17088,7 +17390,7 @@ mod tests {
             "k1",
         ))
         .expect("visit file added");
-        assert_eq!(page.items[0].links[0].id, "link-1");
+        assert_eq!(page.items[0].links[0].id, format!("attachment-link-{suffix}"));
         let calls = stub.calls();
         assert_eq!(calls.len(), 4);
         assert_eq!(calls[0].0, "GET");
@@ -17114,7 +17416,7 @@ mod tests {
         assert_eq!(uploads.len(), 1);
         assert_eq!(
             uploads[0].0,
-            "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/uploads/up-1/content"
+            format!("http://127.0.0.1:4100/api/v1/holdings/acme/field-service/uploads/attachment-upload-{suffix}/content")
         );
         assert_eq!(uploads[0].2, b"bytes".to_vec());
         assert!(uploads[0]
@@ -17126,9 +17428,17 @@ mod tests {
     #[test]
     fn visit_add_reserve_key_binds_media_type_and_caption() {
         fn reserve_key(caption: Option<&str>, media: &str) -> String {
-            let listed = format!(
+            let suffix = match (media, caption) {
+                ("image/jpeg", Some("Arrival")) => "68248af4994721e8d8c9ea3382fea2a7",
+                ("image/jpeg", Some("Other")) => "8ee0047b52b39480d3a2ced888d558b2",
+                ("image/png", Some("Arrival")) => "ae891f4e5ea228b4abf16fc277a769bc",
+                ("image/jpeg", None) => "7a5157a5fd406565eb9bf2978cf4701f",
+                _ => panic!("unexpected reservation fixture"),
+            };
+            let reservation = visit_reservation_text(suffix);
+        let listed = format!(
                 "{{\"data\":[{}]}}",
-                visit_set_text("draft", "draft", "available", "\"src-1\"")
+                visit_set_text("draft", "draft", "available", "\"src-1\"").replace("link-1", &format!("attachment-link-{suffix}"))
             );
             let created = format!("{{\"data\":{}}}", visit_empty_set_text());
             let stub = StubSeq::new(&[
@@ -17136,7 +17446,7 @@ mod tests {
                 (201, created.as_str()),
                 (
                     201,
-                    r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"/api/v1/holdings/acme/field-service/uploads/up-1/content","expiresAt":1700001000000}}"#,
+                    reservation.as_str(),
                 ),
                 (200, listed.as_str()),
             ]);
@@ -17146,7 +17456,7 @@ mod tests {
                 b"bytes".to_vec(),
             )
             .expect("valid visit file");
-            run(visit_port(stub.clone(), visit_upload_reply()).add_visit_file(
+            run(visit_port(stub.clone(), scoped_visit_upload_reply(suffix)).add_visit_file(
                 "job1",
                 VisitPurpose::SitePhoto,
                 3,
@@ -17168,6 +17478,30 @@ mod tests {
         assert_ne!(reserve_key(Some("Other"), "image/jpeg"), first);
         assert_ne!(reserve_key(Some("Arrival"), "image/png"), first);
         assert_ne!(reserve_key(None, "image/jpeg"), first);
+    }
+
+    #[test]
+    fn visit_add_refuses_another_actors_reservation_before_put() {
+        let created = format!("{{\"data\":{}}}", visit_empty_set_text());
+        let reservation = visit_reservation_text("68248af4994721e8d8c9ea3382fea2a7");
+        let stub = StubSeq::new(&[
+            (200, "{\"data\":[]}"),
+            (201, created.as_str()),
+            (201, reservation.as_str()),
+        ]);
+        let bytes = visit_upload_reply();
+        let port = visit_port(stub.clone(), bytes.clone()).with_context_user("user2");
+        let error = run(port.add_visit_file(
+            "job1",
+            VisitPurpose::SitePhoto,
+            3,
+            &visit_file(),
+            Some("Arrival"),
+            "k1",
+        )).expect_err("reservation belongs to user1");
+        assert!(matches!(error, ServiceError::Unavailable(_)));
+        assert_eq!(stub.calls().len(), 3);
+        assert!(bytes.calls().is_empty());
     }
 
     #[test]

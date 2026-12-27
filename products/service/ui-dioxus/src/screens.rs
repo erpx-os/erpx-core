@@ -18,7 +18,8 @@ use crate::port::{
     PartsChart,
     PartsMapping, PartsPrerequisites, PartsReceipt, PartsSetup, Person, PrereqAccountReceipt,
     PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt,
-    Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError, ServicePort,
+    BillingReleaseReceipt, Relation, RequestReceipt, Reservation, SalesIdentity, ServiceError,
+    ServicePort,
     StockMasterReceipt, Support, SupportDetail, TicketReference, UploadFile, VisitFilesPage,
     VisitLink, VisitPurpose, VisitSet, billing_of, consumption_of, history_entry_of, part_row_of,
     visit_file_ok, visit_media_type,
@@ -2152,6 +2153,13 @@ pub fn visit_link_row(link: &VisitLink) -> Row {
     }
 }
 
+pub fn visit_file_download_ok(link: &VisitLink) -> bool {
+    link.ready()
+        && !link.id.trim().is_empty()
+        && link.source_id.as_deref().is_some_and(|id| !id.trim().is_empty())
+        && link.bytes.is_some_and(|size| (1..=crate::port::VISIT_UPLOAD_MAX_BYTES).contains(&size))
+}
+
 pub fn visit_current_set(page: &VisitFilesPage, expected_version: i64) -> Option<VisitSet> {
     page.items
         .iter()
@@ -3730,7 +3738,7 @@ fn billing_release_view(
     reason: &str,
     saving: bool,
     locked: bool,
-    saved: Option<&Job>,
+    saved: Option<&BillingReleaseReceipt>,
     error: Option<&ServiceError>,
     key_error: Option<&str>,
     h: BillingReleaseHandlers,
@@ -3742,7 +3750,12 @@ fn billing_release_view(
             if let Some(done) = saved {
                 div { class: "svc-notice", role: "status",
                     p { class: "svc-notice-title", "Saved" }
-                    p { class: "svc-muted", "{done.status} · version {done.version}. Refresh to reload parts, history and billing." }
+                    p { class: "svc-muted", "{done.job.status} · version {done.job.version}. Refresh to reload parts, history and billing." }
+                    if let Some(href) = &done.invoice_href {
+                        p { class: "svc-muted",
+                            a { href: "{href}", "Review the source invoice" }
+                        }
+                    }
                     div { class: "svc-actions",
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.refresh.call(()), "Refresh job" }
                         button { class: "svc-btn svc-btn-ghost", onclick: move |_| h.dismiss.call(()), "Dismiss" }
@@ -4424,6 +4437,38 @@ fn spare_choice_of<'a>(choices: &'a [SpareChoice], pick: &str) -> Option<&'a Spa
         .find(|choice| format!("{}:{}", choice.warehouse_id, choice.product_id) == pick)
 }
 
+#[component]
+fn VisitDownloadButton(port: SvcPort, link: VisitLink, href: String) -> Element {
+    let mut pending = use_signal(|| false);
+    let mut failed = use_signal(|| false);
+    let name = link.filename.clone();
+    rsx! {
+        button {
+            class: "svc-btn svc-btn-ghost",
+            disabled: pending(),
+            aria_label: "Download {name}",
+            onclick: move |_| {
+                if pending() {
+                    return;
+                }
+                let port = port.0.clone();
+                let link = link.clone();
+                let href = href.clone();
+                pending.set(true);
+                failed.set(false);
+                spawn(async move {
+                    failed.set(!port.download_visit_file(&link, &href).await);
+                    pending.set(false);
+                });
+            },
+            if pending() { "Downloading…" } else { "Download" }
+        }
+        if failed() {
+            span { class: "svc-error", role: "alert", "Download unavailable. Refresh the visit and try again." }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn VisitFilesPanel(
     port: Arc<dyn ServicePort>,
@@ -4887,6 +4932,16 @@ pub fn VisitFilesPanel(
                                         if let Some(caption) = &link.caption {
                                             if !caption.trim().is_empty() {
                                                 div { class: "svc-muted", "{caption}" }
+                                            }
+                                        }
+                                        if visit_file_download_ok(&link) && port.visit_download_available() {
+                                            if let Some(href) = port.visit_file_href(&link.id, false) {
+                                                VisitDownloadButton {
+                                                    key: "{job_version}:{set.id}:{link.id}:{link.created_at}",
+                                                    port: SvcPort(port.clone()),
+                                                    link: link.clone(),
+                                                    href: href,
+                                                }
                                             }
                                         }
                                         if editable && link.link_state == "draft" && link.active() {
@@ -6414,7 +6469,7 @@ fn job_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let waiting = (*got).is_none();
     let got_billing = billing.read();
     let saved_billing = match view((*got_billing).as_ref()) {
-        View::Ready(Some(job)) => Some(job.clone()),
+        View::Ready(Some(receipt)) => Some(receipt.clone()),
         _ => None,
     };
     let billing_error = match view((*got_billing).as_ref()) {
@@ -6500,7 +6555,7 @@ fn job_list_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
         };
     let shown_job = saved_cancel
         .clone()
-        .or_else(|| saved_billing.clone())
+        .or_else(|| saved_billing.as_ref().map(|receipt| receipt.job.clone()))
         .or_else(|| saved_resume.clone())
         .or_else(|| saved_visit_exception.clone())
         .or_else(|| saved_complete.clone())
@@ -7726,7 +7781,7 @@ fn job_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String)
     let got_complete = complete.read();
     let got_billing = billing.read();
     let saved_billing = match view((*got_billing).as_ref()) {
-        View::Ready(Some(job)) => Some(job.clone()),
+        View::Ready(Some(receipt)) => Some(receipt.clone()),
         _ => None,
     };
     let billing_error = match view((*got_billing).as_ref()) {
@@ -7782,7 +7837,7 @@ fn job_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String)
     };
     let shown_job = saved_cancel
         .clone()
-        .or_else(|| saved_billing.clone())
+        .or_else(|| saved_billing.as_ref().map(|receipt| receipt.job.clone()))
         .or_else(|| saved_resume.clone())
         .or_else(|| saved_visit_exception.clone())
         .or_else(|| saved_complete.clone())
@@ -8001,9 +8056,14 @@ fn job_record_body(port: Arc<dyn ServicePort>, holding_slug: String, id: String)
         let mut r = visit;
         r.restart();
     });
-    let keep_completion_on_refresh = complete_error
-        .as_ref()
-        .is_some_and(completion_draft_survives_reload);
+    let keep_completion_on_refresh = {
+        let held = complete_draft.read().clone();
+        work_order_draft_survives_reload(
+            complete_error.as_ref(),
+            held.as_ref().map(|held| held.id.as_str()),
+            &id,
+        )
+    };
     let keep_visit_on_refresh = {
         let held = draft.read().clone();
         work_order_draft_survives_reload(
@@ -20353,6 +20413,28 @@ mod tests {
         assert_eq!(visit_size_text(Some(512)), "512 B");
         assert_eq!(visit_size_text(Some(2048)), "2 KB");
         assert_eq!(visit_size_text(Some(2 * 1024 * 1024)), "2.0 MB");
+    }
+
+    #[test]
+    fn visit_file_download_gate_covers_ready_states() {
+        assert!(visit_file_download_ok(&visit_link("draft", Some("available"))));
+        assert!(visit_file_download_ok(&visit_link("bound", Some("available"))));
+        assert!(!visit_file_download_ok(&visit_link("draft", Some("scanning"))));
+        assert!(!visit_file_download_ok(&visit_link("draft", Some("quarantined"))));
+        assert!(!visit_file_download_ok(&visit_link("withdrawn", Some("available"))));
+        assert!(!visit_file_download_ok(&visit_link("expired", Some("available"))));
+        assert!(!visit_file_download_ok(&visit_link("draft", None)));
+        let mut blank = visit_link("draft", Some("available"));
+        blank.id = "  ".to_owned();
+        assert!(!visit_file_download_ok(&blank));
+        let mut missing = visit_link("bound", Some("available"));
+        missing.bytes = None;
+        assert!(!visit_file_download_ok(&missing));
+        missing.bytes = Some(12);
+        missing.source_id = None;
+        assert!(!visit_file_download_ok(&missing));
+        let source = include_str!("screens.rs");
+        assert!(source.contains("port.visit_file_href(&link.id, false)"));
     }
 
     #[test]

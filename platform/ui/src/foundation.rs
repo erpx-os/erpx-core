@@ -26401,7 +26401,72 @@ impl PartialEq for ServicePort {
     }
 }
 
-fn live_service_port(held: Option<erpx_client::Context>) -> ServicePort {
+#[cfg(not(target_arch = "wasm32"))]
+struct VisitBytes {
+    inner: Live,
+    prefix: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Live {
+    pub fn visit_upload_transport(
+        self,
+        base: &str,
+        slug: &str,
+    ) -> Option<Arc<dyn erpx_service_product_ui::BytesTransport>> {
+        let config = live_config().ok()?;
+        let base = base.trim_end_matches('/');
+        if self.blocked.is_some()
+            || config.slug != slug
+            || config.base.trim_end_matches('/') != base
+            || config.fingerprint != self.fingerprint
+            || !erpx_client::slug(slug)
+            || origin_of(base).as_deref() != Some(base)
+        {
+            return None;
+        }
+        Some(Arc::new(VisitBytes {
+            inner: self,
+            prefix: format!("{base}/api/v1/holdings/{slug}/field-service/uploads/attachment-upload-"),
+        }))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_service_product_ui::BytesTransport for VisitBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        let suffix = url.strip_prefix(&self.prefix)
+            .and_then(|tail| tail.strip_suffix("/content"))
+            .filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
+        let header = |name: &str| {
+            let mut values = headers.iter().filter(|(key, _)| key.eq_ignore_ascii_case(name));
+            match (values.next(), values.next()) {
+                (Some((_, value)), None) => Some(value.as_str()),
+                _ => None,
+            }
+        };
+        if suffix.is_none()
+            || body.is_empty()
+            || body.len() > erpx_service_product_ui::VISIT_UPLOAD_MAX_BYTES as usize
+            || header("content-length").and_then(|v| v.parse::<usize>().ok()) != Some(body.len())
+            || !header("content-type").is_some_and(|value|
+                erpx_service_product_ui::visit_media_type("", Some(value)).as_deref() == Some(value))
+        {
+            return Err("Visit upload refused.".into());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+fn live_service_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> ServicePort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
@@ -26432,9 +26497,22 @@ fn live_service_port(held: Option<erpx_client::Context>) -> ServicePort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    #[cfg(not(target_arch = "wasm32"))]
+    let upload = if context.is_some() && user_id.is_some() {
+        live_transport().visit_upload_transport(&base, &slug)
+    } else {
+        None
+    };
     let mut http = erpx_service_product_ui::HttpServicePort::new(base, slug, headers, transport);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(upload) = upload {
+        http = http.with_document_transport(upload);
+    }
     if let Some(context) = context {
         http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
     }
     ServicePort(Arc::new(http))
 }
@@ -32707,7 +32785,16 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut learn_bound = use_signal(|| state.read().3.clone());
     let mut learn_port = use_signal(|| live_learn_port(state.read().3.clone()));
     let mut recruit_port = use_signal(|| live_recruit_port(state.read().3.clone()));
-    let mut service_port = use_signal(|| live_service_port(state.read().3.clone()));
+    let mut service_port = use_signal(|| {
+        live_service_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut apps_port = use_signal(|| live_apps_port(state.read().3.clone()));
     let mut role_port = use_signal(|| live_role_port(state.read().3.clone()));
     let mut choice_port = use_signal(|| live_choice_port(state.read().3.clone()));
@@ -33115,6 +33202,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         let quality_user_now = user_now.clone();
         let assets_user_now = user_now.clone();
         let support_user_now = user_now.clone();
+        let service_user_now = user_now.clone();
         let pos_user_now = user_now.clone();
         let customer_user_now = user_now.clone();
         let projects_user_now = user_now.clone();
@@ -33145,7 +33233,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
             recruit_port.set(live_recruit_port(held_now.clone()));
-            service_port.set(live_service_port(held_now.clone()));
+            service_port.set(live_service_port(held_now.clone(), service_user_now));
             apps_port.set(live_apps_port(held_now.clone()));
             role_port.set(live_role_port(held_now.clone()));
             choice_port.set(live_choice_port(held_now.clone()));
@@ -37753,6 +37841,27 @@ mod tests {
         let init_end = init_rest
             .find("let mut manufacturing_port")
             .expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn service_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source
+            .find("fn live_service_port(")
+            .expect("service port");
+        let rest = &source[start..];
+        let end = rest.find("enum ServiceScreen").expect("service screen enum");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(source.contains("live_service_port(held_now.clone(), service_user_now)"));
+        let init_start = source
+            .find("let mut service_port = use_signal")
+            .expect("service init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut apps_port").expect("next port init");
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));

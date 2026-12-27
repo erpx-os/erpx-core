@@ -6,6 +6,130 @@ use crate::{
     WorkContext, negotiate_server_api,
 };
 
+pub fn attachment_intent_matches(company: &str, user: &str, key: &str, intent: &str, link: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    if company.is_empty() || user.is_empty() || !crate::wire::valid_command_key(key) {
+        return false;
+    }
+    let mut hash = Sha256::new();
+    hash.update(company.as_bytes());
+    hash.update([0]);
+    hash.update(user.as_bytes());
+    hash.update([0]);
+    hash.update(key.as_bytes());
+    let suffix = hex::encode(&hash.finalize()[..16]);
+    intent == format!("attachment-upload-{suffix}") && link == format!("attachment-link-{suffix}")
+}
+
+pub const FIELD_SERVICE_UPLOAD_MAX_BYTES: usize = 10 * 1024 * 1024;
+
+pub const FIELD_SERVICE_UPLOAD_MEDIA: [&str; 6] = [
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+];
+
+pub fn field_service_upload_intent_ok(intent: &str) -> bool {
+    intent
+        .strip_prefix("attachment-upload-")
+        .is_some_and(|suffix| {
+            suffix.len() == 32
+                && suffix
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        })
+}
+
+pub fn field_service_upload_media_ok(media: &str) -> bool {
+    FIELD_SERVICE_UPLOAD_MEDIA.contains(&media)
+}
+
+pub fn field_service_upload_path(slug: &str, intent: &str) -> Option<String> {
+    (crate::slug(slug) && field_service_upload_intent_ok(intent))
+        .then(|| format!("/api/v1/holdings/{slug}/field-service/uploads/{intent}/content"))
+}
+
+pub fn field_service_upload_url(base: &str, slug: &str, intent: &str) -> Option<String> {
+    let base = base.trim_end_matches('/');
+    if origin_of(base).as_deref() != Some(base) {
+        return None;
+    }
+    Some(format!(
+        "{base}{}",
+        field_service_upload_path(slug, intent)?
+    ))
+}
+
+pub fn field_service_upload_grant_ok(base: &str, slug: &str, intent: &str, grant: &str) -> bool {
+    let Some(path) = field_service_upload_path(slug, intent) else {
+        return false;
+    };
+    if grant == path {
+        return true;
+    }
+    let base = base.trim_end_matches('/');
+    origin_of(base).as_deref() == Some(base) && grant == format!("{base}{path}")
+}
+
+pub fn field_service_upload_origin_ok(slug: &str, origin: &str) -> bool {
+    crate::slug(slug)
+        && origin_of(origin).as_deref() == Some(origin)
+        && origin
+            .strip_prefix("https://")
+            .and_then(crate::slug_for_host)
+            .is_some_and(|known| known == slug)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn visit_actor_ok(actor: &str) -> bool {
+    !actor.is_empty()
+        && actor.len() <= 256
+        && actor.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+}
+
+pub(crate) fn visit_scoped_headers(
+    headers: &[(String, String)],
+) -> Option<Vec<(String, String)>> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (name, value) in headers {
+        let name = name.to_ascii_lowercase();
+        let allowed = HEADER_NAMES.contains(&name.as_str())
+            || name == "x-erpx-context-user"
+            || name == "x-erpx-requested-company";
+        if !allowed {
+            continue;
+        }
+        let token = name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+        if !token
+            || value.is_empty()
+            || value.len() > 8192
+            || !value.bytes().all(|byte| (0x20..=0x7e).contains(&byte))
+            || out.iter().any(|(seen, _)| seen == &name)
+        {
+            return None;
+        }
+        out.push((name, value.clone()));
+    }
+    Some(out)
+}
+
+pub fn field_service_upload_headers(
+    headers: &[(String, String)],
+    media: &str,
+) -> Option<Vec<(String, String)>> {
+    if !field_service_upload_media_ok(media) {
+        return None;
+    }
+    let mut out = visit_scoped_headers(headers)?;
+    out.push(("content-type".to_owned(), media.to_owned()));
+    Some(out)
+}
+
 pub struct TransportResponse {
     pub status: u16,
     pub body: String,
@@ -55,8 +179,170 @@ impl Transport for Browser {
     }
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+pub enum VisitRequest<'a> {
+    List {
+        job: &'a str,
+        purpose: &'a str,
+    },
+    Create,
+    Reserve(&'a str),
+    Bind(&'a str),
+    Withdraw(&'a str),
+    Upload {
+        intent: &'a str,
+        grant: &'a str,
+        media: &'a str,
+        bytes: &'a [u8],
+    },
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl VisitRequest<'_> {
+    fn path(&self, slug: &str, origin: &str) -> Option<String> {
+        if !field_service_upload_origin_ok(slug, origin) || slug == "local" {
+            return None;
+        }
+        let root = format!("/api/v1/holdings/{slug}");
+        let service = format!("{root}/field-service");
+        let segment = |id: &str| {
+            !id.is_empty()
+                && id.len() <= 256
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        };
+        match self {
+            Self::List { job, purpose } if !job.is_empty() && !purpose.is_empty() => Some(format!(
+                "{service}/attachment-sets?targetType=field_service_visit&targetId={}&purposeKey={}&componentKind=record",
+                escape(job),
+                escape(purpose)
+            )),
+            Self::Create => Some(format!("{service}/attachment-sets")),
+            Self::Reserve(set) if segment(set) => {
+                Some(format!("{service}/attachment-sets/{set}/files"))
+            }
+            Self::Bind(set) if segment(set) => Some(format!("{root}/attachment-sets/{set}/bind")),
+            Self::Withdraw(link) if segment(link) => {
+                Some(format!("{root}/attachment-links/{link}/withdraw"))
+            }
+            Self::Upload {
+                intent,
+                grant,
+                media,
+                bytes,
+            } if field_service_upload_grant_ok(origin, slug, intent, grant)
+                && field_service_upload_media_ok(media)
+                && (1..=FIELD_SERVICE_UPLOAD_MAX_BYTES).contains(&bytes.len()) =>
+            {
+                field_service_upload_path(slug, intent)
+            }
+            _ => None,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn visit_init() -> web_sys::RequestInit {
+    let options = web_sys::RequestInit::new();
+    options.set_mode(web_sys::RequestMode::SameOrigin);
+    options.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    options.set_redirect(web_sys::RequestRedirect::Error);
+    options.set_cache(web_sys::RequestCache::NoStore);
+    options.set_referrer("");
+    options
+}
+
 #[cfg(target_arch = "wasm32")]
 impl Browser {
+    pub fn field_service_origin_matches(slug: &str, base: &str) -> bool {
+        web_sys::window().is_some_and(|window| {
+            let origin = window.origin();
+            (base.is_empty() || base == origin)
+                && slug != "local"
+                && field_service_upload_origin_ok(slug, &origin)
+        })
+    }
+
+    pub async fn visit_request(
+        &self,
+        slug: &str,
+        base: &str,
+        context: &Context,
+        actor: &str,
+        request: VisitRequest<'_>,
+        command: Option<(&str, &str)>,
+    ) -> Result<TransportResponse, String> {
+        use web_sys::wasm_bindgen::JsCast;
+        let invalid = || "Invalid visit file request.".to_owned();
+        if !Self::field_service_origin_matches(slug, base) || !visit_actor_ok(actor) {
+            return Err(invalid());
+        }
+        let window = web_sys::window().ok_or_else(invalid)?;
+        let origin = window.origin();
+        let path = request.path(slug, &origin).ok_or_else(invalid)?;
+        let url = format!("{origin}{path}");
+        let mut raw = context.headers();
+        raw.push(("x-erpx-context-user".into(), actor.to_owned()));
+        let options = visit_init();
+        let fields = match (request, command) {
+            (VisitRequest::List { .. }, None) => {
+                options.set_method("GET");
+                visit_scoped_headers(&raw).ok_or_else(invalid)?
+            }
+            (VisitRequest::Upload { media, bytes, .. }, None) => {
+                let fields = field_service_upload_headers(&raw, media).ok_or_else(invalid)?;
+                options.set_method("PUT");
+                let array = web_sys::js_sys::Uint8Array::new_with_length(bytes.len() as u32);
+                array.copy_from(bytes);
+                options.set_body_opt_u8_array(Some(&array));
+                fields
+            }
+            (
+                VisitRequest::Create
+                | VisitRequest::Reserve(_)
+                | VisitRequest::Bind(_)
+                | VisitRequest::Withdraw(_),
+                Some((key, body)),
+            ) if crate::wire::valid_command_key(key)
+                && !body.is_empty()
+                && body.len() <= 65536 =>
+            {
+                let mut fields = visit_scoped_headers(&raw).ok_or_else(invalid)?;
+                fields.push(("content-type".into(), "application/json".into()));
+                fields.push(("idempotency-key".into(), key.to_owned()));
+                options.set_method("POST");
+                options.set_body_opt_str(Some(body));
+                fields
+            }
+            _ => return Err(invalid()),
+        };
+        let headers = web_sys::Headers::new().map_err(|_| invalid())?;
+        for (name, value) in fields {
+            headers.set(&name, &value).map_err(|_| invalid())?;
+        }
+        options.set_headers_headers(&headers);
+        let reply = window
+            .fetch_with_str_and_init(&url, &options)
+            .await
+            .map_err(|_| invalid())?
+            .dyn_into::<web_sys::Response>()
+            .map_err(|_| invalid())?;
+        if reply.redirected() || reply.url() != url || window.origin() != origin {
+            return Err(invalid());
+        }
+        Ok(TransportResponse {
+            status: reply.status(),
+            body: reply
+                .text()
+                .map_err(|_| invalid())?
+                .await
+                .map_err(|_| invalid())?
+                .as_string()
+                .ok_or_else(invalid)?,
+        })
+    }
+
     fn send(
         &self,
         method: &str,
@@ -2205,6 +2491,13 @@ mod tests {
         Transport, TransportResponse, WorkContext, ensure_ok, evaluate_probe, origin_of,
         parse_error, parse_work_context, with_requested_company,
     };
+    use super::{
+        FIELD_SERVICE_UPLOAD_MAX_BYTES, field_service_upload_grant_ok,
+        field_service_upload_headers, field_service_upload_intent_ok,
+        field_service_upload_media_ok, field_service_upload_origin_ok,
+        field_service_upload_path, field_service_upload_url, visit_actor_ok,
+        visit_scoped_headers,
+    };
     use crate::{Inbox, InboxPort, MemoryInbox};
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -2214,6 +2507,306 @@ mod tests {
     type Calls = Rc<RefCell<Vec<Call>>>;
     type Seen = (String, Vec<(String, String)>);
     type Seens = Rc<RefCell<Vec<Seen>>>;
+
+    const VISIT_INTENT: &str = "attachment-upload-ec913115cdfe13ea8a639011104ce575";
+    const VISIT_LINK: &str = "attachment-link-ec913115cdfe13ea8a639011104ce575";
+
+    fn upload_header(name: &str, value: &str) -> (String, String) {
+        (name.to_owned(), value.to_owned())
+    }
+
+    #[test]
+    fn visit_routes_keep_field_custody_and_refuse_invalid_grants() {
+        use super::VisitRequest;
+        let origin = "https://acme.jesadakorn.com";
+        let path = |op: VisitRequest<'_>| op.path("acme", origin);
+        let grant = field_service_upload_path("acme", VISIT_INTENT).unwrap();
+        let body = b"image";
+        assert_eq!(
+            path(VisitRequest::Upload { intent: VISIT_INTENT, grant: &grant, media: "image/jpeg", bytes: body }),
+            Some(grant.clone())
+        );
+        assert!(path(VisitRequest::Upload { intent: VISIT_INTENT, grant: &grant, media: "image/jpeg", bytes: b"" }).is_none());
+        assert!(path(VisitRequest::Upload { intent: VISIT_INTENT, grant: "/files", media: "image/jpeg", bytes: body }).is_none());
+        assert_eq!(path(VisitRequest::Create).as_deref(), Some("/api/v1/holdings/acme/field-service/attachment-sets"));
+        assert_eq!(path(VisitRequest::Reserve("s-1")).as_deref(), Some("/api/v1/holdings/acme/field-service/attachment-sets/s-1/files"));
+        assert_eq!(path(VisitRequest::Bind("s-1")).as_deref(), Some("/api/v1/holdings/acme/attachment-sets/s-1/bind"));
+        assert_eq!(path(VisitRequest::Withdraw("l-1")).as_deref(), Some("/api/v1/holdings/acme/attachment-links/l-1/withdraw"));
+        assert!(path(VisitRequest::Reserve("%2f")).is_none());
+        assert!(path(VisitRequest::Bind("../s-1")).is_none());
+        assert!(path(VisitRequest::Withdraw("l?key=x")).is_none());
+        assert!(VisitRequest::Create.path("northstar", origin).is_none());
+        assert!(path(VisitRequest::List { job: "j&targetId=x", purpose: "site_photo" }).unwrap().contains("j%26targetId%3Dx"));
+    }
+
+    #[test]
+    fn field_service_intent_shape_is_exact() {
+        assert!(field_service_upload_intent_ok(VISIT_INTENT));
+        assert!(!field_service_upload_intent_ok(
+            "attachment-upload-ec913115cdfe13ea8a639011104ce57"
+        ));
+        assert!(!field_service_upload_intent_ok(
+            "attachment-upload-ec913115cdfe13ea8a639011104ce5755"
+        ));
+        assert!(!field_service_upload_intent_ok(
+            "attachment-upload-EC913115CDFE13EA8A639011104CE575"
+        ));
+        assert!(!field_service_upload_intent_ok(
+            "attachment-upload-ec913115cdfe13ea8a639011104ce57g"
+        ));
+        assert!(!field_service_upload_intent_ok(
+            "ec913115cdfe13ea8a639011104ce575"
+        ));
+        assert!(!field_service_upload_intent_ok("attachment-upload-"));
+        assert!(!field_service_upload_intent_ok(""));
+        assert!(!field_service_upload_intent_ok("up-1"));
+    }
+
+    #[test]
+    fn field_service_path_and_url_require_exact_grant_parts() {
+        let path = field_service_upload_path("acme", VISIT_INTENT).expect("valid grant");
+        assert_eq!(
+            path,
+            format!("/api/v1/holdings/acme/field-service/uploads/{VISIT_INTENT}/content")
+        );
+        assert_eq!(field_service_upload_path("Acme", VISIT_INTENT), None);
+        assert_eq!(field_service_upload_path("acme/x", VISIT_INTENT), None);
+        assert_eq!(field_service_upload_path("", VISIT_INTENT), None);
+        assert_eq!(field_service_upload_path("acme", "up-1"), None);
+        let base = "https://acme.jesadakorn.com";
+        assert_eq!(
+            field_service_upload_url(base, "acme", VISIT_INTENT),
+            Some(format!("{base}{path}"))
+        );
+        assert_eq!(
+            field_service_upload_url("https://acme.jesadakorn.com/", "acme", VISIT_INTENT),
+            Some(format!("{base}{path}"))
+        );
+        assert_eq!(
+            field_service_upload_url("https://acme.jesadakorn.com:443", "acme", VISIT_INTENT),
+            None
+        );
+        assert_eq!(field_service_upload_url("", "acme", VISIT_INTENT), None);
+        assert_eq!(
+            field_service_upload_url("https://acme.jesadakorn.com?x=1", "acme", VISIT_INTENT),
+            None
+        );
+    }
+
+    #[test]
+    fn field_service_grant_accepts_only_exact_relative_or_same_base() {
+        let base = "https://acme.jesadakorn.com";
+        let path = field_service_upload_path("acme", VISIT_INTENT).expect("valid grant");
+        assert!(field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            &path
+        ));
+        assert!(field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            &format!("{base}{path}")
+        ));
+        assert!(field_service_upload_grant_ok(
+            "https://acme.jesadakorn.com/",
+            "acme",
+            VISIT_INTENT,
+            &format!("{base}{path}")
+        ));
+        assert!(!field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            &format!("https://evil.example{path}")
+        ));
+        assert!(!field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            &format!("{base}{path}?next=other")
+        ));
+        assert!(!field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            &format!("{path}/")
+        ));
+        assert!(!field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            &path.replace(
+                VISIT_INTENT,
+                "attachment-upload-ec913115cdfe13ea8a639011104ce576"
+            )
+        ));
+        assert!(!field_service_upload_grant_ok(
+            base,
+            "northstar",
+            VISIT_INTENT,
+            &path
+        ));
+        assert!(!field_service_upload_grant_ok(
+            base,
+            "acme",
+            VISIT_INTENT,
+            ""
+        ));
+    }
+
+    #[test]
+    fn field_service_origin_requires_https_holding_for_slug() {
+        assert!(field_service_upload_origin_ok(
+            "acme",
+            "https://acme.jesadakorn.com"
+        ));
+        assert!(!field_service_upload_origin_ok(
+            "northstar",
+            "https://acme.jesadakorn.com"
+        ));
+        assert!(!field_service_upload_origin_ok(
+            "acme",
+            "http://acme.jesadakorn.com"
+        ));
+        assert!(!field_service_upload_origin_ok(
+            "acme",
+            "https://acme.jesadakorn.com:443"
+        ));
+        assert!(!field_service_upload_origin_ok(
+            "acme",
+            "https://acme.jesadakorn.com.evil.example"
+        ));
+        assert!(!field_service_upload_origin_ok(
+            "Acme",
+            "https://acme.jesadakorn.com"
+        ));
+    }
+
+    #[test]
+    fn field_service_media_allowlist_is_exact() {
+        for media in [
+            "application/pdf",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+            "image/heic",
+            "image/heif",
+        ] {
+            assert!(field_service_upload_media_ok(media), "{media}");
+        }
+        assert!(!field_service_upload_media_ok("IMAGE/JPEG"));
+        assert!(!field_service_upload_media_ok("image/jpeg; charset=utf-8"));
+        assert!(!field_service_upload_media_ok("image/gif"));
+        assert!(!field_service_upload_media_ok(""));
+        assert!(!field_service_upload_media_ok(" image/jpeg"));
+    }
+
+    #[test]
+    fn field_service_headers_forward_only_context_and_set_content_type() {
+        let headers = vec![
+            upload_header("X-Erpx-Context-Company", "co1"),
+            upload_header("x-erpx-workspace-branch", "bkk"),
+            upload_header("x-erpx-requested-company", "beacon-co"),
+            upload_header("cookie", "session=secret"),
+            upload_header("authorization", "Bearer secret"),
+            upload_header("content-length", "3"),
+            upload_header("content-type", "text/plain"),
+            upload_header("idempotency-key", "stale"),
+            upload_header("host", "evil.example"),
+            upload_header("x-erpx-context-untrusted", "ignored"),
+        ];
+        assert_eq!(
+            field_service_upload_headers(&headers, "image/jpeg"),
+            Some(vec![
+                upload_header("x-erpx-context-company", "co1"),
+                upload_header("x-erpx-workspace-branch", "bkk"),
+                upload_header("x-erpx-requested-company", "beacon-co"),
+                upload_header("content-type", "image/jpeg"),
+            ])
+        );
+        let duplicate = vec![
+            upload_header("x-erpx-context-company", "co1"),
+            upload_header("X-Erpx-Context-Company", "co2"),
+        ];
+        assert_eq!(field_service_upload_headers(&duplicate, "image/jpeg"), None);
+        let control = vec![upload_header("x-erpx-context-company", "co\n1")];
+        assert_eq!(field_service_upload_headers(&control, "image/jpeg"), None);
+        let empty = vec![upload_header("x-erpx-context-company", "")];
+        assert_eq!(field_service_upload_headers(&empty, "image/jpeg"), None);
+        assert_eq!(field_service_upload_headers(&headers, "text/plain"), None);
+    }
+
+    #[test]
+    fn field_service_intent_matches_deterministic_contract() {
+        assert!(super::attachment_intent_matches(
+            "co-1",
+            "user-1",
+            "command-key-1",
+            VISIT_INTENT,
+            VISIT_LINK,
+        ));
+        assert!(!super::attachment_intent_matches(
+            "co-1",
+            "user-2",
+            "command-key-1",
+            VISIT_INTENT,
+            VISIT_LINK,
+        ));
+        assert!(!super::attachment_intent_matches(
+            "co-1",
+            "user-1",
+            "command-key-2",
+            VISIT_INTENT,
+            VISIT_LINK,
+        ));
+    }
+
+    #[test]
+    fn field_service_max_bytes_matches_service_limit() {
+        assert_eq!(FIELD_SERVICE_UPLOAD_MAX_BYTES, 10 * 1024 * 1024);
+    }
+
+    #[test]
+    fn visit_scoped_headers_forward_only_typed_context() {
+        let headers = vec![
+            upload_header("x-erpx-context-company", "co1"),
+            upload_header("x-erpx-workspace-branch", "bkk"),
+            upload_header("x-erpx-context-user", "user-1"),
+            upload_header("x-erpx-requested-company", "beacon-co"),
+            upload_header("cookie", "session=secret"),
+            upload_header("authorization", "Bearer secret"),
+            upload_header("host", "evil.example"),
+            upload_header("x-erpx-context-role", "admin"),
+            upload_header("x-erpx-context-roles", "admin"),
+            upload_header("x-erpx-context-untrusted", "ignored"),
+            upload_header("content-type", "text/plain"),
+            upload_header("idempotency-key", "stale"),
+        ];
+        assert_eq!(
+            visit_scoped_headers(&headers),
+            Some(vec![
+                upload_header("x-erpx-context-company", "co1"),
+                upload_header("x-erpx-workspace-branch", "bkk"),
+                upload_header("x-erpx-context-user", "user-1"),
+                upload_header("x-erpx-requested-company", "beacon-co"),
+            ])
+        );
+        let duplicate = vec![
+            upload_header("x-erpx-context-company", "co1"),
+            upload_header("X-Erpx-Context-Company", "co2"),
+        ];
+        assert_eq!(visit_scoped_headers(&duplicate), None);
+        let control = vec![upload_header("x-erpx-context-company", "co\n1")];
+        assert_eq!(visit_scoped_headers(&control), None);
+        let empty = vec![upload_header("x-erpx-context-company", "")];
+        assert_eq!(visit_scoped_headers(&empty), None);
+        assert!(visit_actor_ok("user-1"));
+        assert!(!visit_actor_ok(""));
+        assert!(!visit_actor_ok("user\n1"));
+        assert!(!visit_actor_ok(&"u".repeat(257)));
+    }
 
     struct Stub;
 

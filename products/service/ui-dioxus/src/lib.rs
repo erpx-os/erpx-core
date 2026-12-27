@@ -5,7 +5,8 @@ use dioxus::prelude::*;
 
 pub use port::{
     Agreement, AgreementAsset, AgreementNode, AgreementReceipt, AgreementReviewAction,
-    AgreementWorkspace, ApprovedDefaults, Billing, Card, CardAct, CollabPage, CollabReceipt,
+    AgreementWorkspace, ApprovedDefaults, Billing, BillingReleaseReceipt, Card, CardAct,
+    CollabPage, CollabReceipt,
     Consumption, HistoryEntry, PartRow, billing_of, consumption_of, history_entry_of, part_row_of,
     CustomerConfirmation, CustomerCurrency, CustomerPreparation, CustomerReference, DispatchAction,
     DispatchRoster, Exception, ExceptionAction, ExceptionDetail, ExceptionPage,

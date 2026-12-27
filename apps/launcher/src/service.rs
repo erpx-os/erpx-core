@@ -1446,6 +1446,10 @@ pub fn ServiceStandalone() -> Element {
         .with_context(context);
         if let Some(user_id) = held_user.clone() {
             http = http.with_context_user(user_id);
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(upload) = erpx_ui::live_transport().visit_upload_transport(&stand.base, &stand.slug) {
+                http = http.with_document_transport(upload);
+            }
         }
         let built: Arc<dyn ServicePort> = Arc::new(http);
         port_memo.set((key.clone(), Some(built)));
