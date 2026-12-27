@@ -5716,6 +5716,17 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             if matches!(change, TicketChangeInput::Resolve { .. }) && result.status != "resolved" {
                 return Err(malformed("ticket result"));
             }
+            if matches!(change, TicketChangeInput::Reopen { .. }) && result.status != "in_progress" {
+                return Err(malformed("ticket result"));
+            }
+            if matches!(change, TicketChangeInput::Reassign { .. })
+                && !matches!(
+                    result.status.as_str(),
+                    "triage" | "open" | "in_progress" | "waiting_customer" | "resolved"
+                )
+            {
+                return Err(malformed("ticket result"));
+            }
             Ok(result)
         })
     }
@@ -7425,6 +7436,50 @@ mod tests {
             .expect("bound reply result");
         assert_eq!(done.id, "support-portal-response-support-reply-001");
         assert_eq!(done.status, "published");
+    }
+
+    #[test]
+    fn http_reopen_rejects_mismatched_success() {
+        let reopen = TicketChangeInput::Reopen {
+            expected_version: 4,
+            reason: "Customer reports the fault again".to_owned(),
+        };
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"closed","version":5}}"#,
+        ));
+        let err = run(port.change_ticket("t1", &reopen))
+            .expect_err("unreopened success must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"in_progress","version":5}}"#,
+        ));
+        let done = run(port.change_ticket("t1", &reopen)).expect("bound reopen result");
+        assert_eq!(done.status, "in_progress");
+    }
+
+    #[test]
+    fn http_reassign_rejects_mismatched_success() {
+        let reassign = TicketChangeInput::Reassign {
+            expected_version: 4,
+            reason: "Coverage moves to the on-call colleague".to_owned(),
+            owner_id: "u9".to_owned(),
+            due_date: "2026-12-24".to_owned(),
+        };
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"closed","version":5}}"#,
+        ));
+        let err = run(port.change_ticket("t1", &reassign))
+            .expect_err("closed success must fail for reassignment");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"in_progress","version":5}}"#,
+        ));
+        let done = run(port.change_ticket("t1", &reassign)).expect("bound reassign result");
+        assert_eq!(done.status, "in_progress");
     }
 
     #[test]

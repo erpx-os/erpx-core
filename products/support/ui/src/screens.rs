@@ -4136,7 +4136,8 @@ fn ticket_action_panel(
     let mut reason = use_signal(String::new);
     let owner_start = detail.ticket.owner_id.clone();
     let mut owner = use_signal(move || owner_start);
-    let mut due = use_signal(String::new);
+    let due_start = detail.ticket.due_date.clone();
+    let mut due = use_signal(move || due_start);
     let title_start = detail.ticket.title.clone();
     let mut title = use_signal(move || title_start);
     let issue_start = detail.ticket.issue.clone();
@@ -4210,6 +4211,20 @@ fn ticket_action_panel(
         .is_some_and(|(error, change)| ticket_resolve_reopen_conflict(error, &change));
     let conflict_refresh = on_refresh.clone();
     let detail_for_submit = detail.clone();
+    let receipt_owner = match intent.read().clone() {
+        Some(TicketChangeInput::Reassign {
+            owner_id, due_date, ..
+        }) => {
+            let label = detail
+                .recipients
+                .iter()
+                .find(|person| person.id == owner_id.trim())
+                .map(|person| owner_label(&person.name, &person.id))
+                .unwrap_or_else(|| owner_id.trim().to_owned());
+            Some(format!("New owner: {label} · Follow-up due: {due_date}"))
+        }
+        _ => None,
+    };
     rsx! {
         div { class: "sup-actions", aria_label: "Ticket actions",
             p { class: "sup-empty-title", "Ticket actions" }
@@ -4351,6 +4366,9 @@ fn ticket_action_panel(
                     div { class: "sup-done", role: "status",
                         p { class: "sup-empty-title", "Change recorded" }
                         p { class: "sup-muted", "New status: {done.status} (ticket version {done.version})." }
+                        if let Some(line) = &receipt_owner {
+                            p { class: "sup-muted", "{line}" }
+                        }
                         button {
                             class: "sup-btn sup-btn-ghost",
                             type: "button",
