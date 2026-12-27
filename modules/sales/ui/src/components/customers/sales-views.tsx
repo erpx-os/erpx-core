@@ -149,7 +149,7 @@ export async function SalesReportsView({ actor, base, query }: { actor: WorkCont
     ownerId: queryValue(query, "ownerId") || undefined,
   };
   const [report, options] = oasisDemoStagingEnabled(process.env)
-    ? await nativeCrmReport(actor, filters).then(result => [result.data, result.options] as const)
+    ? await nativeCrmReport(actor, filters, await headers()).then(result => [result.data, result.options] as const)
     : await Promise.all([crmAnalytics(actor, legacyCrmReportFilters(filters)), analyticsOptions(actor)]);
   return <section className={styles.section}><AnalyticsReport kind="crm" base={base} report={report} options={options} workspaceHref={canonicalUiHref(`${base}/sales?view=reports`)} /></section>;
 }
