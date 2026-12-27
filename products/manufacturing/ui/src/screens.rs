@@ -594,6 +594,10 @@ pub fn tracking_matches(selected: Option<&str>, loaded_id: Option<&str>) -> bool
     matches!((selected, loaded_id), (Some(selected), Some(loaded_id)) if selected == loaded_id)
 }
 
+pub fn track_moved(want: &Option<String>, seen: &Option<String>) -> bool {
+    matches!(want, Some(want) if seen.as_deref() != Some(want.as_str()))
+}
+
 pub fn recommendation_matches(loaded: Option<&str>, id: &str) -> bool {
     matches!(loaded, Some(loaded) if loaded == id)
 }
@@ -4888,10 +4892,13 @@ pub fn OrderPanel(
     lookup: bool,
     fallback: Access,
 ) -> Element {
-    let mut o_lookup = use_signal(|| initial.clone().unwrap_or_default());
-    let mut o_order = use_signal(|| initial.clone());
+    let mut o_lookup = use_signal(|| {
+        initial.clone().or_else(|| track.clone()).unwrap_or_default()
+    });
+    let mut o_order = use_signal(|| initial.clone().or_else(|| track.clone()));
     let mut live_port = use_signal(|| port.clone());
     let mut nav_initial = use_signal(|| initial.clone());
+    let mut nav_track = use_signal(|| track.clone());
     let o_events = use_resource(move || {
         async move {
             loop {
@@ -5123,7 +5130,10 @@ pub fn OrderPanel(
     });
     let scope_pending = {
         let cur_initial = nav_initial.peek();
-        port_stale(&live_port, &port) || &*cur_initial != &initial
+        let cur_track = nav_track.peek();
+        port_stale(&live_port, &port)
+            || &*cur_initial != &initial
+            || track_moved(&track, &*cur_track)
     };
     let held_uncertain = scope_pending && {
         let o_now = o_intent.read().clone();
@@ -5169,6 +5179,11 @@ pub fn OrderPanel(
     };
     let scope_changed = scope_pending && !held_uncertain;
     if scope_changed {
+        let next_order = if track_moved(&track, &*nav_track.peek()) {
+            track.clone()
+        } else {
+            initial.clone()
+        };
         live_port.set(port.clone());
         clear(o_events);
         clear(o_tracking);
@@ -5176,8 +5191,9 @@ pub fn OrderPanel(
         clear(o_scrap_done);
         clear(x_done);
         nav_initial.set(initial.clone());
-        o_lookup.set(initial.clone().unwrap_or_default());
-        o_order.set(initial.clone());
+        nav_track.set(track.clone());
+        o_lookup.set(next_order.clone().unwrap_or_default());
+        o_order.set(next_order);
         o_intent.set(None);
         o_key.set(String::new());
         o_reason.set(String::new());
@@ -13086,6 +13102,20 @@ mod tests {
         };
         assert!(choices.is_empty());
         assert!(!choices.iter().any(|(op_id, _)| op_id == "op-old"));
+    }
+
+    #[test]
+    fn track_moved_only_for_new_scoped_order() {
+        let seen_none = None::<String>;
+        let seen_old = Some("ord-old".to_owned());
+        let want_none = None::<String>;
+        let want_old = Some("ord-old".to_owned());
+        let want_new = Some("ord-new".to_owned());
+        assert!(track_moved(&want_new, &seen_none));
+        assert!(track_moved(&want_new, &seen_old));
+        assert!(!track_moved(&want_old, &seen_old));
+        assert!(!track_moved(&want_none, &seen_none));
+        assert!(!track_moved(&want_none, &seen_old));
     }
 
     #[test]
