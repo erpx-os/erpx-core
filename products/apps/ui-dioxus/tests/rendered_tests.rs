@@ -29,9 +29,11 @@ use erpx_apps_product_ui::port::{
     ExecutiveShare, ExecutiveSummary, ExecutiveWidget, Fut, HandbookAction, HandbookArticle,
     HandbookCategory, HandbookDetail,
     HandbookEditor, HandbookEditors, HandbookHistory, HandbookPage, HandbookReceipt,
-    HandbookRevision, MembersPage, MenuFieldDef, MenuFieldKind, MsgChannel, MsgMessage,
+    HandbookRevision, InboxPerson, MembersPage, MenuFieldDef, MenuFieldKind, MsgChannel,
+    MsgMessage,
     MsgPerson, MsgRoom, MsgRoomKind, MsgRoomReceipt, MsgTeam, MsgTeamReceipt, Notice,
-    NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
+    InboxSummary, NoticeAudience, NoticePage, Notification, NotificationCategory,
+    NotificationPage,
     FeedActionReceipt, NotificationStateReceipt, NotificationView, Post, PostAudience,
     PostComment, PostDraftReceipt, PostPage, PostRevision, PostStateReceipt, PostedComment,
     PostedNotice, PostedPost,
@@ -297,7 +299,9 @@ fn props(fake: Fake, id: &str) -> RootProps {
 struct Fake {
     posts: Vec<Post>,
     notices: Vec<Notice>,
+    inbox_people: Vec<InboxPerson>,
     notifications: Vec<Notification>,
+    summary: Option<InboxSummary>,
     comments: Vec<PostComment>,
     menus: Vec<PublishedMenuSummary>,
     menu: Option<PublishedMenu>,
@@ -316,6 +320,7 @@ struct Fake {
     alt_notices: Vec<Notice>,
     notice_calls: Arc<Mutex<Vec<String>>>,
     notice_publish_keys: Arc<Mutex<Vec<String>>>,
+    notice_sent_recipients: Arc<Mutex<Vec<String>>>,
     hold_next_notice: Arc<AtomicBool>,
     notice_held: Arc<AtomicBool>,
     notice_wake: Arc<Mutex<Option<Waker>>>,
@@ -333,6 +338,18 @@ impl Fake {
                 delivered: 12,
                 created_at: 30,
             }],
+            inbox_people: vec![
+                InboxPerson {
+                    id: "user-1".to_owned(),
+                    name: "Ada Lovelace".to_owned(),
+                    email: "ada@example.test".to_owned(),
+                },
+                InboxPerson {
+                    id: "user-2".to_owned(),
+                    name: "Bo".to_owned(),
+                    email: String::new(),
+                },
+            ],
             notifications: vec![
                 Notification {
                     id: "n1".to_owned(),
@@ -359,6 +376,7 @@ impl Fake {
                     source_id: "nt1".to_owned(),
                 },
             ],
+            summary: None,
             comments: vec![
                 PostComment {
                     id: "c1".to_owned(),
@@ -431,6 +449,7 @@ impl Fake {
             alt_notices: Vec::new(),
             notice_calls: Arc::new(Mutex::new(Vec::new())),
             notice_publish_keys: Arc::new(Mutex::new(Vec::new())),
+            notice_sent_recipients: Arc::new(Mutex::new(Vec::new())),
             hold_next_notice: Arc::new(AtomicBool::new(false)),
             notice_held: Arc::new(AtomicBool::new(true)),
             notice_wake: Arc::new(Mutex::new(None)),
@@ -1281,6 +1300,52 @@ impl AppsPort for Fake {
         })
     }
 
+    fn list_inbox_people<'a>(&'a self, search: Option<&'a str>) -> Fut<'a, Vec<InboxPerson>> {
+        let needle = search.unwrap_or_default().trim().to_lowercase();
+        let people: Vec<InboxPerson> = self
+            .inbox_people
+            .iter()
+            .filter(|person| {
+                needle.is_empty()
+                    || person.name.to_lowercase().contains(&needle)
+                    || person.email.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(people),
+            }
+        })
+    }
+
+    fn publish_notice_to_recipients<'a>(
+        &'a self,
+        _title: &'a str,
+        _body: &'a str,
+        recipients: &'a [String],
+        key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        self.notice_publish_keys
+            .lock()
+            .unwrap()
+            .push(key.to_owned());
+        *self.notice_sent_recipients.lock().unwrap() = recipients.to_vec();
+        let count = recipients.len() as i64;
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostedNotice {
+                    id: "notice-new".to_owned(),
+                    recipient_count: count,
+                }),
+            }
+        })
+    }
+
     fn list_notifications<'a>(
         &'a self,
         view: NotificationView,
@@ -1326,6 +1391,18 @@ impl AppsPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(receipt),
+            }
+        })
+    }
+
+    fn get_inbox_summary<'a>(&'a self) -> Fut<'a, InboxSummary> {
+        let fail = self.fail.clone();
+        let summary = self.summary.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => summary
+                    .ok_or_else(|| AppsError::Unavailable("inbox summary is unavailable".to_owned())),
             }
         })
     }
@@ -2373,6 +2450,31 @@ fn notice_compose_renders_audience_selector() {
 }
 
 #[test]
+fn notice_compose_renders_named_recipients() {
+    let rendered = render(notice_compose_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Send a notice");
+    assert_has(&rendered, "Named recipients");
+    assert_has(&rendered, "Ada Lovelace");
+    assert_has(&rendered, "ada@example.test");
+    assert_has(&rendered, "Bo");
+}
+
+#[test]
+fn notice_compose_people_failure_keeps_broadcast() {
+    let rendered = render(
+        notice_compose_root,
+        props(
+            Fake::failing(AppsError::Forbidden("notice-denied-511".to_owned())),
+            "",
+        ),
+    );
+    assert_has(&rendered, "Send a notice");
+    assert_has(&rendered, "Whole company");
+    assert_lacks(&rendered, "Named recipients");
+    assert_lacks(&rendered, "Ada Lovelace");
+}
+
+#[test]
 fn notice_list_renders_rows() {
     let rendered = render(notice_list_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Apps · acme");
@@ -2458,6 +2560,29 @@ fn notification_list_denied_hides_rows_and_links() {
     assert_lacks(&rendered, "Gate B closed");
     assert_lacks(&rendered, "/holdings/acme/home");
     assert_lacks(&rendered, "Open: Gate B closed");
+}
+
+#[test]
+fn notification_list_shows_unread_summary_count() {
+    let mut fake = Fake::sample();
+    fake.summary = Some(InboxSummary {
+        unread: 3,
+        work: 1,
+        calendar: 1,
+        mention: 0,
+        notice: 1,
+        system: 0,
+    });
+    let rendered = render(notification_root, props(fake, ""));
+    assert_has(&rendered, "3 unread");
+    assert_has(&rendered, "Gate B closed");
+}
+
+#[test]
+fn notification_list_summary_failure_keeps_rows() {
+    let rendered = render(notification_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Gate B closed");
+    assert_lacks(&rendered, " unread");
 }
 
 #[test]
@@ -3401,6 +3526,11 @@ impl Live {
         self.send("click", Box::new(MouseData::new(ClickData)), idx);
     }
 
+    fn click_field(&mut self, field: &str) {
+        let idx = self.tree.field(field);
+        self.send("click", Box::new(MouseData::new(ClickData)), idx);
+    }
+
     fn showing(&self, needle: &str) -> bool {
         self.tree.text_of(0).contains(needle)
     }
@@ -3651,6 +3781,27 @@ fn notice_retry_after_unknown_result_reuses_the_original_key() {
     assert_eq!(recorded.len(), 2);
     assert!(!recorded[0].is_empty());
     assert_eq!(recorded[0], recorded[1]);
+}
+
+#[test]
+fn notice_to_named_recipients_sends_once_with_picked_people() {
+    let keys = Arc::new(Mutex::new(Vec::new()));
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let mut fake = Fake::sample();
+    fake.notice_publish_keys = Arc::clone(&keys);
+    fake.notice_sent_recipients = Arc::clone(&sent);
+    let mut live = Live::start_notice_compose(fake);
+    live.type_in("app-notice-list-title", "Road closure");
+    live.type_in("app-notice-list-body", "Gate B closed");
+    live.click_field("app-notice-list-recipient-user-1");
+    live.click_field("app-notice-list-recipient-user-2");
+    live.click_button("Send notice");
+    assert!(live.showing("Notice sent to 2 named recipients."));
+    assert_eq!(
+        *sent.lock().unwrap(),
+        vec!["user-1".to_owned(), "user-2".to_owned()]
+    );
+    assert_eq!(keys.lock().unwrap().len(), 1);
 }
 
 #[test]

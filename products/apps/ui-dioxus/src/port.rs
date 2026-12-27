@@ -46,6 +46,13 @@ pub struct NoticePage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxPerson {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostComment {
     pub id: String,
     pub post_id: String,
@@ -80,6 +87,16 @@ pub struct Notification {
 pub struct NotificationPage {
     pub items: Vec<Notification>,
     pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InboxSummary {
+    pub unread: i64,
+    pub work: i64,
+    pub calendar: i64,
+    pub mention: i64,
+    pub notice: i64,
+    pub system: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1434,6 +1451,28 @@ pub trait AppsPort: Send + Sync {
         idempotency_key: &'a str,
     ) -> Fut<'a, PostedNotice>;
 
+    fn list_inbox_people<'a>(&'a self, _search: Option<&'a str>) -> Fut<'a, Vec<InboxPerson>> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "inbox people are unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn publish_notice_to_recipients<'a>(
+        &'a self,
+        _title: &'a str,
+        _body: &'a str,
+        _recipients: &'a [String],
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "named notice recipients are unavailable".to_owned(),
+            ))
+        })
+    }
+
     fn list_notifications<'a>(
         &'a self,
         view: NotificationView,
@@ -1449,6 +1488,14 @@ pub trait AppsPort: Send + Sync {
         archived: Option<bool>,
         idempotency_key: &'a str,
     ) -> Fut<'a, NotificationStateReceipt>;
+
+    fn get_inbox_summary<'a>(&'a self) -> Fut<'a, InboxSummary> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "inbox summary is unavailable".to_owned(),
+            ))
+        })
+    }
 
     fn company_audience(&self) -> Option<String> {
         None
@@ -3072,6 +3119,41 @@ fn post_state_receipt_of(
     })
 }
 
+fn notice_title_body<'a>(title: &'a str, body: &'a str) -> Result<(&'a str, &'a str), AppsError> {
+    let title = title.trim();
+    if title.is_empty() {
+        return Err(AppsError::Invalid("notice title is required".into()));
+    }
+    if title.encode_utf16().count() > 160 {
+        return Err(AppsError::Invalid("notice title is too long".into()));
+    }
+    let body = body.trim();
+    if body.is_empty() {
+        return Err(AppsError::Invalid("notice body is required".into()));
+    }
+    if body.encode_utf16().count() > 5000 {
+        return Err(AppsError::Invalid("notice body is too long".into()));
+    }
+    Ok((title, body))
+}
+
+fn inbox_person_of(row: &Value) -> Option<InboxPerson> {
+    let id = req_str(row, "id")?;
+    if !bounded_text(&id, 180) {
+        return None;
+    }
+    let email = match row.get("email") {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(value)) if value.chars().count() <= 500 => value.clone(),
+        Some(_) => return None,
+    };
+    Some(InboxPerson {
+        id,
+        name: msg_text_of(row, "name", 500)?,
+        email,
+    })
+}
+
 fn posted_notice_of(row: &Value) -> Option<PostedNotice> {
     let id = row.get("id")?.as_str()?;
     if !bounded_text(id, 180) {
@@ -3182,6 +3264,35 @@ fn notification_state_of(
         id: got.to_owned(),
         read_at,
         archived_at,
+    })
+}
+
+fn inbox_summary_of(row: &Value) -> Option<InboxSummary> {
+    let unread = req_int(row, "unread")?;
+    let categories = row.get("categories")?;
+    let work = req_int(categories, "work")?;
+    let calendar = req_int(categories, "calendar")?;
+    let mention = req_int(categories, "mention")?;
+    let notice = req_int(categories, "notice")?;
+    let system = req_int(categories, "system")?;
+    if unread < 0 || work < 0 || calendar < 0 || mention < 0 || notice < 0 || system < 0 {
+        return None;
+    }
+    let total = work
+        .checked_add(calendar)?
+        .checked_add(mention)?
+        .checked_add(notice)?
+        .checked_add(system)?;
+    if unread != total {
+        return None;
+    }
+    Some(InboxSummary {
+        unread,
+        work,
+        calendar,
+        mention,
+        notice,
+        system,
     })
 }
 
@@ -6284,20 +6395,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if self.slug.is_empty() {
                 return Err(AppsError::Invalid("holding slug is required".into()));
             }
-            let title = title.trim();
-            if title.is_empty() {
-                return Err(AppsError::Invalid("notice title is required".into()));
-            }
-            if title.encode_utf16().count() > 160 {
-                return Err(AppsError::Invalid("notice title is too long".into()));
-            }
-            let body = body.trim();
-            if body.is_empty() {
-                return Err(AppsError::Invalid("notice body is required".into()));
-            }
-            if body.encode_utf16().count() > 5000 {
-                return Err(AppsError::Invalid("notice body is too long".into()));
-            }
+            let (title, body) = notice_title_body(title, body)?;
             if audience_id.is_empty() || audience_id.encode_utf16().count() > 160 {
                 return Err(AppsError::Invalid("notice audience is required".into()));
             }
@@ -6308,6 +6406,87 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 "title": title,
                 "body": body,
                 "audience": { "kind": audience.as_str(), "id": audience_id },
+            })
+            .to_string();
+            let reply = self.post_inner("/inbox/notices", &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            posted_notice_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed notice receipt".into()))
+        })
+    }
+
+    fn list_inbox_people<'a>(&'a self, search: Option<&'a str>) -> Fut<'a, Vec<InboxPerson>> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let search = search.map(str::trim).filter(|value| !value.is_empty());
+            if let Some(value) = search {
+                if value.encode_utf16().count() > 160 {
+                    return Err(AppsError::Invalid(
+                        "inbox people search is too long".into(),
+                    ));
+                }
+            }
+            let mut suffix = "/inbox/people".to_owned();
+            if let Some(value) = search {
+                suffix.push_str(&format!("?q={}", escape(value)));
+            }
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| AppsError::Unavailable("missing people list".into()))?;
+            if rows.len() > 100 {
+                return Err(AppsError::Unavailable("malformed people list".into()));
+            }
+            let mut seen = BTreeSet::new();
+            let mut people = Vec::new();
+            for row in rows {
+                let person = inbox_person_of(row)
+                    .ok_or_else(|| AppsError::Unavailable("malformed person row".into()))?;
+                if !seen.insert(person.id.clone()) {
+                    return Err(AppsError::Unavailable("malformed person row".into()));
+                }
+                people.push(person);
+            }
+            Ok(people)
+        })
+    }
+
+    fn publish_notice_to_recipients<'a>(
+        &'a self,
+        title: &'a str,
+        body: &'a str,
+        recipients: &'a [String],
+        idempotency_key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let (title, body) = notice_title_body(title, body)?;
+            if recipients.is_empty()
+                || recipients.len() > 100
+                || recipients.iter().any(|id| {
+                    id.is_empty()
+                        || id.encode_utf16().count() > 160
+                        || id.chars().any(char::is_control)
+                })
+            {
+                return Err(AppsError::Invalid(
+                    "choose up to 100 named recipients".into(),
+                ));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid(
+                    "a valid posting key is required".into(),
+                ));
+            }
+            let sent = serde_json::json!({
+                "title": title,
+                "body": body,
+                "recipients": recipients,
             })
             .to_string();
             let reply = self.post_inner("/inbox/notices", &sent, idempotency_key, true)?;
@@ -6410,6 +6589,15 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             let data = data_of(&reply.body)?;
             notification_state_of(&data, id, read, archived)
                 .ok_or_else(|| AppsError::Unavailable("malformed notification receipt".into()))
+        })
+    }
+
+    fn get_inbox_summary<'a>(&'a self) -> Fut<'a, InboxSummary> {
+        Box::pin(async move {
+            let reply = self.get("/inbox/summary")?;
+            let data = data_of(&reply.body)?;
+            inbox_summary_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed inbox summary".into()))
         })
     }
 
@@ -10133,6 +10321,198 @@ mod menu_tests {
     }
 
     #[test]
+    fn inbox_people_parses_rows_and_request_shape() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":[{"id":"user-1","name":"Ada Lovelace","email":"ada@example.test"},{"id":"user-2","name":"Bo","email":null}]}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let people = run(port.list_inbox_people(Some(" ada "))).expect("inbox people");
+        assert_eq!(people.len(), 2);
+        assert_eq!(people[0].id, "user-1");
+        assert_eq!(people[0].name, "Ada Lovelace");
+        assert_eq!(people[0].email, "ada@example.test");
+        assert_eq!(people[1].id, "user-2");
+        assert_eq!(people[1].email, "");
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "GET");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/people?q=ada"
+        );
+    }
+
+    #[test]
+    fn inbox_people_reject_malformed_payloads() {
+        let stub = Stub::new(vec![reply(200, r#"{"data":{}}"#)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.list_inbox_people(None)),
+            Err(AppsError::Unavailable("missing people list".into()))
+        );
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":[{"id":"user-1","name":"Ada","email":null},{"id":"user-1","name":"Ada Again","email":null}]}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.list_inbox_people(None)),
+            Err(AppsError::Unavailable("malformed person row".into()))
+        );
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert_eq!(
+            run(port.list_inbox_people(Some(&"x".repeat(161)))),
+            Err(AppsError::Invalid(
+                "inbox people search is too long".into()
+            ))
+        );
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn publish_notice_to_recipients_posts_recipients_key_origin_and_checks_receipt() {
+        let stub = Stub::new(vec![reply(
+            201,
+            r#"{"data":{"id":"notice-9","recipientCount":2}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let recipients = vec!["user-1".to_owned(), "user-2".to_owned()];
+        let done = run(port.publish_notice_to_recipients(
+            "  Road closure  ",
+            "  Gate B closed  ",
+            &recipients,
+            "key-00000001",
+        ))
+        .expect("posted recipient notice");
+        assert_eq!(done.id, "notice-9");
+        assert_eq!(done.recipient_count, 2);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "POST");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/notices"
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "idempotency-key" && value == "key-00000001")
+                .count(),
+            1
+        );
+        assert_eq!(
+            logged[0]
+                .2
+                .iter()
+                .filter(|(name, value)| name == "origin" && value == "http://127.0.0.1:4100")
+                .count(),
+            1
+        );
+        let body: Value = serde_json::from_str(&logged[0].3).expect("json body");
+        assert_eq!(body["title"], "Road closure");
+        assert_eq!(body["body"], "Gate B closed");
+        assert_eq!(body["recipients"], serde_json::json!(["user-1", "user-2"]));
+        assert_eq!(body.get("audience"), None);
+    }
+
+    #[test]
+    fn publish_notice_to_recipients_rejects_invalid_without_a_call() {
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let blank: Vec<String> = vec![];
+        assert_eq!(
+            run(port.publish_notice_to_recipients(
+                "Title",
+                "Body",
+                &blank,
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid(
+                "choose up to 100 named recipients".into()
+            ))
+        );
+        let many: Vec<String> = (0..101).map(|index| format!("user-{index}")).collect();
+        assert_eq!(
+            run(port.publish_notice_to_recipients(
+                "Title",
+                "Body",
+                &many,
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid(
+                "choose up to 100 named recipients".into()
+            ))
+        );
+        let empty_id = vec![String::new()];
+        assert_eq!(
+            run(port.publish_notice_to_recipients(
+                "Title",
+                "Body",
+                &empty_id,
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid(
+                "choose up to 100 named recipients".into()
+            ))
+        );
+        let long_id = vec!["x".repeat(161)];
+        assert_eq!(
+            run(port.publish_notice_to_recipients(
+                "Title",
+                "Body",
+                &long_id,
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid(
+                "choose up to 100 named recipients".into()
+            ))
+        );
+        let one = vec!["user-1".to_owned()];
+        assert_eq!(
+            run(port.publish_notice_to_recipients(
+                "   ",
+                "Body",
+                &one,
+                "key-00000001"
+            )),
+            Err(AppsError::Invalid("notice title is required".into()))
+        );
+        assert_eq!(
+            run(port.publish_notice_to_recipients("Title", "Body", &one, "short")),
+            Err(AppsError::Invalid(
+                "a valid posting key is required".into()
+            ))
+        );
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn publish_notice_to_recipients_rejects_malformed_receipt() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"notice-9","recipientCount":-1}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let one = vec!["user-1".to_owned()];
+        assert_eq!(
+            run(port.publish_notice_to_recipients(
+                "Title",
+                "Body",
+                &one,
+                "key-00000001"
+            )),
+            Err(AppsError::Unavailable("malformed notice receipt".into()))
+        );
+    }
+
+    #[test]
     fn set_reaction_posts_active_key_origin_and_checks_receipt() {
         let stub = Stub::new(vec![
             reply(
@@ -10430,6 +10810,63 @@ mod menu_tests {
             Err(AppsError::Invalid("notification cursor is invalid".into()))
         );
         assert_eq!(calls.lock().expect("calls lock").len(), 0);
+    }
+
+    #[test]
+    fn inbox_summary_parses_counts_and_request_shape() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"unread":3,"categories":{"work":1,"calendar":1,"mention":0,"notice":1,"system":0}}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let summary = run(port.get_inbox_summary()).expect("inbox summary");
+        assert_eq!(summary.unread, 3);
+        assert_eq!(summary.work, 1);
+        assert_eq!(summary.calendar, 1);
+        assert_eq!(summary.mention, 0);
+        assert_eq!(summary.notice, 1);
+        assert_eq!(summary.system, 0);
+        let logged = calls.lock().expect("calls lock");
+        assert_eq!(logged.len(), 1);
+        assert_eq!(logged[0].0, "GET");
+        assert_eq!(
+            logged[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/inbox/summary"
+        );
+    }
+
+    #[test]
+    fn inbox_summary_rejects_malformed_payloads() {
+        let cases = [
+            r#"{"data":{"unread":-1,"categories":{"work":0,"calendar":0,"mention":0,"notice":0,"system":0}}}"#,
+            r#"{"data":{"unread":9,"categories":{"work":1,"calendar":1,"mention":0,"notice":1,"system":0}}}"#,
+            r#"{"data":{"unread":3,"categories":{"work":1,"calendar":1,"mention":0,"notice":1}}}"#,
+            r#"{"data":{"unread":3}}"#,
+            r#"{"data":{"unread":"3","categories":{"work":1,"calendar":1,"mention":0,"notice":1,"system":0}}}"#,
+            r#"{"data":{"unread":3,"categories":{"work":1,"calendar":1,"mention":0,"notice":1,"system":-1}}}"#,
+        ];
+        for body in cases {
+            let port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![reply(200, body)]),
+            );
+            assert_eq!(
+                run(port.get_inbox_summary()),
+                Err(AppsError::Unavailable("malformed inbox summary".into()))
+            );
+        }
+        let denied = Stub::new(vec![reply(
+            401,
+            r#"{"error":{"code":"UNAUTHORIZED","message":"Sign in required."}}"#,
+        )]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], denied);
+        assert_eq!(
+            run(port.get_inbox_summary()),
+            Err(AppsError::Unauthorized)
+        );
     }
 
     #[test]

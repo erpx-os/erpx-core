@@ -13,7 +13,7 @@ use crate::feed_actions::{
     shared_feed_action_revision,
 };
 use crate::port::{
-    AppsError, AppsPort, CommentPage, MenuFieldDef, MenuFieldKind, Notice,
+    AppsError, AppsPort, CommentPage, InboxPerson, MenuFieldDef, MenuFieldKind, Notice,
     NoticeAudience, NoticePage, Notification, NotificationCategory, NotificationPage,
     NotificationView, Post, PostComment, PostPage, PublishedMenu, PublishedMenuPage,
     PublishedMenuSummary, SubmittedMenu,
@@ -2509,7 +2509,7 @@ pub fn PostComments(
     }
 }
 
-pub const NOTICE_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this notice may already have been sent. Try again resends exactly this title, body and audience under the same reference, so it cannot send a duplicate. Sending is locked until this resolves; changing workspace scope discards the held reference.";
+pub const NOTICE_UNCERTAIN_LINE: &str = "Result unknown \u{2014} this notice may already have been sent. Try again resends exactly this title, body, audience or recipients under the same reference, so it cannot send a duplicate. Sending is locked until this resolves; changing workspace scope discards the held reference.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoticeIntent {
@@ -2517,6 +2517,7 @@ pub struct NoticeIntent {
     pub body: String,
     pub audience: NoticeAudience,
     pub audience_id: String,
+    pub recipients: Vec<String>,
 }
 
 pub fn same_notice_intent(
@@ -2525,11 +2526,23 @@ pub fn same_notice_intent(
     body: &str,
     audience: NoticeAudience,
     audience_id: &str,
+    recipients: &[String],
 ) -> bool {
     held.title == title
         && held.body == body
         && held.audience == audience
         && held.audience_id == audience_id
+        && held.recipients.as_slice() == recipients
+}
+
+pub fn toggle_notice_recipient(picked: &[String], id: &str) -> Vec<String> {
+    let mut next = picked.to_vec();
+    if let Some(pos) = next.iter().position(|value| value == id) {
+        next.remove(pos);
+    } else {
+        next.push(id.to_owned());
+    }
+    next
 }
 
 pub fn notice_locked(
@@ -2640,6 +2653,7 @@ pub fn NoticeCompose(
     let mut validation = use_signal(String::new);
     let mut sent_notice = use_signal(String::new);
     let mut latched = use_signal(|| false);
+    let mut picked_recipients = use_signal(Vec::<String>::new);
     let first_company = port.company_audience();
     let first_branch = port.branch_audience();
     let first_department = port.department_audience();
@@ -2668,18 +2682,33 @@ pub fn NoticeCompose(
         match request {
             Some(want) => {
                 let held = held_key.peek().clone();
-                p.publish_notice(
-                    &want.title,
-                    &want.body,
-                    want.audience,
-                    &want.audience_id,
-                    &held,
-                )
-                .await
-                .map(Some)
+                if want.recipients.is_empty() {
+                    p.publish_notice(
+                        &want.title,
+                        &want.body,
+                        want.audience,
+                        &want.audience_id,
+                        &held,
+                    )
+                    .await
+                    .map(Some)
+                } else {
+                    p.publish_notice_to_recipients(
+                        &want.title,
+                        &want.body,
+                        &want.recipients,
+                        &held,
+                    )
+                    .await
+                    .map(Some)
+                }
             }
             None => Ok(None),
         }
+    });
+    let people = use_resource(move || async move {
+        let p = live_port.peek().clone();
+        p.list_inbox_people(None).await
     });
     let port_reset = port.clone();
     use_effect(move || {
@@ -2695,11 +2724,14 @@ pub fn NoticeCompose(
         validation.set(String::new());
         sent_notice.set(String::new());
         latched.set(false);
+        picked_recipients.set(Vec::new());
         audience.set(default_notice_audience(
             port_reset.company_audience().as_deref(),
             port_reset.branch_audience().as_deref(),
             port_reset.department_audience().as_deref(),
         ));
+        let mut again_people = people;
+        again_people.restart();
         let mut again = publish;
         again.restart();
     });
@@ -2709,15 +2741,25 @@ pub fn NoticeCompose(
             return;
         };
         match (*got).as_ref() {
-            Some(Ok(Some(_))) => {
+            Some(Ok(Some(receipt))) => {
                 title.set(String::new());
                 body.set(String::new());
-                sent_notice.set(format!(
-                    "Notice sent to {}.",
-                    notice_audience_label(want.audience)
-                ));
+                sent_notice.set(if want.recipients.is_empty() {
+                    format!(
+                        "Notice sent to {}.",
+                        notice_audience_label(want.audience)
+                    )
+                } else if receipt.recipient_count == 1 {
+                    "Notice sent to 1 named recipient.".to_owned()
+                } else {
+                    format!(
+                        "Notice sent to {} named recipients.",
+                        receipt.recipient_count
+                    )
+                });
                 intent.set(None);
                 held_key.set(String::new());
+                picked_recipients.set(Vec::new());
                 latched.set(false);
                 validation.set(String::new());
                 bump_shared_notice_revision(&key_stamp.read().clone());
@@ -2784,6 +2826,12 @@ pub fn NoticeCompose(
     let body_now = body.read().clone();
     let validation_now = validation.read().clone();
     let sent_now = sent_notice.read().clone();
+    let picked_now = picked_recipients.read().clone();
+    let got_people = people.read();
+    let people_now: Vec<InboxPerson> = match (*got_people).as_ref() {
+        Some(Ok(rows)) => rows.clone(),
+        _ => Vec::new(),
+    };
     let do_publish = {
         let locked_now = locked;
         let busy_now = submitting;
@@ -2803,7 +2851,10 @@ pub fn NoticeCompose(
             match notice_draft(&title.read(), &body.read()) {
                 Err(message) => validation.set(message),
                 Ok((title_text, body_text)) => {
-                    let picked = match *audience.read() {
+                    let picked_recipients_now = picked_recipients.read().clone();
+                    let (kind, audience_id) = if !picked_recipients_now.is_empty() {
+                        (NoticeAudience::Company, String::new())
+                    } else if let Some(pair) = (match *audience.read() {
                         Some(NoticeAudience::Company) => company_scope
                             .clone()
                             .map(|id| (NoticeAudience::Company, id)),
@@ -2814,15 +2865,16 @@ pub fn NoticeCompose(
                             .clone()
                             .map(|id| (NoticeAudience::Department, id)),
                         None => None,
-                    };
-                    let Some((kind, audience_id)) = picked else {
+                    }) {
+                        pair
+                    } else {
                         validation.set(
                             "Broadcast needs a company, branch or department in your work context."
                                 .to_owned(),
                         );
                         return;
                     };
-                    let same = matches!(intent.read().as_ref(), Some(want) if same_notice_intent(want, &title_text, &body_text, kind, &audience_id));
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_notice_intent(want, &title_text, &body_text, kind, &audience_id, &picked_recipients_now));
                     if !same || held_key.read().is_empty() {
                         match erpx_client::new_intent_nonce() {
                             Some(key) => held_key.set(key),
@@ -2842,6 +2894,7 @@ pub fn NoticeCompose(
                         body: body_text,
                         audience: kind,
                         audience_id,
+                        recipients: picked_recipients_now,
                     }));
                     let mut next = publish;
                     next.restart();
@@ -2910,6 +2963,45 @@ pub fn NoticeCompose(
             }
             if company_now.is_none() && branch_now.is_none() && department_now.is_none() {
                 p { class: "app-muted app-compose-hint", "Broadcast needs a company, branch or department in your work context." }
+            }
+            if !people_now.is_empty() {
+                div { class: "app-form-field",
+                    p { class: "app-muted", "Named recipients" }
+                    for person in people_now.iter() {
+                        {
+                            let recipient_id = person.id.clone();
+                            rsx! {
+                                label {
+                                    key: "{person.id}",
+                                    class: "app-check",
+                                    input {
+                                        id: format!("app-notice-{surface}-recipient-{recipient_id}"),
+                                        r#type: "checkbox",
+                                        checked: picked_now.iter().any(|id| id == &recipient_id),
+                                        disabled: submitting || locked,
+                                        onclick: move |_| {
+                                            if submitting || locked {
+                                                return;
+                                            }
+                                            let current = picked_recipients.peek().clone();
+                                            picked_recipients.set(toggle_notice_recipient(
+                                                &current,
+                                                &recipient_id,
+                                            ));
+                                            held_key.set(String::new());
+                                            sent_notice.set(String::new());
+                                        },
+                                    }
+                                    if person.email.is_empty() {
+                                        " {person.name}"
+                                    } else {
+                                        " {person.name} \u{00b7} {person.email}"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
             div { class: "app-form-field",
                 label { r#for: "{title_id}", "Notice title" }
@@ -3370,6 +3462,11 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
             None => Ok(None),
         }
     });
+    let summary = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = key_stamp.read().clone();
+        (stamp, p.get_inbox_summary().await)
+    });
     use_effect(move || {
         let current = key_stamp.read().clone();
         if *applied_stamp.read() == current {
@@ -3387,6 +3484,8 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
         next.restart();
         let mut again = apply;
         again.restart();
+        let mut tally = summary;
+        tally.restart();
     });
     use_effect(move || {
         let got = list.read().clone();
@@ -3442,6 +3541,8 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
                 held_key.set(String::new());
                 latched.set(false);
                 validation.set(String::new());
+                let mut tally = summary;
+                tally.restart();
             }
             Some(Err(error)) => {
                 let was = *latched.read();
@@ -3501,6 +3602,12 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
     let ready = items_page.is_some();
     let denied = list_cleared(list_error.as_ref());
     let loaded = items_page.as_ref().map(|page| page.items.len()).unwrap_or(0);
+    let got_summary = summary.read();
+    let summary_stamp = key_stamp.read().clone();
+    let unread_now = match (*got_summary).as_ref() {
+        Some((stamp, Ok(counts))) if *stamp == summary_stamp && !denied => Some(counts.unread),
+        _ => None,
+    };
     let items: Vec<Notification> = if denied {
         Vec::new()
     } else {
@@ -3551,6 +3658,8 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
     let retry_list = Callback::new(move |_: ()| {
         let mut next = list;
         next.restart();
+        let mut tally = summary;
+        tally.restart();
     });
     let load_more = Callback::new(move |_: ()| {
         let next = *want_pages.read() + 1;
@@ -3570,6 +3679,8 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
         next.restart();
         let mut again = apply;
         again.restart();
+        let mut tally = summary;
+        tally.restart();
     });
     let pick_view = {
         let reset_list = reset_list.clone();
@@ -3698,6 +3809,9 @@ pub fn NotificationList(port: Arc<dyn AppsPort>, holding_slug: String) -> Elemen
     rsx! {
         section { class: "app-card", aria_label: "Notifications",
             h2 { class: "app-h2", "Notifications" }
+            if let Some(unread) = unread_now.filter(|count| *count > 0) {
+                p { class: "app-muted", "{unread} unread" }
+            }
             div { class: "app-scope-row", role: "group", aria_label: "Notification view",
                 for (label, value) in [("Unread", NotificationView::Unread), ("All", NotificationView::All)] {
                     button {

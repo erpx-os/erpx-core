@@ -49,7 +49,8 @@ use erpx_apps_product_ui::port::{
     ExecutiveReport, ExecutiveRevision, ExecutiveShare, ExecutiveSummary, ExecutiveWidget, Fut,
     HANDBOOK_MAX_VERSION, HandbookAction,
     HandbookArticle, HandbookCategory, HandbookDetail, HandbookEditor, HandbookEditors,
-    HandbookHistory, HandbookPage, HandbookReceipt, HandbookRevision, HttpAppsPort, MSG_MAX_SEQ,
+    HandbookHistory, HandbookPage, HandbookReceipt, HandbookRevision, HttpAppsPort, InboxPerson,
+    MSG_MAX_SEQ,
     FeedActionReceipt, MembersPage, MenuFieldDef, MenuFieldKind, MsgChannel, MsgMessage, MsgPerson,
     MsgRoom, MsgRoomKind, MsgRoomReceipt, MsgTeam, MsgTeamReceipt, Notice, NoticeAudience,
     NoticePage, Notification, NotificationCategory, NotificationPage, NotificationStateReceipt,
@@ -69,6 +70,7 @@ use erpx_apps_product_ui::screens::{
     notice_revision_of, notice_rows, notification_rows, notification_state_line,
     notifications_cursor, parse_field, post_rows, reaction_label, reply_escape_clears, retryable,
     same_action_intent, same_comment_intent, same_menu_intent, same_notice_intent,
+    toggle_notice_recipient,
     menu_entry, restore_entry, same_notification_intent, scoped_menus, state_locked,
 };
 use erpx_apps_product_ui::staff::{
@@ -209,6 +211,7 @@ impl Transport for Rec {
 struct Mock {
     posts: Vec<Post>,
     notices: Vec<Notice>,
+    inbox_people: Vec<InboxPerson>,
     notifications: Vec<Notification>,
     stories: Vec<Story>,
     revisions: Vec<PostRevision>,
@@ -255,6 +258,18 @@ impl Mock {
                 delivered: 12,
                 created_at: 30,
             }],
+            inbox_people: vec![
+                InboxPerson {
+                    id: "user-1".to_owned(),
+                    name: "Ada Lovelace".to_owned(),
+                    email: "ada@example.test".to_owned(),
+                },
+                InboxPerson {
+                    id: "user-2".to_owned(),
+                    name: "Bo".to_owned(),
+                    email: String::new(),
+                },
+            ],
             notifications: vec![
                 Notification {
                     id: "n1".to_owned(),
@@ -939,6 +954,47 @@ impl AppsPort for Mock {
                 None => Ok(PostedNotice {
                     id: "notice-new".to_owned(),
                     recipient_count: 3,
+                }),
+            }
+        })
+    }
+
+    fn list_inbox_people<'a>(&'a self, search: Option<&'a str>) -> Fut<'a, Vec<InboxPerson>> {
+        let needle = search.unwrap_or_default().trim().to_lowercase();
+        let people: Vec<InboxPerson> = self
+            .inbox_people
+            .iter()
+            .filter(|person| {
+                needle.is_empty()
+                    || person.name.to_lowercase().contains(&needle)
+                    || person.email.to_lowercase().contains(&needle)
+            })
+            .cloned()
+            .collect();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(people),
+            }
+        })
+    }
+
+    fn publish_notice_to_recipients<'a>(
+        &'a self,
+        _title: &'a str,
+        _body: &'a str,
+        recipients: &'a [String],
+        _key: &'a str,
+    ) -> Fut<'a, PostedNotice> {
+        let count = recipients.len() as i64;
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(PostedNotice {
+                    id: "notice-new".to_owned(),
+                    recipient_count: count,
                 }),
             }
         })
@@ -3091,6 +3147,7 @@ fn notice_locked_holds_only_uncertain_outcomes_with_the_same_key() {
         body: "Body".to_owned(),
         audience: NoticeAudience::Branch,
         audience_id: "b-1".to_owned(),
+        recipients: vec![],
     };
     let down = AppsError::Unavailable("down".to_owned());
     assert!(notice_locked(Some(&held), "key-0001", Some(&down), false));
@@ -3114,28 +3171,101 @@ fn notice_locked_holds_only_uncertain_outcomes_with_the_same_key() {
         "Hi",
         "Body",
         NoticeAudience::Branch,
-        "b-1"
+        "b-1",
+        &[]
     ));
     assert!(!same_notice_intent(
         &held,
         "Hi",
         "Body",
         NoticeAudience::Company,
-        "b-1"
+        "b-1",
+        &[]
     ));
     assert!(!same_notice_intent(
         &held,
         "Hi",
         "Changed",
         NoticeAudience::Branch,
-        "b-1"
+        "b-1",
+        &[]
     ));
     assert!(!same_notice_intent(
         &held,
         "Hi",
         "Body",
         NoticeAudience::Branch,
-        "b-2"
+        "b-2",
+        &[]
+    ));
+    assert!(!same_notice_intent(
+        &held,
+        "Hi",
+        "Body",
+        NoticeAudience::Branch,
+        "b-1",
+        &["user-1".to_owned()]
+    ));
+}
+
+#[test]
+fn mock_inbox_people_and_recipient_notice_round_trip_and_helpers() {
+    let mock = Mock::sample();
+    let people = run(mock.list_inbox_people(Some(" ada "))).expect("inbox people");
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].id, "user-1");
+    assert_eq!(people[0].email, "ada@example.test");
+    let all = run(mock.list_inbox_people(None)).expect("all inbox people");
+    assert_eq!(all.len(), 2);
+    let recipients = vec!["user-1".to_owned(), "user-2".to_owned()];
+    let done = run(mock.publish_notice_to_recipients(
+        "Title",
+        "Body",
+        &recipients,
+        "key-00000001",
+    ))
+    .expect("recipient notice");
+    assert_eq!(done.id, "notice-new");
+    assert_eq!(done.recipient_count, 2);
+    let mut failing = Mock::sample();
+    failing.fail = Some(AppsError::Unavailable("down".to_owned()));
+    assert_eq!(
+        run(failing.list_inbox_people(None)),
+        Err(AppsError::Unavailable("down".to_owned()))
+    );
+    assert_eq!(
+        toggle_notice_recipient(&[], "user-1"),
+        vec!["user-1".to_owned()]
+    );
+    assert_eq!(
+        toggle_notice_recipient(
+            &["user-1".to_owned(), "user-2".to_owned()],
+            "user-1"
+        ),
+        vec!["user-2".to_owned()]
+    );
+    let held = NoticeIntent {
+        title: "Title".to_owned(),
+        body: "Body".to_owned(),
+        audience: NoticeAudience::Company,
+        audience_id: String::new(),
+        recipients: recipients.clone(),
+    };
+    assert!(same_notice_intent(
+        &held,
+        "Title",
+        "Body",
+        NoticeAudience::Company,
+        "",
+        &recipients
+    ));
+    assert!(!same_notice_intent(
+        &held,
+        "Title",
+        "Body",
+        NoticeAudience::Company,
+        "",
+        &[]
     ));
 }
 
@@ -4322,13 +4452,15 @@ fn write_notice_local_validation_and_lock_matrix() {
         body: "Body".to_owned(),
         audience: NoticeAudience::Branch,
         audience_id: "b-1".to_owned(),
+        recipients: vec![],
     };
     assert!(!same_notice_intent(
         &held,
         "Changed title",
         "Body",
         NoticeAudience::Branch,
-        "b-1"
+        "b-1",
+        &[]
     ));
     assert!(!notice_locked(
         Some(&held),
@@ -4414,6 +4546,7 @@ fn write_notice_http_validation_forbidden_and_unavailable() {
         body: "Body".to_owned(),
         audience: NoticeAudience::Company,
         audience_id: "co1".to_owned(),
+        recipients: vec![],
     };
     let port = http(Rec::postable(
         403,
@@ -5072,6 +5205,7 @@ fn write_http_transport_unavailable_for_every_write() {
         body: "Body".to_owned(),
         audience: NoticeAudience::Company,
         audience_id: "co1".to_owned(),
+        recipients: vec![],
     };
     assert!(notice_locked(
         Some(&held_notice),
@@ -6942,6 +7076,7 @@ fn notice_retry_reuses_key_and_keeps_selection_until_denied_reload() {
         body,
         audience: NoticeAudience::Branch,
         audience_id: "bkk".to_owned(),
+        recipients: vec![],
     };
     let rec = Rec::post_unavailable("connection refused");
     let port = http(rec.clone());
@@ -6969,7 +7104,8 @@ fn notice_retry_reuses_key_and_keeps_selection_until_denied_reload() {
         "Road closure",
         "Gate B closed",
         NoticeAudience::Branch,
-        "bkk"
+        "bkk",
+        &[]
     ));
     let second = run(port.publish_notice(
         &held.title,
