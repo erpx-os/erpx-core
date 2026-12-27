@@ -3,6 +3,7 @@
 //! The browser supplies bounded presentation values only. Current Account
 //! authority, source visibility, same-person policy and the command receipt
 //! remain composition responsibilities behind the HTTP backend.
+use crate::domain::portal::js_trim;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +16,9 @@ fn invalid(code: &'static str, message: &'static str) -> BusinessError {
 }
 
 fn bounded_text(value: &str, minimum: usize, maximum: usize) -> bool {
-    let scalars = value.chars().count();
-    scalars >= minimum && scalars <= maximum && !value.chars().any(char::is_control)
+    value.chars().count() <= maximum
+        && !value.chars().any(char::is_control)
+        && js_trim(value).chars().count() >= minimum
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -224,6 +226,21 @@ mod tests {
         assert!(bounded_text(&"é".repeat(4000), NOTE_BODY_MIN, NOTE_BODY_MAX));
         assert!(!bounded_text(&"é".repeat(4001), NOTE_BODY_MIN, NOTE_BODY_MAX));
         assert!(!bounded_text("ée", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("   ", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("  ab  ", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(bounded_text("  Bounded note  ", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("\tBounded note\t", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text("Bounded\nnote", NOTE_BODY_MIN, NOTE_BODY_MAX));
+        assert!(!bounded_text(
+            &format!(" {} ", "é".repeat(4001)),
+            NOTE_BODY_MIN,
+            NOTE_BODY_MAX
+        ));
+        assert!(!bounded_text(
+            &format!(" {} ", "é".repeat(4000)),
+            NOTE_BODY_MIN,
+            NOTE_BODY_MAX
+        ));
         let mut input = CreateCustomerNoteInput {
             order_id: Some("é".repeat(200)),
             customer_id: None,

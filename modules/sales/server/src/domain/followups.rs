@@ -159,7 +159,7 @@ fn is_js_whitespace(candidate: char) -> bool {
 /// Mirrors TS `boundedText`: JS-trim must be identity (no surrounding JS
 /// whitespace) and the UTF-16 length must fit `min..=max`. Interior controls
 /// are allowed, exactly as in TS.
-fn valid_text(value: &str, min: usize, max: usize) -> bool {
+pub(super) fn valid_text(value: &str, min: usize, max: usize) -> bool {
     if !(min..=max).contains(&value.encode_utf16().count()) {
         return false;
     }

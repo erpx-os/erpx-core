@@ -193,6 +193,21 @@ impl TalentApplicationCommandRepository for Fake {
         })
     }
 
+    fn reassignment_owner_eligible<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        row: &'a ApplicationRow,
+        owner: &'a str,
+        now: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            assert_eq!(actor.company_id.as_str(), row.company_id);
+            assert_eq!(row.requisition_id, "talent-req-1");
+            assert_eq!(now, NOW);
+            Ok(self.owner && owner != "departed")
+        })
+    }
+
     fn accepted_proposal<'a>(
         &'a mut self,
         _: &'a TalentActor,
@@ -466,6 +481,38 @@ async fn application_transitions_are_cas_and_candidate_bound() {
     .await
     .unwrap_err();
     assert_eq!(blocked.code, "TALENT_CANDIDATE_PROCESSING_BLOCKED");
+}
+
+#[tokio::test]
+async fn terminal_reassignment_requires_an_ineligible_current_owner() {
+    for status in ["accepted", "rejected", "withdrawn"] {
+        for owner in ["owner", "departed"] {
+            let mut fake = Fake::ready();
+            fake.application = Some(application_row(status, 3, owner));
+            let result = change_application(
+                &mut fake,
+                &recruiter(),
+                &key("talent-application-rescue-0001"),
+                "talent-application-talent-application-test-0001",
+                &ApplicationChange {
+                    action: ApplicationAction::Reassign,
+                    expected_version: 3,
+                    reason: "Owner left the recruitment team".into(),
+                    owner_id: Some("new-owner".into()),
+                },
+                TODAY,
+                NOW,
+            )
+            .await;
+            if owner == "departed" {
+                assert_eq!(result.unwrap()["status"], status);
+                assert_eq!(fake.commits.lock().unwrap().len(), 1);
+            } else {
+                assert_eq!(result.unwrap_err().code, "TALENT_APPLICATION_CHANGED");
+                assert!(fake.commits.lock().unwrap().is_empty());
+            }
+        }
+    }
 }
 
 #[tokio::test]

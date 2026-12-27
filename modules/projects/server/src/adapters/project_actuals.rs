@@ -314,6 +314,24 @@ impl ProjectActualsCommandRepository for PgProjectActualsCommands<'_> {
         })
     }
 
+    fn same_person<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        user_id: &'a str,
+        other_id: &'a str,
+    ) -> ProjectActualsFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            serializable_checked(&mut *self.connection).await?;
+            let same: bool = sqlx::query_scalar("SELECT iam_same_person($1,$2,$3)")
+                .bind(user_id)
+                .bind(other_id)
+                .bind(company.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?;
+            Ok(same)
+        })
+    }
+
     fn work_log_for_date<'a>(
         &'a mut self,
         company: &'a CompanyId,

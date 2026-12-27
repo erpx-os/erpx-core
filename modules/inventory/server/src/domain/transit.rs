@@ -620,6 +620,12 @@ pub fn plan_receive(
         ));
     }
     require_identity(&input.evidence, 5, MAX_EVIDENCE, "EVIDENCE_REQUIRED")?;
+    if !valid_date(&input.date) {
+        return Err(invalid(
+            "RECEIPT_DATE_INVALID",
+            "Use a valid receipt date.",
+        ));
+    }
     let transit = &source.transit;
     // Retained order: `receiver(a, d)` runs right after the scoped detail
     // read and schema validation, before the dispatch-date, duplicate-line
@@ -689,6 +695,12 @@ pub fn plan_loss_request(
 ) -> Result<TransitLossPlan, BusinessError> {
     require_attachments(&input.attachment_set_ids)?;
     require_identity(&input.evidence, 5, MAX_EVIDENCE, "EVIDENCE_REQUIRED")?;
+    if !valid_date(&input.date) {
+        return Err(invalid(
+            "RECEIPT_DATE_INVALID",
+            "Use a valid discrepancy date.",
+        ));
+    }
     let transit = &source.transit;
     // Retained order: `requestTransitLoss` runs the same `receiver(a, d)`
     // right after the scoped detail read and schema validation, before
@@ -755,6 +767,9 @@ pub fn plan_loss_decision(
     has_branch: bool,
 ) -> Result<TransitLossDecisionPlan, BusinessError> {
     require_identity(&input.evidence, 5, MAX_EVIDENCE, "EVIDENCE_REQUIRED")?;
+    if !valid_date(&input.date) {
+        return Err(invalid("LOSS_DATE_INVALID", "Use a valid decision date."));
+    }
     let transit = &source.transit;
     require_version(input.expected_version, transit.version)?;
     let proposal = source
@@ -1321,6 +1336,71 @@ mod tests {
                 .unwrap_err()
                 .code,
             "TRANSIT_SOURCE_CHANGED"
+        );
+    }
+
+    #[test]
+    fn transit_outcomes_require_calendar_valid_dates() {
+        let mut source = source("in_transit");
+        source.transit.dispatch_date = Some("2026-11-01".into());
+        source.events.push(TransitEvent {
+            id: "proposal".into(),
+            line_id: Some("line-1".into()),
+            kind: "loss_requested".into(),
+            quantity_milli: 1_000,
+            movement_date: "2026-11-03".into(),
+            actor_id: "receiver".into(),
+            proposal_id: None,
+            resolved: false,
+        });
+        let receive = TransitReceiveInput {
+            expected_version: 2,
+            expected_transfer_version: None,
+            attachment_set_ids: vec![],
+            date: "2026-11-31".into(),
+            evidence: "Received in good condition".into(),
+            lines: vec![TransitReceiveLineInput {
+                line_id: "line-1".into(),
+                quantity: "4.000".into(),
+                allocations: vec![allocation("a", "1.000"), allocation("b", "3.000")],
+            }],
+        };
+        assert_eq!(
+            plan_receive(&source, &receive, "receiver", &[])
+                .unwrap_err()
+                .code,
+            "RECEIPT_DATE_INVALID"
+        );
+        let loss = TransitLossInput {
+            expected_version: 2,
+            expected_transfer_version: None,
+            attachment_set_ids: vec![],
+            date: "2026-11-31".into(),
+            line_id: "line-1".into(),
+            quantity: "1.000".into(),
+            allocations: vec![allocation("a", "1.000")],
+            evidence: "One case missing at seal".into(),
+        };
+        assert_eq!(
+            plan_loss_request(&source, &loss, "receiver", &[])
+                .unwrap_err()
+                .code,
+            "RECEIPT_DATE_INVALID"
+        );
+        let decision = TransitLossDecisionInput {
+            expected_version: 2,
+            date: "2026-11-31".into(),
+            proposal_id: "proposal".into(),
+            decision: TransitLossDecision::Approve,
+            expense_account_id: Some("expense".into()),
+            period_id: Some("period".into()),
+            evidence: "Approved shrinkage".into(),
+        };
+        assert_eq!(
+            plan_loss_decision(&source, &decision, &[], "finance", &[], false)
+                .unwrap_err()
+                .code,
+            "LOSS_DATE_INVALID"
         );
     }
 

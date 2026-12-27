@@ -412,6 +412,13 @@ pub fn plan_change(
                 200,
             )?;
             version(*expected_capability_version)?;
+            require_status(snapshot, SessionStatus::Approved)?;
+            if expired {
+                return Err(conflict(
+                    "SUPPORT_SESSION_EXPIRED",
+                    "This temporary session has expired.",
+                ));
+            }
             (
                 SessionStatus::Approved,
                 snapshot.reviewed_by.clone(),
@@ -741,6 +748,20 @@ mod tests {
         assert_eq!(plan.capability_id.as_deref(), Some("support-capability-1"));
         assert_eq!(plan.expected_capability_version, Some(1));
         assert_eq!(plan.session_event(), None);
+        let mut pending = snapshot(SessionStatus::Pending);
+        pending.version = 2;
+        assert_eq!(
+            plan_change(&manager, &pending, &revoke, 300)
+                .unwrap_err()
+                .code,
+            "SUPPORT_SESSION_STATE_CHANGED"
+        );
+        assert_eq!(
+            plan_change(&manager, &reviewed, &revoke, 1_000)
+                .unwrap_err()
+                .code,
+            "SUPPORT_SESSION_EXPIRED"
+        );
     }
 
     #[test]

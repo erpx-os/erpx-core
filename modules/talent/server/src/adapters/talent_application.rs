@@ -502,6 +502,37 @@ impl TalentApplicationCommandRepository for PgTalentApplications<'_> {
         })
     }
 
+    fn reassignment_owner_eligible<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        row: &'a ApplicationRow,
+        owner: &'a str,
+        now: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            let (branch, department) = scope(actor);
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM assignments x WHERE x.company_id=r.company_id \
+                 AND x.user_id=$3 AND iam_assignment_active(x.id,$4) \
+                 AND iam_principal_active(x.user_id,x.company_id,$4) \
+                 AND (x.scope_kind='holding' OR (x.scope_kind='branch' AND x.scope_node_id=r.branch_id) \
+                 OR (x.scope_kind='department' AND x.scope_node_id=r.department_id))) \
+                 FROM talent_requisitions r WHERE r.company_id=$1 AND r.id=$2 \
+                 AND ($5::text IS NULL OR r.branch_id=$5) \
+                 AND ($6::text IS NULL OR r.department_id=$6) FOR SHARE OF r",
+            )
+            .bind(actor.company_id.as_str())
+            .bind(&row.requisition_id)
+            .bind(owner)
+            .bind(now)
+            .bind(branch)
+            .bind(department)
+            .fetch_one(&mut *self.connection)
+            .await?)
+        })
+    }
+
     fn accepted_proposal<'a>(
         &'a mut self,
         actor: &'a TalentActor,

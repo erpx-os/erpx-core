@@ -807,10 +807,25 @@ pub fn application_change_plan(
     key: &str,
     now: i64,
 ) -> Result<ApplicationChangePlan, BusinessError> {
+    application_change_with_owner(row, input, key, now, None)
+}
+
+pub(crate) fn application_change_with_owner(
+    row: &ApplicationRow,
+    input: &ValidatedApplicationChange,
+    key: &str,
+    now: i64,
+    current_owner_eligible: Option<bool>,
+) -> Result<ApplicationChangePlan, BusinessError> {
     if input.expected_version != row.version {
         return Err(application_changed());
     }
     let status = if input.action == ApplicationAction::Reassign {
+        match row.status.as_str() {
+            "applied" | "interview" | "selected" | "offered" => {}
+            "accepted" | "rejected" | "withdrawn" if current_owner_eligible == Some(false) => {}
+            _ => return Err(application_changed()),
+        }
         row.status.clone()
     } else {
         input

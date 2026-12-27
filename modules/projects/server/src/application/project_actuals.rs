@@ -38,6 +38,14 @@ pub trait ProjectActualsCommandRepository: Send {
         user_id: &'a str,
         lock: bool,
     ) -> ProjectActualsFuture<'a, Option<ProjectCommandProject>, Self::Error>;
+    fn same_person<'a>(
+        &'a mut self,
+        _company: &'a CompanyId,
+        user_id: &'a str,
+        other_id: &'a str,
+    ) -> ProjectActualsFuture<'a, bool, Self::Error> {
+        Box::pin(async move { Ok(user_id == other_id) })
+    }
     fn work_log_for_date<'a>(
         &'a mut self,
         company: &'a CompanyId,
@@ -368,7 +376,10 @@ pub async fn decide_work_log<R: ProjectActualsCommandRepository>(
         .work_log(&actor.company_id, project_id.as_str(), log_id.as_str())
         .await?
         .ok_or_else(time_not_found)?;
-    if log.user_id == actor.user_id {
+    if repository
+        .same_person(&actor.company_id, &log.user_id, &actor.user_id)
+        .await?
+    {
         return Err(self_review_forbidden().into());
     }
     if log.state != "submitted" || log.version != input.expected_version {
@@ -626,7 +637,10 @@ pub async fn decide_cost_allocation<R: ProjectActualsCommandRepository>(
     {
         return Err(cost_not_found().into());
     }
-    if row.created_by == actor.user_id {
+    if repository
+        .same_person(&actor.company_id, &row.created_by, &actor.user_id)
+        .await?
+    {
         return Err(self_review_forbidden().into());
     }
     if row.state != "draft" || row.version != input.expected_version {

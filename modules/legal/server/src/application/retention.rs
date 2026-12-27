@@ -109,6 +109,13 @@ pub trait LegalRetentionPorts {
         actor: &'a LegalAuxiliaryActor,
         id: &'a str,
     ) -> RetentionFuture<'a, Option<(String, String, i64)>>;
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        user_id: &'a str,
+    ) -> RetentionFuture<'a, bool> {
+        Box::pin(async move { Ok(actor.user_id.as_str() == user_id) })
+    }
     fn company_lock<'a>(&'a mut self, company: &'a str) -> RetentionFuture<'a, ()>;
     fn create_policy<'a>(
         &'a mut self,
@@ -328,7 +335,7 @@ pub async fn execute_retention_command<P: LegalRetentionPorts>(
             }
             if command.action == LegalRetentionAction::ApprovePolicy {
                 require_independent_review(
-                    policy.created_by == actor.user_id.as_str(),
+                    ports.same_person(actor, &policy.created_by).await?,
                     policy.state == "draft",
                     "An independent manager must approve the policy.",
                 )?;
@@ -454,7 +461,7 @@ pub async fn execute_retention_command<P: LegalRetentionPorts>(
                     .into());
                 }
                 require_independent_review(
-                    row.requested_by == actor.user_id.as_str(),
+                    ports.same_person(actor, &row.requested_by).await?,
                     row.state == "requested",
                     "An independent manager must authorize destruction.",
                 )?;
@@ -533,6 +540,7 @@ mod tests {
         assignment: Option<RetentionAssignmentFacts>,
         destruction: Option<RetentionDestructionRow>,
         hold: bool,
+        same_person_alt: Option<String>,
         calls: Vec<String>,
         committed: Option<Value>,
         replay_actor: Option<LegalAuxiliaryActor>,
@@ -659,6 +667,15 @@ mod tests {
         ) -> RetentionFuture<'a, ()> {
             self.calls.push(format!("change:{state}"));
             Box::pin(async { Ok(()) })
+        }
+        fn same_person<'a>(
+            &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
+            user_id: &'a str,
+        ) -> RetentionFuture<'a, bool> {
+            let same = actor.user_id.as_str() == user_id
+                || self.same_person_alt.as_deref() == Some(user_id);
+            Box::pin(async move { Ok(same) })
         }
         fn active_hold<'a>(&'a mut self, _: &'a str) -> RetentionFuture<'a, bool> {
             self.calls.push("hold".into());
@@ -1008,6 +1025,30 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(business(error).code, "LEGAL_RETENTION_CONFIRMATION");
+    }
+
+    #[tokio::test]
+    async fn approval_rejects_same_person_under_an_alternate_user_id() {
+        let mut fake = Fake {
+            item: Some(("archived".into(), "item-one".into(), 4)),
+            destruction: Some(RetentionDestructionRow {
+                id: "destroy-one".into(),
+                state: "requested".into(),
+                requested_by: "user-alt".into(),
+                approved_by: None,
+            }),
+            same_person_alt: Some("user-alt".into()),
+            ..Fake::default()
+        };
+        let error = run(
+            &mut fake,
+            json!({"action":"retention.approve","id":"item-one","expectedVersion":4,"requestId":"destroy-one","confirmation":"destroy-one","reason":"Authorize"}),
+            10,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(business(error).code, "LEGAL_INDEPENDENT_REVIEW");
+        assert!(!fake.calls.contains(&"change:approved".to_owned()));
     }
 
     #[tokio::test]

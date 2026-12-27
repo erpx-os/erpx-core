@@ -420,7 +420,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                 .fetch_optional(&mut *self.connection)
                 .await?;
                 let source = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM finance_assets f WHERE f.id=$1 AND f.company_id=$2 AND f.version=$3 AND f.currency=$4 AND f.cost_minor=$5 AND (f.status='in_service' OR (f.status='retired' AND $6='retirement_pending')))",
+                    "SELECT EXISTS(SELECT 1 FROM finance_assets f WHERE f.id=$1 AND f.company_id=$2 AND f.version=$3 AND f.currency=$4 AND f.cost_minor=$5 AND f.activation_journal_id IS NOT NULL AND (f.status='in_service' OR (f.status='retired' AND $6='retirement_pending')))",
                 )
                 .bind(finance_asset_id.as_str())
                 .bind(self.actor.company_id.as_str())
@@ -607,7 +607,15 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
             .into());
         };
         let requester: String = row.try_get("actor_id")?;
-        if requester == approver.as_str() {
+        let same_person: bool = sqlx::query_scalar::<_, bool>(
+            "SELECT iam_same_person($1,$2,$3)",
+        )
+        .bind(approver.as_str())
+        .bind(requester.as_str())
+        .bind(self.actor.company_id.as_str())
+        .fetch_one(&mut *self.connection)
+        .await?;
+        if same_person {
             return Err(BusinessError::new(
                 FailureKind::Forbidden,
                 "ASSET_RETIREMENT_REVIEW_INDEPENDENT",
@@ -953,7 +961,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                 .fetch_optional(&mut *self.connection)
                 .await?;
                 let source = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1 AND company_id=$2 AND version=$3 AND status='in_service' AND cost_minor=$4 AND currency=$5)",
+                    "SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1 AND company_id=$2 AND version=$3 AND status='in_service' AND activation_journal_id IS NOT NULL AND cost_minor=$4 AND currency=$5)",
                 )
                 .bind(finance_asset_id.as_str())
                 .bind(self.actor.company_id.as_str())

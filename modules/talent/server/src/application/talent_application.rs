@@ -9,7 +9,7 @@ use crate::domain::talent_application::{
     ApplicationRow, CREATE_APPLICATION_OPERATION, CREATE_PROPOSAL_OPERATION, CandidateFact,
     CreateApplicationPlan, CreateProposalPlan, ProposalChange, ProposalChangePlan, ProposalReceipt,
     ProposalRequest, ProposalRow, RequisitionFact, TalentActor, access_changed,
-    application_change_identity, application_change_plan, application_changed, application_id,
+    application_change_identity, application_change_with_owner, application_changed, application_id,
     application_idempotency_conflict, application_not_found, application_readback_invalid,
     create_application_identity, create_application_plan, create_proposal_identity,
     create_proposal_plan, independent_review_required, proposal_change_identity,
@@ -128,6 +128,14 @@ pub trait TalentApplicationCommandRepository {
         owner_id: &'a str,
         now: i64,
     ) -> ApplicationFuture<'a, bool, Self::Error>;
+    fn reassignment_owner_eligible<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        row: &'a ApplicationRow,
+        owner: &'a str,
+        now: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error>;
+
     fn accepted_proposal<'a>(
         &'a mut self,
         actor: &'a TalentActor,
@@ -277,9 +285,19 @@ pub async fn change_application<R: TalentApplicationCommandRepository>(
     if row.company_id != actor.company_id.as_str() {
         return Err(application_not_found().into());
     }
+    let mut current_owner_eligible = None;
     if input.action == crate::domain::talent_application::ApplicationAction::Reassign {
         let owner = input.owner_id.as_deref().unwrap_or("");
-        require_owner_eligible(repository.owner_eligible(actor, owner, now).await?)?;
+        require_owner_eligible(
+            repository
+                .reassignment_owner_eligible(actor, &row, owner, now)
+                .await?,
+        )?;
+        current_owner_eligible = Some(
+            repository
+                .reassignment_owner_eligible(actor, &row, &row.owner_id, now)
+                .await?,
+        );
     }
     if input.action.requires_current_candidate() {
         require_current_candidate(Some(row.candidate()), today)?;
@@ -294,7 +312,7 @@ pub async fn change_application<R: TalentApplicationCommandRepository>(
     {
         return Err(independent_review_required().into());
     }
-    let plan = application_change_plan(&row, &input, key.as_str(), now)?;
+    let plan = application_change_with_owner(&row, &input, key.as_str(), now, current_owner_eligible)?;
     repository
         .commit_application_change(actor, key.as_str(), &plan, &hash)
         .await
