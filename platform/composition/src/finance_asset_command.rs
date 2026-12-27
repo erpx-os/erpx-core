@@ -106,6 +106,7 @@ fn asset_actor(current: &AuthorizedWorkContext, company: &CompanyId) -> AssetAcc
             .iter()
             .map(|id| id.as_str().to_owned())
             .collect(),
+        permissions: current.command_iam_metadata().permissions.clone(),
     }
 }
 
@@ -1057,5 +1058,15 @@ impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetComman
                 .await
                 .map_err(business_asset)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finance_asset_actor_threads_command_permissions() {
+        let source = include_str!("finance_asset_command.rs");
+        let threading = concat!("current.command_iam_metadata().perm", "issions.clone()");
+        assert_eq!(source.matches(threading).count(), 1);
     }
 }

@@ -1444,9 +1444,10 @@ async fn native_day_close_uses_company_los_angeles_date_before_midnight() {
         }
         let service = DayCloseService::new(
             p.authorizer.clone(),
-            DayCloseConfiguration::new(
+            DayCloseConfiguration::new_scoped(
                 erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
                 erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+                p.pool.clone(),
             ),
             Arc::new(BeforeMidnightClock),
         );

@@ -721,6 +721,18 @@ pub fn command_permission(action: &str) -> Result<&'static str, BusinessError> {
     }
 }
 
+pub fn transition_permission(role: &str, state: &str) -> &'static str {
+    if role == "legal_requester" && state == "review" {
+        "legal.edit"
+    } else if state == "approved" {
+        "legal.approve"
+    } else if matches!(state, "review" | "approval" | "rejected") {
+        "legal.review"
+    } else {
+        "legal.edit"
+    }
+}
+
 pub fn parse_command(
     raw: &Value,
     envelope: &LegalCommandEnvelope,
@@ -1392,6 +1404,10 @@ pub fn plan_command(
         LegalCommand::AcknowledgeNotice { .. } => "hold.acknowledge",
         LegalCommand::Approve { .. } => "approve",
     })?;
+    let permission = match command {
+        LegalCommand::Transition { state, .. } => transition_permission(&actor.role, state),
+        _ => permission,
+    };
     require(actor, permission)?;
     if actor.is_requester()
         && !matches!(
@@ -1538,7 +1554,7 @@ pub fn plan_command(
                     "Requesters can only submit their draft question for review.",
                 ));
             }
-            if !source.editor && !actor.is_requester() {
+            if permission == "legal.edit" && !source.editor && !actor.is_requester() {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "LEGAL_EDITOR_REQUIRED",
@@ -2849,6 +2865,131 @@ mod tests {
         assert_eq!(
             parse_command(&raw, &envelope).unwrap_err().code,
             "LEGAL_DOCUMENT_REQUIRED"
+        );
+    }
+
+    #[test]
+    fn transition_gated_states_replace_edit_and_editor_with_approve_or_review() {
+        let approved_raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"approved","reason":"Independent approval recorded."});
+        let approved_envelope = parse_envelope(&approved_raw).unwrap();
+        let approved_command = parse_command(&approved_raw, &approved_envelope).unwrap();
+        let mut matter = source("approval");
+        matter.item.kind = "matter".into();
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.edit"]),
+                &matter,
+                &approved_envelope,
+                &approved_command,
+                "legal-transition-approve-0001",
+            )
+            .unwrap_err()
+            .code,
+            "PERMISSION_REQUIRED"
+        );
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.approve"]),
+                &matter,
+                &approved_envelope,
+                &approved_command,
+                "legal-transition-approve-0001",
+            )
+            .unwrap()
+            .result
+            .state,
+            "approved"
+        );
+        let mut matter_no_editor = source("approval");
+        matter_no_editor.item.kind = "matter".into();
+        matter_no_editor.editor = false;
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.approve"]),
+                &matter_no_editor,
+                &approved_envelope,
+                &approved_command,
+                "legal-transition-approve-0001",
+            )
+            .unwrap()
+            .result
+            .state,
+            "approved"
+        );
+        let rejected_raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"rejected","reason":"Independent review recorded."});
+        let rejected_envelope = parse_envelope(&rejected_raw).unwrap();
+        let rejected_command = parse_command(&rejected_raw, &rejected_envelope).unwrap();
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.edit"]),
+                &source("approval"),
+                &rejected_envelope,
+                &rejected_command,
+                "legal-transition-rejected-0001",
+            )
+            .unwrap_err()
+            .code,
+            "PERMISSION_REQUIRED"
+        );
+        let mut rejected_no_editor = source("approval");
+        rejected_no_editor.editor = false;
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.review"]),
+                &rejected_no_editor,
+                &rejected_envelope,
+                &rejected_command,
+                "legal-transition-rejected-0001",
+            )
+            .unwrap()
+            .result
+            .state,
+            "rejected"
+        );
+        let review_raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"review","reason":"Submit for independent review."});
+        let review_envelope = parse_envelope(&review_raw).unwrap();
+        let review_command = parse_command(&review_raw, &review_envelope).unwrap();
+        assert_eq!(
+            plan_command(
+                &actor("legal_requester", &["legal.read", "legal.edit"]),
+                &source("draft"),
+                &review_envelope,
+                &review_command,
+                "legal-transition-review-0001",
+            )
+            .unwrap()
+            .result
+            .state,
+            "review"
+        );
+        let active_raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"active","reason":"Activate the record."});
+        let active_envelope = parse_envelope(&active_raw).unwrap();
+        let active_command = parse_command(&active_raw, &active_envelope).unwrap();
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.approve"]),
+                &source("approved"),
+                &active_envelope,
+                &active_command,
+                "legal-transition-active-0001",
+            )
+            .unwrap_err()
+            .code,
+            "PERMISSION_REQUIRED"
+        );
+        let mut active_no_editor = source("approved");
+        active_no_editor.editor = false;
+        assert_eq!(
+            plan_command(
+                &actor("legal_manager", &["legal.read", "legal.edit"]),
+                &active_no_editor,
+                &active_envelope,
+                &active_command,
+                "legal-transition-active-0001",
+            )
+            .unwrap_err()
+            .code,
+            "LEGAL_EDITOR_REQUIRED"
         );
     }
 

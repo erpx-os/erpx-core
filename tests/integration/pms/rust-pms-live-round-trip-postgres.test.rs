@@ -4,6 +4,7 @@ mod review;
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
 use erpx_platform_composition::pms::{PmsBackend, PmsConfiguration, PmsService};
 use erpx_pms_server::public::pms_http::{PmsHttpTarget, pms_http_router};
+use erpx_pms_server::public::booking::PmsBookingMailConfig;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::Arc;
@@ -1073,6 +1074,480 @@ async fn linen_cross_company_issue_denied_journals_unchanged_then_retry_posts_on
         assert_eq!(linen_stock(&p).await, (8_000, 4_000, 2));
         assert_eq!(gl_counts_company(&p, "company").await, (1, 2, 1, 1_000));
         assert_eq!(gl_counts_company(&p, "other-company").await, (0, 0, 0, 0));
+    })
+    .await;
+}
+
+const STAFF_CHANGE_SECRET: &str = "pms-staff-change-secret";
+const STAFF_CHANGE_ORIGIN: &str = "https://acme.example.test";
+
+fn staff_change_ensure_env() {
+    static GATE: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let gate = GATE.get_or_init(|| std::sync::Mutex::new(()));
+    let _guard = gate.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if std::env::var("BETTER_AUTH_SECRET").as_deref() == Ok(STAFF_CHANGE_SECRET)
+        && std::env::var("PMS_STRIPE_BOOKING_ENABLED").as_deref() != Ok("false")
+    {
+        return;
+    }
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary path"))
+        .env("BETTER_AUTH_SECRET", STAFF_CHANGE_SECRET)
+        .env_remove("PMS_STRIPE_BOOKING_ENABLED")
+        .args(std::env::args().skip(1))
+        .status()
+        .expect("re-exec test binary");
+    std::process::exit(status.code().unwrap_or(1));
+}
+
+fn staff_change_router(p: &review::Prepared) -> axum::Router {
+    let service = PmsService::new(
+        p.authorizer.clone(),
+        PmsConfiguration::new(
+            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    )
+    .with_pool(p.system.holdings[0].clone())
+    .with_booking_mail_config(Arc::new(PmsBookingMailConfig::new(
+        STAFF_CHANGE_SECRET.to_owned(),
+        "booking@example.test".to_owned(),
+        STAFF_CHANGE_ORIGIN.to_owned(),
+    )));
+    let backend = Arc::new(PmsBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        Arc::new(service),
+    ));
+    pms_http_router(vec![PmsHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: STAFF_CHANGE_ORIGIN.into(),
+        backend,
+    }])
+    .unwrap()
+}
+
+async fn staff_change_seed(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
+    let policy = serde_json::json!({
+        "deadline": 9_000_000_000_000i64,
+        "text": "Free cancellation",
+        "collection": {"changesAllowed": true, "cancellationsAllowed": true}
+    });
+    let config = serde_json::json!({
+        "country": "TH",
+        "currency": "THB",
+        "minorUnit": 2,
+        "timezone": "Asia/Bangkok",
+        "checkIn": "14:00",
+        "checkOut": "12:00",
+        "cancellationPolicy": "",
+        "chartId": "chart",
+        "accounts": {"cash": "cash"},
+        "taxBps": 0,
+        "serviceBps": 0,
+        "taxInclusive": false,
+        "advanceTax": true,
+        "preparedBy": "maker",
+        "approvedBy": "reviewer",
+        "revision": 1,
+        "onlineAccounting": {"approvedBy": "finance"},
+        "booking": {
+            "published": true,
+            "address": "1 River",
+            "contactEmail": "stay@example.com",
+            "contactPhone": "+66",
+            "cancellationDays": 7,
+            "cancellationTime": "12:00",
+            "rateIds": ["rate-1"],
+            "description": "d",
+            "roomContent": []
+        }
+    })
+    .to_string();
+    sqlx::query(
+        "INSERT INTO pms_properties(id,company_id,branch_id,name,business_date,state,config_json,version,created_by,updated_at) VALUES('property-1','company','north','Riverside','2026-11-04','open',$1,1,'maker',1)",
+    )
+    .bind(config)
+    .execute(pool)
+    .await
+    .unwrap();
+    for (id, kind, data, version) in [
+        (
+            "type-1",
+            "room_type",
+            serde_json::json!({"name": "Deluxe", "capacity": 2}),
+            1i64,
+        ),
+        (
+            "room-1",
+            "room",
+            serde_json::json!({"typeId": "type-1", "active": true, "name": "101"}),
+            1i64,
+        ),
+        (
+            "rate-1",
+            "rate",
+            serde_json::json!({
+                "name": "Flex",
+                "typeId": "type-1",
+                "market": "public",
+                "active": true,
+                "stopSell": false,
+                "closedArrival": false,
+                "closedDeparture": false,
+                "from": "2020-01-01",
+                "to": "2099-12-31",
+                "minNights": 1,
+                "maxNights": 365,
+                "includedGuests": 2,
+                "extraAdult": 0,
+                "price": 100000,
+                "package": "Breakfast",
+                "calendar": [],
+                "childBands": [],
+                "collection": {"method": "pay_at_hotel", "depositPercent": 30, "changesAllowed": true, "cancellationsAllowed": true}
+            }),
+            1i64,
+        ),
+        (
+            "guest-1",
+            "guest",
+            serde_json::json!({"name": "Ada", "email": "ada@example.com"}),
+            1i64,
+        ),
+        (
+            "reservation-1",
+            "reservation",
+            serde_json::json!({
+                "number": "BK-1",
+                "state": "confirmed",
+                "guestId": "guest-1",
+                "bookingPolicy": policy.clone()
+            }),
+            7i64,
+        ),
+        (
+            "stay-1",
+            "stay",
+            serde_json::json!({
+                "reservationId": "reservation-1",
+                "typeId": "type-1",
+                "rateId": "rate-1",
+                "guestAccountId": "account-1",
+                "arrival": "2026-11-10",
+                "departure": "2026-11-11",
+                "adults": 2,
+                "childAges": [],
+                "state": "reserved",
+                "prices": [{"date": "2026-11-10", "net": 100000, "service": 0, "tax": 0, "total": 100000}],
+                "bookingPolicy": policy
+            }),
+            1i64,
+        ),
+        (
+            "account-1",
+            "guest_account",
+            serde_json::json!({"reservationId": "reservation-1", "advance": 0, "advanceTax": 0, "deposit": 0, "due": 100000, "state": "open"}),
+            1i64,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO pms_records(id,property_id,kind,data_json,version,updated_at) VALUES($1,'property-1',$2,$3,$4,1)",
+        )
+        .bind(id)
+        .bind(kind)
+        .bind(data.to_string())
+        .bind(version)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+}
+
+async fn staff_change_post(
+    addr: std::net::SocketAddr,
+    p: &review::Prepared,
+    version: &str,
+    key: &str,
+    body: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    let mut headers = hdrs(p, version, Some(key));
+    headers.push(("content-type".to_owned(), "application/json".to_owned()));
+    call(
+        addr,
+        "POST",
+        "/api/v1/holdings/acme/pms/booking-changes",
+        headers,
+        Some(body.to_string()),
+    )
+    .await
+}
+
+async fn staff_change_state(p: &review::Prepared) -> (i64, String, String, i64) {
+    let pool = p.system.holdings[0].raw();
+    let changes: i64 = sqlx::query_scalar(
+        "SELECT count(*)::bigint FROM pms_booking_changes WHERE reservation_id='reservation-1'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let stay: (String, String) = sqlx::query_as(
+        "SELECT data_json::jsonb->>'state',data_json::jsonb->>'arrival' FROM pms_records WHERE id='stay-1' AND kind='stay'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let property_version: i64 =
+        sqlx::query_scalar("SELECT version FROM pms_properties WHERE id='property-1'")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    (changes, stay.0, stay.1, property_version)
+}
+
+#[tokio::test]
+async fn staff_booking_change_override_requires_reservations_composed_http() {
+    staff_change_ensure_env();
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "pms.read",
+                "pms.reservations",
+                "pms.approve",
+                "pms.frontdesk",
+                "module.finance.read",
+                "module.pms.read",
+            ],
+            4,
+        )
+        .await;
+        staff_change_seed(&p).await;
+        let addr = serve(staff_change_router(&p)).await;
+        let room = serde_json::json!({
+            "typeId": "type-1",
+            "rateId": "rate-1",
+            "arrival": "2026-11-12",
+            "departure": "2026-11-13",
+            "adults": 2,
+            "childAges": [],
+            "quantity": 1
+        });
+        let baseline = staff_change_state(&p).await;
+        assert_eq!(
+            baseline,
+            (0, "reserved".to_owned(), "2026-11-10".to_owned(), 1)
+        );
+
+        grant(
+            &p,
+            3,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "pms.read",
+                "pms.approve",
+                "pms.frontdesk",
+                "module.finance.read",
+                "module.pms.read",
+            ],
+            5,
+        )
+        .await;
+        let (status, denied_quote) = staff_change_post(
+            addr,
+            &p,
+            "5",
+            "11111111-2222-4333-8444-555555555501",
+            serde_json::json!({
+                "action": "change-quote",
+                "reservationId": "reservation-1",
+                "reason": "Guest requested",
+                "override": true,
+                "items": [{"stayId": "stay-1", "room": room.clone()}]
+            }),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_quote}");
+        assert_eq!(
+            denied_quote["error"]["code"], "PERMISSION_REQUIRED",
+            "{denied_quote}"
+        );
+        assert_eq!(staff_change_state(&p).await, baseline);
+
+        let (status, denied_missing) = staff_change_post(
+            addr,
+            &p,
+            "5",
+            "11111111-2222-4333-8444-555555555502",
+            serde_json::json!({
+                "action": "change-quote",
+                "reservationId": "reservation-missing",
+                "reason": "Guest requested",
+                "override": true,
+                "items": [{"stayId": "stay-1", "room": room.clone()}]
+            }),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_missing}");
+        assert_eq!(
+            denied_missing["error"]["code"], "PERMISSION_REQUIRED",
+            "{denied_missing}"
+        );
+        assert_eq!(staff_change_state(&p).await, baseline);
+
+        let (status, denied_confirm) = staff_change_post(
+            addr,
+            &p,
+            "5",
+            "11111111-2222-4333-8444-555555555503",
+            serde_json::json!({
+                "action": "change-confirm",
+                "reservationId": "reservation-1",
+                "reason": "Guest requested",
+                "override": true,
+                "proposalToken": "denied-proposal-token"
+            }),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_confirm}");
+        assert_eq!(
+            denied_confirm["error"]["code"], "PERMISSION_REQUIRED",
+            "{denied_confirm}"
+        );
+        assert_eq!(staff_change_state(&p).await, baseline);
+
+        grant(
+            &p,
+            4,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "pms.read",
+                "pms.reservations",
+                "pms.approve",
+                "pms.frontdesk",
+                "module.finance.read",
+                "module.pms.read",
+            ],
+            6,
+        )
+        .await;
+        let (status, quoted) = staff_change_post(
+            addr,
+            &p,
+            "6",
+            "11111111-2222-4333-8444-555555555504",
+            serde_json::json!({
+                "action": "change-quote",
+                "reservationId": "reservation-1",
+                "reason": "Guest requested",
+                "override": true,
+                "items": [{"stayId": "stay-1", "room": room}]
+            }),
+        )
+        .await;
+        assert_eq!(status, 200, "{quoted}");
+        let token = quoted["data"]["token"]
+            .as_str()
+            .expect("proposal token")
+            .to_owned();
+        assert!(!token.is_empty(), "{quoted}");
+        assert_eq!(
+            quoted["data"]["proposal"]["staff"]["override"].as_bool(),
+            Some(true),
+            "{quoted}"
+        );
+        assert_eq!(staff_change_state(&p).await, baseline);
+
+        let confirm_body = serde_json::json!({
+            "action": "change-confirm",
+            "reservationId": "reservation-1",
+            "reason": "Guest requested",
+            "override": true,
+            "proposalToken": token
+        });
+        let (status, confirmed) = staff_change_post(
+            addr,
+            &p,
+            "6",
+            "11111111-2222-4333-8444-555555555505",
+            confirm_body.clone(),
+        )
+        .await;
+        assert_eq!(status, 200, "{confirmed}");
+        let applied = staff_change_state(&p).await;
+        assert_eq!(applied.0, 1, "{applied:?}");
+        assert_eq!(applied.1, "reserved", "{applied:?}");
+        assert_eq!(applied.2, "2026-11-12", "{applied:?}");
+
+        grant(
+            &p,
+            5,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "pms.read",
+                "pms.approve",
+                "pms.frontdesk",
+                "module.finance.read",
+                "module.pms.read",
+            ],
+            7,
+        )
+        .await;
+        let (status, denied_replay) = staff_change_post(
+            addr,
+            &p,
+            "7",
+            "11111111-2222-4333-8444-555555555505",
+            confirm_body.clone(),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_replay}");
+        assert_eq!(
+            denied_replay["error"]["code"], "PERMISSION_REQUIRED",
+            "{denied_replay}"
+        );
+        assert_eq!(staff_change_state(&p).await, applied);
+
+        grant(
+            &p,
+            6,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "pms.read",
+                "pms.reservations",
+                "pms.approve",
+                "pms.frontdesk",
+                "module.finance.read",
+                "module.pms.read",
+            ],
+            8,
+        )
+        .await;
+        let (status, replayed) = staff_change_post(
+            addr,
+            &p,
+            "8",
+            "11111111-2222-4333-8444-555555555505",
+            confirm_body,
+        )
+        .await;
+        assert_eq!(status, 200, "{replayed}");
+        assert_eq!(staff_change_state(&p).await, applied);
     })
     .await;
 }

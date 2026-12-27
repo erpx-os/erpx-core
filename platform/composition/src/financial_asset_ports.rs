@@ -324,13 +324,25 @@ impl AssetAuthorizationPort for FinancialAssetPorts {
     fn require(
         &self,
         actor: &AssetAccountingActor,
-        _permission: AssetPermission,
+        permission: AssetPermission,
     ) -> Result<AssetAccountingActor, BusinessError> {
         if actor.user_id.is_empty() {
             return Err(BusinessError::new(
                 FailureKind::Unauthenticated,
                 "UNAUTHENTICATED",
                 "Sign in to continue.",
+            ));
+        }
+        let required = match permission {
+            AssetPermission::Read => "finance.read",
+            AssetPermission::Write => "finance.write",
+            AssetPermission::Approve => "finance.approve",
+        };
+        if !actor.permissions.iter().any(|value| value == required) {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "PERMISSION_REQUIRED",
+                "Your selected role does not grant this permission.",
             ));
         }
         Ok(actor.clone())
@@ -1363,7 +1375,36 @@ impl FinancialAssetPorts {
 
 #[cfg(test)]
 mod tests {
-    use super::{SETUP_BEGIN, decimal2_minor, minor_decimal};
+    use super::{
+        AssetAuthorizationPort, AssetPermission, Clock, FailureKind, FinancialAssetPorts,
+        HoldingId, SETUP_BEGIN, TimestampMillis, decimal2_minor, minor_decimal,
+    };
+    use erpx_finance_server::public::asset_accounting::{
+        AssetAccountingActor, AssetAccountingPorts, PgAssetAccountingPorts,
+        PgAssetAccountingPortsOptions,
+    };
+    use std::sync::Arc;
+
+    struct FixedClock;
+
+    impl Clock for FixedClock {
+        fn now(&self) -> TimestampMillis {
+            TimestampMillis::new(1_700_000_000_000)
+        }
+    }
+
+    fn ports() -> FinancialAssetPorts {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/erpx_financial_asset_ports_test")
+            .expect("lazy pool");
+        FinancialAssetPorts::new(HoldingId::new("holding-1").unwrap(), Arc::new(FixedClock), pool)
+    }
+
+    fn actor(permissions: &[&str]) -> AssetAccountingActor {
+        let mut actor = AssetAccountingActor::new("user-1", "company-1");
+        actor.permissions = permissions.iter().map(|value| value.to_string()).collect();
+        actor
+    }
 
     #[test]
     fn setup_begin_is_serializable() {
@@ -1387,5 +1428,85 @@ mod tests {
         assert_eq!(minor_decimal(12345), "123.45");
         assert_eq!(minor_decimal(-750), "-7.50");
         assert_eq!(minor_decimal(5), "0.05");
+    }
+
+    #[tokio::test]
+    async fn empty_user_is_unauthenticated_before_permission_checks() {
+        let mut actor = actor(&["finance.read", "finance.write", "finance.approve"]);
+        actor.user_id.clear();
+        let error = ports().require(&actor, AssetPermission::Write).unwrap_err();
+        assert_eq!(error.code, "UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn write_is_denied_without_finance_write() {
+        for actor in [
+            AssetAccountingActor::new("user-1", "company-1"),
+            actor(&["finance.read"]),
+            actor(&["finance.approve"]),
+        ] {
+            let error = ports().require(&actor, AssetPermission::Write).unwrap_err();
+            assert_eq!(error.code, "PERMISSION_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+    }
+
+    #[tokio::test]
+    async fn approve_is_denied_without_finance_approve() {
+        let error = ports()
+            .require(&actor(&["finance.read", "finance.write"]), AssetPermission::Approve)
+            .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+    }
+
+    #[tokio::test]
+    async fn read_is_denied_without_finance_read() {
+        let error = ports()
+            .require(&actor(&["finance.write"]), AssetPermission::Read)
+            .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+    }
+
+    #[tokio::test]
+    async fn matching_permission_allows_read_write_and_approve() {
+        let cases = [
+            (AssetPermission::Read, "finance.read"),
+            (AssetPermission::Write, "finance.write"),
+            (AssetPermission::Approve, "finance.approve"),
+        ];
+        for (permission, granted) in cases {
+            let actor = actor(&[granted]);
+            assert_eq!(ports().require(&actor, permission).unwrap(), actor, "{granted}");
+        }
+    }
+
+    #[tokio::test]
+    async fn pg_asset_ports_delegate_require_to_financial_asset_ports() {
+        let authorization: Arc<dyn AssetAuthorizationPort> = Arc::new(ports());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://127.0.0.1:1/erpx_financial_asset_ports_test")
+            .expect("lazy pool");
+        let pg_ports = PgAssetAccountingPorts::new(
+            pool,
+            PgAssetAccountingPortsOptions {
+                authorization: Some(authorization),
+                ..Default::default()
+            },
+        );
+        let denied = actor(&["records.read"]);
+        let error = AssetAccountingPorts::require(&pg_ports, &denied, AssetPermission::Write)
+            .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let allowed = actor(&["finance.write"]);
+        assert_eq!(
+            AssetAccountingPorts::require(&pg_ports, &allowed, AssetPermission::Write).unwrap(),
+            allowed
+        );
+        let error = AssetAccountingPorts::require(&pg_ports, &allowed, AssetPermission::Approve)
+            .unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
     }
 }

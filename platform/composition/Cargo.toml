@@ -232,6 +232,11 @@ path = "../../tests/integration/inventory/rust-inventory-landed-cost-http-postgr
 required-features = ["business-http"]
 
 [[test]]
+name = "inventory_transfer_http_postgres"
+path = "../../tests/integration/inventory/rust-inventory-transfer-http-postgres.test.rs"
+required-features = ["business-http"]
+
+[[test]]
 name = "inventory_stock_http_postgres"
 path = "../../tests/integration/inventory/rust-inventory-stock-http-postgres.test.rs"
 required-features = ["existing-business"]

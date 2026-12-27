@@ -2955,6 +2955,124 @@ struct DenyFinancialSession {
     policy: Arc<erpx_identity_access_server::public::AccountPolicy>,
 }
 
+impl DenyFinancialSession {
+    async fn mint(
+        &self,
+        company: &str,
+        headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
+        command: bool,
+    ) -> Result<
+        erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor,
+        BusinessError,
+    > {
+        use erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor;
+        use erpx_identity_access_server::public::effective_authority::{
+            WorkAuthorizationRequest, WorkPermissionRequirement,
+        };
+        let host = deny_header_str(headers, "host")
+            .ok_or_else(deny_unauthenticated)?
+            .to_owned();
+        let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
+            &self.policy,
+            headers,
+        )?;
+        if !matches!(
+            inbound.audience(),
+            erpx_identity_access_server::public::RequestAudience::Holding { .. }
+        ) {
+            return Err(deny_unauthenticated());
+        }
+        let workspace = if command
+            && deny_header_str(headers, "x-erpx-context-assignment").is_none()
+            && deny_header_str(headers, "x-erpx-context-revision").is_none()
+            && deny_header_str(headers, "x-erpx-context-assignment-version").is_none()
+        {
+            let header_company = deny_header_str(headers, "x-erpx-context-company")
+                .ok_or_else(deny_unauthenticated)?;
+            if header_company != company {
+                return Err(deny_unauthenticated());
+            }
+            erpx_identity_access_server::public::work_context::HoldingWorkspaceRequest {
+                company_id: CompanyId::new(header_company.to_owned())
+                    .map_err(|_| deny_unauthenticated())?,
+                branch_slug: deny_optional_slug(headers, "x-erpx-workspace-branch")?,
+                department_slug: deny_optional_slug(headers, "x-erpx-workspace-department")?,
+                expected: None,
+                mutation: false,
+            }
+        } else {
+            let mut workspace = deny_read_workspace(company, headers)?;
+            workspace.mutation = command;
+            workspace
+        };
+        let target_company = company.to_owned();
+        self.authorizer
+            .execute(
+                &host,
+                inbound.into_proof(),
+                workspace,
+                WorkAuthorizationRequest {
+                    permission: WorkPermissionRequirement::SelectedAssignment,
+                    module: None,
+                    destination: "assets/financial-assets".to_owned(),
+                    api: true,
+                },
+                move |_connection, current| {
+                    let target_company = target_company.clone();
+                    Box::pin(async move {
+                        let iam = serde_json::to_value(
+                            erpx_identity_access_server::public::command_metadata::project_queued_command_iam(
+                                current,
+                            )
+                            .map_err(|_| deny_unavailable())?,
+                        )
+                        .map_err(|_| deny_unavailable())?;
+                        let object = iam.as_object().ok_or_else(deny_unavailable)?;
+                        let strings = |key: &str| -> Vec<String> {
+                            object
+                                .get(key)
+                                .and_then(|value| value.as_array())
+                                .map(|values| {
+                                    values
+                                        .iter()
+                                        .filter_map(|value| value.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                                .unwrap_or_default()
+                        };
+                        let selected = current.selection();
+                        let resolved = selected.workspace();
+                        if resolved.company_id.as_str() != target_company {
+                            return Err(PgTransactionError::Business(deny_unauthenticated()));
+                        }
+                        Ok(FinancialAssetsSessionActor {
+                            user_id: current.user_id().as_str().to_owned(),
+                            company_id: resolved.company_id.as_str().to_owned(),
+                            person_user_ids: strings("personUserIds"),
+                            beta: current.beta(),
+                            holding_scoped: true,
+                            branch_id: resolved
+                                .branch_id
+                                .clone()
+                                .map(|id| id.as_str().to_owned()),
+                            department_id: resolved
+                                .department_id
+                                .clone()
+                                .map(|id| id.as_str().to_owned()),
+                            permissions: strings("permissions"),
+                            modules: current.modules().to_vec(),
+                        })
+                    })
+                },
+            )
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => error,
+                PgTransactionError::Persistence(_) => deny_unauthenticated(),
+            })
+    }
+}
+
 impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionPort
     for DenyFinancialSession
 {
@@ -2966,92 +3084,38 @@ impl erpx_assets_server::public::financial_assets_authority::FinancialAssetsSess
         'a,
         erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor,
     > {
+        Box::pin(async move { self.mint(company, headers, false).await })
+    }
+}
+
+impl erpx_finance_server::public::asset_accounting::AssetAccountingAuthorityPort
+    for DenyFinancialSession
+{
+    fn actor<'a>(
+        &'a self,
+        company: &'a str,
+        headers: &'a erpx_platform_runtime_server::public::http_support::HeaderMap,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                Output = Result<
+                    erpx_finance_server::public::asset_accounting::AssetAccountingActor,
+                    BusinessError,
+                >,
+            > + Send
+                + 'a,
+        >,
+    > {
         Box::pin(async move {
-            use erpx_assets_server::public::financial_assets_authority::FinancialAssetsSessionActor;
-            use erpx_identity_access_server::public::effective_authority::{
-                WorkAuthorizationRequest, WorkPermissionRequirement,
-            };
-            let host = deny_header_str(headers, "host")
-                .ok_or_else(deny_unauthenticated)?
-                .to_owned();
-            let inbound = erpx_identity_access_server::public::account_inbound_http::parse_inbound_account_request(
-                &self.policy,
-                headers,
-            )?;
-            if !matches!(
-                inbound.audience(),
-                erpx_identity_access_server::public::RequestAudience::Holding { .. }
-            ) {
-                return Err(deny_unauthenticated());
-            }
-            let workspace = deny_read_workspace(company, headers)?;
-            let target_company = company.to_owned();
-            self.authorizer
-                .execute(
-                    &host,
-                    inbound.into_proof(),
-                    workspace,
-                    WorkAuthorizationRequest {
-                        permission: WorkPermissionRequirement::SelectedAssignment,
-                        module: None,
-                        destination: "assets/financial-assets".to_owned(),
-                        api: true,
-                    },
-                    move |_connection, current| {
-                        let target_company = target_company.clone();
-                        Box::pin(async move {
-                            let iam = serde_json::to_value(
-                                erpx_identity_access_server::public::command_metadata::project_queued_command_iam(
-                                    current,
-                                )
-                                .map_err(|_| deny_unavailable())?,
-                            )
-                            .map_err(|_| deny_unavailable())?;
-                            let object = iam.as_object().ok_or_else(deny_unavailable)?;
-                            let strings = |key: &str| -> Vec<String> {
-                                object
-                                    .get(key)
-                                    .and_then(|value| value.as_array())
-                                    .map(|values| {
-                                        values
-                                            .iter()
-                                            .filter_map(|value| value.as_str().map(str::to_owned))
-                                            .collect()
-                                    })
-                                    .unwrap_or_default()
-                            };
-                            let selected = current.selection();
-                            let resolved = selected.workspace();
-                            if resolved.company_id.as_str() != target_company {
-                                return Err(PgTransactionError::Business(
-                                    deny_unauthenticated(),
-                                ));
-                            }
-                            Ok(FinancialAssetsSessionActor {
-                                user_id: current.user_id().as_str().to_owned(),
-                                company_id: resolved.company_id.as_str().to_owned(),
-                                person_user_ids: strings("personUserIds"),
-                                beta: current.beta(),
-                                holding_scoped: true,
-                                branch_id: resolved
-                                    .branch_id
-                                    .clone()
-                                    .map(|id| id.as_str().to_owned()),
-                                department_id: resolved
-                                    .department_id
-                                    .clone()
-                                    .map(|id| id.as_str().to_owned()),
-                                permissions: strings("permissions"),
-                                modules: current.modules().to_vec(),
-                            })
-                        })
-                    },
-                )
-                .await
-                .map_err(|error| match error {
-                    PgTransactionError::Business(error) => error,
-                    PgTransactionError::Persistence(_) => deny_unauthenticated(),
-                })
+            let session = self.mint(company, headers, true).await?;
+            let mut actor =
+                erpx_finance_server::public::asset_accounting::AssetAccountingActor::new(
+                    session.user_id,
+                    session.company_id,
+                );
+            actor.person_user_ids = session.person_user_ids;
+            actor.permissions = session.permissions;
+            Ok(actor)
         })
     }
 }
@@ -3225,6 +3289,50 @@ fn deny_financial_router(p: &review::Prepared) -> axum::Router {
             "acme.example.test",
             "acme",
             "company",
+            backend,
+        ),
+    ])
+    .unwrap()
+}
+
+fn deny_financial_command_router(p: &review::Prepared) -> axum::Router {
+    let session = Arc::new(DenyFinancialSession {
+        authorizer: p.authorizer.clone(),
+        policy: Arc::new(review::account::fixture::account::policy()),
+    });
+    let asset_ports = Arc::new(
+        erpx_platform_composition::financial_asset_ports::FinancialAssetPorts::new(
+            HoldingId::new("h001").unwrap(),
+            p.system.scenario.clock.clone(),
+            p.system.holdings[0].raw().clone(),
+        ),
+    );
+    let backend: Arc<dyn erpx_assets_server::public::asset_accounting_http::AssetAccountingBackend> =
+        Arc::new(
+            erpx_finance_server::public::asset_accounting::FinanceAssetAccountingBackend::new(
+                session,
+                Arc::new(
+                    erpx_finance_server::public::asset_accounting::PgAssetAccountingPorts::new(
+                        p.system.holdings[0].raw().clone(),
+                        erpx_finance_server::public::asset_accounting::PgAssetAccountingPortsOptions {
+                            authorization: Some(asset_ports.clone()),
+                            journal: Some(asset_ports.clone()),
+                            money: Some(asset_ports.clone()),
+                            policy: Some(asset_ports.clone()),
+                            decision: Some(asset_ports.clone()),
+                            fixed_now: None,
+                        },
+                    ),
+                ),
+                asset_ports,
+            ),
+        );
+    erpx_assets_server::public::asset_accounting_http::asset_accounting_router(vec![
+        erpx_assets_server::public::asset_accounting_http::AssetAccountingTarget::new(
+            "acme.example.test",
+            "acme",
+            "company",
+            "https://acme.example.test",
             backend,
         ),
     ])
@@ -4352,6 +4460,227 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
         assert_eq!(status, 200, "{value}");
         assert!(value.to_string().contains(code.as_str()), "{value}");
         assert_eq!(deny_counts(pool, &purchase_key).await, baseline);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn assets_live_financial_command_requires_finance_write_and_approve_with_replay_no_writes() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ASSETS_FINANCIAL_COMMAND_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let addr = serve(deny_financial_command_router(&p)).await;
+        let create_key = format!("acct-create-{run}");
+        let asset_id = format!("asset-{create_key}");
+        let create_body = serde_json::json!({
+            "assetNumber": format!("FA-CMD-{run}"),
+            "name": "Command Asset",
+            "accountId": "cash",
+            "currency": "THB",
+            "cost": "1000.00",
+            "residual": "0",
+            "usefulLifeMonths": 12,
+            "inServiceDate": "2026-01-15"
+        })
+        .to_string();
+        let mut ch = hdrs(&p, "4", Some(&create_key));
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            ch,
+            Some(create_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        assert_eq!(created["data"]["id"], asset_id.as_str(), "{created}");
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&asset_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1")
+                .bind(&create_key)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+        let mut rh = hdrs(&p, "4", Some(&create_key));
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            rh,
+            Some(create_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 201, "{replayed}");
+        assert_eq!(replayed["data"], created["data"], "{replayed}");
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&asset_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1);
+
+        let no_write: [&str; 7] = [
+            "finance.read",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 3, &no_write, all_modules, 5).await;
+        let denied_key = format!("acct-denied-{run}");
+        let denied_id = format!("asset-{denied_key}");
+        let denied_body = serde_json::json!({
+            "assetNumber": format!("FA-CMD-D-{run}"),
+            "name": "Denied Command Asset",
+            "accountId": "cash",
+            "currency": "THB",
+            "cost": "1000.00",
+            "residual": "0",
+            "usefulLifeMonths": 12,
+            "inServiceDate": "2026-01-15"
+        })
+        .to_string();
+        for _ in 0..2 {
+            let mut dh = hdrs(&p, "5", Some(&denied_key));
+            dh.push(("content-type".to_owned(), "application/json".to_owned()));
+            let (status, value) = call(
+                addr,
+                "POST",
+                "/api/v1/holdings/acme/assets/financial-assets",
+                dh,
+                Some(denied_body.clone()),
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED", "{value}");
+            assert!(value.get("data").is_none(), "{value}");
+        }
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&denied_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 0);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1")
+                .bind(&denied_key)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 0);
+        let mut oh = hdrs(&p, "5", Some(&create_key));
+        oh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, value) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            oh,
+            Some(create_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{value}");
+        assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED", "{value}");
+        let rows: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&asset_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rows, 1);
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1")
+                .bind(&create_key)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 1);
+
+        let no_approve: [&str; 7] = [
+            "finance.read",
+            "finance.write",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 4, &no_approve, all_modules, 6).await;
+        let act_key = format!("acct-activate-{run}");
+        let act_body = serde_json::json!({
+            "expectedVersion": 1,
+            "periodId": "period",
+            "entryDate": "2026-01-15",
+            "offsetAccountId": "sales",
+            "evidenceRef": format!("EV-{run}")
+        })
+        .to_string();
+        for _ in 0..2 {
+            let mut ah = hdrs(&p, "6", Some(&act_key));
+            ah.push(("content-type".to_owned(), "application/json".to_owned()));
+            let (status, value) = call(
+                addr,
+                "POST",
+                &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/recognize"),
+                ah,
+                Some(act_body.clone()),
+            )
+            .await;
+            assert_eq!(status, 403, "{value}");
+            assert_eq!(value["error"]["code"], "PERMISSION_REQUIRED", "{value}");
+            assert!(value.get("data").is_none(), "{value}");
+        }
+        let (asset_status, asset_version): (String, i64) =
+            sqlx::query_as("SELECT status,version FROM finance_assets WHERE id=$1")
+                .bind(&asset_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!((asset_status.as_str(), asset_version), ("draft", 1));
+        let receipts: i64 =
+            sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1")
+                .bind(&act_key)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(receipts, 0);
     })
     .await;
 }

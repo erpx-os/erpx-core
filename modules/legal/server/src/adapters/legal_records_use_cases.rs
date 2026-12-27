@@ -123,7 +123,15 @@ pub async fn legal_command<P: LegalRecordsPorts>(
     raw: &Value,
 ) -> Result<Value, LegalRecordsError> {
     let envelope = parse_envelope(raw)?;
-    require(actor, command_permission(&envelope.action)?)?;
+    let permission = if envelope.action == "transition" {
+        transition_permission(
+            &actor.role,
+            raw.get("state").and_then(Value::as_str).unwrap_or(""),
+        )
+    } else {
+        command_permission(&envelope.action)?
+    };
+    require(actor, permission)?;
     if let Some(prior) = ports
         .replay(actor, &envelope, key.as_str(), request_hash)
         .await?
@@ -573,6 +581,43 @@ mod tests {
             Some("LEGAL_VERSION_CONFLICT")
         );
         assert!(fake.committed.is_empty());
+    }
+
+    #[test]
+    fn transition_to_approved_requires_approve_at_entry_without_edit_or_editor() {
+        let mut matter = source("approval", false);
+        matter.item.kind = "matter".into();
+        let mut fake = Fake {
+            source: Some(matter),
+            ..Default::default()
+        };
+        let raw = json!({"action":"transition","id":"item","expectedVersion":1,"state":"approved","reason":"Independent approval recorded."});
+        assert_eq!(
+            code(
+                block_on(legal_command(
+                    &mut fake,
+                    &actor(&["legal.read", "legal.edit"]),
+                    &key(),
+                    "hash",
+                    &raw
+                ))
+                .unwrap_err()
+            ),
+            Some("PERMISSION_REQUIRED")
+        );
+        assert!(fake.reads.is_empty());
+        block_on(legal_command(
+            &mut fake,
+            &actor(&["legal.read", "legal.approve"]),
+            &key(),
+            "hash",
+            &raw
+        ))
+        .unwrap();
+        assert_eq!(fake.reads, vec!["replay", "source", "commit"]);
+        assert_eq!(fake.committed.len(), 1);
+        assert_eq!(fake.committed[0].new_state, "approved");
+        assert_eq!(fake.committed[0].result.state, "approved");
     }
 
     fn code(error: LegalRecordsError) -> Option<&'static str> {

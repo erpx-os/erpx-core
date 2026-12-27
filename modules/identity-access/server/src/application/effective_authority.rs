@@ -1543,4 +1543,63 @@ mod tests {
         );
         assert_eq!(denied(community, &access), "PERMISSION_REQUIRED");
     }
+
+    fn pms_authorize(
+        permissions: Vec<&str>,
+        access: &WorkAuthorizationRequest,
+    ) -> AuthorizedWorkContext {
+        let catalog = PermissionCatalog::new(vec![
+            meta("pms.reservations", "pms", None, PermissionAvailability::Live),
+            meta("pms.approve", "pms", None, PermissionAvailability::Live),
+        ])
+        .unwrap();
+        let modules = WorkModuleCatalog::new(vec![BusinessRoleModules {
+            id: "counter".into(),
+            modules: vec!["pms".into()],
+        }])
+        .unwrap();
+        let facts = authority(
+            "counter",
+            2,
+            permissions,
+            selection("counter", vec!["pms"], None, None),
+            false,
+        );
+        match authorize_effective_work_tagged(&work_request(), access, facts, &catalog, &modules, NOW) {
+            Ok(context) => context,
+            Err(InitialAdmissionFailure::PermissionRequired(error))
+            | Err(InitialAdmissionFailure::Other(error)) => panic!("denied: {}", error.code),
+        }
+    }
+
+    #[test]
+    fn staff_override_pair_requires_both_permissions() {
+        let override_access = access_req(
+            WorkPermissionRequirement::Exact("pms.approve".into()),
+            Some("pms"),
+            "/pms",
+            true,
+        );
+        let approve_only = pms_authorize(vec!["pms.approve"], &override_access);
+        assert!(approve_only.require_permission("pms.approve").is_ok());
+        assert_eq!(
+            approve_only.require_permission("pms.reservations").unwrap_err().code,
+            "PERMISSION_REQUIRED"
+        );
+        let both = pms_authorize(vec!["pms.approve", "pms.reservations"], &override_access);
+        assert!(both.require_permission("pms.approve").is_ok());
+        assert!(both.require_permission("pms.reservations").is_ok());
+        let plain_access = access_req(
+            WorkPermissionRequirement::Exact("pms.reservations".into()),
+            Some("pms"),
+            "/pms",
+            true,
+        );
+        let reservations_only = pms_authorize(vec!["pms.reservations"], &plain_access);
+        assert!(reservations_only.require_permission("pms.reservations").is_ok());
+        assert_eq!(
+            reservations_only.require_permission("pms.approve").unwrap_err().code,
+            "PERMISSION_REQUIRED"
+        );
+    }
 }

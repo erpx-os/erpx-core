@@ -1092,4 +1092,38 @@ mod tests {
             assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{barred}");
         }
     }
+
+    #[test]
+    fn reject_by_independent_actor_is_allowed_and_preparer_separation_holds() {
+        let plan = plan_transition(
+            &transit_source(),
+            &post_input(),
+            TransferAction::Reject,
+            "approver",
+        )
+        .unwrap();
+        assert_eq!(plan.status, "rejected");
+        for barred in ["preparer", "creator"] {
+            let error = plan_transition(
+                &transit_source(),
+                &post_input(),
+                TransferAction::Reject,
+                barred,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{barred}");
+        }
+    }
+
+    #[test]
+    fn submit_and_cancel_require_the_preparer() {
+        let mut draft = transit_source();
+        draft.transfer.status = "draft".into();
+        for action in [TransferAction::Submit, TransferAction::Cancel] {
+            let plan = plan_transition(&draft, &post_input(), action, "preparer").unwrap();
+            assert_eq!(plan.status, action.status());
+            let error = plan_transition(&draft, &post_input(), action, "approver").unwrap_err();
+            assert_eq!(error.code, "TRANSFER_ACTION_FORBIDDEN", "{action:?}");
+        }
+    }
 }

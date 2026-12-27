@@ -2237,6 +2237,7 @@ pub async fn apply_management_review(
     now: i64,
 ) -> Result<Value, Error> {
     ready(connection).await?;
+    require(connection, actor, REVIEW_PERMISSION, now).await?;
     if actor.platform {
         return Err(company_scope_required().into());
     }

@@ -10640,6 +10640,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn staff_quote_stamps_override_flag() {
+        let now = public_now();
+        let mut repository = staff_repo("pay_at_hotel");
+        let mut authority = staff_authority();
+        authority.override_flag = true;
+        let quoted = staff_change_quote(
+            &mut repository,
+            &FakeGuard(None),
+            &config(),
+            &authority,
+            "cancel",
+            &json!({"items": [{"stayId": "stay-1"}]}),
+            now,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            quoted.proposal["staff"],
+            json!({"userId": "staff-1", "reason": "Guest requested", "override": true})
+        );
+    }
+
+    #[tokio::test]
     async fn staff_quote_skips_public_rate_gate_uses_business_date() {
         // One day before the business date so the trial can price a
         // same-day arrival; the fixture business date stays 2026-11-04.

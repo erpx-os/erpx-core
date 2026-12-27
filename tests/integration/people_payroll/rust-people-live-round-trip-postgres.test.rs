@@ -521,3 +521,182 @@ async fn people_relationships_snapshot_stamped_read_and_fail_closed_denies() {
     })
     .await;
 }
+
+fn management_router(p: &review::Prepared) -> axum::Router {
+    let service = Arc::new(
+        erpx_platform_composition::identity_access::IdentityAccessService::new(
+            p.authorizer.clone(),
+            erpx_platform_composition::identity_access::IdentityAccessConfiguration::new(
+                erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+                erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+            ),
+            p.system.scenario.clock.clone(),
+            p.system.control.clone(),
+        ),
+    );
+    let backend = Arc::new(
+        erpx_platform_composition::identity_access::IdentityAccessBackend::new(
+            Arc::new(review::account::fixture::account::policy()),
+            Arc::new(FieldServiceReadScopeHeaders),
+            service,
+        ),
+    );
+    let backend: Arc<
+        dyn erpx_identity_access_server::public::user_management::UserManagementHttpBackend,
+    > = backend;
+    erpx_identity_access_server::public::user_management::user_management_http_router(vec![
+        erpx_identity_access_server::public::user_management::UserManagementHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend,
+        },
+    ])
+    .unwrap()
+}
+
+async fn seed_review(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "UPDATE assignments SET valid_from=0,valid_until=9999999999999 WHERE id='finance-fixture-a';INSERT INTO hr_people(id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES('person-target','target-user','company','Target Person','TH','active',1,'fixture',0,0);INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','custom_grant','Synthetic Grant authority',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_grant',1,'[]','[]','[\"holding\"]','fixture',0);INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) VALUES('company','target-user','local:target-user','person-target','active','local',1);INSERT INTO um_policies(company_id,id,version,definition) VALUES('company','policy-review',1,'{\"archived\":false,\"name\":\"Review policy\",\"grants\":[{\"roleId\":\"custom_grant\",\"expectedRoleRevision\":1,\"scopeKind\":\"holding\",\"scopeNodeId\":null,\"validUntil\":1900000000000}]}');INSERT INTO um_attachments(company_id,id,version,definition,author_id,parent_id) VALUES('company','attachment-review',1,'{\"archived\":false,\"policyId\":\"policy-review\",\"target\":\"person\",\"targetId\":\"company\",\"exclusions\":[]}','fixture-a','finance-fixture-a');INSERT INTO um_candidates(id,company_id,person_id,user_id,attachment_id,attachment_version,policy_version,grant_index,definition,status,created_at) VALUES('candidate-review','company','person-target','target-user','attachment-review',1,1,0,'{\"userId\":\"target-user\",\"roleId\":\"custom_grant\",\"expectedRoleRevision\":1,\"scopeKind\":\"holding\",\"scopeNodeId\":null,\"validUntil\":1900000000000,\"reason\":\"Policy: Review policy\"}','pending',1800000000000);",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn identity_apply_review_http_denies_people_manage_without_iam_review_and_fences_replay() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(&p, 2, &["people.manage", "module.identity_access.read"], 4).await;
+        seed_review(&p).await;
+        let addr = serve(management_router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+        let path = "/api/v1/holdings/acme/iam/user-management/reviews/apply";
+        let body =
+            "{\"candidateId\":\"candidate-review\",\"parentId\":\"finance-fixture-a\"}".to_owned();
+        let mut denied_headers = hdrs(&p, "4", Some("identity-review-apply-1"));
+        denied_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied) = call(
+            addr,
+            "POST",
+            path,
+            denied_headers,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied}");
+        assert_eq!(denied["error"]["code"], "PERMISSION_REQUIRED", "{denied}");
+        assert!(denied.get("data").is_none(), "{denied}");
+        let mut denied_replay_headers = hdrs(&p, "4", Some("identity-review-apply-1"));
+        denied_replay_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, denied_replay) = call(
+            addr,
+            "POST",
+            path,
+            denied_replay_headers,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_replay}");
+        assert_eq!(
+            denied_replay["error"]["code"], "PERMISSION_REQUIRED",
+            "{denied_replay}"
+        );
+        assert!(denied_replay.get("data").is_none(), "{denied_replay}");
+        let after_denials: String =
+            sqlx::query_scalar("SELECT status FROM um_candidates WHERE id='candidate-review'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(after_denials, "pending");
+        let denied_assignments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM assignments WHERE company_id='company' AND source='policy' AND source_id='candidate-review' AND user_id='target-user' AND role='custom_grant'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(denied_assignments, 0);
+        grant(
+            &p,
+            3,
+            &["people.manage", "iam.review", "module.identity_access.read"],
+            5,
+        )
+        .await;
+        let mut allowed_headers = hdrs(&p, "5", Some("identity-review-apply-1"));
+        allowed_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, applied) = call(
+            addr,
+            "POST",
+            path,
+            allowed_headers,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{applied}");
+        assert_eq!(applied["data"]["id"], "candidate-review", "{applied}");
+        let assignment_id = applied["data"]["assignmentId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(!assignment_id.is_empty(), "{applied}");
+        let mut replay_headers = hdrs(&p, "5", Some("identity-review-apply-1"));
+        replay_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, replayed) = call(
+            addr,
+            "POST",
+            path,
+            replay_headers,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 409, "{replayed}");
+        assert_eq!(replayed["error"]["code"], "REVIEW_CHANGED", "{replayed}");
+        assert!(replayed.get("data").is_none(), "{replayed}");
+        let active_assignments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM assignments WHERE company_id='company' AND source='policy' AND source_id='candidate-review' AND user_id='target-user' AND role='custom_grant'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(active_assignments, 1);
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT assignment_id FROM um_candidates WHERE id='candidate-review'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some(assignment_id.as_str()));
+        grant(&p, 4, &["people.manage", "module.identity_access.read"], 6).await;
+        let mut revoked_headers = hdrs(&p, "6", Some("identity-review-apply-1"));
+        revoked_headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, revoked_replay) = call(
+            addr,
+            "POST",
+            path,
+            revoked_headers,
+            Some(body.clone()),
+        )
+        .await;
+        assert_eq!(status, 403, "{revoked_replay}");
+        assert_eq!(
+            revoked_replay["error"]["code"], "PERMISSION_REQUIRED",
+            "{revoked_replay}"
+        );
+        assert!(revoked_replay.get("data").is_none(), "{revoked_replay}");
+        let final_assignments: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM assignments WHERE company_id='company' AND source='policy' AND source_id='candidate-review' AND user_id='target-user' AND role='custom_grant'",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(final_assignments, 1);
+        let final_status: String =
+            sqlx::query_scalar("SELECT status FROM um_candidates WHERE id='candidate-review'")
+                .fetch_one(pool)
+                .await
+                .unwrap();
+        assert_eq!(final_status, "active");
+    })
+    .await;
+}

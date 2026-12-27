@@ -12377,6 +12377,7 @@ impl erpx_finance_server::public::asset_accounting::AssetAccountingAuthorityPort
                     session.company_id,
                 );
             actor.person_user_ids = session.person_user_ids;
+            actor.permissions = session.permissions;
             Ok(actor)
         })
     }
@@ -21284,14 +21285,22 @@ async fn assemble_checked(
                     origin: format!("https://{}", holding.host),
                     backend: pms_import_backend,
                 });
+                let pos_pool = selected_product_pool(
+                    config,
+                    holding_product_pools,
+                    &holding.registration.holding_id,
+                    "pos",
+                    pools[i + 1].clone(),
+                )?;
                 let day_close_backend = Arc::new(crate::pos_day_close_http::DayCloseBackend::new(
                     config.policy.clone(),
                     Arc::new(FinanceJournalReadScopeHeaders),
                     Arc::new(crate::pos_day_close_http::DayCloseService::new(
                         authorizer.clone(),
-                        crate::pos_day_close_http::DayCloseConfiguration::new(
+                        crate::pos_day_close_http::DayCloseConfiguration::new_scoped(
                             holding.registration.holding_id.clone(),
                             company.clone(),
+                            pos_pool,
                         ),
                         Arc::new(SharedClock(clock.clone())),
                     )),

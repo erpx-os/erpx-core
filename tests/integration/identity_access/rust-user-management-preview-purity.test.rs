@@ -9,13 +9,13 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_identity_access_server::public::user_management::{
-    UserManagementActor, management_command,
+    UserManagementActor, apply_management_review, management_command,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
-use erpx_platform_shared_server::public::BusinessError;
+use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{Value, json};
 use sqlx::Row;
 
@@ -35,6 +35,13 @@ fn actor() -> UserManagementActor {
         grantable_permissions: Vec::new(),
         platform: false,
         expires_at: 1_900_000_000_000,
+    }
+}
+
+fn review_actor(permissions: Vec<String>) -> UserManagementActor {
+    UserManagementActor {
+        permissions,
+        ..actor()
     }
 }
 
@@ -145,6 +152,44 @@ async fn seed(pool: &DatabasePool) {
     .unwrap();
 }
 
+async fn seed_review_candidate(pool: &DatabasePool) {
+    sqlx::raw_sql(
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES('*','custom_grant','Synthetic Grant authority',false,1,'active');INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_grant',1,'[]','[]','[\"holding\"]','fixture',0);INSERT INTO iam_members(company_id,user_id,principal_id,person_id,status,login_policy,version) VALUES('company','target-user','local:target-user','person-target','active','local',1);INSERT INTO um_policies(company_id,id,version,definition) VALUES('company','policy-review',1,'{\"archived\":false,\"name\":\"Review policy\",\"grants\":[{\"roleId\":\"custom_grant\",\"expectedRoleRevision\":1,\"scopeKind\":\"holding\",\"scopeNodeId\":null,\"validUntil\":1900000000000}]}');INSERT INTO um_attachments(company_id,id,version,definition,author_id,parent_id) VALUES('company','attachment-review',1,'{\"archived\":false,\"policyId\":\"policy-review\",\"target\":\"person\",\"targetId\":\"company\",\"exclusions\":[]}','owner','assignment-owner');INSERT INTO um_candidates(id,company_id,person_id,user_id,attachment_id,attachment_version,policy_version,grant_index,definition,status,created_at) VALUES('candidate-review','company','person-target','target-user','attachment-review',1,1,0,'{\"userId\":\"target-user\",\"roleId\":\"custom_grant\",\"expectedRoleRevision\":1,\"scopeKind\":\"holding\",\"scopeNodeId\":null,\"validUntil\":1900000000000,\"reason\":\"Policy: Review policy\"}','pending',1800000000000);",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn run_apply_review(
+    pool: &DatabasePool,
+    permissions: Vec<String>,
+) -> Result<Value, PgTransactionError<BusinessError>> {
+    let actor = review_actor(permissions);
+    PgUnitOfWork::new(pool.clone())
+        .run_once(TransactionOptions::default(), move |connection| {
+            Box::pin(async move {
+                apply_management_review(
+                    connection,
+                    &actor,
+                    json!({"candidateId": "candidate-review", "parentId": "assignment-owner"}),
+                    NOW,
+                )
+                .await
+            })
+        })
+        .await
+}
+
+async fn candidate_status(pool: &DatabasePool) -> String {
+    sqlx::query_scalar("SELECT status FROM um_candidates WHERE id='candidate-review'")
+        .fetch_one(pool.raw())
+        .await
+        .unwrap()
+}
+
+const POLICY_ASSIGNMENT_SQL: &str = "SELECT count(*) FROM assignments WHERE company_id='company' AND source='policy' AND source_id='candidate-review' AND user_id='target-user' AND role='custom_grant'";
+
 const HISTORY_SQL: &str =
     "SELECT count(*) FROM um_history WHERE company_id='company' AND entity='values:person' AND object_id='person-target'";
 const RECEIPT_SQL: &str = "SELECT count(*) FROM iam_receipts WHERE company_id='company'";
@@ -182,6 +227,55 @@ async fn preview_leaves_values_unchanged_and_apply_stamp_still_valid() {
         assert_eq!(values_row(&pool).await, (2, json!({"note": "after"})));
         assert_eq!(count(&pool, HISTORY_SQL).await, 1);
         assert_eq!(count(&pool, RECEIPT_SQL).await, 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn user_management_apply_review_denies_people_manage_without_iam_review() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_review_candidate(&pool).await;
+        assert_eq!(candidate_status(&pool).await, "pending");
+        assert_eq!(count(&pool, POLICY_ASSIGNMENT_SQL).await, 0);
+        let denied = run_apply_review(&pool, vec!["people.manage".into()]).await;
+        match denied {
+            Err(PgTransactionError::Business(error)) => {
+                assert_eq!(error.code, "PERMISSION_REQUIRED");
+                assert_eq!(error.kind, FailureKind::Forbidden);
+            }
+            other => panic!("people.manage-only apply must be denied: {other:?}"),
+        }
+        assert_eq!(candidate_status(&pool).await, "pending");
+        assert_eq!(count(&pool, POLICY_ASSIGNMENT_SQL).await, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn user_management_apply_review_allows_iam_review_and_activates_candidate() {
+    fixture::with_database(2, |pool| async move {
+        seed(&pool).await;
+        seed_review_candidate(&pool).await;
+        let applied = unwrap_unit(
+            run_apply_review(
+                &pool,
+                vec!["people.manage".into(), "iam.review".into()],
+            )
+            .await,
+            "apply review",
+        );
+        assert_eq!(applied["id"], json!("candidate-review"));
+        let assignment_id = applied["assignmentId"].as_str().unwrap().to_owned();
+        assert!(!assignment_id.is_empty());
+        assert_eq!(candidate_status(&pool).await, "active");
+        assert_eq!(count(&pool, POLICY_ASSIGNMENT_SQL).await, 1);
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT assignment_id FROM um_candidates WHERE id='candidate-review'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(stored.as_deref(), Some(assignment_id.as_str()));
     })
     .await;
 }

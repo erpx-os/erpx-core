@@ -154,6 +154,15 @@ fn authorize(actor: &EvidenceActor, ticket: &EvidenceTicket) -> Result<(), Busin
             "Ticket not found in this scope.",
         ));
     }
+    if (actor.branch_id.is_some() && ticket.branch_id != actor.branch_id)
+        || (actor.department_id.is_some() && ticket.department_id != actor.department_id)
+    {
+        return Err(BusinessError::new(
+            FailureKind::NotFound,
+            "SUPPORT_TICKET_NOT_FOUND",
+            "Ticket not found in this scope.",
+        ));
+    }
     let owner = ticket
         .owner_id
         .as_deref()
@@ -456,6 +465,36 @@ mod tests {
                 .code,
             "SOURCE_WORKSPACE_REQUIRED"
         );
+    }
+
+    #[test]
+    fn rejects_a_ticket_outside_the_selected_branch_or_department() {
+        let mut foreign_branch = actor("agent", false);
+        foreign_branch.branch_id = Some("other-branch".into());
+        assert_eq!(
+            plan_bind(&foreign_branch, &ticket("open"), &set("draft"), &bind(), "key", 10)
+                .unwrap_err()
+                .code,
+            "SUPPORT_TICKET_NOT_FOUND"
+        );
+        let mut foreign_department = actor("agent", false);
+        foreign_department.department_id = Some("department".into());
+        assert_eq!(
+            plan_bind(
+                &foreign_department,
+                &ticket("open"),
+                &set("draft"),
+                &bind(),
+                "key",
+                10
+            )
+            .unwrap_err()
+            .code,
+            "SUPPORT_TICKET_NOT_FOUND"
+        );
+        let mut own_branch = actor("agent", false);
+        own_branch.branch_id = Some("branch".into());
+        assert!(plan_bind(&own_branch, &ticket("open"), &set("draft"), &bind(), "key", 10).is_ok());
     }
 
     #[test]

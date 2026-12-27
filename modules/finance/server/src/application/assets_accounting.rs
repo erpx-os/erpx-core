@@ -44,6 +44,7 @@ pub struct AssetAccountingActor {
     pub company_id: String,
     /// Other user ids of the same person (TS `iam.personUserIds`).
     pub person_user_ids: Vec<String>,
+    pub permissions: Vec<String>,
 }
 
 impl AssetAccountingActor {
@@ -52,6 +53,7 @@ impl AssetAccountingActor {
             user_id: user_id.into(),
             company_id: company_id.into(),
             person_user_ids: Vec::new(),
+            permissions: Vec::new(),
         }
     }
 
@@ -1416,5 +1418,17 @@ impl AssetAccountingService {
                 decision_hash: combined_hash,
             })
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AssetAccountingActor;
+
+    #[test]
+    fn new_actor_carries_no_permissions() {
+        let actor = AssetAccountingActor::new("user-1", "company-1");
+        assert!(actor.permissions.is_empty());
+        assert!(actor.person_user_ids.is_empty());
     }
 }

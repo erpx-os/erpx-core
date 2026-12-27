@@ -3651,6 +3651,7 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission(permission)?;
+                        current.require_permission("pms.reservations")?;
                         let Some(config) = booking_mail.clone() else {
                             return Err(unavailable().into());
                         };

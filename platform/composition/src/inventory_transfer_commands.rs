@@ -406,6 +406,18 @@ struct Effects<'a, C> {
     evidence: Option<erpx_files_server::public::business_evidence::PreparedBusinessEvidence>,
 }
 
+fn review_branch_denied(
+    action: TransferAction,
+    branch: Option<&str>,
+    target_branch_id: &str,
+    has_prepare: bool,
+) -> bool {
+    match branch {
+        None => false,
+        Some(branch) => action.review() && (branch != target_branch_id || !has_prepare),
+    }
+}
+
 async fn prepare_evidence(
     c: &mut PgConnection,
     current: &AuthorizedWorkContext,
@@ -527,6 +539,19 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for Effects<'_, C> {
                     read_transfer_transition_source(c, self.company.as_str(), branch, id, *action)
                         .await?;
                 let plan = plan_transition(&source, input, *action, &actor)?;
+                if review_branch_denied(
+                    *action,
+                    branch,
+                    source.transfer.target_branch_id.as_str(),
+                    self.current.has_permission("inventory.prepare"),
+                ) {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "TRANSFER_ACTION_FORBIDDEN",
+                        "An independent receiving inventory manager or holding finance approver must review this transfer.",
+                    )
+                    .into());
+                }
                 if *action == TransferAction::Post && source.transfer.delivery_mode != "transit" {
                     self.evidence = prepare_evidence(
                         c,
@@ -786,5 +811,65 @@ impl<C: Clock + Send + Sync + 'static> InventoryTransferOptionsHttpBackend
                 .await
                 .map_err(transfer_options_business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TransferAction, review_branch_denied};
+
+    #[test]
+    fn source_branch_reviewer_is_denied_for_post_and_reject() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(
+                review_branch_denied(action, Some("branch-source"), "branch-target", false),
+                "{action:?}"
+            );
+            assert!(
+                review_branch_denied(action, Some("branch-source"), "branch-target", true),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_branch_reviewer_without_prepare_is_denied_for_post_and_reject() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(
+                review_branch_denied(action, Some("branch-target"), "branch-target", false),
+                "{action:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn target_branch_reviewer_with_prepare_is_allowed() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(!review_branch_denied(
+                action,
+                Some("branch-target"),
+                "branch-target",
+                true,
+            ));
+        }
+    }
+
+    #[test]
+    fn company_scoped_reviewer_is_allowed_without_prepare() {
+        for action in [TransferAction::Post, TransferAction::Reject] {
+            assert!(!review_branch_denied(action, None, "branch-target", false));
+        }
+    }
+
+    #[test]
+    fn non_review_actions_are_not_denied_by_the_branch_rule() {
+        for action in [TransferAction::Submit, TransferAction::Cancel] {
+            assert!(!review_branch_denied(
+                action,
+                Some("branch-source"),
+                "branch-target",
+                false,
+            ));
+        }
     }
 }
