@@ -16,7 +16,7 @@ use crate::port::{
     FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt, IsAct, IsBranch,
     IsMasterReceipt, IsProduct, IsProductIn, IsReceipt, IsRecord, IsSeedIn, IsSeedReceipt,
     IsTransitionIn, IsView, IsWarehouse, IsWarehouseIn,
-    Line, MAX_SAFE_VERSION, NT_CHANNELS, NotesView, NtAct, NtChange, NtCreate, NtCustomer,
+    Line, MAX_SAFE_VERSION, MkcCandidate, MkcDetail, MkcEvent, NT_CHANNELS, NotesView, NtAct, NtChange, NtCreate, NtCustomer,
     NtHistory, NtNote, NtOrder, NtReceipt, PL_LOSS_REASONS, PL_STAGE_FILTERS, PS_CATEGORIES,
     PS_CONTROL_KINDS, PlFilters,
     PlForecast, PlLeadAct, PlLeadChange, PlLeadIn, PlLeadReceipt, PlOppAct, PlOppIn, PlOppReceipt,
@@ -10275,18 +10275,183 @@ fn sales_marketing_body(port: Arc<dyn SalesPort>, holding_slug: String) -> Eleme
     }
 }
 
+fn mkc_detail_scoped<'a>(want_id: &str, detail: &'a MkcDetail) -> Option<&'a MkcDetail> {
+    if mkc_record_ok(want_id, "overview")
+        && detail.candidate.id == want_id
+        && mkc_record_ok(&detail.candidate.id, "overview")
+        && matches!(
+            detail.candidate.status.as_str(),
+            "pending" | "handed_off" | "rejected"
+        )
+        && (1..=MAX_SAFE_VERSION).contains(&detail.candidate.version)
+    {
+        Some(detail)
+    } else {
+        None
+    }
+}
+
+pub fn mkc_candidate_row(candidate: &MkcCandidate) -> Row {
+    Row {
+        id: candidate.id.clone(),
+        title: candidate.contact_name.clone(),
+        sub: join_bits(&[&candidate.form_name, &candidate.status]),
+        amount: format!("v{}", candidate.version),
+    }
+}
+
+pub fn mkc_history_rows(detail: &MkcDetail) -> Vec<Row> {
+    detail
+        .history
+        .iter()
+        .map(|event| Row {
+            id: event.id.clone(),
+            title: event.event_type.clone(),
+            sub: join_bits(&[&event.channel, &event.evidence]),
+            amount: format!("v{}", event.version),
+        })
+        .collect()
+}
+
+pub fn mkc_lead_href(holding_slug: &str, lead_id: &str) -> Option<String> {
+    if holding_slug.is_empty()
+        || holding_slug.trim() != holding_slug
+        || holding_slug.contains('/')
+        || holding_slug.contains('\\')
+        || holding_slug.contains('%')
+        || holding_slug
+            .chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace())
+        || !mkc_record_ok(lead_id, "overview")
+    {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{holding_slug}/customers-sales/sales/pipeline/{lead_id}/overview"
+    ))
+}
+
 #[allow(non_snake_case)]
 pub fn SalesMarketingCandidateRecord(
-    _port: Arc<dyn SalesPort>,
+    port: Arc<dyn SalesPort>,
     holding_slug: String,
-    _id: String,
-    _record_section: String,
+    id: String,
+    record_section: String,
 ) -> Element {
+    if !mkc_record_ok(&id, &record_section) {
+        return rsx! {
+            div { class: "sal-root",
+                style { "{CSS}" }
+                {head("Marketing candidate", &holding_slug)}
+                {mkc_denied_card()}
+            }
+        };
+    }
+    let scope = format!(
+        "{}\u{1f}{id}\u{1f}{record_section}",
+        scope_key(&holding_slug, &port)
+    );
+    rsx! {
+        SalesMarketingCandidateRecordBodyView { key: "{scope}", port: SalPort(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn SalesMarketingCandidateRecordBodyView(
+    port: SalPort,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    mkc_candidate_record_body(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn mkc_candidate_record_body(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let held_id = id.clone();
+    let viewrun = use_resource(move || {
+        let p = port.clone();
+        let wanted = held_id.clone();
+        async move { p.marketing_candidate_detail(&wanted).await }
+    });
+    let retry_view = Callback::new(move |_: ()| {
+        let mut v = viewrun;
+        v.restart();
+    });
+    let got = viewrun.read();
+    let ready_detail: Option<MkcDetail> = match &*got {
+        Some(Ok(Some(detail))) => mkc_detail_scoped(&id, detail).cloned(),
+        _ => None,
+    };
+    let missing = matches!(&*got, Some(Ok(None)))
+        || (matches!(&*got, Some(Ok(Some(_)))) && ready_detail.is_none());
+    let waiting = got.is_none();
+    let view_error = match &*got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let record_row = ready_detail
+        .as_ref()
+        .map(|detail| mkc_candidate_row(&detail.candidate));
+    let history_rows = ready_detail
+        .as_ref()
+        .map(mkc_history_rows)
+        .unwrap_or_default();
+    let lead_href = ready_detail
+        .as_ref()
+        .and_then(|detail| detail.candidate.crm_lead_id.as_deref())
+        .and_then(|lead| mkc_lead_href(&holding_slug, lead));
+    let history_empty = ready_detail.is_some() && history_rows.is_empty();
     rsx! {
         div { class: "sal-root",
             style { "{CSS}" }
             {head("Marketing candidate", &holding_slug)}
-            {mkc_denied_card()}
+            section { class: "sal-card", aria_label: "Marketing candidate",
+                h2 { class: "sal-h2", "Marketing candidate" }
+                if waiting {
+                    p { class: "sal-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_view) }
+                }
+                if missing {
+                    { not_found("Marketing candidate") }
+                }
+                if let Some(row) = &record_row {
+                    div { class: "sal-line",
+                        span {
+                            span { class: "sal-row-title", "{row.title}" }
+                            span { class: "sal-row-sub", "{row.sub}" }
+                        }
+                        span { class: "sal-row-amount", "{row.amount}" }
+                    }
+                }
+                if let Some(href) = &lead_href {
+                    a { class: "sal-btn sal-btn-ghost", href: "{href}", "Open CRM lead" }
+                }
+                if ready_detail.is_some() {
+                    h3 { class: "sal-h2", "Engagement history" }
+                }
+                if history_empty {
+                    p { class: "sal-muted", "No engagement history." }
+                }
+                if !history_rows.is_empty() {
+                    div { class: "sal-rows",
+                        for row in history_rows {
+                            div { key: "{row.id}", class: "sal-line",
+                                span {
+                                    span { class: "sal-row-title", "{row.title}" }
+                                    span { class: "sal-row-sub", "{row.sub}" }
+                                }
+                                span { class: "sal-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -26821,6 +26986,61 @@ mod mkc_record_tests {
         assert!(!source.contains(concat!("sales_marketing", "_candidate_body")));
         assert!(!source.contains(concat!("mkc_record", "(held")));
         assert!(!source.contains(concat!("MkcRecord", "::Ready")));
+    }
+
+    fn mkc_detail(id: &str) -> MkcDetail {
+        MkcDetail {
+            candidate: MkcCandidate {
+                id: id.to_owned(),
+                contact_name: "Ada Example".to_owned(),
+                contact_detail: "ada.example.test".to_owned(),
+                form_name: "Spring launch".to_owned(),
+                status: "pending".to_owned(),
+                crm_lead_id: Some("lead-1".to_owned()),
+                version: 3,
+            },
+            history: vec![MkcEvent {
+                id: "evt-1".to_owned(),
+                version: 2,
+                event_type: "called".to_owned(),
+                channel: "phone".to_owned(),
+                evidence: "caller confirmed interest".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn mkc_detail_scoped_accepts_exact_candidate_only() {
+        let detail = mkc_detail("cand-1");
+        assert!(mkc_detail_scoped("cand-1", &detail).is_some());
+        assert!(mkc_detail_scoped("cand-9", &detail).is_none());
+        let mut stale = mkc_detail("cand-1");
+        stale.candidate.status = "unknown".to_owned();
+        assert!(mkc_detail_scoped("cand-1", &stale).is_none());
+    }
+
+    #[test]
+    fn mkc_rows_show_candidate_and_history_without_contact_detail() {
+        let detail = mkc_detail("cand-1");
+        let row = mkc_candidate_row(&detail.candidate);
+        assert_eq!(row.title, "Ada Example");
+        assert_eq!(row.sub, "Spring launch · pending");
+        assert_eq!(row.amount, "v3");
+        let rows = mkc_history_rows(&detail);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title, "called");
+        assert_eq!(rows[0].sub, "phone · caller confirmed interest");
+        assert_eq!(rows[0].amount, "v2");
+        assert!(!rows[0].title.contains("ada.example.test"));
+        assert!(!rows[0].sub.contains("ada.example.test"));
+        assert_eq!(
+            mkc_lead_href("acme", "lead-1").as_deref(),
+            Some("/holdings/acme/customers-sales/sales/pipeline/lead-1/overview")
+        );
+        assert_eq!(mkc_lead_href("acme", "bad/id"), None);
+        let source = include_str!("screens.rs");
+        assert!(source.contains("marketing_candidate_detail(&wanted)"));
+        assert!(source.contains("fn mkc_candidate_record_body"));
     }
 }
 

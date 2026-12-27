@@ -3275,6 +3275,15 @@ pub fn milestone_actions(state: &str) -> Vec<&'static str> {
     }
 }
 
+pub fn milestone_actions_for(milestone: &Milestone) -> Vec<&'static str> {
+    milestone_actions(&milestone.state)
+        .into_iter()
+        .filter(|action| {
+            milestone.blocked_by.is_empty() || !matches!(*action, "start" | "complete")
+        })
+        .collect()
+}
+
 pub fn action_label(action: &str) -> &'static str {
     match action {
         "start" => "Start",
@@ -3355,7 +3364,10 @@ pub fn transition_draft(
     if !scope_ok(project_id, &milestone.project_id) || milestone.version < 1 {
         return Err("Reload the milestone and try again.".to_owned());
     }
-    if !milestone_actions(&milestone.state)
+    if !milestone.blocked_by.is_empty() && matches!(action, "start" | "complete") {
+        return Err("Complete the prerequisite milestones first.".to_owned());
+    }
+    if !milestone_actions_for(milestone)
         .iter()
         .any(|seen| *seen == action)
     {
@@ -4658,7 +4670,7 @@ fn MilestoneTransition(
     milestone: Milestone,
     on_saved: Callback<()>,
 ) -> Element {
-    let actions = milestone_actions(&milestone.state);
+    let actions = milestone_actions_for(&milestone);
     let seed_action = actions
         .first()
         .map(|seen| seen.to_string())
@@ -4689,6 +4701,8 @@ fn MilestoneTransition(
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let blocked_titles = milestone.blocked_by.join(", ");
+    let blocked = !milestone.blocked_by.is_empty();
     let fields_blocked = submitting || held || receipt.is_some() || frozen;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
@@ -4715,6 +4729,9 @@ fn MilestoneTransition(
             }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. Reopen it before transitioning milestones." }
+            }
+            if blocked {
+                p { class: "proj-muted", role: "status", "Blocked until complete: {blocked_titles}" }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -15540,6 +15557,40 @@ mod tests {
         assert!(milestone_actions("cancelled").is_empty());
         assert!(milestone_actions("unknown").is_empty());
         assert_eq!(action_label("reopen"), "Reopen");
+    }
+
+    #[test]
+    fn milestone_actions_for_hides_blocked_start_and_complete() {
+        let mut blocked = mile("planned", 1);
+        blocked.depends_on = vec!["Foundation".to_owned()];
+        blocked.blocked_by = vec!["Foundation".to_owned()];
+        assert_eq!(milestone_actions_for(&blocked), vec!["cancel"]);
+        blocked.state = "in_progress".to_owned();
+        assert_eq!(milestone_actions_for(&blocked), vec!["cancel"]);
+        blocked.state = "completed".to_owned();
+        assert_eq!(milestone_actions_for(&blocked), vec!["reopen"]);
+        assert_eq!(
+            milestone_actions_for(&mile("planned", 1)),
+            vec!["start", "complete", "cancel"]
+        );
+    }
+
+    #[test]
+    fn transition_draft_rejects_blocked_start_and_complete() {
+        let key = transition_key("0123456789abcdef0123456789abcdef", 2);
+        let mut blocked = mile("planned", 2);
+        blocked.blocked_by = vec!["Foundation".to_owned()];
+        assert_eq!(
+            transition_draft("project-1", &blocked, "complete", "Work finished", &key)
+                .expect_err("blocked complete"),
+            "Complete the prerequisite milestones first."
+        );
+        assert_eq!(
+            transition_draft("project-1", &blocked, "start", "Kick off", &key)
+                .expect_err("blocked start"),
+            "Complete the prerequisite milestones first."
+        );
+        assert!(transition_draft("project-1", &blocked, "cancel", "No longer needed", &key).is_ok());
     }
 
     fn hoff(status: &str, owner: bool) -> HandoffView {
