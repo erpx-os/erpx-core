@@ -1240,6 +1240,7 @@ fn sample_opp() -> Opportunity {
         currency: "THB".to_owned(),
         close_date: "2027-01-15".to_owned(),
         linked_sales: Vec::new(),
+        quotes: Vec::new(),
         can_act: Some(true),
         can_manage: Some(false),
         account_customer_id: Some("c1".to_owned()),

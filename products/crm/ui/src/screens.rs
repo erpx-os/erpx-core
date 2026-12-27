@@ -16,7 +16,7 @@ use crate::port::{
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadGuestCandidate, LeadGuestContext, LeadPage,
     LeadQualify, LeadReassign, LeadStateChange,
-    LinkedSales, MarketingReportView, MarketingTouch,
+    LinkedQuote, LinkedSales, MarketingReportView, MarketingTouch,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
     Opportunity, OpportunityChange, OpportunityReceipt, PurchaseContext, PurchaseControls,
     QualifyCustomer,
@@ -1205,16 +1205,19 @@ pub fn stage_actions(opp: &Opportunity) -> Vec<StageAction> {
     }
     let quote_ready = opp.quote_id.is_some()
         && opp.quote_version.is_some_and(|version| version >= 1);
+    let quote_pickable = !linkable_quotes(opp).is_empty();
     vec![
         act(
             "link-quote",
             "Link quote — move to proposal",
             "proposal",
-            opp.stage == "discovery" && quote_ready,
-            if opp.stage != "discovery" {
+            is_open_stage(&opp.stage) && (quote_ready || quote_pickable),
+            if !is_open_stage(&opp.stage) {
                 "Only a discovery opportunity moves to proposal."
+            } else if !(quote_ready || quote_pickable) {
+                "Choose an approved quotation for the reviewed customer first — prepare it in Sales and approve it before linking it here."
             } else {
-                "No linked quote with a current version is attached to this opportunity."
+                ""
             },
         ),
         act(
@@ -1289,6 +1292,23 @@ pub fn sale_label(sale: &LinkedSales) -> String {
         sale.number.as_str()
     };
     join_bits(&[name, &sale.state, &format!("version {}", sale.version)])
+}
+
+pub fn quote_label(quote: &LinkedQuote) -> String {
+    let name = if quote.number.trim().is_empty() {
+        quote.id.as_str()
+    } else {
+        quote.number.as_str()
+    };
+    join_bits(&[name, &quote.state, &format!("version {}", quote.version)])
+}
+
+pub fn linkable_quotes(opp: &Opportunity) -> Vec<LinkedQuote> {
+    opp.quotes
+        .iter()
+        .filter(|quote| quote.version >= 1 && valid_close_reference(&quote.id))
+        .cloned()
+        .collect()
 }
 
 pub fn valid_close_reference(value: &str) -> bool {
@@ -1550,6 +1570,9 @@ pub fn build_change(
                 .to_owned(),
         );
     }
+    if action == "link-quote" && opp.quote_id.is_none() {
+        return Err("Choose an approved quotation to link.".to_owned());
+    }
     let loss = match action {
         "lose" => {
             let value = loss_reason.unwrap_or("").trim();
@@ -1574,6 +1597,80 @@ pub fn build_change(
         loss_reason: loss,
         sales_id: if action == "win" { opp.sales_id.clone() } else { None },
         sales_version: if action == "win" { opp.sales_version } else { None },
+        reservation_id: None,
+        property_id: None,
+        reason: trimmed.to_owned(),
+        intent,
+    })
+}
+
+pub fn build_quote_link_change(
+    opp: &Opportunity,
+    quote_reference: &str,
+    reason: &str,
+) -> Result<OpportunityChange, String> {
+    if opp.opportunity_id.is_none() {
+        return Err("This lead has no opportunity to change yet.".to_owned());
+    }
+    let picked = stage_actions(opp)
+        .into_iter()
+        .find(|item| item.action == "link-quote")
+        .ok_or_else(|| "Choose an available opportunity action.".to_owned())?;
+    if !picked.ready {
+        return Err(if picked.blocked.is_empty() {
+            "This action is not available for the current stage.".to_owned()
+        } else {
+            picked.blocked.clone()
+        });
+    }
+    let trimmed = reason.trim();
+    let reason_len = trimmed.encode_utf16().count();
+    if !(3..=2_000).contains(&reason_len) {
+        return Err(
+            "Add a reason of at least 3 characters before recording the change."
+                .to_owned(),
+        );
+    }
+    let reference = quote_reference.trim();
+    let (quote_id, quote_version) = if reference.is_empty() {
+        match (opp.quote_id.clone(), opp.quote_version) {
+            (Some(id), Some(version)) if version >= 1 && valid_close_reference(&id) => {
+                (id, version)
+            }
+            _ => {
+                return Err("Choose an approved quotation to link.".to_owned());
+            }
+        }
+    } else if let Some(quote) = linkable_quotes(opp)
+        .into_iter()
+        .find(|quote| quote.id == reference)
+    {
+        (quote.id, quote.version)
+    } else if opp.quote_id.as_deref() == Some(reference) {
+        match opp.quote_version {
+            Some(version) if version >= 1 => (reference.to_owned(), version),
+            _ => {
+                return Err("Choose an approved quotation to link.".to_owned());
+            }
+        }
+    } else {
+        return Err(
+            "Choose an approved quotation from the list, or reload the record.".to_owned(),
+        );
+    };
+    if !valid_close_reference(&quote_id) || quote_version < 1 {
+        return Err("Choose an approved quotation to link.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_OPPORTUNITY.to_owned())?;
+    Ok(OpportunityChange {
+        action: "link-quote".to_owned(),
+        expected_version: opp.opportunity_version.unwrap_or_default(),
+        lead_version: opp.lead_version.unwrap_or_default(),
+        quote_id: Some(quote_id),
+        quote_version: Some(quote_version),
+        loss_reason: None,
+        sales_id: None,
+        sales_version: None,
         reservation_id: None,
         property_id: None,
         reason: trimmed.to_owned(),
@@ -3298,6 +3395,7 @@ pub fn OpportunityPanel(
     let mut close_ok = use_signal(|| false);
     let mut pms_ref = use_signal(String::new);
     let mut pms_prop = use_signal(String::new);
+    let mut quote_ref = use_signal(String::new);
     let mut intent = use_signal(|| None::<OpportunityChange>);
     let mut intent_for = use_signal(|| None::<String>);
     let mut validation = use_signal(|| None::<String>);
@@ -3568,6 +3666,7 @@ pub fn OpportunityPanel(
     let close_ok_now = *close_ok.read();
     let pms_ref_now = pms_ref.read().clone();
     let pms_prop_now = pms_prop.read().clone();
+    let quote_ref_now = quote_ref.read().clone();
     let reason_now = reason.read().clone();
     let validation_now = validation.read().clone();
     let retry_opp = Callback::new(move |_: ()| {
@@ -3694,6 +3793,19 @@ pub fn OpportunityPanel(
         .as_ref()
         .map(|opp| opp.linked_sales.clone())
         .unwrap_or_default();
+    let quotes_now: Vec<LinkedQuote> = opportunity
+        .as_ref()
+        .map(linkable_quotes)
+        .unwrap_or_default();
+    let quote_pick_label = if quotes_now.is_empty()
+        && opportunity
+            .as_ref()
+            .is_some_and(|opp| opp.quote_id.is_some())
+    {
+        "Attached quotation"
+    } else {
+        "Choose approved quotation"
+    };
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -3956,6 +4068,7 @@ pub fn OpportunityPanel(
                                         picked.set(Some(act.action.clone()));
                                         validation.set(None);
                                         close_ok.set(false);
+                                        quote_ref.set(String::new());
                                     },
                                     span { class: "crm-row-title", "{act.label}" }
                                     span { class: "crm-row-sub",
@@ -3981,6 +4094,27 @@ pub fn OpportunityPanel(
                                         option { key: "{item}", value: "{item}", "{item}" }
                                     }
                                 }
+                            }
+                        }
+                        if picked_now.as_deref() == Some("link-quote") {
+                            label { class: "crm-form-label", r#for: "crm-link-quote",
+                                "Approved quotation"
+                                select {
+                                    id: "crm-link-quote",
+                                    class: "crm-input",
+                                    value: "{quote_ref_now}",
+                                    disabled: opp_locked,
+                                    onchange: move |event| quote_ref.set(event.value()),
+                                    option { value: "", "{quote_pick_label}" }
+                                    for quote in quotes_now.clone() {
+                                        option { key: "{quote.id}", value: "{quote.id}",
+                                            "{quote_label(&quote)}"
+                                        }
+                                    }
+                                }
+                            }
+                            p { class: "crm-muted",
+                                "Prepare the quotation in Sales for this customer and branch. Another manager must approve it before linking it here."
                             }
                         }
                         if picked_now.as_deref() == Some("win") && !linked_now.is_empty() {
@@ -4185,7 +4319,13 @@ pub fn OpportunityPanel(
                                         validation.set(Some(message));
                                         return;
                                     }
-                                    let built = if action == "win-pms" {
+                                    let built = if action == "link-quote" {
+                                        build_quote_link_change(
+                                            &opp,
+                                            &quote_ref.read(),
+                                            &reason.read(),
+                                        )
+                                    } else if action == "win-pms" {
                                         build_pms_win_change(
                                             &opp,
                                             &pms_ref.read(),
@@ -11006,6 +11146,7 @@ mod tests {
         marketing_touch_title, marketing_unattributed_ids, marketing_unattributed_text,
         MarketingReportView, MarketingTouch,
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
+        build_quote_link_change, linkable_quotes, quote_label,
         attachment_home_block, build_home_tab, calendar_home_block, definitive_error,
         forget_intent, held_locked, home_overview_error, home_tab_label,
         intent_bound, lead_record_ready, activity_record_current, pick_for_stamp,
@@ -11028,7 +11169,7 @@ mod tests {
         Identities,
         IdentityAccount,
         IdentityContact, IdentityGuestLink, Lead, LeadGuestCandidate, LeadGuestContext, LeadPage,
-        LinkedSales, Opportunity, OpportunityChange, OpportunityReceipt,
+        LinkedQuote, LinkedSales, Opportunity, OpportunityChange, OpportunityReceipt,
         QualifyCustomer,
         ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
@@ -11400,6 +11541,7 @@ mod tests {
             currency: "THB".to_owned(),
             close_date: String::new(),
             linked_sales: Vec::new(),
+            quotes: Vec::new(),
             can_act,
             can_manage,
             account_customer_id: Some("customer-1".to_owned()),
@@ -11792,6 +11934,75 @@ mod tests {
         let negotiate = find(&actions, "negotiate");
         assert!(!negotiate.ready);
         assert!(negotiate.blocked.contains("Link an approved quote first"));
+    }
+
+    #[test]
+    fn link_quote_offers_approved_quotations_without_attached_quote() {
+        let mut opp = sample_opp(Some(true), None, "discovery");
+        opp.quote_id = None;
+        opp.quote_version = None;
+        opp.quotes = vec![LinkedQuote {
+            id: "q9".to_owned(),
+            number: "QT-9".to_owned(),
+            version: 4,
+            state: "approved".to_owned(),
+        }];
+        let actions = stage_actions(&opp);
+        assert!(find(&actions, "link-quote").ready);
+        assert!(!find(&actions, "negotiate").ready);
+        let built = build_quote_link_change(&opp, "q9", "Customer approved the quotation")
+            .expect("link picked quotation");
+        assert_eq!(built.quote_id.as_deref(), Some("q9"));
+        assert_eq!(built.quote_version, Some(4));
+        assert_eq!(built.expected_version, 3);
+        assert_eq!(built.lead_version, 2);
+        assert!(
+            build_quote_link_change(&opp, "", "Customer approved the quotation").is_err()
+        );
+        assert!(
+            build_quote_link_change(&opp, "q-unknown", "Customer approved the quotation")
+                .is_err()
+        );
+        assert!(build_quote_link_change(&opp, "q9", "no").is_err());
+        assert_eq!(linkable_quotes(&opp).len(), 1);
+        assert_eq!(quote_label(&opp.quotes[0]), "QT-9 · approved · version 4");
+    }
+
+    #[test]
+    fn link_quote_without_approved_quotation_is_blocked() {
+        let mut opp = sample_opp(Some(true), None, "discovery");
+        opp.quote_id = None;
+        opp.quote_version = None;
+        let actions = stage_actions(&opp);
+        let link = find(&actions, "link-quote");
+        assert!(!link.ready);
+        assert!(link.blocked.contains("approved quotation"));
+        assert!(
+            build_quote_link_change(&opp, "q9", "Customer approved the quotation").is_err()
+        );
+    }
+
+    #[test]
+    fn link_quote_uses_attached_quotation_when_nothing_picked() {
+        let opp = sample_opp(Some(true), None, "discovery");
+        let built = build_quote_link_change(&opp, "", "Customer approved the quotation")
+            .expect("link attached quotation");
+        assert_eq!(built.quote_id.as_deref(), Some("q1"));
+        assert_eq!(built.quote_version, Some(1));
+    }
+
+    #[test]
+    fn link_quote_relinks_in_proposal_and_negotiation() {
+        for stage in ["proposal", "negotiation"] {
+            let mut opp = sample_opp(Some(true), None, stage);
+            opp.quotes = vec![LinkedQuote {
+                id: "q9".to_owned(),
+                number: "QT-9".to_owned(),
+                version: 4,
+                state: "approved".to_owned(),
+            }];
+            assert!(find(&stage_actions(&opp), "link-quote").ready);
+        }
     }
 
     #[test]

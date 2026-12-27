@@ -70,6 +70,14 @@ pub struct LinkedSales {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkedQuote {
+    pub id: String,
+    pub number: String,
+    pub version: i64,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opportunity {
     pub lead_id: String,
     pub opportunity_id: Option<String>,
@@ -87,6 +95,7 @@ pub struct Opportunity {
     pub currency: String,
     pub close_date: String,
     pub linked_sales: Vec<LinkedSales>,
+    pub quotes: Vec<LinkedQuote>,
     pub can_act: Option<bool>,
     pub can_manage: Option<bool>,
     pub account_customer_id: Option<String>,
@@ -1626,6 +1635,7 @@ fn opportunity_of(row: &Value) -> Option<Opportunity> {
         currency: text_of(row, &["currency"]),
         close_date: text_of(row, &["close_date", "closeDate"]),
         linked_sales: Vec::new(),
+        quotes: Vec::new(),
         can_act: None,
         can_manage: None,
         account_customer_id: opt_text(row, &["account_customer_id", "accountCustomerId"]),
@@ -1648,6 +1658,32 @@ fn linked_sales_of(data: &Value) -> Vec<LinkedSales> {
                         return None;
                     }
                     Some(LinkedSales {
+                        id,
+                        number: text_of(row, &["number"]),
+                        version,
+                        state: text_of(row, &["state"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn quotes_of(data: &Value) -> Vec<LinkedQuote> {
+    data.get("quotes")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    let id = opt_text(row, &["id"])?;
+                    if !valid_create_id(&id) {
+                        return None;
+                    }
+                    let version = int_of(row, &["version"])?;
+                    if version < 1 {
+                        return None;
+                    }
+                    Some(LinkedQuote {
                         id,
                         number: text_of(row, &["number"]),
                         version,
@@ -4700,6 +4736,7 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             match opportunity_of(&row) {
                 Some(mut opportunity) if opportunity.lead_id == id => {
                     opportunity.linked_sales = linked_sales_of(&data);
+                    opportunity.quotes = quotes_of(&data);
                     opportunity.can_act = data.get("canAct").and_then(Value::as_bool);
                     opportunity.can_manage =
                         data.get("canManage").and_then(Value::as_bool);
@@ -5640,7 +5677,7 @@ mod tests {
         AttachmentAccountQuery, AttachmentOpportunityPolicy, AttachmentOpportunityQuery,
         CalendarLeadFactsQuery, CrmError, attachment_account_of, attachment_account_suffix,
         attachment_opportunity_of, attachment_opportunity_suffix,
-        CrmPort, FetchError, HttpCrmPort, calendar_suffix_of,
+        CrmPort, FetchError, HttpCrmPort, calendar_suffix_of, quotes_of,
         IdentityAccountCreate,
         IdentityContactCreate, IdentityGuestSharing, IdentityLinkFinance, IdentityLinkGuest,
         IdentityReceipt, LeadCreate, LeadCreateReceipt, LeadQualify, LeadQualifyReceipt,
@@ -5696,6 +5733,26 @@ mod tests {
             due_date: "2026-12-31".to_owned(),
             intent: intent.to_owned(),
         }
+    }
+
+    #[test]
+    fn quotes_parse_only_valid_ids_with_current_versions() {
+        let data = serde_json::json!({
+            "quotes": [
+                {"id": "q1", "number": "QT-1", "version": 3, "state": "approved"},
+                {"id": "q2", "number": "QT-2", "version": 0, "state": "approved"},
+                {"number": "QT-3", "version": 1},
+                {"id": "  ", "number": "QT-4", "version": 1},
+                {"id": "q5", "number": "QT-5", "version": "2", "state": "approved"},
+            ]
+        });
+        let quotes = quotes_of(&data);
+        assert_eq!(quotes.len(), 2);
+        assert_eq!(quotes[0].id, "q1");
+        assert_eq!(quotes[0].version, 3);
+        assert_eq!(quotes[1].id, "q5");
+        assert_eq!(quotes[1].version, 2);
+        assert!(quotes_of(&serde_json::json!({})).is_empty());
     }
 
     #[test]
