@@ -19,7 +19,6 @@
   "dependencies": {
     "@erpx/files-ui": "workspace:*",
     "@erpx/identity-access-ui": "workspace:*",
-    "@erpx/procurement-ui": "workspace:*",
     "@erpx/records-ui": "workspace:*",
     "@erpx/platform-shared-ui": "workspace:*",
     "@erpx/work-projection-ui": "workspace:*",

@@ -89,7 +89,6 @@
     "@erpx/identity-access-ui": "workspace:*",
     "@erpx/inventory-ui": "workspace:*",
     "@erpx/records-ui": "workspace:*",
-    "@erpx/platform-runtime-ui": "workspace:*",
     "@erpx/platform-shared-ui": "workspace:*",
     "@erpx/support-ui": "workspace:*",
     "@erpx/work-projection-ui": "workspace:*",
@@ -98,7 +97,6 @@
     "@erpx/finance-server": "workspace:*",
     "@erpx/identity-access-server": "workspace:*",
     "@erpx/inventory-server": "workspace:*",
-    "@erpx/manage-erpx-server": "workspace:*",
     "@erpx/pos-server": "workspace:*",
     "@erpx/platform-runtime-server": "workspace:*",
     "@erpx/work-projection-server": "workspace:*",
@@ -107,7 +105,6 @@
     "lucide-react": "1.61.0",
     "next": "16.4.3",
     "qrcode": "1.5.4",
-    "react": "19.3.1",
-    "zod": "4.6.7"
+    "react": "19.3.1"
   }
 }

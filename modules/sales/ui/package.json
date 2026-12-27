@@ -142,7 +142,6 @@
     "@erpx/platform-contracts": "workspace:*",
     "@erpx/commerce-ui": "workspace:*",
     "@erpx/crm-ui": "workspace:*",
-    "@erpx/marketing-ui": "workspace:*",
     "@erpx/customer-360-ui": "workspace:*",
     "@erpx/finance-ui": "workspace:*",
     "@erpx/identity-access-ui": "workspace:*",
