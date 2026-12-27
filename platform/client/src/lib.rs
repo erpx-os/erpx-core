@@ -3,7 +3,6 @@ pub mod legal_wire;
 pub mod outbox;
 pub mod wire;
 pub mod workspace_submission;
-#[cfg(any(target_arch = "wasm32", test))]
 pub mod visit_download;
 
 pub use http::{

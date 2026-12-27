@@ -23,7 +23,7 @@ pub use port::{
     PartsMapping, PartsPrerequisites, PartsReceipt, PartsSetup, Person, Policy, PrereqAccountReceipt,
     PrereqChartReceipt, PrereqPeriod, PrereqPeriodReceipt, PrereqRate, PrereqRateReceipt, Relation,
     RequestReceipt, Reservation,
-    BytesTransport, SalesIdentity, ServiceError, ServicePort, StockMasterReceipt, Support,
+    BinaryResponse, BytesTransport, SalesIdentity, ServiceError, ServicePort, StockMasterReceipt, Support,
     SupportDetail, TicketReference, UploadFile, VISIT_UPLOAD_MAX_BYTES, VisitFilesPage,
     VisitLink, VisitPurpose, VisitReservation, VisitSet, VisitUpload, visit_file_ok,
     visit_media_type,

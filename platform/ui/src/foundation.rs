@@ -3286,6 +3286,107 @@ impl Live {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+impl Live {
+    fn get_binary(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        max_bytes: usize,
+    ) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+        use std::io::Write;
+        fn refused() -> String {
+            "Visit download refused.".to_owned()
+        }
+        if let Some(error) = &self.blocked {
+            return Err(error.clone());
+        }
+        let tool = curl_tool().ok_or_else(|| "curl unavailable at a trusted path".to_owned())?;
+        let pinned = match &self.fingerprint {
+            Some(pin) => Some(pinned_curl_args(url, pin)?),
+            None => None,
+        };
+        let config = curl_config(headers)?;
+        let header_file = create_download_temp()?;
+        let body_file = create_download_temp()?;
+        let max_arg = max_bytes.to_string();
+        let mut cmd = std::process::Command::new(tool);
+        cmd.args([
+            "-q",
+            "-sS",
+            "--proxy",
+            "",
+            "-X",
+            "GET",
+            "--max-time",
+            "20",
+            "--max-filesize",
+            &max_arg,
+            "--max-redirs",
+            "0",
+            "-D",
+        ]);
+        cmd.arg(&header_file.0);
+        cmd.args(["-o"]);
+        cmd.arg(&body_file.0);
+        cmd.args([
+            "-w",
+            "\n%{http_code} %{num_redirects} %{url_effective}",
+            "-K",
+            "-",
+        ]);
+        if let Some((pin_arg, cert)) = &pinned {
+            cmd.args(["--pinnedpubkey", pin_arg, "--cacert"]);
+            cmd.arg(cert.as_os_str());
+        }
+        cmd.arg(url)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let mut child = cmd.spawn().map_err(|_| refused())?;
+        let mut stdin = child.stdin.take();
+        let writer = std::thread::spawn(move || {
+            if let Some(mut pipe) = stdin.take() {
+                let _ = pipe.write_all(config.as_bytes());
+            }
+        });
+        let output = child.wait_with_output().map_err(|_| refused())?;
+        let _ = writer.join();
+        if !output.status.success() {
+            return Err(refused());
+        }
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        let mut parts = text.trim().splitn(3, ' ');
+        let status: u16 = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(refused)?;
+        let redirects: u32 = parts
+            .next()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(refused)?;
+        let effective = parts.next().ok_or_else(refused)?;
+        if status != 200 || redirects != 0 || effective != url {
+            return Err(refused());
+        }
+        if std::fs::metadata(&header_file.0).is_ok_and(|meta| meta.len() > 65_536) {
+            return Err(refused());
+        }
+        let header_text =
+            String::from_utf8(std::fs::read(&header_file.0).map_err(|_| refused())?)
+                .map_err(|_| refused())?;
+        let headers = parse_download_headers(&header_text)?;
+        if std::fs::metadata(&body_file.0).is_ok_and(|meta| meta.len() > max_bytes as u64) {
+            return Err(refused());
+        }
+        let body = std::fs::read(&body_file.0).map_err(|_| refused())?;
+        if body.len() > max_bytes {
+            return Err(refused());
+        }
+        Ok((status, headers, body))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl erpx_client::Transport for Live {
     fn get(
         &self,
@@ -27879,9 +27980,171 @@ impl PartialEq for ServicePort {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn download_dir_from(
+    explicit: Option<&str>,
+    home: Option<&str>,
+) -> Option<std::path::PathBuf> {
+    let candidate = match explicit.filter(|value| !value.is_empty()) {
+        Some(value) => std::path::PathBuf::from(value),
+        None => {
+            let mut dir = std::path::PathBuf::from(home.filter(|value| !value.is_empty())?);
+            dir.push("Downloads");
+            dir
+        }
+    };
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let dir = std::fs::canonicalize(&candidate).ok()?;
+    dir.is_dir().then_some(dir)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn visit_download_dir() -> Option<std::path::PathBuf> {
+    download_dir_from(
+        setting("ERPX_DOWNLOAD_DIR").as_deref(),
+        setting("HOME").as_deref(),
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn download_temp_path(serial: u64) -> std::path::PathBuf {
+    let mut seed = [0u8; 8];
+    #[cfg(unix)]
+    {
+        use std::io::Read as _;
+        if let Ok(file) = std::fs::File::open("/dev/urandom") {
+            let mut limited = file.take(8);
+            let _ = limited.read_exact(&mut seed);
+        }
+    }
+    if seed == [0u8; 8] {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|dur| dur.as_nanos() as u64)
+            .unwrap_or_default();
+        let mut mixed = nanos
+            ^ (std::process::id() as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            ^ serial.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 30;
+        mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed ^= mixed >> 27;
+        mixed = mixed.wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        seed.copy_from_slice(&mixed.to_be_bytes());
+    }
+    std::env::temp_dir().join(format!(
+        "erpx-dl-{}-{:016x}-{}",
+        std::process::id(),
+        u64::from_be_bytes(seed),
+        serial
+    ))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct DownloadTemp(std::path::PathBuf);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for DownloadTemp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn create_download_temp() -> Result<DownloadTemp, String> {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000_000);
+    for _ in 0..16 {
+        let serial = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = download_temp_path(serial);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&path) {
+            Ok(_) => return Ok(DownloadTemp(path)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("private temp file unavailable".into())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn download_link_id(prefix: &str, url: &str) -> Option<String> {
+    let id = url
+        .strip_prefix(prefix)?
+        .strip_suffix("/content?variant=original")?;
+    (!id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')))
+    .then(|| id.to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn visit_download_name_ok(name: &str) -> bool {
+    if name.contains('/') || name.contains('\\') {
+        return false;
+    }
+    let Some(tail) = name.strip_prefix("visit-") else {
+        return false;
+    };
+    let Some((id, extension)) = tail.rsplit_once('.') else {
+        return false;
+    };
+    !id.is_empty()
+        && id.len() <= 256
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+        && matches!(extension, "pdf" | "jpg" | "png" | "webp" | "heic" | "heif")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn parse_download_headers(text: &str) -> Result<Vec<(String, String)>, String> {
+    if text.len() > 65_536 {
+        return Err("Visit download refused.".into());
+    }
+    let normalized = text.replace("\r\n", "\n");
+    let block = normalized
+        .split("\n\n")
+        .filter(|part| !part.trim().is_empty())
+        .last()
+        .ok_or_else(|| "Visit download refused.".to_owned())?;
+    let mut lines = block.lines();
+    if !lines.next().is_some_and(|line| line.starts_with("HTTP/")) {
+        return Err("Visit download refused.".into());
+    }
+    let mut out = Vec::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((name, value)) = line.split_once(':') else {
+            return Err("Visit download refused.".into());
+        };
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(|ch| ch.is_whitespace()) {
+            return Err("Visit download refused.".into());
+        }
+        out.push((name.to_owned(), value.trim().to_owned()));
+        if out.len() > 64 {
+            return Err("Visit download refused.".into());
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 struct VisitBytes {
     inner: Live,
     prefix: String,
+    link_prefix: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -27905,6 +28168,9 @@ impl Live {
         Some(Arc::new(VisitBytes {
             inner: self,
             prefix: format!("{base}/api/v1/holdings/{slug}/field-service/uploads/attachment-upload-"),
+            link_prefix: format!(
+                "{base}/api/v1/holdings/{slug}/field-service/attachment-links/"
+            ),
         }))
     }
 }
@@ -27937,6 +28203,56 @@ impl erpx_service_product_ui::BytesTransport for VisitBytes {
             return Err("Visit upload refused.".into());
         }
         self.inner.send("PUT", url, headers, Some(body))
+    }
+
+    fn get_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<erpx_service_product_ui::BinaryResponse, String> {
+        if download_link_id(&self.link_prefix, url).is_none() {
+            return Err("Visit download refused.".into());
+        }
+        let max = erpx_service_product_ui::VISIT_UPLOAD_MAX_BYTES as usize;
+        let (status, headers, body) = self.inner.get_binary(url, headers, max)?;
+        Ok(erpx_service_product_ui::BinaryResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    fn save_bytes(&self, name: &str, body: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        fn refused() -> String {
+            "Visit download refused.".to_owned()
+        }
+        if !visit_download_name_ok(name)
+            || body.is_empty()
+            || body.len() > erpx_service_product_ui::VISIT_UPLOAD_MAX_BYTES as usize
+        {
+            return Err(refused());
+        }
+        let dir = visit_download_dir().ok_or_else(refused)?;
+        let path = dir.join(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|_| refused())?;
+        if file.write_all(body).is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn download_available(&self) -> bool {
+        self.inner.blocked.is_none() && visit_download_dir().is_some()
     }
 }
 
@@ -49613,6 +49929,104 @@ mod tests {
         assert!(config.contains("header = \"X-Test: plain\""));
         assert!(curl_config(&[("Bad Name".to_owned(), "v".to_owned())]).is_err());
         assert!(curl_config(&[("X-Test".to_owned(), "a\nb".to_owned())]).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_temp_paths_differ_between_calls() {
+        assert_ne!(download_temp_path(7), download_temp_path(7));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_headers_parse_last_block_and_refuse_malformed() {
+        let text = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: 3\r\n\r\n";
+        assert_eq!(
+            parse_download_headers(text).expect("headers"),
+            vec![
+                ("Content-Type".to_owned(), "image/jpeg".to_owned()),
+                ("Content-Length".to_owned(), "3".to_owned()),
+            ]
+        );
+        assert!(parse_download_headers("HTTP/1.1 200 OK\r\nBadLine\r\n\r\n").is_err());
+        assert!(parse_download_headers("").is_err());
+        let mut many = String::from("HTTP/1.1 200 OK\r\n");
+        for index in 0..65 {
+            many.push_str(&format!("X-Test-{index}: v\r\n"));
+        }
+        many.push_str("\r\n");
+        assert!(parse_download_headers(&many).is_err());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_link_and_name_checks_are_exact() {
+        let prefix =
+            "https://acme.example/api/v1/holdings/acme/field-service/attachment-links/";
+        assert_eq!(
+            download_link_id(
+                prefix,
+                &format!("{prefix}link-1/content?variant=original")
+            )
+            .as_deref(),
+            Some("link-1")
+        );
+        assert_eq!(
+            download_link_id(
+                prefix,
+                &format!("{prefix}link-1/content?variant=preview")
+            ),
+            None
+        );
+        assert_eq!(
+            download_link_id(
+                prefix,
+                &format!("{prefix}link-1/content?variant=original&next=x")
+            ),
+            None
+        );
+        assert_eq!(
+            download_link_id(prefix, &format!("{prefix}../x/content?variant=original")),
+            None
+        );
+        assert!(visit_download_name_ok("visit-link-1.jpg"));
+        assert!(visit_download_name_ok("visit-a_b-C.heic"));
+        assert!(!visit_download_name_ok("visit-link-1.svg"));
+        assert!(!visit_download_name_ok("../visit-link-1.jpg"));
+        assert!(!visit_download_name_ok("visit-link/1.jpg"));
+        assert!(!visit_download_name_ok("link-1.jpg"));
+        assert!(!visit_download_name_ok("visit-link-1.JPG"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn download_dir_requires_absolute_existing_directory() {
+        let base = std::env::temp_dir().join(format!("erpx-dl-test-{}", std::process::id()));
+        let home = base.join("home");
+        let downloads = home.join("Downloads");
+        let explicit = base.join("explicit");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&explicit).unwrap();
+        let canonical = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+        assert_eq!(
+            download_dir_from(explicit.to_str(), None),
+            Some(canonical(&explicit))
+        );
+        assert_eq!(
+            download_dir_from(None, home.to_str()),
+            Some(canonical(&downloads))
+        );
+        assert_eq!(download_dir_from(Some("relative/path"), home.to_str()), None);
+        assert_eq!(
+            download_dir_from(
+                Some(base.join("missing").to_str().unwrap()),
+                home.to_str()
+            ),
+            None
+        );
+        assert_eq!(download_dir_from(None, None), None);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

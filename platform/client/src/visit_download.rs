@@ -1,15 +1,15 @@
-#[cfg(any(target_arch = "wasm32", test))]
 use sha2::{Digest, Sha256};
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn destination(origin: &str, slug: &str, id: &str, href: &str) -> Option<String> {
-    if !crate::http::field_service_upload_origin_ok(slug, origin)
-        || slug == "local"
-        || id.is_empty()
-        || id.len() > 256
-        || !id
+fn id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 256
+        && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+pub fn destination(origin: &str, slug: &str, id: &str, href: &str) -> Option<String> {
+    if !crate::http::field_service_upload_origin_ok(slug, origin) || slug == "local" || !id_ok(id)
     {
         return None;
     }
@@ -20,8 +20,7 @@ fn destination(origin: &str, slug: &str, id: &str, href: &str) -> Option<String>
     (href == path || href == url).then_some(url)
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn suffix(media: &str) -> Option<&'static str> {
+pub fn suffix(media: &str) -> Option<&'static str> {
     match media {
         "application/pdf" => Some("pdf"),
         "image/jpeg" => Some("jpg"),
@@ -33,9 +32,55 @@ fn suffix(media: &str) -> Option<&'static str> {
     }
 }
 
-#[cfg(any(target_arch = "wasm32", test))]
-fn verified(bytes: &[u8], length: usize, digest: &str) -> bool {
+pub fn verified(bytes: &[u8], length: usize, digest: &str) -> bool {
     bytes.len() == length && length > 0 && hex::encode(Sha256::digest(bytes)) == digest
+}
+
+pub fn file_name(id: &str, media: &str) -> Option<String> {
+    if !id_ok(id) {
+        return None;
+    }
+    Some(format!("visit-{id}.{}", suffix(media)?))
+}
+
+pub fn headers_ok(
+    headers: &[(String, String)],
+    media: &str,
+    length: usize,
+) -> Option<String> {
+    fn one<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        let mut found = headers
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+        match (found.next(), found.next()) {
+            (Some((_, value)), None) => Some(value.as_str()),
+            _ => None,
+        }
+    }
+    if headers
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("content-encoding"))
+    {
+        return None;
+    }
+    if one(headers, "content-type")? != media
+        || one(headers, "content-length")?.parse::<usize>().ok()? != length
+        || !matches!(
+            one(headers, "cache-control")?,
+            "no-store" | "private, no-store"
+        )
+        || one(headers, "x-content-type-options")? != "nosniff"
+        || !one(headers, "content-disposition")?
+            .starts_with("attachment; filename*=UTF-8''")
+    {
+        return None;
+    }
+    let digest = one(headers, "x-erpx-checksum-sha256")?;
+    (digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    .then(|| digest.to_owned())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -80,7 +125,7 @@ pub async fn save_original(
     if field("content-type")? != media
         || field("content-length")?.parse::<usize>().ok()? != length
         || field("content-encoding").is_some()
-        || field("cache-control")? != "no-store"
+        || !matches!(field("cache-control")?.as_str(), "no-store" | "private, no-store")
         || field("x-content-type-options")? != "nosniff"
         || !field("content-disposition")?.starts_with("attachment; filename*=UTF-8''")
     {
@@ -167,5 +212,81 @@ mod tests {
         assert_eq!(suffix("application/pdf"), Some("pdf"));
         assert_eq!(suffix("image/svg+xml"), None);
         assert_eq!(suffix("text/html"), None);
+    }
+
+    #[test]
+    fn visit_content_file_name_is_derived_and_bounded() {
+        assert_eq!(
+            file_name("link-1", "image/jpeg").as_deref(),
+            Some("visit-link-1.jpg")
+        );
+        assert_eq!(
+            file_name("link-1", "application/pdf").as_deref(),
+            Some("visit-link-1.pdf")
+        );
+        assert_eq!(file_name("link/1", "image/jpeg"), None);
+        assert_eq!(file_name("../x", "image/jpeg"), None);
+        assert_eq!(file_name("link-1", "image/svg+xml"), None);
+        assert_eq!(file_name("link-1", "text/html"), None);
+        assert_eq!(file_name("", "image/jpeg"), None);
+    }
+
+    #[test]
+    fn visit_content_headers_require_exact_verified_fields() {
+        let digest = hex::encode(Sha256::digest(b"pdf"));
+        let good = vec![
+            ("content-type".to_owned(), "application/pdf".to_owned()),
+            ("content-length".to_owned(), "3".to_owned()),
+            ("cache-control".to_owned(), "private, no-store".to_owned()),
+            ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+            (
+                "content-disposition".to_owned(),
+                "attachment; filename*=UTF-8''site.pdf".to_owned(),
+            ),
+            ("x-erpx-checksum-sha256".to_owned(), digest.clone()),
+        ];
+        assert_eq!(
+            headers_ok(&good, "application/pdf", 3),
+            Some(digest.clone())
+        );
+        let plain = vec![
+            ("Content-Type".to_owned(), "application/pdf".to_owned()),
+            ("Content-Length".to_owned(), "3".to_owned()),
+            ("Cache-Control".to_owned(), "no-store".to_owned()),
+            ("X-Content-Type-Options".to_owned(), "nosniff".to_owned()),
+            (
+                "Content-Disposition".to_owned(),
+                "attachment; filename*=UTF-8''site.pdf".to_owned(),
+            ),
+            ("X-Erpx-Checksum-Sha256".to_owned(), digest.clone()),
+        ];
+        assert_eq!(
+            headers_ok(&plain, "application/pdf", 3),
+            Some(digest.clone())
+        );
+        let mut bad = good.clone();
+        bad[1].1 = "4".to_owned();
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad[0].1 = "text/html".to_owned();
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad[2].1 = "public".to_owned();
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad.push(("content-encoding".to_owned(), "gzip".to_owned()));
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad.push(("content-type".to_owned(), "application/pdf".to_owned()));
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad[5].1 = digest.to_ascii_uppercase();
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad.retain(|(key, _)| !key.eq_ignore_ascii_case("x-content-type-options"));
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+        let mut bad = good.clone();
+        bad[4].1 = "inline; filename*=UTF-8''site.pdf".to_owned();
+        assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
     }
 }

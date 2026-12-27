@@ -1707,6 +1707,23 @@ impl fmt::Debug for UploadFile {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct BinaryResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for BinaryResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BinaryResponse")
+            .field("status", &self.status)
+            .field("headers_len", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
 pub trait BytesTransport: Send + Sync {
     fn put_bytes(
         &self,
@@ -1714,6 +1731,22 @@ pub trait BytesTransport: Send + Sync {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<TransportResponse, String>;
+
+    fn get_bytes(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<BinaryResponse, String> {
+        Err("Visit download refused.".to_owned())
+    }
+
+    fn save_bytes(&self, _name: &str, _body: &[u8]) -> Result<(), String> {
+        Err("Visit download refused.".to_owned())
+    }
+
+    fn download_available(&self) -> bool {
+        false
+    }
 }
 
 fn visit_file_shape_ok(file: &UploadFile) -> bool {
@@ -11332,6 +11365,67 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
         })
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn visit_download_available(&self) -> bool {
+        self.context.is_some()
+            && self.context_user.is_some()
+            && self
+                .documents
+                .as_ref()
+                .is_some_and(|transport| transport.download_available())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn download_visit_file<'a>(
+        &'a self,
+        link: &'a VisitLink,
+        href: &'a str,
+    ) -> Pin<Box<dyn Future<Output = bool> + 'a>> {
+        Box::pin(async move {
+            let (Some(bytes), Some(transport)) = (link.bytes, self.documents.as_ref()) else {
+                return false;
+            };
+            if self.context.is_none()
+                || self.context_user.is_none()
+                || !transport.download_available()
+                || !link.ready()
+                || !link.source_id.as_deref().is_some_and(visit_id_ok)
+                || !(1..=VISIT_UPLOAD_MAX_BYTES).contains(&bytes)
+                || self.visit_file_href(&link.id, false).as_deref() != Some(href)
+            {
+                return false;
+            }
+            let Some(name) =
+                erpx_client::visit_download::file_name(&link.id, &link.media_type)
+            else {
+                return false;
+            };
+            let mut headers = self.send_headers();
+            headers.retain(|(name, _)| {
+                !name.eq_ignore_ascii_case("content-type")
+                    && !name.eq_ignore_ascii_case("content-length")
+                    && !name.eq_ignore_ascii_case("idempotency-key")
+            });
+            let Ok(reply) = transport.get_bytes(href, &headers) else {
+                return false;
+            };
+            if reply.status != 200 {
+                return false;
+            }
+            let Some(digest) = erpx_client::visit_download::headers_ok(
+                &reply.headers,
+                &link.media_type,
+                bytes as usize,
+            ) else {
+                return false;
+            };
+            if !erpx_client::visit_download::verified(&reply.body, bytes as usize, &digest) {
+                return false;
+            }
+            transport.save_bytes(&name, &reply.body).is_ok()
+        })
+    }
+
     fn visit_file_href(&self, link_id: &str, preview: bool) -> Option<String> {
         let link_id = link_id.trim();
         if self.slug.is_empty() || !visit_id_ok(link_id) {
@@ -17845,6 +17939,196 @@ mod tests {
                 body: self.reply.1.clone(),
             })
         }
+    }
+
+    #[derive(Clone)]
+    struct DownloadStub {
+        reply: Arc<Result<BinaryResponse, String>>,
+        available: bool,
+        gets: Arc<Mutex<Vec<(String, Vec<(String, String)>)>>>,
+        saved: Arc<Mutex<Vec<(String, Vec<u8>)>>>,
+    }
+
+    impl DownloadStub {
+        fn new(reply: Result<BinaryResponse, String>, available: bool) -> Self {
+            Self {
+                reply: Arc::new(reply),
+                available,
+                gets: Arc::new(Mutex::new(Vec::new())),
+                saved: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn gets(&self) -> Vec<(String, Vec<(String, String)>)> {
+            self.gets.lock().expect("gets lock").clone()
+        }
+
+        fn saved(&self) -> Vec<(String, Vec<u8>)> {
+            self.saved.lock().expect("saved lock").clone()
+        }
+    }
+
+    impl BytesTransport for DownloadStub {
+        fn put_bytes(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            Err("Visit download refused.".to_owned())
+        }
+
+        fn get_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<BinaryResponse, String> {
+            self.gets
+                .lock()
+                .expect("gets lock")
+                .push((url.to_owned(), headers.to_vec()));
+            match self.reply.as_ref() {
+                Ok(reply) => Ok(reply.clone()),
+                Err(error) => Err(error.clone()),
+            }
+        }
+
+        fn save_bytes(&self, name: &str, body: &[u8]) -> Result<(), String> {
+            self.saved
+                .lock()
+                .expect("saved lock")
+                .push((name.to_owned(), body.to_vec()));
+            Ok(())
+        }
+
+        fn download_available(&self) -> bool {
+            self.available
+        }
+    }
+
+    fn visit_download_link() -> VisitLink {
+        VisitLink {
+            id: "link-1".to_owned(),
+            source_id: Some("src-1".to_owned()),
+            filename: "site.jpg".to_owned(),
+            media_type: "image/jpeg".to_owned(),
+            bytes: Some(3),
+            source_state: Some("available".to_owned()),
+            link_state: "bound".to_owned(),
+            caption: None,
+            preview_available: true,
+            created_at: 1700000000000,
+            expires_at: 1700001000000,
+            bound_at: None,
+        }
+    }
+
+    fn visit_download_reply() -> BinaryResponse {
+        BinaryResponse {
+            status: 200,
+            headers: vec![
+                ("content-type".to_owned(), "image/jpeg".to_owned()),
+                ("content-length".to_owned(), "3".to_owned()),
+                ("cache-control".to_owned(), "private, no-store".to_owned()),
+                ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+                (
+                    "content-disposition".to_owned(),
+                    "attachment; filename*=UTF-8''site.jpg".to_owned(),
+                ),
+                (
+                    "x-erpx-checksum-sha256".to_owned(),
+                    "c35b21d6ca39aa7cc3b79a705d989f1a6e88b99ab43988d74048799e3db926a3"
+                        .to_owned(),
+                ),
+            ],
+            body: b"pdf".to_vec(),
+        }
+    }
+
+    fn visit_download_port(stub: DownloadStub) -> HttpServicePort<StubSeq> {
+        seq_port(StubSeq::new(&[(200, "{}")]))
+            .with_context(Context::new("co1", "asg1", 7, 3, None, None).expect("context"))
+            .with_context_user("user1")
+            .with_document_transport(Arc::new(stub))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn http_visit_download_native_saves_only_verified_original() {
+        let stub = DownloadStub::new(Ok(visit_download_reply()), true);
+        let http = visit_download_port(stub.clone());
+        assert!(http.visit_download_available());
+        let link = visit_download_link();
+        let href = http.visit_file_href(&link.id, false).expect("href");
+        assert!(run(http.download_visit_file(&link, &href)));
+        assert_eq!(
+            stub.saved(),
+            vec![("visit-link-1.jpg".to_owned(), b"pdf".to_vec())]
+        );
+        let gets = stub.gets();
+        assert_eq!(gets.len(), 1);
+        assert_eq!(gets[0].0, href);
+        assert!(gets[0]
+            .1
+            .iter()
+            .any(|(key, value)| key.as_str() == "x-erpx-context-user" && value.as_str() == "user1"));
+        assert!(!gets[0]
+            .1
+            .iter()
+            .any(|(key, _)| key.eq_ignore_ascii_case("content-length")));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn http_visit_download_native_refuses_unverified_content() {
+        let link = visit_download_link();
+        let mut tampered = visit_download_reply();
+        tampered.headers[5].1 = "00".repeat(32);
+        let mut wrong_type = visit_download_reply();
+        wrong_type.headers[0].1 = "text/html".to_owned();
+        let mut wrong_length = visit_download_reply();
+        wrong_length.headers[1].1 = "4".to_owned();
+        let mut redirected = visit_download_reply();
+        redirected.status = 302;
+        let mut oversized = visit_download_reply();
+        oversized.body = b"pdfx".to_vec();
+        let mut cacheable = visit_download_reply();
+        cacheable.headers[2].1 = "public".to_owned();
+        for reply in [tampered, wrong_type, wrong_length, redirected, oversized, cacheable] {
+            let stub = DownloadStub::new(Ok(reply), true);
+            let http = visit_download_port(stub.clone());
+            let href = http.visit_file_href(&link.id, false).expect("href");
+            assert!(!run(http.download_visit_file(&link, &href)));
+            assert!(stub.saved().is_empty());
+        }
+        let stub = DownloadStub::new(Err("Visit download refused.".to_owned()), true);
+        let http = visit_download_port(stub.clone());
+        let href = http.visit_file_href(&link.id, false).expect("href");
+        assert!(!run(http.download_visit_file(&link, &href)));
+        assert!(stub.saved().is_empty());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn http_visit_download_native_gates_unavailable_and_unready_files() {
+        let stub = DownloadStub::new(Ok(visit_download_reply()), false);
+        let http = visit_download_port(stub.clone());
+        assert!(!http.visit_download_available());
+        let link = visit_download_link();
+        let href = http.visit_file_href(&link.id, false).expect("href");
+        assert!(!run(http.download_visit_file(&link, &href)));
+        assert!(stub.gets().is_empty());
+        let stub = DownloadStub::new(Ok(visit_download_reply()), true);
+        let http = visit_download_port(stub.clone());
+        let mut unready = visit_download_link();
+        unready.source_state = Some("scanning".to_owned());
+        assert!(!run(http.download_visit_file(&unready, &href)));
+        let mut unbound = visit_download_link();
+        unbound.source_id = None;
+        assert!(!run(http.download_visit_file(&unbound, &href)));
+        assert!(!run(http.download_visit_file(&link, "https://other.invalid/x")));
+        assert!(stub.gets().is_empty());
+        assert!(stub.saved().is_empty());
     }
 
     fn visit_port(stub: StubSeq, bytes: BytesStub) -> HttpServicePort<StubSeq> {
