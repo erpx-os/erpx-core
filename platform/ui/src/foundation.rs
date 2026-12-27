@@ -702,6 +702,12 @@ fn quality_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: 
             || tiles.iter().any(|tile| area_term(tile) == "quality"))
 }
 
+fn admin_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
+    area == Some("admin")
+        && (sections.iter().any(|section| section.id() == "admin")
+            || tiles.iter().any(|tile| area_term(tile) == "admin"))
+}
+
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("identity_access")
         && (sections
@@ -14436,13 +14442,19 @@ fn CusLegalEnrollView(legal: CusLegal, token: String) -> Element {
 }
 
 #[component]
-fn CusTicketListView(tickets: CusTicket, slug: String) -> Element {
-    erpx_customer_product_ui::TicketList(tickets.0, slug)
+fn CusTicketListView(customer: CustomerPort, tickets: CusTicket, slug: String) -> Element {
+    rsx! {
+        { erpx_customer_product_ui::TicketList(tickets.0, slug) }
+        { erpx_customer_product_ui::TicketCreate(customer.0) }
+    }
 }
 
 #[component]
-fn CusTicketView(tickets: CusTicket, slug: String, id: String) -> Element {
-    erpx_customer_product_ui::TicketRecord(tickets.0, slug, id)
+fn CusTicketView(customer: CustomerPort, tickets: CusTicket, slug: String, id: String) -> Element {
+    rsx! {
+        { erpx_customer_product_ui::TicketRecord(tickets.0, slug, id) }
+        { erpx_customer_product_ui::TicketCreate(customer.0) }
+    }
 }
 
 #[component]
@@ -15027,7 +15039,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                 },
                 CustomerScreen::Tickets => rsx! {
                     if let Some(tickets) = port.ticket_port() {
-                        CusTicketListView { tickets: CusTicket(tickets), slug: slug.clone() }
+                        CusTicketListView { customer: CustomerPort(port.clone()), tickets: CusTicket(tickets), slug: slug.clone() }
                     } else {
                         p { class: "fx-muted", "Support tickets are unavailable for this workspace." }
                     }
@@ -15052,7 +15064,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                     }
                     if let (Some(tickets), Some(id)) = (port.ticket_port(), ticket.clone()) {
                         div { key: "customer-ticket-{id}",
-                            CusTicketView { tickets: CusTicket(tickets), slug: slug.clone(), id }
+                            CusTicketView { customer: CustomerPort(port.clone()), tickets: CusTicket(tickets), slug: slug.clone(), id }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a ticket ID to open the ticket record." }
@@ -17125,6 +17137,65 @@ fn live_legal_portal_port(
         http = http.with_context_user(user_id);
     }
     LegalPortalPort(Arc::new(http))
+}
+
+#[derive(Clone)]
+struct AdminShellPort(Arc<dyn erpx_admin_product_ui::AdminPort>);
+
+impl PartialEq for AdminShellPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn live_admin_port(
+    held: Option<erpx_client::Context>,
+    user_id: Option<String>,
+) -> AdminShellPort {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    let mut http =
+        erpx_admin_product_ui::HttpAdminPort::new(base, slug, headers, transport);
+    if let Some(context) = context {
+        http = http.with_context(context);
+    }
+    if let Some(user_id) = user_id {
+        http = http.with_context_user(user_id);
+    }
+    AdminShellPort(Arc::new(http))
+}
+
+#[component]
+fn AdminPanel(port: AdminShellPort, slug: String) -> Element {
+    erpx_admin_product_ui::AdminRoot(port.0.clone(), slug, None, None)
 }
 
 #[derive(Clone)]
@@ -33470,6 +33541,17 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 .and_then(|work| work.user_id().map(str::to_owned)),
         )
     });
+    let mut admin_port = use_signal(|| {
+        live_admin_port(
+            state.read().3.clone(),
+            state
+                .read()
+                .0
+                .work_context()
+                .filter(|work| context_live(work))
+                .and_then(|work| work.user_id().map(str::to_owned)),
+        )
+    });
     let mut it_port = use_signal(|| live_it_port(state.read().3.clone()));
     let mut people_port = use_signal(|| {
         live_people_port(people_held_context(
@@ -33905,6 +33987,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         };
         let agent_user_now = user_now.clone();
         let quality_user_now = user_now.clone();
+        let admin_user_now = legal_user_now.clone();
         let assets_user_now = user_now.clone();
         let support_user_now = user_now.clone();
         let service_user_now = user_now.clone();
@@ -33935,6 +34018,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             portal_port.set(live_portal_port(held_now.clone()));
             legal_portal_port.set(live_legal_portal_port(held_now.clone(), legal_user_now));
             quality_port.set(live_quality_port(held_now.clone(), quality_user_now));
+            admin_port.set(live_admin_port(held_now.clone(), admin_user_now));
             it_port.set(live_it_port(held_now.clone()));
             supply_port.set(live_supply_port(held_now.clone()));
             recruit_port.set(live_recruit_port(held_now.clone()));
@@ -34128,6 +34212,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let legal_portal = legal_portal_port.read().clone();
     let quality_on = quality_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let quality = quality_port.read().clone();
+    let admin_on = admin_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
+    let admin = admin_port.read().clone();
     let it_on = it_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let it = it_port.read().clone();
     let people_on = people_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -34818,6 +34904,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         QualityPanel { port: quality.clone() }
                     }
                 }
+                if admin_on {
+                    div { key: "admin-{mount_stamp}",
+                        AdminPanel { port: admin.clone(), slug: panel_slug.clone() }
+                    }
+                }
                 if it_on {
                     div { key: "it-{mount_stamp}",
                         ItPanel { port: it.clone(), slug: panel_slug.clone() }
@@ -34883,7 +34974,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                         RecordDetailsIndexPanel { work: work.clone() }
                     }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !insights_on && !tasks_index_on && !record_details_index_on {
                 section { class: "fx-card fx-inbox", aria_label: "Inbox",
                     div { class: "fx-inbox-head",
                         h2 { id: TASKS_ID, tabindex: "-1", class: "fx-h2", onmounted: move |evt| register_focus_mount(focus_mounts, TASKS_ID, evt), "Tasks" }
@@ -35167,7 +35258,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                     }
                 }
                 }
-                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !tasks_index_on && !record_details_index_on {
+                if !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !catalog_on && !tasks_index_on && !record_details_index_on {
                 aside { class: "fx-card fx-detail", aria_label: "Selected task",
                     p { class: "fx-eyebrow fx-eyebrow-dark", "Selected task" }
                     if active.is_none() {
@@ -35248,7 +35339,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 }
             }
-            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !tasks_index_on && !record_details_index_on {
+            if rows_ok && *drawer_open.read() && !fin_on && !sales_on && !assets_on && !pos_on && !stripe_on && !projects_on && !support_on && !mfg_on && !pms_on && !crm_on && !customer_on && !legal_on && !legal_portal_on && !quality_on && !admin_on && !portal_on && !it_on && !people_on && !supply_on && !learn_on && !recruit_on && !service_on && !apps_on && !booking_on && !agent_on && !tasks_index_on && !record_details_index_on {
                 div {
                     class: "fx-backdrop",
                     aria_hidden: "true",
@@ -38525,6 +38616,45 @@ mod tests {
         assert!(!quality_active(Some("legal"), &sections, &tiles));
         assert!(!quality_active(Some("legal_portal"), &sections, &tiles));
         assert!(!quality_active(None, &sections, &tiles));
+    }
+
+    #[test]
+    fn admin_active_requires_the_admin_area_and_an_entitlement() {
+        let work = work_context(true, &["admin.read"]).with_sections(vec![
+            erpx_client::Section::new("admin", "Admin", Some("admin.read".to_owned())),
+        ]);
+        let sections = ordered_sections(Some(&work), None);
+        let tiles = area_tiles(Some(&work));
+
+        assert!(admin_active(Some("admin"), &sections, &tiles));
+        assert!(!admin_active(Some("quality"), &sections, &tiles));
+        assert!(!admin_active(Some("legal_portal"), &sections, &tiles));
+        assert!(!admin_active(None, &sections, &tiles));
+        assert!(!admin_active(Some("admin"), &[], &[]));
+    }
+
+    #[test]
+    fn admin_live_port_wires_the_retained_context_user() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn live_admin_port(").expect("admin port");
+        let rest = &source[start..];
+        let end = rest.find("fn AdminPanel").expect("admin panel");
+        let body = &rest[..end];
+        assert!(body.contains(".with_context_user(user_id)"));
+        assert!(body.contains("HttpAdminPort::new(base, slug, headers, transport)"));
+        assert!(source.contains("erpx_admin_product_ui::AdminRoot(port.0.clone(), slug, None, None)"));
+        assert!(source.contains("live_admin_port(held_now.clone(), admin_user_now)"));
+        assert!(source.contains("let admin_user_now = legal_user_now.clone()"));
+        assert!(source.contains("AdminPanel { port: admin.clone(), slug: panel_slug.clone() }"));
+        let init_start = source
+            .find("let mut admin_port = use_signal")
+            .expect("admin init");
+        let init_rest = &source[init_start..];
+        let init_end = init_rest.find("let mut it_port").expect("next port init");
+        let init_body = &init_rest[..init_end];
+        assert!(init_body.contains(".work_context()"));
+        assert!(init_body.contains("context_live(work)"));
+        assert!(init_body.contains("work.user_id()"));
     }
 
     #[test]

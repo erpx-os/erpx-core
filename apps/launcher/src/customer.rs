@@ -9,7 +9,11 @@ use erpx_customer_product_ui::{
     HttpLegalPortalPort, HttpPublicFormPort, LegalEnrollForm, LegalPortalHome,
     LegalPortalHomePreselected, LegalPortalPort, PortalEnrollForm, PortalEnrollPort,
     PublicCustomerForm, PublicFormConfig, PublicFormPort, PublicRoute, PublicRouteError,
-    TicketList, TicketPort, TicketRecord,
+    TicketCreate, TicketList, TicketPort, TicketRecord,
+};
+use erpx_legal_portal_product_ui::LegalPortalEntry;
+use erpx_portal_product_ui::{
+    HttpPortalPort, PortalHome, PortalPort, TicketList as PortalTicketList,
 };
 
 #[derive(Clone)]
@@ -61,6 +65,15 @@ impl PartialEq for Forms {
 struct Portal(Arc<dyn PortalEnrollPort>);
 
 impl PartialEq for Portal {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+struct HomePortal(Arc<dyn PortalPort>);
+
+impl PartialEq for HomePortal {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -296,6 +309,21 @@ pub(crate) fn customer_entry_path(path: &str) -> bool {
         .map(decoded_segment)
         .collect();
     matches!(segments.as_slice(), [root, slug] if root == "customer-portal" && erpx_client::slug(slug) && slug != "enroll")
+}
+
+fn legal_portal_entry_key(raw: Option<&str>) -> Option<Option<String>> {
+    let path = strip_base(raw?).split(['?', '#']).next().unwrap_or_default();
+    let segments: Vec<String> = path
+        .strip_prefix('/')
+        .unwrap_or(path)
+        .split('/')
+        .map(decoded_segment)
+        .collect();
+    match segments.as_slice() {
+        [root] if root == "legal-portal" => Some(Some("legal-portal".to_owned())),
+        [root, ..] if root == "legal-portal" => Some(None),
+        _ => None,
+    }
 }
 
 fn decoded_segment(segment: &str) -> String {
@@ -780,13 +808,19 @@ fn DocumentView(port: Port, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn TicketsView(port: Tickets, slug: String) -> Element {
-    TicketList(port.0, slug)
+fn TicketsView(port: Tickets, customer: Port, slug: String) -> Element {
+    rsx! {
+        { TicketList(port.0, slug) }
+        { TicketCreate(customer.0) }
+    }
 }
 
 #[component]
-fn TicketView(port: Tickets, slug: String, id: String) -> Element {
-    TicketRecord(port.0, slug, id)
+fn TicketView(port: Tickets, customer: Port, slug: String, id: String) -> Element {
+    rsx! {
+        { TicketRecord(port.0, slug, id) }
+        { TicketCreate(customer.0) }
+    }
 }
 
 #[component]
@@ -827,6 +861,19 @@ fn PortalView(port: Portal, token: String) -> Element {
 #[component]
 fn LegalShareView(port: Legal, slug: String, share: Option<String>) -> Element {
     LegalPortalHomePreselected(port.0, slug, share)
+}
+
+#[component]
+fn HomePortalView(port: HomePortal, slug: String) -> Element {
+    PortalHome(port.0, slug)
+}
+
+#[component]
+fn HomePortalTicketsView(port: HomePortal, customer: Port, slug: String) -> Element {
+    rsx! {
+        { PortalTicketList(port.0, slug) }
+        { TicketCreate(customer.0) }
+    }
 }
 
 #[component]
@@ -959,6 +1006,7 @@ pub fn CustomerStandalone() -> Element {
     let portal_memo = use_signal(|| (String::new(), None::<Arc<dyn PortalEnrollPort>>));
     let booking_memo = use_signal(|| (String::new(), None::<Arc<dyn BookingPort>>));
     let enroll_memo = use_signal(|| (String::new(), None::<Arc<dyn LegalPortalPort>>));
+    let home_portal_memo = use_signal(|| (String::new(), None::<Arc<dyn PortalPort>>));
     let route_memo = use_signal(|| (String::new(), None::<PublicRoute>, HomePorts::none()));
     let seen_key = use_signal({
         let key = port_key_now.clone();
@@ -1023,6 +1071,10 @@ pub fn CustomerStandalone() -> Element {
     let mut enroll_memo = enroll_memo;
     if enroll_memo.read().0 != port_key_now {
         enroll_memo.set((port_key_now.clone(), enroll_port(&stand)));
+    }
+    let mut home_portal_memo = home_portal_memo;
+    if home_portal_memo.read().0 != port_key_now {
+        home_portal_memo.set((port_key_now.clone(), Some(home_portal_port(&stand))));
     }
     let mut route_memo = route_memo;
     let wanted_route = match &entry {
@@ -1116,14 +1168,15 @@ pub fn CustomerStandalone() -> Element {
     let portal_value = portal_memo.read().clone().1;
     let booking_value = booking_memo.read().clone().1;
     let enroll_value = enroll_memo.read().clone().1;
+    let home_portal_value = home_portal_memo.read().clone().1;
     let view = Port(port.clone());
     let body = match active {
         Screen::Home if portal_only => rsx! {
             section { class: "cus-card",
                 h2 { class: "cus-h2", "Customer home" }
-                DocumentsView { port: view.clone(), slug: slug.clone() }
-                if let Some(tickets) = &tickets_value {
-                    TicketsView { port: Tickets(tickets.clone()), slug: slug.clone() }
+                if let Some(portal) = &home_portal_value {
+                    HomePortalView { port: HomePortal(portal.clone()), slug: slug.clone() }
+                    HomePortalTicketsView { port: HomePortal(portal.clone()), customer: view.clone(), slug: slug.clone() }
                 }
             }
         },
@@ -1207,7 +1260,7 @@ pub fn CustomerStandalone() -> Element {
             if let Some(tickets) = &tickets_value {
                 rsx! {
                     div { key: "{Screen::Tickets.key()}",
-                        TicketsView { port: Tickets(tickets.clone()), slug: slug.clone() }
+                        TicketsView { port: Tickets(tickets.clone()), customer: view.clone(), slug: slug.clone() }
                     }
                 }
             } else {
@@ -1220,6 +1273,7 @@ pub fn CustomerStandalone() -> Element {
                     div { key: "cus-ticket-{id}",
                         TicketView {
                             port: Tickets(tickets.clone()),
+                            customer: view.clone(),
                             slug: slug.clone(),
                             id: id.clone(),
                         }
@@ -1319,6 +1373,7 @@ pub fn CustomerStandalone() -> Element {
         .into_iter()
         .filter(|tab| !portal_only || tab.portal_surface())
         .collect();
+    let legal_entry_key = legal_portal_entry_key(raw_route(&stand).as_deref());
     match entry {
         Entry::Public(route) => {
             let ports = route_memo.read().clone().2;
@@ -1329,15 +1384,23 @@ pub fn CustomerStandalone() -> Element {
         Entry::PortalHome(slug) => rsx! {
             section { class: "cus-card",
                 h2 { class: "cus-h2", "Customer home" }
-                DocumentsView { port: view.clone(), slug: slug.clone() }
-                if let Some(tickets) = &tickets_value {
-                    TicketsView { port: Tickets(tickets.clone()), slug: slug.clone() }
+                if let Some(portal) = &home_portal_value {
+                    HomePortalView { port: HomePortal(portal.clone()), slug: slug.clone() }
+                    HomePortalTicketsView { port: HomePortal(portal.clone()), customer: view.clone(), slug: slug.clone() }
                 }
             }
         },
-        Entry::Unavailable => rsx! {
-            { CustomerRouteUnavailable() }
-        },
+        Entry::Unavailable => {
+            if let Some(host_key) = legal_entry_key {
+                rsx! {
+                    { LegalPortalEntry(host_key) }
+                }
+            } else {
+                rsx! {
+                    { CustomerRouteUnavailable() }
+                }
+            }
+        }
         Entry::Nav => rsx! {
             nav { class: "cus-nav", aria_label: "Customer screens",
                 ul { class: "cus-nav-list",
@@ -1661,6 +1724,17 @@ fn enroll_port(stand: &crate::select::Stand) -> Option<Arc<dyn LegalPortalPort>>
     )?;
     let port: Arc<dyn LegalPortalPort> = Arc::new(port);
     Some(port)
+}
+
+fn home_portal_port(stand: &crate::select::Stand) -> Arc<dyn PortalPort> {
+    let port = HttpPortalPort::new(
+        stand.base.clone(),
+        stand.slug.clone(),
+        portal_headers(&stand.headers),
+        erpx_ui::live_transport(),
+    );
+    let port: Arc<dyn PortalPort> = Arc::new(port);
+    port
 }
 
 fn public_headers(headers: &[(String, String)]) -> Vec<(String, String)> {

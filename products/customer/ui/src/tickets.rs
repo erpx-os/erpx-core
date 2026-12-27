@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::port::{
     CustomerError, command_headers, data_of, map_status, scoped_headers, stale_org_error,
 };
-use crate::screens::{error_line, retryable};
+use crate::screens::{DocPort, SupportIntent, definitive_rejection, error_line, retryable, scoped_stamp, support_key, support_note_error, supportable};
 
 const CSS: &str = include_str!("customer.css");
 const SIGN_IN_TEXT: &str =
@@ -870,6 +870,270 @@ fn TicketPortal(
                             p { class: "cus-muted", "The company has not published a response yet." }
                         },
                     } }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CreateIntent {
+    command: SupportIntent,
+    stamp: String,
+}
+
+#[allow(non_snake_case)]
+pub fn TicketCreate(port: Arc<dyn crate::port::CustomerPort>) -> Element {
+    let stamp = scoped_stamp(&port);
+    rsx! {
+        TicketCreateEntry { key: "{stamp}", customer: DocPort(port) }
+    }
+}
+
+#[component]
+fn TicketCreateEntry(customer: DocPort) -> Element {
+    let mut opened = use_signal(|| false);
+    rsx! {
+        if *opened.read() {
+            TicketCreateForm { customer }
+        } else {
+            button {
+                class: "cus-btn",
+                r#type: "button",
+                onclick: move |_| opened.set(true),
+                "New support request"
+            }
+        }
+    }
+}
+
+#[component]
+fn TicketCreateForm(customer: DocPort) -> Element {
+    let stamp_now = scoped_stamp(&customer.0);
+    let source = use_signal(|| (customer.0.clone(), stamp_now.clone()));
+    let docs = use_resource(move || async move {
+        let (p, stamp) = source.read().clone();
+        let result = p.list_docs().await;
+        let outcome = if scoped_stamp(&p) == stamp { result } else { Err(stale_org_error()) };
+        (stamp, outcome)
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let mut note = use_signal(String::new);
+    let mut intent = use_signal(|| None::<CreateIntent>);
+    let mut local = use_signal(|| None::<CustomerError>);
+    let submit = use_resource(move || async move {
+        let Some(current) = intent.read().clone() else {
+            return Ok(None);
+        };
+        let (p, stamp) = source.read().clone();
+        if current.stamp != stamp || scoped_stamp(&p) != stamp {
+            return Err(stale_org_error());
+        }
+        let command = &current.command;
+        let result = p.request_support(&command.doc, &command.note, &command.key).await;
+        if scoped_stamp(&p) != stamp {
+            return Err(stale_org_error());
+        }
+        let created = result?;
+        if created.binding_id != command.doc.id || created.order_id != command.doc.order_id
+            || created.action != "request_support" || created.status != "recorded"
+        {
+            return Err(CustomerError::Unavailable("Invalid support request receipt.".into()));
+        }
+        Ok(Some((command.key.clone(), created)))
+    });
+    let got_docs = docs.read();
+    let fresh_docs = match (*got_docs).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == stamp_now => Some(outcome),
+        _ => None,
+    };
+    let targets: Vec<crate::port::Doc> = fresh_docs
+        .and_then(|round| round.as_ref().ok())
+        .map(|page| {
+            page.items
+                .iter()
+                .filter(|doc| supportable(doc))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    let docs_error = fresh_docs.and_then(|round| round.as_ref().err().cloned());
+    let current_intent = intent.read().clone();
+    let got_submit = submit.read();
+    let submit_error = match (&current_intent, (*got_submit).as_ref()) {
+        (Some(cur), Some(Err(error))) if cur.stamp == stamp_now => Some(error.clone()),
+        _ => None,
+    };
+    let receipt = match (&current_intent, (*got_submit).as_ref()) {
+        (Some(cur), Some(Ok(Some((key, created)))))
+            if cur.stamp == stamp_now && key == &cur.command.key =>
+        {
+            Some(created.clone())
+        }
+        _ => None,
+    };
+    let sending = current_intent.is_some() && (*got_submit).is_none() && receipt.is_none();
+    let note_value = note.read().clone();
+    let note_error = support_note_error(&note_value);
+    let picked_id = picked.read().clone();
+    let local_error = local.read().clone();
+    let retry_docs = Callback::new(move |_: ()| {
+        let mut round = docs;
+        round.restart();
+    });
+    let retry_submit = Callback::new(move |_: ()| {
+        let mut round = submit;
+        round.restart();
+    });
+    let choose_again = Callback::new(move |_: ()| {
+        intent.set(None);
+        local.set(None);
+        picked.set(None);
+        note.set(String::new());
+        let mut refresh = docs;
+        refresh.restart();
+        let mut round = submit;
+        round.restart();
+    });
+    let submit_create = {
+        let source = docs;
+        let port = customer.0.clone();
+        let stamp = stamp_now.clone();
+        Callback::new(move |_: ()| {
+            if intent.read().is_some() {
+                return;
+            }
+            let Some(id) = picked.read().clone() else {
+                return;
+            };
+            let snapshot = source.read();
+            let Some((seen_stamp, current)) = (*snapshot).as_ref() else {
+                return;
+            };
+            if *seen_stamp != stamp || scoped_stamp(&port) != stamp {
+                return;
+            }
+            let Some(doc) = current
+                .as_ref()
+                .ok()
+                .and_then(|page| page.items.iter().find(|doc| doc.id == id))
+                .filter(|doc| supportable(doc))
+                .cloned()
+            else {
+                local.set(Some(CustomerError::Invalid(
+                    "Choose the document this support ticket is about, then try again."
+                        .to_owned(),
+                )));
+                return;
+            };
+            let note = note.read().trim().to_owned();
+            if let Some(message) = support_note_error(&note) {
+                local.set(Some(CustomerError::Invalid(message)));
+                return;
+            }
+            let Some(key) = support_key() else {
+                local.set(Some(crate::screens::entropy_error()));
+                return;
+            };
+            intent.set(Some(CreateIntent {
+                command: SupportIntent { doc, note, key, sets: Vec::new() },
+                stamp: stamp.clone(),
+            }));
+            local.set(None);
+        })
+    };
+    rsx! {
+        div { class: "cus-card", aria_label: "New support request",
+            h3 { class: "cus-h2", "New support request" }
+            p { class: "cus-muted",
+                "Choose an open document and describe what you need. Open the document to follow the response."
+            }
+            if fresh_docs.is_none() && receipt.is_none() {
+                p { class: "cus-muted", "Loading documents…" }
+            }
+            if let Some(error) = &docs_error {
+                { fail_block(error, retry_docs) }
+            }
+            if receipt.is_none()
+                && docs_error.is_none()
+                && fresh_docs.is_some()
+                && targets.is_empty()
+            {
+                p { class: "cus-muted", "No open document is available for a new support request." }
+            }
+            if let Some(created) = &receipt {
+                p { class: "cus-muted", role: "status",
+                    "Support request {created.id} was recorded on {format_day(created.created_at)}. Open the document to view replies."
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn cus-btn-ghost",
+                        type: "button",
+                        onclick: move |_| choose_again.call(()),
+                        "Create another"
+                    }
+                }
+            } else if !targets.is_empty() {
+                p { class: "cus-support-label", "Document this ticket is about" }
+                div { class: "cus-rows",
+                    for doc in targets.clone() {
+                        button {
+                            key: "{doc.id}",
+                            class: if picked_id.as_ref() == Some(&doc.id) { "cus-row cus-row-active" } else { "cus-row" },
+                            aria_pressed: if picked_id.as_ref() == Some(&doc.id) { "true" } else { "false" },
+                            disabled: sending || current_intent.is_some(),
+                            onclick: move |_| {
+                                local.set(None);
+                                picked.set(Some(doc.id.clone()));
+                            },
+                            span {
+                                span { class: "cus-row-title", "{doc.number}" }
+                                span { class: "cus-row-sub", "{doc.kind} · {doc.state}" }
+                            }
+                        }
+                    }
+                }
+                label { class: "cus-support-label", r#for: "tkt-create-note", "What do you need help with?" }
+                textarea {
+                    id: "tkt-create-note",
+                    class: "cus-input",
+                    rows: "3",
+                    maxlength: "500",
+                    value: "{note_value}",
+                    disabled: sending || current_intent.is_some(),
+                    oninput: move |event| note.set(event.value()),
+                }
+                if let Some(message) = note_error.as_ref().filter(|_| !note_value.trim().is_empty()) {
+                    p { class: "cus-error", role: "alert", "{message}" }
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: sending
+                            || current_intent.is_some()
+                            || picked_id.is_none()
+                            || note_error.is_some(),
+                        onclick: move |_| submit_create.call(()),
+                        "Request support"
+                    }
+                    if sending {
+                        span { class: "cus-muted", "Creating…" }
+                    }
+                }
+                if let Some(error) = &local_error {
+                    p { class: "cus-error", role: "alert", "{error_line(error)}" }
+                }
+                if let Some(error) = &submit_error {
+                    { fail_block(error, retry_submit) }
+                    if definitive_rejection(error) {
+                        button {
+                            class: "cus-btn cus-btn-ghost",
+                            type: "button",
+                            onclick: move |_| choose_again.call(()),
+                            "Choose document again"
+                        }
+                    }
                 }
             }
         }

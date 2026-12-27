@@ -103,4 +103,7 @@ pub use support_threads::{
     ThreadAckView, ThreadResponse, ack_thread_body, thread_ack_key, thread_ack_note_error,
     thread_ack_ready, thread_ack_view_for, thread_visible,
 };
-pub use tickets::{HttpTicketPort, TicketList, TicketPort, TicketRecord};
+pub use tickets::{
+    HttpTicketPort, TicketCreate, TicketList, TicketPort,
+    TicketRecord,
+};

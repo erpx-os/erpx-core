@@ -25,7 +25,7 @@ use crate::port::{
     stale_org_error,
 };
 use crate::support_threads::{SupportThreads, thread_visible};
-use crate::tickets::{TicketList, TicketPort, TicketRecord};
+use crate::tickets::{TicketCreate, TicketList, TicketPort, TicketRecord};
 
 const CSS: &str = include_str!("customer.css");
 const SIGN_IN_TEXT: &str =
@@ -1138,7 +1138,7 @@ fn support_section(
 }
 
 #[derive(Clone)]
-struct DocPort(Arc<dyn CustomerPort>);
+pub(crate) struct DocPort(pub(crate) Arc<dyn CustomerPort>);
 
 impl PartialEq for DocPort {
     fn eq(&self, other: &Self) -> bool {
@@ -1644,6 +1644,7 @@ fn home_body(port: Arc<dyn CustomerPort>, ports: HomePorts, holding_slug: String
                 if let Some(tickets) = tickets.clone() {
                     div { key: "tickets-{stamp}-{epoch}",
                         { TicketList(tickets, holding_slug.clone()) }
+                        { TicketCreate(port.clone()) }
                     }
                 } else {
                     p { class: "cus-note", "Support tickets open here after you sign in for this workspace." }
@@ -1819,6 +1820,7 @@ pub fn CustomerPublicRoute(
                                 } else {
                                     { TicketList(tickets, slug.clone()) }
                                 }
+                                { TicketCreate(port.clone()) }
                             }
                         }
                     }

@@ -2787,10 +2787,12 @@ dependencies = [
  "erpx-forms-product-ui",
  "erpx-it-product-ui",
  "erpx-learn-product-ui",
+ "erpx-legal-portal-product-ui",
  "erpx-legal-product-ui",
  "erpx-manufacturing-product-ui",
  "erpx-people-product-ui",
  "erpx-pms-product-ui",
+ "erpx-portal-product-ui",
  "erpx-pos-product-ui",
  "erpx-projects-product-ui",
  "erpx-quality-product-ui",
@@ -3473,6 +3475,7 @@ name = "erpx-ui"
 version = "0.1.0"
 dependencies = [
  "dioxus",
+ "erpx-admin-product-ui",
  "erpx-agent-product-ui",
  "erpx-apps-product-ui",
  "erpx-assets-product-ui",

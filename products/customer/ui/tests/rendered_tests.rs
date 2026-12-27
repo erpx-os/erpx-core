@@ -26,6 +26,7 @@ use erpx_customer_product_ui::screens::{
     CustomerHome, CustomerList, CustomerPublicRoute, CustomerRecord, DocList, DocRecord,
     HomePorts,
 };
+use erpx_customer_product_ui::tickets::TicketCreate;
 
 #[derive(Clone)]
 struct Port(Arc<dyn CustomerPort>);
@@ -68,6 +69,10 @@ fn doc_list_root(props: RootProps) -> Element {
 
 fn doc_record_root(props: RootProps) -> Element {
     DocRecord(props.port.0, props.holding_slug, props.id)
+}
+
+fn ticket_create_root(props: RootProps) -> Element {
+    TicketCreate(props.port.0)
 }
 
 fn public_route_root(props: RouteProps) -> Element {
@@ -1361,6 +1366,19 @@ fn input_live(dom: &mut VirtualDom, tree: &Tree, value: &str) {
         .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
 }
 
+fn create_input_live(dom: &mut VirtualDom, tree: &Tree, value: &str) {
+    install_clicks();
+    let id = tree.field_id("textarea", "tkt-create-note");
+    let event = Event::new(
+        Rc::new(dioxus::html::PlatformEventData::new(Box::new(Text {
+            value: value.to_owned(),
+        }))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime()
+        .handle_event_for_target(RenderTargetId::ROOT, "input", event, id);
+}
+
 fn support_note_disabled(tree: &Tree) -> bool {
     tree.field_attr("textarea", "cus-support-note", "disabled")
         .as_deref()
@@ -2251,4 +2269,65 @@ fn doc_detail_denied_after_success_hides_previous_and_recovers() {
         seen_calls.iter().all(|id| id == "b1" || id == "b2"),
         "{seen_calls:?}"
     );
+}
+
+#[test]
+fn ticket_create_submit_shows_receipt() {
+    let fake = Fake::sample();
+    let keys = fake.support_keys.clone();
+    let notes = fake.support_notes.clone();
+    let mut dom = VirtualDom::new_with_props(ticket_create_root, props(fake, ""));
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    assert!(
+        tree.text_of(0).contains("New support request"),
+        "{}",
+        tree.text_of(0)
+    );
+    assert!(keys.lock().unwrap().is_empty());
+    click_live(&mut dom, &tree, "New support request");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Document this ticket is about"), "{shown}");
+    assert!(shown.contains("INV-9"), "{shown}");
+    assert!(shown.contains("What do you need help with?"), "{shown}");
+    assert!(tree.button_disabled("Request support"), "{shown}");
+    click_live(&mut dom, &tree, "INV-9");
+    pump_live(&mut dom, &mut tree);
+    create_input_live(&mut dom, &tree, "Please check this invoice");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(
+        tree.field_attr("textarea", "tkt-create-note", "value")
+            .as_deref(),
+        Some("Please check this invoice")
+    );
+    assert!(
+        !tree.button_disabled("Request support"),
+        "{}",
+        tree.text_of(0)
+    );
+    assert!(
+        keys.lock().unwrap().is_empty(),
+        "{:?}",
+        keys.lock().unwrap()
+    );
+    click_live(&mut dom, &tree, "Request support");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Support request sup-1"), "{shown}");
+    assert!(shown.contains("was recorded on 1970-01-01"), "{shown}");
+    assert!(shown.contains("Open the document to view replies."), "{shown}");
+    assert!(shown.contains("Create another"), "{shown}");
+    assert!(!shown.contains("Document this ticket is about"), "{shown}");
+    assert!(!shown.contains("Request support"), "{shown}");
+    assert_eq!(
+        notes.lock().unwrap().clone(),
+        vec!["Please check this invoice".to_owned()]
+    );
+    let seen = keys.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert!(seen[0].starts_with("sup-"), "{seen:?}");
+    pump_live(&mut dom, &mut tree);
+    assert_eq!(keys.lock().unwrap().len(), 1);
 }
