@@ -10118,7 +10118,16 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 priority,
                 reason,
             )?;
-            self.post(&format!("/operations/{}", escape(id)), &body, key.trim())?;
+            let reply = self.post(&format!("/operations/{}", escape(id)), &body, key.trim())?;
+            if action == ExceptionAction::Reopen {
+                check_job_receipt(&reply.body, id, "in_progress", expected_version + 1)
+                    .map_err(|_| {
+                        ServiceError::Unavailable(
+                            "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                                .into(),
+                        )
+                    })?;
+            }
             let saved_err = || {
                 ServiceError::Unavailable(
                     "Saved, but the updated exception could not be re-read. Refresh the exceptions list."
@@ -12560,6 +12569,78 @@ mod tests {
         ))
         .expect_err("conflict");
         assert!(matches!(err, ServiceError::Conflict(..)));
+    }
+
+    fn reopen_body_text() -> &'static str {
+        r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"in_progress","priority":"high","area":"field","source_id":"job1","version":6,"owner_id":"user1","policy_id":"pol1"},"history":[{"id":"operations-event-kexc-reopen-1","exception_id":"exc1","version":6,"action":"reopen","actor_id":"user1","reason":"Visit still blocked","status":"in_progress"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":true,"actorId":"user1"},"context":{}}"#
+    }
+
+    #[test]
+    fn reopen_exception_posts_receipt_then_rereads() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"exc1","status":"in_progress","version":6},"context":{}}"#,
+            ),
+            (200, reopen_body_text()),
+        ]);
+        let exc = run(seq_port(stub.clone()).exception_action(
+            "exc1",
+            ExceptionAction::Reopen,
+            5,
+            None,
+            None,
+            None,
+            "Visit still blocked",
+            "kexc-reopen-1",
+        ))
+        .expect("exc");
+        assert_eq!(exc.status, "in_progress");
+        assert_eq!(exc.version, 6);
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "POST");
+        assert!(calls[0].1.ends_with("/operations/exc1"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case("idempotency-key") && v == "kexc-reopen-1"));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "reopen");
+        assert_eq!(sent["expectedVersion"], 5);
+        assert_eq!(sent["reason"], "Visit still blocked");
+        assert_eq!(calls[1].0, "GET");
+        assert!(calls[1].1.ends_with("/operations/exc1"));
+    }
+
+    #[test]
+    fn reopen_exception_rejects_wrong_receipt_without_readback() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"exc1","status":"closed","version":6},"context":{}}"#,
+            ),
+            (200, reopen_body_text()),
+        ]);
+        let err = run(seq_port(stub.clone()).exception_action(
+            "exc1",
+            ExceptionAction::Reopen,
+            5,
+            None,
+            None,
+            None,
+            "Visit still blocked",
+            "kexc-reopen-2",
+        ))
+        .expect_err("wrong receipt");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
     }
 
     #[test]

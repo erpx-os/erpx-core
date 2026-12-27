@@ -7737,6 +7737,120 @@ pub fn disposal_blocker(disposal: &FinancialDisposal, action: &str) -> Option<St
     }
 }
 
+pub fn disposal_stale_blocker(
+    disposal: &FinancialDisposal,
+    held: Option<&(String, bool, FinancialDecideRequest)>,
+    done_version: Option<i64>,
+) -> Option<String> {
+    let held = held?;
+    if let Some(done) = done_version {
+        if disposal.version > done {
+            return Some(format!(
+                "This disposal changed since this decision was recorded (version {done}). Reload the record to review the current disposal."
+            ));
+        }
+        return None;
+    }
+    if held.0 != disposal.id
+        || held.2.asset_version != disposal.asset_version
+        || held.2.expected_version != disposal.version
+    {
+        return Some(format!(
+            "This disposal changed since you prepared this decision (version {}). Refresh the record to start again.",
+            held.2.expected_version
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod disposal_stale_tests {
+    use super::*;
+
+    fn disposal(id: &str, version: i64, asset_version: i64) -> FinancialDisposal {
+        FinancialDisposal {
+            id: id.to_owned(),
+            asset_id: "fa1".to_owned(),
+            status: "draft".to_owned(),
+            version,
+            asset_version,
+            entry_date: "2026-02-01".to_owned(),
+            proceeds_minor: 50000,
+            journal_id: None,
+            can_post: true,
+            can_cancel: true,
+        }
+    }
+
+    fn held(
+        id: &str,
+        asset_version: i64,
+        expected_version: i64,
+    ) -> (String, bool, FinancialDecideRequest) {
+        (
+            id.to_owned(),
+            true,
+            FinancialDecideRequest {
+                asset_id: "fa1".to_owned(),
+                asset_version,
+                expected_version,
+                reason: "Reviewed".to_owned(),
+                idempotency_key: "assets-decide-test".to_owned(),
+            },
+        )
+    }
+
+    #[test]
+    fn stale_intent_after_disposal_change_needs_refresh() {
+        let held = held("d1", 2, 1);
+        let changed = disposal("d1", 2, 2);
+        let message = disposal_stale_blocker(&changed, Some(&held), None).expect("stale intent");
+        assert!(message.contains("Refresh the record"));
+        assert!(message.contains("start again"));
+    }
+
+    #[test]
+    fn stale_intent_after_asset_change_needs_refresh() {
+        let held = held("d1", 2, 1);
+        let changed = disposal("d1", 1, 3);
+        let message = disposal_stale_blocker(&changed, Some(&held), None).expect("stale intent");
+        assert!(message.contains("Refresh the record"));
+    }
+
+    #[test]
+    fn stale_intent_after_picker_switch_needs_refresh() {
+        let held = held("d1", 2, 1);
+        let changed = disposal("d2", 1, 2);
+        assert!(disposal_stale_blocker(&changed, Some(&held), None).is_some());
+    }
+
+    #[test]
+    fn stale_receipt_after_later_change_needs_reload() {
+        let held = held("d1", 2, 1);
+        let later = disposal("d1", 3, 3);
+        let message =
+            disposal_stale_blocker(&later, Some(&held), Some(2)).expect("stale receipt");
+        assert!(message.contains("Reload the record"));
+    }
+
+    #[test]
+    fn current_intent_and_receipt_are_not_stale() {
+        let held = held("d1", 2, 1);
+        assert_eq!(
+            disposal_stale_blocker(&disposal("d1", 1, 2), Some(&held), None),
+            None
+        );
+        assert_eq!(
+            disposal_stale_blocker(&disposal("d1", 2, 3), Some(&held), Some(2)),
+            None
+        );
+        assert_eq!(
+            disposal_stale_blocker(&disposal("d1", 9, 9), None, None),
+            None
+        );
+    }
+}
+
 pub fn prerequisites_blocker(prerequisites: &FinancialPrerequisites) -> Option<String> {
     if !prerequisites.available {
         return Some(
@@ -10211,6 +10325,40 @@ fn FinancialDisposalActions(
             }
         };
     };
+    let held_intent = intent.read().clone();
+    let stale_blocker = if (*got_submit).is_some() {
+        disposal_stale_blocker(
+            &disposal,
+            held_intent.as_ref(),
+            receipt.as_ref().map(|done| done.version),
+        )
+    } else {
+        None
+    };
+    if let Some(message) = &stale_blocker {
+        let reload_receipt = receipt.is_some();
+        return rsx! {
+            div { class: "ast-assign", aria_label: "Disposal decisions",
+                h3 { class: "ast-h3", "Disposal decisions" }
+                p { class: "ast-muted", role: "status", "{message}" }
+                if reload_receipt {
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                } else {
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Refresh record"
+                    }
+                }
+            }
+        };
+    }
     let disposal_id_value = disposal.id.clone();
     let decision_id = format!("{prefix}-decision");
     let disposal_pick_id = format!("{prefix}-disposal");

@@ -3504,6 +3504,8 @@ fn w_job(status: &str, version: i64) -> String {
 }
 
 const W_EXC: &str = r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1","policy_id":"pol1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"},"context":{}}"#;
+const W_REOPEN_ACK: (u16, &str) = (200, r#"{"data":{"id":"exc1","status":"in_progress","version":6},"context":{}}"#);
+const W_REOPEN_EXC: &str = r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"in_progress","priority":"high","area":"field","source_id":"job1","version":6,"owner_id":"user1","policy_id":"pol1"},"history":[{"id":"operations-event-kexc-reopen-1","exception_id":"exc1","version":6,"action":"reopen","actor_id":"user1","reason":"Visit still blocked","status":"in_progress"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":true,"actorId":"user1"},"context":{}}"#;
 
 const W_OPEN: &str = r#"{"data":{"row":{"id":"operations-exception-k1","title":"Site locked","issue":"Gate locked on arrival","status":"open","priority":"high","area":"field","source_id":"job1","version":1,"owner_id":"user1","policy_id":"pol1"},"history":[],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"},"context":{}}"#;
 
@@ -4281,6 +4283,69 @@ fn http_exception_action_posts_then_rereads() {
         calls[1].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
     );
+}
+
+#[test]
+fn http_reopen_exception_posts_receipt_then_rereads() {
+    let seq = SeqB::new(&[W_REOPEN_ACK, (200, W_REOPEN_EXC)]);
+    let port = seq_http(seq.clone());
+    let exc = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Reopen,
+        5,
+        None,
+        None,
+        None,
+        "Visit still blocked",
+        "kexc-reopen-1",
+    ))
+    .expect("reopened exception");
+    assert_eq!(exc.id, "exc1");
+    assert_eq!(exc.status, "in_progress");
+    assert_eq!(exc.version, 6);
+    let calls = seq.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[0].0.contains(r#""action":"reopen""#));
+    assert!(calls[0].0.contains(r#""expectedVersion":5"#));
+    assert_eq!(
+        calls[0].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kexc-reopen-1"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/field-service/operations/exc1"
+    );
+}
+
+#[test]
+fn http_reopen_exception_wrong_receipt_holds_without_readback() {
+    let seq = SeqB::new(&[(
+        200,
+        r#"{"data":{"id":"exc1","status":"closed","version":6},"context":{}}"#,
+    )]);
+    let port = seq_http(seq.clone());
+    let err = run(port.exception_action(
+        "exc1",
+        ExceptionAction::Reopen,
+        5,
+        None,
+        None,
+        None,
+        "Visit still blocked",
+        "kexc-reopen-2",
+    ))
+    .expect_err("wrong receipt must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the exception receipt could not be verified. Refresh the exceptions list."
+                .to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 1);
 }
 
 #[test]
