@@ -46,6 +46,11 @@ pub const MAX_INTERVAL_MS: i64 = 300_000;
 pub const MAX_BACKOFF_MS: i64 = 300_000;
 const MAX_BACKOFF_SHIFT: u32 = 4;
 const PENDING_WORK_SQL: &str = "SELECT EXISTS(SELECT 1 FROM legal_processing_jobs WHERE company_id=$1 AND ((attempts<3 AND state='queued') OR (state='running' AND lease_until<$2)))";
+const HEALTH_TASK: &str = "documents";
+const HEALTH_UNAVAILABLE: &str = "LEGAL_RUNTIME_HEALTH_UNAVAILABLE";
+const HEALTH_START_SQL: &str = "INSERT INTO legal_runtime_health(task,heartbeat_at) VALUES($1,$2) ON CONFLICT(task) DO UPDATE SET heartbeat_at=excluded.heartbeat_at";
+const HEALTH_SUCCESS_SQL: &str = "UPDATE legal_runtime_health SET heartbeat_at=$1,last_success_at=$2,failure_count=0,last_error=NULL WHERE task=$3";
+const HEALTH_FAILURE_SQL: &str = "UPDATE legal_runtime_health SET heartbeat_at=$1,failure_count=failure_count+1,last_error=$2 WHERE task=$3";
 const SCHEMA_PRESENT_SQL: &str = "SELECT to_regclass('public.legal_processing_jobs') IS NOT NULL \
      AND to_regclass('public.legal_documents') IS NOT NULL \
      AND to_regclass('public.legal_document_inspections') IS NOT NULL \
@@ -832,9 +837,46 @@ fn cycle_report(results: Vec<serde_json::Value>) -> serde_json::Value {
     })
 }
 
+async fn legal_health_started(pool: &DatabasePool, at: i64) -> Result<(), &'static str> {
+    sqlx::query(HEALTH_START_SQL)
+        .bind(HEALTH_TASK)
+        .bind(at)
+        .execute(pool.raw())
+        .await
+        .map_err(|_| HEALTH_UNAVAILABLE)?;
+    Ok(())
+}
+
+async fn legal_health_succeeded(pool: &DatabasePool, at: i64) -> Result<(), &'static str> {
+    sqlx::query(HEALTH_SUCCESS_SQL)
+        .bind(at)
+        .bind(at)
+        .bind(HEALTH_TASK)
+        .execute(pool.raw())
+        .await
+        .map_err(|_| HEALTH_UNAVAILABLE)?;
+    Ok(())
+}
+
+async fn legal_health_failed(pool: &DatabasePool, at: i64, code: &str) -> Result<(), &'static str> {
+    sqlx::query(HEALTH_FAILURE_SQL)
+        .bind(at)
+        .bind(code)
+        .bind(HEALTH_TASK)
+        .execute(pool.raw())
+        .await
+        .map_err(|_| HEALTH_UNAVAILABLE)?;
+    Ok(())
+}
+
+async fn legal_health_note_failure(pool: &DatabasePool, code: &'static str) {
+    let _ = legal_health_failed(pool, SystemClock.now().get(), code).await;
+}
+
 async fn run_cycle(
     config: &RuntimeLegalWorkerConfiguration,
     only: Option<&str>,
+    record_health: bool,
 ) -> Result<serde_json::Value, &'static str> {
     if !scope_known(
         config
@@ -913,6 +955,15 @@ async fn run_cycle(
             results.push(failed_outcome(holding, code));
             continue;
         }
+        if record_health {
+            if let Err(code) = legal_health_started(&pool, SystemClock.now().get()).await {
+                legal_health_note_failure(&pool, code).await;
+                pool.close().await;
+                note_failure(&mut failure, code);
+                results.push(failed_outcome(holding, code));
+                continue;
+            }
+        }
         let now = SystemClock.now().get();
         let pending: bool = match sqlx::query_scalar(PENDING_WORK_SQL)
         .bind(holding.company_id.as_str())
@@ -922,6 +973,9 @@ async fn run_cycle(
         {
             Ok(pending) => pending,
             Err(_) => {
+                if record_health {
+                    legal_health_note_failure(&pool, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE").await;
+                }
                 pool.close().await;
                 note_failure(&mut failure, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE");
                 results.push(failed_outcome(holding, "LEGAL_RUNTIME_QUEUE_UNAVAILABLE"));
@@ -929,6 +983,17 @@ async fn run_cycle(
             }
         };
         if !pending {
+            if record_health {
+                if let Err(code) =
+                    legal_health_succeeded(&pool, SystemClock.now().get()).await
+                {
+                    legal_health_note_failure(&pool, code).await;
+                    pool.close().await;
+                    note_failure(&mut failure, code);
+                    results.push(failed_outcome(holding, code));
+                    continue;
+                }
+            }
             pool.close().await;
             results.push(serde_json::json!({
                 "holdingId": holding.registration.holding_id.as_str(),
@@ -944,6 +1009,9 @@ async fn run_cycle(
         )
         .await
         {
+            if record_health {
+                legal_health_note_failure(&pool, code).await;
+            }
             pool.close().await;
             note_failure(&mut failure, code);
             results.push(failed_outcome(holding, code));
@@ -952,6 +1020,9 @@ async fn run_cycle(
         let owner = match owner_configuration(holding, &config.environment) {
             Ok(owner) => owner,
             Err(code) => {
+                if record_health {
+                    legal_health_note_failure(&pool, code).await;
+                }
                 pool.close().await;
                 note_failure(&mut failure, code);
                 results.push(failed_outcome(holding, code));
@@ -969,6 +1040,22 @@ async fn run_cycle(
             verifier.as_ref(),
         )
         .await;
+        if record_health {
+            match &outcome {
+                Ok(_) => {
+                    if let Err(code) =
+                        legal_health_succeeded(&pool, SystemClock.now().get()).await
+                    {
+                        legal_health_note_failure(&pool, code).await;
+                        pool.close().await;
+                        note_failure(&mut failure, code);
+                        results.push(failed_outcome(holding, code));
+                        continue;
+                    }
+                }
+                Err(code) => legal_health_note_failure(&pool, *code).await,
+            }
+        }
         pool.close().await;
         results.push(match outcome {
             Ok(report) => serde_json::json!({
@@ -1005,7 +1092,15 @@ pub async fn run_once_file(
     only: Option<&str>,
 ) -> Result<serde_json::Value, &'static str> {
     let config = RuntimeLegalWorkerConfiguration::load(path)?;
-    run_cycle(&config, only).await
+    run_cycle(&config, only, false).await
+}
+
+pub async fn run_owned_once_file(
+    path: &Path,
+    only: Option<&str>,
+) -> Result<serde_json::Value, &'static str> {
+    let config = RuntimeLegalWorkerConfiguration::load(path)?;
+    run_cycle(&config, only, true).await
 }
 
 /// Durable native Legal worker. Each tick re-reads the reviewed configuration;
@@ -1024,7 +1119,7 @@ pub async fn run_loop_file(
                 _ = tokio::time::sleep(Duration::from_millis(delay as u64)) => continue,
             }
         }
-        match run_once_file(path, None).await {
+        match run_owned_once_file(path, None).await {
             Ok(_) => schedule.succeeded(SystemClock.now().get()),
             Err(code) => {
                 eprintln!("native Legal worker tick failed: {code}; retrying");

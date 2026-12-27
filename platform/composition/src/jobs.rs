@@ -42,11 +42,14 @@
 //! legacy inbox tail above is native; the rest of billing (per-Holding
 //! events, jobs, invoices) remains TS. None may be split across two loops.
 use crate::records_request_ai;
+#[cfg(feature = "position-gpo-connector")]
+use crate::directory_operation_worker;
 use crate::user_management_worker;
 use crate::workflow_projection_worker::ProjectionHolding;
 use crate::{
-    customer_portal_invitation_worker, executive_generation_worker, pos_stripe_worker,
-    position_gpo_worker, sales_notification_worker, workflow_projection_worker,
+    customer_portal_invitation_worker, executive_generation_worker, people_lifecycle_worker,
+    pos_stripe_worker, position_gpo_worker, provisioning_worker, sales_notification_worker,
+    workflow_projection_worker,
 };
 use erpx_identity_access_server::public::SystemAccountClock;
 use erpx_platform_runtime_server::public::postgres::{
@@ -540,6 +543,46 @@ fn billing_gate_from_env() -> Result<Option<bool>, String> {
     .map_err(str::to_owned)
 }
 
+#[cfg(feature = "legal-document-worker")]
+fn legal_documents_config() -> Result<Option<String>, &'static str> {
+    legal_documents_config_from(std::env::var("ERPX_LEGAL_RUNTIME_WORKER_CONFIG"))
+}
+
+#[cfg(feature = "legal-document-worker")]
+fn legal_documents_config_from(
+    raw: Result<String, std::env::VarError>,
+) -> Result<Option<String>, &'static str> {
+    match raw {
+        Ok(value) if value.is_empty() => Err("LEGAL_RUNTIME_WORKER_CONFIGURATION_INVALID"),
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotUnicode(_)) => {
+            Err("LEGAL_RUNTIME_WORKER_CONFIGURATION_INVALID")
+        }
+        Err(std::env::VarError::NotPresent) => Ok(None),
+    }
+}
+
+#[cfg(feature = "legal-document-worker")]
+const LEGAL_DOCUMENTS_OWNER_INVALID: &str = "LEGAL_DOCUMENTS_OWNER_INVALID";
+
+#[cfg(feature = "legal-document-worker")]
+fn legal_documents_owner(raw: Option<&str>) -> Result<bool, &'static str> {
+    match raw {
+        None | Some("typescript") => Ok(false),
+        Some("rust") => Ok(true),
+        Some(_) => Err(LEGAL_DOCUMENTS_OWNER_INVALID),
+    }
+}
+
+#[cfg(feature = "legal-document-worker")]
+fn legal_documents_owner_from_env() -> Result<bool, &'static str> {
+    match std::env::var("ERPX_LEGAL_DOCUMENTS_OWNER") {
+        Ok(value) => legal_documents_owner(Some(&value)),
+        Err(std::env::VarError::NotUnicode(_)) => Err(LEGAL_DOCUMENTS_OWNER_INVALID),
+        Err(std::env::VarError::NotPresent) => legal_documents_owner(None),
+    }
+}
+
 #[cfg(feature = "existing-business")]
 pub fn bind_billing_processor<P, E>(
     provider: Option<P>,
@@ -713,6 +756,7 @@ async fn run_worker_cycle(
     clock: &Arc<dyn Clock + Send + Sync>,
     request_ai: bool,
     executive_generation: bool,
+    people_lifecycle: bool,
     cycle_heartbeat: bool,
     cancel: &watch::Receiver<bool>,
     seen: &mut SeenFailures,
@@ -746,6 +790,61 @@ async fn run_worker_cycle(
                 position_gpo_worker::run_once_file(path, holding_id).await,
                 seen,
             ));
+            #[cfg(feature = "position-gpo-connector")]
+            {
+                if cancelled(cancel) {
+                    return reports;
+                }
+                let companies = sqlx::query_scalar::<_, String>(
+                    "SELECT DISTINCT company_id FROM people_directory_operations WHERE status IN ('queued','retry','running','pending_review') ORDER BY company_id",
+                )
+                .fetch_all(holding.write.raw())
+                .await
+                .map_err(|_| "DIRECTORY_OPERATION_PERSISTENCE_UNAVAILABLE");
+                match companies {
+                    Ok(companies) => {
+                        for company in companies.iter().filter(|company| !company.is_empty()) {
+                            if cancelled(cancel) {
+                                return reports;
+                            }
+                            reports.push(worker_report_seen(
+                                "directory-operations",
+                                Some(holding_id),
+                                directory_operation_worker::run_once_file(path, company).await,
+                                seen,
+                            ));
+                        }
+                    }
+                    Err(error) => {
+                        reports.push(worker_report_seen(
+                            "directory-operations",
+                            Some(holding_id),
+                            Err(error),
+                            seen,
+                        ));
+                    }
+                }
+            }
+            if cancelled(cancel) {
+                return reports;
+            }
+            reports.push(worker_report_seen(
+                "provisioning",
+                Some(holding_id),
+                provisioning_worker::run_once_file(path, holding_id).await,
+                seen,
+            ));
+            if people_lifecycle {
+                if cancelled(cancel) {
+                    return reports;
+                }
+                reports.push(worker_report_seen(
+                    "people-lifecycle",
+                    Some(holding_id),
+                    people_lifecycle_worker::run_once_file(path, holding_id).await,
+                    seen,
+                ));
+            }
         }
         if cancelled(cancel) {
             return reports;
@@ -776,6 +875,46 @@ async fn run_worker_cycle(
         ));
         if cancelled(cancel) {
             return reports;
+        }
+        #[cfg(feature = "legal-document-worker")]
+        {
+            if cancelled(cancel) {
+                return reports;
+            }
+            match legal_documents_owner_from_env() {
+                Ok(true) => match legal_documents_config() {
+                    Ok(Some(configuration)) => {
+                        reports.push(worker_report_seen(
+                            "legal-documents",
+                            Some(holding_id),
+                            crate::legal_runtime_worker::run_owned_once_file(
+                                Path::new(&configuration),
+                                Some(holding_id),
+                            )
+                            .await
+                            .map(|outcome| outcome.to_string()),
+                            seen,
+                        ));
+                    }
+                    Ok(None) | Err(_) => {
+                        reports.push(worker_report_seen(
+                            "legal-documents",
+                            Some(holding_id),
+                            Err("LEGAL_RUNTIME_WORKER_CONFIGURATION_INVALID"),
+                            seen,
+                        ));
+                    }
+                },
+                Ok(false) => {}
+                Err(code) => {
+                    reports.push(worker_report_seen(
+                        "legal-documents",
+                        Some(holding_id),
+                        Err(code),
+                        seen,
+                    ));
+                }
+            }
         }
         #[cfg(feature = "existing-business")]
         match billing_gate_from_env() {
@@ -946,6 +1085,7 @@ pub async fn run_once_file(path: &Path) -> Result<String, &'static str> {
         true,
         true,
         true,
+        true,
         &cancel_rx,
         &mut seen,
     )
@@ -1020,6 +1160,7 @@ pub async fn run_loop_file(
                 &cycle_path,
                 &cycle_config,
                 &cycle_clock,
+                ai_due,
                 ai_due,
                 ai_due,
                 false,
@@ -1415,6 +1556,49 @@ mod tests {
         assert_eq!(
             super::BILLING_DRAIN_OWNER_INVALID,
             "BILLING_DRAIN_OWNER_INVALID"
+        );
+    }
+
+    #[cfg(feature = "legal-document-worker")]
+    #[test]
+    fn legal_documents_owner_selection_defaults_to_typescript() {
+        assert_eq!(super::legal_documents_owner(None), Ok(false));
+        assert_eq!(super::legal_documents_owner(Some("typescript")), Ok(false));
+        assert_eq!(super::legal_documents_owner(Some("rust")), Ok(true));
+        assert_eq!(
+            super::legal_documents_owner(Some("")),
+            Err(super::LEGAL_DOCUMENTS_OWNER_INVALID)
+        );
+        assert_eq!(
+            super::legal_documents_owner(Some("native")),
+            Err(super::LEGAL_DOCUMENTS_OWNER_INVALID)
+        );
+        assert_eq!(
+            super::LEGAL_DOCUMENTS_OWNER_INVALID,
+            "LEGAL_DOCUMENTS_OWNER_INVALID"
+        );
+    }
+
+    #[cfg(feature = "legal-document-worker")]
+    #[test]
+    fn legal_documents_config_mapping_fails_closed() {
+        assert_eq!(
+            super::legal_documents_config_from(Ok("/reviewed/legal-runtime.json".to_owned())),
+            Ok(Some("/reviewed/legal-runtime.json".to_owned()))
+        );
+        assert_eq!(
+            super::legal_documents_config_from(Err(std::env::VarError::NotPresent)),
+            Ok(None)
+        );
+        assert_eq!(
+            super::legal_documents_config_from(Ok(String::new())),
+            Err("LEGAL_RUNTIME_WORKER_CONFIGURATION_INVALID")
+        );
+        assert_eq!(
+            super::legal_documents_config_from(Err(std::env::VarError::NotUnicode(
+                std::ffi::OsString::from("x")
+            ))),
+            Err("LEGAL_RUNTIME_WORKER_CONFIGURATION_INVALID")
         );
     }
 

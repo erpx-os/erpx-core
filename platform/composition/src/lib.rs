@@ -434,6 +434,8 @@ pub mod pos_stripe_worker;
 pub mod position_gpo_worker;
 #[cfg(feature = "existing-business")]
 pub mod procurement;
+#[cfg(feature = "existing-business")]
+pub mod provisioning_worker;
 pub mod runtime_wave2_native;
 pub mod crm_wave2_native;
 pub mod inventory_wave2;

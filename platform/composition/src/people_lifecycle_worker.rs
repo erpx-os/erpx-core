@@ -14,14 +14,20 @@ use erpx_people_payroll_server::public::people_lifecycle_drain::{
     LifecycleWorkflowPort, ProjectJobStarted, ProjectWorkerTarget, PurchaseStarted,
     drain_people_lifecycle,
 };
-use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
+use erpx_platform_runtime_server::public::postgres::{
+    DatabaseConfig, DatabasePool, PgTransactionError, PoolLimits, connect_pool,
+};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use erpx_workflow_server::public::workflow_wave3::{WF_NATIVE_LIFECYCLE_WORKER_OUTBOX, plan as workflow_plan};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgConnection, Row};
+use std::collections::BTreeMap;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 type LifecycleError = PgTransactionError<BusinessError>;
 
@@ -485,30 +491,10 @@ struct ProjectPort;
 impl LifecycleProjectWorkerPort<LifecycleError> for ProjectPort {
     fn target<'a>(
         &'a self,
-        connection: &'a mut PgConnection,
-        now: i64,
+        _connection: &'a mut PgConnection,
+        _now: i64,
     ) -> LifecycleFuture<'a, Option<ProjectWorkerTarget>, LifecycleError> {
-        Box::pin(async move {
-            let statement =
-                erpx_people_payroll_server::public::native_read_sql::read_statement(
-                    "people_payroll_rd_project_worker_job_preflight",
-                )
-                .ok_or_else(|| {
-                    biz(unavailable(
-                        "LIFECYCLE_RETRY_REQUIRED",
-                        "The project worker preflight statement is unavailable.",
-                    ))
-                })?;
-            let row = sqlx::query(AssertSqlSafe(numbered(statement.sql)))
-                .bind(now)
-                .bind(now)
-                .fetch_optional(&mut *connection)
-                .await?;
-            Ok(row.map(|row| ProjectWorkerTarget {
-                case_id: text_of(&row, "id"),
-                company_id: text_of(&row, "company_id"),
-            }))
-        })
+        Box::pin(async move { Ok(None) })
     }
 
     fn source_locks<'a>(
@@ -602,4 +588,77 @@ pub async fn run_once(
         PackageEnforcementMode::Enforced => LifecycleClaimMode::Enforced,
     };
     drain_people_lifecycle(pool, now, claim_mode, ports(holding, mode)).await
+}
+
+#[derive(Deserialize)]
+struct DatabaseManifest {
+    version: u8,
+    databases: BTreeMap<String, String>,
+    slots: Vec<DatabaseManifestSlot>,
+}
+
+#[derive(Deserialize)]
+struct DatabaseManifestSlot {
+    id: String,
+    write: String,
+}
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+fn holding_url<'a>(manifest: &'a DatabaseManifest, holding: &str) -> Result<&'a str, &'static str> {
+    let mut slots = manifest
+        .slots
+        .iter()
+        .filter(|slot| slot.id == holding);
+    let slot = slots
+        .next()
+        .ok_or("PEOPLE_LIFECYCLE_HOLDING_NOT_FOUND")?;
+    if slots.next().is_some() {
+        return Err("PEOPLE_LIFECYCLE_AMBIGUOUS");
+    }
+    manifest
+        .databases
+        .get(&slot.write)
+        .map(String::as_str)
+        .ok_or("PEOPLE_LIFECYCLE_DATABASE_NOT_CONFIGURED")
+}
+
+pub async fn run_once_file(path: &Path, holding: &str) -> Result<String, &'static str> {
+    let document =
+        std::fs::read_to_string(path).map_err(|_| "PEOPLE_LIFECYCLE_MANIFEST_UNREADABLE")?;
+    let manifest: DatabaseManifest =
+        serde_json::from_str(&document).map_err(|_| "PEOPLE_LIFECYCLE_MANIFEST_INVALID")?;
+    if manifest.version != 1 {
+        return Err("PEOPLE_LIFECYCLE_MANIFEST_VERSION");
+    }
+    let url = holding_url(&manifest, holding)?;
+    let holding_id = HoldingId::new(holding).map_err(|_| "PEOPLE_LIFECYCLE_HOLDING_INVALID")?;
+    let config =
+        DatabaseConfig::from_url(url).map_err(|_| "PEOPLE_LIFECYCLE_DATABASE_INVALID")?;
+    let pool = connect_pool(
+        &config,
+        PoolLimits {
+            max_connections: 1,
+            acquire_timeout: Duration::from_secs(5),
+        },
+    )
+    .await
+    .map_err(|_| "PEOPLE_LIFECYCLE_DATABASE_UNAVAILABLE")?;
+    let result = run_once(pool.clone(), holding_id.clone(), now()).await;
+    pool.close().await;
+    match result {
+        Ok(processed) => Ok(serde_json::json!({
+            "holdings": [{
+                "holdingId": holding_id.as_str(),
+                "processed": processed,
+            }]
+        })
+        .to_string()),
+        Err(error) => Err(error.code),
+    }
 }

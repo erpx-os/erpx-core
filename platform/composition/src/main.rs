@@ -446,6 +446,21 @@ pub async fn run_cli(arguments: impl IntoIterator<Item = String>) -> Result<(), 
         }
         #[cfg(feature = "existing-business")]
         [command, once, option, path, holding_flag, holding]
+            if command == "provisioning-worker"
+                && once == "--once"
+                && option == "--database-manifest"
+                && holding_flag == "--holding" =>
+        {
+            let outcome = erpx_platform_composition::provisioning_worker::run_once_file(
+                std::path::Path::new(path),
+                holding,
+            )
+            .await?;
+            println!("{outcome}");
+            Ok(())
+        }
+        #[cfg(feature = "existing-business")]
+        [command, once, option, path, holding_flag, holding]
             if command == "pos-stripe-worker"
                 && once == "--once"
                 && option == "--database-manifest"

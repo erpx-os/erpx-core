@@ -198,8 +198,9 @@ pub mod technology_http {
 /// re-exported from the owner adapter for composition wiring.
 pub mod technology_postgres {
     pub use crate::adapters::technology_postgres::{
-        Error as TechnologyPostgresError, apply_provisioning, preview_provisioning,
-        retry_provisioning, technology_overview,
+        Error as TechnologyPostgresError, ProvisioningFreshness, ProvisioningFuture,
+        apply_provisioning, drain_provisioning, preview_provisioning, retry_provisioning,
+        technology_overview,
     };
 }
 

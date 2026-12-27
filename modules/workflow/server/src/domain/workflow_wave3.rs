@@ -1752,7 +1752,7 @@ fn statement(kind: &str) -> Option<(&'static str, usize)> {
         WF_NATIVE_SYSTEM_PAYROLL_PREVIEW_EVENTS_25 => ("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at)
           VALUES(?,?,'people.payroll.calculate','people_payroll',?,?,?,?)", 6),
         WF_NATIVE_FINANCE_BUSINESS_CONTRACT_RESIDUAL => ("INSERT INTO decision_evidence VALUES(?,?,?,?,?,?,?,?,?)", 9),
-        WF_NATIVE_TECH_PROVISION_OUTBOX => ("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES(?,?,'people.provision.applied','people_provision',?,1,?,?) ON CONFLICT DO NOTHING", 7),
+        WF_NATIVE_TECH_PROVISION_OUTBOX => ("INSERT INTO outbox_events(command_id,aggregate_id,payload_json,created_at,id,event_type,aggregate_type,aggregate_version) VALUES(?,?,?,?,?,'people.provision.applied','people_provision',1) ON CONFLICT DO NOTHING", 5),
         WF_NATIVE_LIFECYCLE_OUTBOX => ("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES(?,?,?,'people_lifecycle',?,?,?,?)", 7),
         WF_NATIVE_LIFECYCLE_WORKER_OUTBOX => ("INSERT INTO outbox_events(id,command_id,event_type,aggregate_type,aggregate_id,aggregate_version,payload_json,created_at) VALUES(?,?,'people.lifecycle.applied','people_lifecycle',?,?,?,?)", 6),
         // Owner-local reads: fixed SELECTs executed by the caller on its own
@@ -2390,6 +2390,23 @@ mod tests {
     fn planner_rejects_mismatch_and_unknown_kinds() {
         assert!(plan(COMMAND_RECEIPT, vec![json!(1)]).is_err());
         assert!(plan("unknown", vec![json!(1)]).is_err());
+    }
+
+    #[test]
+    fn tech_provision_outbox_plans_the_retained_binds() {
+        let planned = plan(
+            WF_NATIVE_TECH_PROVISION_OUTBOX,
+            vec![
+                json!("provision:op-1"),
+                json!("op-1"),
+                json!(r#"{"id":"op-1","companyId":"co-1"}"#),
+                json!(123),
+                json!("provision:op-1"),
+            ],
+        )
+        .expect("planned");
+        assert_eq!(planned.sql.matches('?').count(), 5);
+        assert_eq!(planned.values.len(), 5);
     }
 
     #[test]
