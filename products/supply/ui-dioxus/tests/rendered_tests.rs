@@ -976,6 +976,14 @@ fn sample_bill_detail(bill: &Bill) -> BillDetail {
         price_variance: true,
         can_review: true,
         can_prepare: false,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: Some("acc1".to_owned()),
         accounts: vec![BillAccount {
             id: "acc1".to_owned(),
             code: "5010".to_owned(),
@@ -3079,7 +3087,7 @@ fn bill_wire_props(
     invoiced_subtotal_minor: i64,
 ) -> RootProps {
     let body = format!(
-        r#"{{"data":{{"bill":{{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":{invoiced_subtotal_minor},"expected_subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","version":3,"quantity_matches":{quantity_matches},"price_variance":{price_variance}}},"lines":[{{"id":"line1","expected_quantity_milli":10000,"quantity_milli":{invoiced_milli},"expected_subtotal_minor":170000,"subtotal_minor":{invoiced_subtotal_minor},"tax_minor":16400}}],"receipts":[],"events":[],"accounts":[{{"id":"acc1","code":"5010","name":"Office supplies"}}],"canReview":true,"canPrepare":false}}}}"#
+        r#"{{"data":{{"bill":{{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":{invoiced_subtotal_minor},"expected_subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","version":3,"order_id":"po1","fulfillment_id":"ful1","fulfillment_version":2,"invoice_date":"2027-01-20","due_date":"2027-02-19","invoice_id":null,"receipt_count":1,"variance_account_id":null,"quantity_matches":{quantity_matches},"price_variance":{price_variance}}},"lines":[{{"id":"line1","expected_quantity_milli":10000,"quantity_milli":{invoiced_milli},"expected_subtotal_minor":170000,"subtotal_minor":{invoiced_subtotal_minor},"tax_minor":16400}}],"receipts":[],"events":[],"accounts":[{{"id":"acc1","code":"5010","name":"Office supplies"}}],"canReview":true,"canPrepare":false}}}}"#
     );
     RootProps {
         port: Port(Arc::new(HttpSupplyPort::new(

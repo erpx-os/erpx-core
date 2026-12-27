@@ -871,15 +871,33 @@ async fn supplier_bill_posting_lines<M: PgSupplierBillMatch>(
                 || value.id == debit.id
                 || value.id == credit.id
         })
-        || (invoice.tax_minor > 0 && tax.is_none())
+        || (source_type != "standalone" && invoice.tax_minor > 0 && tax.is_none())
         || invoice.subtotal_minor <= 0
-        || invoice.total_minor != invoice.subtotal_minor + invoice.tax_minor
+        || Some(invoice.total_minor) != invoice.subtotal_minor.checked_add(invoice.tax_minor)
         || invoice.outstanding_minor != invoice.total_minor
     {
         return Err(invalid(
             "SUPPLIER_BILL_ACCOUNTS_INVALID",
             "Use active expense, asset and payable accounts on one Company ledger.",
         ));
+    }
+    if source_type == "standalone" {
+        let revision = super::invoice_post_revision::locked_revision(
+            c, &actor.company_id, &invoice.id, invoice.line_revision, true,
+        )
+        .await?;
+        for (id, is_tax) in revision.accounts {
+            let value = account(c, &actor.company_id, &chart, &invoice.currency, &id).await?;
+            let allowed = if is_tax {
+                tax_allowed(&value, &chart, &invoice.currency)
+            } else {
+                debit_allowed(&value, &chart, &invoice.currency)
+            };
+            if !allowed {
+                return Err(super::invoice_post_revision::changed());
+            }
+        }
+        return Ok((chart, revision.lines, None));
     }
     let description = Some(format!("Supplier bill {}", invoice.invoice_number));
     let mut lines = vec![

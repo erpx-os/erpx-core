@@ -1203,7 +1203,7 @@ fn http_product_navigation_rows_restore_by_id_and_deny_foreign() {
 fn http_get_bill_detail_parse_and_url() {
     let rec = Rec::new(
         200,
-        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","version":3},"lines":[],"receipts":[],"events":[],"accounts":[{"id":"acc1","code":"6000","name":"Freight"}],"canReview":true,"canPrepare":false}}"#,
+        r#"{"data":{"bill":{"id":"bill1","reference":"INV-900","status":"review","currency":"THB","subtotal_minor":170000,"tax_minor":16400,"supplier_name":"Acme","order_number":"PO-1","version":3,"order_id":"po1","fulfillment_id":"ful1","fulfillment_version":2,"invoice_date":"2027-01-20","due_date":"2027-02-19","invoice_id":null,"receipt_count":1,"variance_account_id":null},"lines":[],"receipts":[],"events":[],"accounts":[{"id":"acc1","code":"6000","name":"Freight"}],"canReview":true,"canPrepare":false}}"#,
     );
     let port = http(rec.clone());
     let got = run(port.get_bill_detail("bill1")).expect("bill detail");
@@ -1773,6 +1773,14 @@ fn http_decide_bill_success_shape_receipt_and_confirmation() {
         can_prepare: false,
         quantity_matches: true,
         price_variance: true,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: Some("acc1".to_owned()),
         accounts: vec![BillAccount {
             id: "acc1".to_owned(),
             code: "6000".to_owned(),
@@ -1855,6 +1863,14 @@ fn bill_decide_actions_states_denials_mismatch_and_variance() {
             can_prepare: false,
             quantity_matches,
             price_variance,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: None,
             accounts: vec![BillAccount {
                 id: "acc1".to_owned(),
                 code: "6000".to_owned(),
@@ -6525,6 +6541,14 @@ fn alias_bill(id: &str, reference: &str, supplier: &str, order_number: &str) -> 
         can_prepare: false,
         quantity_matches: true,
         price_variance: false,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: None,
         accounts: Vec::new(),
     }
 }

@@ -11,6 +11,7 @@ pub(crate) mod rfq_request_status;
 pub(crate) mod rfq_transition_normalization;
 pub(crate) mod procurement_work;
 pub(crate) mod supplier_payment_read;
+pub(crate) mod supplier_bill_handoff;
 
 fn valid_date(value: &str) -> bool {
     let bytes = value.as_bytes();

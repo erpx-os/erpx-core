@@ -6,7 +6,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     Availability, Bill, BillAccount, BillCaptureInput, BillCaptureLine, BillDecisionInput,
-    BillDetail, BillPage, BillPolicyEvent, BillPolicyInput, BillPolicyView, CaptureReceiptRef,
+    BillDetail, BillInvoiceReceipt, BillPage, BillPolicyEvent, BillPolicyInput, BillPolicyView,
+    CaptureReceiptRef,
     CountStockOption, LandedAccount, LandedCost,
     LandedCostDetail, LandedCostEvent, LandedCostLine, LandedCostLot, LandedCreateInput,
     LandedOptions, LandedTransitionInput, Movement,
@@ -771,15 +772,92 @@ pub fn decide_invoiced_note(detail: &BillDetail) -> Option<&'static str> {
     )
 }
 
+pub fn bill_prepare_ready(detail: &BillDetail) -> bool {
+    detail.bill.state == "approved"
+        && detail.can_prepare
+        && detail.quantity_matches
+        && detail.invoice_id.is_none()
+        && detail.receipt_count >= 1
+        && !detail.order_id.trim().is_empty()
+        && !detail.fulfillment_id.trim().is_empty()
+        && detail.fulfillment_version >= 1
+        && detail.version >= 1
+        && date_ok(&detail.invoice_date)
+        && date_ok(&detail.due_date)
+        && detail.due_date >= detail.invoice_date
+        && !(detail.price_variance
+            && detail
+                .variance_account_id
+                .as_deref()
+                .is_none_or(|value| value.trim().is_empty()))
+}
+
 pub fn bill_prepare_note(detail: &BillDetail) -> Option<&'static str> {
-    if detail.bill.state != "approved" {
+    if detail.bill.state != "approved" || bill_prepare_ready(detail) {
         return None;
     }
-    Some(if detail.can_prepare {
-        "You are the assigned invoicing owner for this purchase order. AP preparation is not available in this view."
-    } else {
+    Some(if !detail.can_prepare {
         "AP preparation is assigned to the purchase-order invoicing owner. Your access does not include preparing this invoice."
+    } else if !detail.quantity_matches {
+        "Quantities must match the goods receipts before AP preparation."
+    } else if detail.price_variance
+        && detail
+            .variance_account_id
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        "This approved bill carries a price variance without a variance account. Return it for correction before preparing AP."
+    } else {
+        "Refresh this bill before preparing its AP invoice."
     })
+}
+
+pub fn bill_handoff_confirmed(
+    receipt: &BillInvoiceReceipt,
+    held: &BillDetail,
+    found: Option<&BillDetail>,
+) -> Result<(), String> {
+    if receipt.invoice_id.trim().is_empty() {
+        return Err("Confirmation mismatch: the prepared invoice is incomplete.".into());
+    }
+    let Some(found) = found else {
+        return Err(
+            "Confirmation mismatch: the bill record was not found after preparation.".into(),
+        );
+    };
+    if found.bill.id != held.bill.id
+        || receipt.id != held.order_id
+        || found.order_id != held.order_id
+        || found.fulfillment_id != held.fulfillment_id
+    {
+        return Err("Confirmation mismatch: a different bill was refreshed.".into());
+    }
+    if found.bill.state != "invoiced" {
+        return Err("Confirmation mismatch: the bill record is not invoiced.".into());
+    }
+    if found.invoice_id.as_deref() != Some(receipt.invoice_id.as_str()) {
+        return Err("Confirmation mismatch: the bill points at a different invoice.".into());
+    }
+    let wanted = held
+        .version
+        .checked_add(1)
+        .ok_or("Confirmation mismatch: the bill version overflowed.")?;
+    if found.version != wanted {
+        return Err("Confirmation mismatch: the bill record version differs.".into());
+    }
+    Ok(())
+}
+
+pub fn bill_prepare_replay_held(
+    held_id: Option<&str>,
+    bill_id: &str,
+    error: Option<&SupplyError>,
+) -> bool {
+    held_id == Some(bill_id) && error.is_some_and(retryable)
+}
+
+pub fn bill_prepare_stale(error: &SupplyError) -> bool {
+    matches!(error, SupplyError::Conflict { .. })
 }
 
 pub fn bill_section(section: &str) -> Option<&'static str> {
@@ -2619,7 +2697,7 @@ fn rfq_detail(rfq: &Rfq) -> Element {
     }
 }
 
-fn bill_detail(detail: &BillDetail) -> Element {
+fn bill_detail(detail: &BillDetail, invoice_href: Option<String>) -> Element {
     let bill = &detail.bill;
     rsx! {
         dl { class: "sup-fields",
@@ -2628,20 +2706,14 @@ fn bill_detail(detail: &BillDetail) -> Element {
             div { class: "sup-field", dt { "Order" } dd { "{bill.order_number}" } }
             div { class: "sup-field", dt { "Total" } dd { "{money(bill.total_minor, &bill.currency)}" } }
             div { class: "sup-field", dt { "State" } dd { "{bill.state}" } }
+            if let Some(href) = invoice_href {
+                div { class: "sup-field",
+                    dt { "Payable invoice" }
+                    dd { a { href: "{href}", "Review invoice in Finance" } }
+                }
+            }
             div { class: "sup-field", dt { "Version" } dd { "{detail.version}" } }
         }
-    }
-}
-
-fn bill_prepare_view(detail: &BillDetail) -> Element {
-    match bill_prepare_note(detail) {
-        Some(note) => rsx! {
-            div {
-                h3 { class: "sup-h3", "Prepare AP invoice" }
-                p { class: "sup-muted", "{note}" }
-            }
-        },
-        None => rsx! {},
     }
 }
 
@@ -4110,6 +4182,10 @@ pub fn receipt_replay_held(
     held_id == Some(order_id) && error.is_some_and(retryable)
 }
 
+pub fn receipt_stale(error: &SupplyError) -> bool {
+    matches!(error, SupplyError::Conflict { .. })
+}
+
 fn mint_receipt_key(attempt: u64) -> Option<String> {
     let nonce = erpx_client::new_intent_nonce()?;
     if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -4872,6 +4948,10 @@ pub fn quality_disposition_input(
         quantity: quantity.trim().to_owned(),
         reason: reason.trim().to_owned(),
     }
+}
+
+pub fn quality_disposition_stale(error: &SupplyError) -> bool {
+    matches!(error, SupplyError::Conflict { .. })
 }
 
 pub fn quality_cancel_input(action: &str, version: i64, reason: &str) -> QualityCancelInput {
@@ -7459,6 +7539,207 @@ fn bill_decision_journey_body(
     }
 }
 
+pub fn BillPrepareJourney(
+    port: Arc<dyn SupplyPort>,
+    detail: BillDetail,
+    on_prepared: Callback<String>,
+) -> Element {
+    let scope = scope_key("", &port, &format!("bill-prepare\u{1f}{}", detail.bill.id));
+    rsx! {
+        BillPrepareJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_prepared: on_prepared }
+    }
+}
+
+#[component]
+fn BillPrepareJourneyScopedView(
+    port: Port,
+    detail: BillDetail,
+    on_prepared: Callback<String>,
+) -> Element {
+    bill_prepare_journey_body(port.0, detail, on_prepared)
+}
+
+fn bill_prepare_journey_body(
+    port: Arc<dyn SupplyPort>,
+    detail: BillDetail,
+    on_prepared: Callback<String>,
+) -> Element {
+    let mut draft = use_signal(|| None::<(BillDetail, String)>);
+    let second = port.clone();
+    let made = use_resource(move || {
+        let p = second.clone();
+        async move {
+            let held = draft.read().clone();
+            match held {
+                Some((held_detail, key)) => {
+                    let receipt = p.invoice_bill(&held_detail, &key).await?;
+                    let found = p.get_bill_detail(&held_detail.bill.id).await?;
+                    bill_handoff_confirmed(&receipt, &held_detail, found.as_ref())
+                        .map_err(SupplyError::Unavailable)?;
+                    Ok(Some(receipt))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let mut attempts = use_signal(|| 0_u64);
+    let mut problems = use_signal(|| Vec::<String>::new());
+    let mut announced = use_signal(|| None::<String>);
+    let mut refreshed = use_signal(|| None::<String>);
+    let bill_id_now = detail.bill.id.clone();
+    let held_id = draft.read().as_ref().map(|(held_detail, _)| held_detail.bill.id.clone());
+    let held_for_bill = held_id.as_deref() == Some(bill_id_now.as_str());
+    let got_made = made.read();
+    let prepared = match view((*got_made).as_ref()) {
+        View::Ready(Some(receipt)) if held_for_bill => Some(receipt.clone()),
+        _ => None,
+    };
+    let prepare_error = if held_for_bill {
+        match view((*got_made).as_ref()) {
+            View::Fail(error) => Some(error.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let saving = held_for_bill && (*got_made).is_none() && prepared.is_none();
+    let replay_held =
+        bill_prepare_replay_held(held_id.as_deref(), &bill_id_now, prepare_error.as_ref());
+    let announce_bill = bill_id_now.clone();
+    use_effect(move || {
+        let got = made.read();
+        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
+            let held_now = draft.read().clone();
+            let matches_bill = matches!(
+                &held_now,
+                Some((held_detail, _)) if held_detail.bill.id == announce_bill
+            );
+            if matches_bill {
+                let tag = format!("{}:{}", announce_bill, receipt.invoice_id);
+                if announced.read().as_deref() != Some(tag.as_str()) {
+                    announced.set(Some(tag));
+                    on_prepared.call(announce_bill.clone());
+                }
+            }
+        }
+    });
+    let stale_bill = bill_id_now.clone();
+    use_effect(move || {
+        let got = made.read();
+        if let View::Fail(error) = view((*got).as_ref()) {
+            if !bill_prepare_stale(error) {
+                return;
+            }
+            let held_now = draft.read().clone();
+            if let Some((held_detail, key)) =
+                held_now.filter(|(held_detail, _)| held_detail.bill.id == stale_bill)
+            {
+                let tag = format!("{}:{key}", held_detail.bill.id);
+                if refreshed.read().as_deref() != Some(tag.as_str()) {
+                    refreshed.set(Some(tag));
+                    draft.set(None);
+                    problems.set(Vec::new());
+                    let mut r = made;
+                    r.restart();
+                    on_prepared.call(held_detail.bill.id.clone());
+                }
+            }
+        }
+    });
+    let retry_made = Callback::new(move |_: ()| {
+        let mut r = made;
+        r.restart();
+    });
+    let ready_now = bill_prepare_ready(&detail);
+    let detail_now = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if replay_held {
+            problems.set(Vec::new());
+            let mut r = made;
+            r.restart();
+            return;
+        }
+        if saving {
+            return;
+        }
+        if !bill_prepare_ready(&detail_now) {
+            problems.set(vec![
+                "This bill cannot be prepared as an AP invoice from its current state."
+                    .to_owned(),
+            ]);
+            return;
+        }
+        problems.set(Vec::new());
+        let held = draft.read().clone();
+        if let Some((held_detail, _)) = &held {
+            if *held_detail == detail_now {
+                let mut r = made;
+                r.restart();
+                return;
+            }
+        }
+        let next = attempts.read().saturating_add(1);
+        let Some(key) = mint_bill_key(next) else {
+            problems.set(vec![ENTROPY_ERROR.to_owned()]);
+            return;
+        };
+        attempts.set(next);
+        draft.set(Some((detail_now.clone(), key)));
+    });
+    let problems_now = problems.read().clone();
+    let note_now = bill_prepare_note(&detail);
+    let total_text = money(detail.bill.total_minor, &detail.bill.currency);
+    rsx! {
+        div {
+            if let Some(receipt) = &prepared {
+                div {
+                    h3 { class: "sup-h3", "Prepare AP invoice" }
+                    div { class: "sup-created", role: "status",
+                        p { "Draft AP invoice {receipt.invoice_id} prepared from this approved bill. Finance still has to post it before payment." }
+                    }
+                }
+            } else if detail.bill.state == "approved" {
+                div {
+                    h3 { class: "sup-h3", "Prepare AP invoice" }
+                    if ready_now {
+                        p { class: "sup-muted",
+                            "Create the draft payable invoice from this approved bill \u{2014} {detail.bill.reference} \u{00b7} {total_text} \u{00b7} invoice {detail.invoice_date} \u{00b7} due {detail.due_date}. It uses the approved quantities, prices and accounts exactly as reviewed."
+                        }
+                        if detail.price_variance {
+                            p { class: "sup-muted",
+                                "The price variance posts to its approved variance account and the receipt value to clearing."
+                            }
+                        }
+                        div { class: "sup-actions",
+                            button {
+                                class: "sup-btn",
+                                disabled: saving,
+                                onclick: move |_| submit.call(()),
+                                if saving { "Preparing\u{2026}" } else { "Prepare AP invoice" }
+                            }
+                        }
+                    } else if let Some(note) = note_now {
+                        p { class: "sup-muted", "{note}" }
+                    }
+                    if !problems_now.is_empty() {
+                        div { class: "sup-problems", role: "alert",
+                            for problem in problems_now.clone() {
+                                p { class: "sup-error", "{problem}" }
+                            }
+                        }
+                    }
+                    if saving {
+                        p { class: "sup-muted", "Preparing your AP invoice\u{2026}" }
+                    }
+                    if let Some(error) = &prepare_error {
+                        {fail_block(error, retry_made)}
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn BillCaptureJourney(port: Arc<dyn SupplyPort>, on_captured: Callback<String>) -> Element {
     let scope = scope_key("", &port, "bill-capture");
@@ -8161,9 +8442,9 @@ fn bill_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
                         View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) => rsx! {
-                            {bill_detail(detail)}
+                            {bill_detail(detail, port.bill_invoice_href(detail))}
                             BillDecisionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_decided }
-                            {bill_prepare_view(detail)}
+                            BillPrepareJourneyView { port: Port(port.clone()), detail: detail.clone(), on_prepared: on_decided }
                         },
                         View::Ready(None) => not_found("Bill not found"),
                     }
@@ -12242,9 +12523,9 @@ fn bill_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String)
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
-                        {bill_detail(detail)}
+                        {bill_detail(detail, port.bill_invoice_href(detail))}
                         BillDecisionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_decided }
-                        {bill_prepare_view(detail)}
+                        BillPrepareJourneyView { port: Port(port.clone()), detail: detail.clone(), on_prepared: on_decided }
                     },
                     View::Ready(None) => not_found("Bill not found"),
                 }
@@ -12324,9 +12605,9 @@ fn bill_record_section_body(
             View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
             View::Fail(error) => fail_block(error, retry),
             View::Ready(Some(detail)) => rsx! {
-                {bill_detail(detail)}
+                {bill_detail(detail, port.bill_invoice_href(detail))}
                 BillDecisionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_decided }
-                {bill_prepare_view(detail)}
+                BillPrepareJourneyView { port: Port(port.clone()), detail: detail.clone(), on_prepared: on_decided }
             },
             View::Ready(None) => not_found("Bill not found"),
         },
@@ -13277,13 +13558,14 @@ pub fn GoodsReceiptJourney(
 
 #[component]
 fn GoodsReceiptJourneyScopedView(port: Port, order_id: String, on_received: Callback<String>) -> Element {
-    goods_receipt_journey_body(port.0, order_id, on_received)
+    goods_receipt_journey_body(port.0, order_id, on_received, None)
 }
 
 fn goods_receipt_journey_body(
     port: Arc<dyn SupplyPort>,
     order_id: String,
     on_received: Callback<String>,
+    posted: Option<Signal<Option<crate::port::ReceiptReceipt>>>,
 ) -> Element {
     let first = port.clone();
     let want = order_id.clone();
@@ -13308,6 +13590,7 @@ fn goods_receipt_journey_body(
     let mut attempts = use_signal(|| 0_u64);
     let mut problems = use_signal(|| Vec::<String>::new());
     let mut announced = use_signal(|| None::<String>);
+    let mut refreshed = use_signal(|| None::<String>);
     let mut seeded = use_signal(|| None::<String>);
     let mut date = use_signal(String::new);
     let mut form_lines = use_signal(Vec::<ReceiptLineDraft>::new);
@@ -13342,7 +13625,7 @@ fn goods_receipt_journey_body(
         View::Ready(Some(receipt))
             if held_for_order
                 && receipt.order_id == order_id
-                && Some(receipt.version) == want_version.map(|version| version + 1) =>
+                && Some(receipt.version) == want_version.and_then(|version| version.checked_add(1)) =>
         {
             Some(receipt.clone())
         }
@@ -13363,14 +13646,47 @@ fn goods_receipt_journey_body(
         &order_id,
         act_error_plain.as_ref(),
     );
+    let order_effect = order_id.clone();
     use_effect(move || {
         let got = made.read();
-        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
-            let tag = format!("{}:{}:{}", receipt.order_id, receipt.version, receipt.fulfillment_id);
-            if announced.read().as_deref() != Some(tag.as_str()) {
-                announced.set(Some(tag));
-                on_received.call(receipt.order_id.clone());
+        match view((*got).as_ref()) {
+            View::Ready(Some(receipt)) => {
+                let held_now = held.read().clone();
+                let verified = matches!(
+                    &held_now,
+                    Some((id, input, _))
+                        if *id == order_effect
+                            && receipt.order_id == order_effect
+                            && input.expected_version.checked_add(1) == Some(receipt.version)
+                );
+                if verified {
+                    let tag = format!("{}:{}:{}", receipt.order_id, receipt.version, receipt.fulfillment_id);
+                    if announced.read().as_deref() != Some(tag.as_str()) {
+                        announced.set(Some(tag));
+                        if let Some(mut evidence) = posted {
+                            evidence.set(held_now.as_ref().and_then(|(_, input, key)| {
+                                receipt.binds_posting(input, key).then(|| receipt.clone())
+                            }));
+                        }
+                        on_received.call(receipt.order_id.clone());
+                    }
+                }
             }
+            View::Fail(error) if receipt_stale(error) => {
+                let held_now = held.read().clone();
+                if let Some((id, _, key)) = held_now.filter(|held| held.0 == order_effect) {
+                    let tag = format!("{id}:{key}");
+                    if refreshed.read().as_deref() != Some(tag.as_str()) {
+                        refreshed.set(Some(tag));
+                        held.set(None);
+                        problems.set(Vec::new());
+                        let mut r = source_rs;
+                        r.restart();
+                        on_received.call(id);
+                    }
+                }
+            }
+            _ => {}
         }
     });
     let source_submit = source_now.clone();
@@ -14139,8 +14455,9 @@ fn GoodsReceiptJourneyView(
     port: Port,
     order_id: String,
     on_received: Callback<String>,
+    posted: Signal<Option<crate::port::ReceiptReceipt>>,
 ) -> Element {
-    GoodsReceiptJourney(port.0, order_id, on_received)
+    goods_receipt_journey_body(port.0, order_id, on_received, Some(posted))
 }
 
 #[component]
@@ -14159,6 +14476,15 @@ fn BillDecisionJourneyView(
     on_decided: Callback<String>,
 ) -> Element {
     BillDecisionJourney(port.0, detail, on_decided)
+}
+
+#[component]
+fn BillPrepareJourneyView(
+    port: Port,
+    detail: BillDetail,
+    on_prepared: Callback<String>,
+) -> Element {
+    BillPrepareJourney(port.0, detail, on_prepared)
 }
 
 #[component]
@@ -14320,11 +14646,109 @@ fn ReorderTransitionJourneyView(
     ReorderTransitionJourney(port.0, detail, on_transitioned)
 }
 
+#[derive(Clone, PartialEq)]
+struct ReceiptMovement {
+    id: String,
+    order_id: String,
+    number: String,
+    warehouse: String,
+    product: String,
+    quantity: i64,
+    value: i64,
+}
+
+impl ReceiptMovement {
+    fn matches(&self, row: &Movement) -> bool {
+        row.id == self.id
+            && row.source_type == "fulfillment"
+            && row.source_id == self.order_id
+            && row.order_number == self.number
+            && row.warehouse_id == self.warehouse
+            && row.product_id == self.product
+            && row.quantity_milli == self.quantity
+            && row.value_minor == self.value
+    }
+}
+
+fn receipt_movements(
+    detail: &PurchaseOrderDetail,
+    receipt: &crate::port::ReceiptReceipt,
+) -> Option<Vec<ReceiptMovement>> {
+    if detail.id != receipt.order_id || detail.version != receipt.version
+        || detail.state != receipt.state || receipt.lines.is_empty()
+    {
+        return None;
+    }
+    let warehouse = detail.warehouse_id.as_ref().filter(|id| !id.is_empty())?;
+    receipt.lines.iter().enumerate().map(|(index, line)| {
+        let mut candidates = detail.lines.iter().filter(|item| item.id == line.line_id);
+        let item = candidates.next()?;
+        if candidates.next().is_some() || item.item_type != "stock"
+            || item.fulfilled_milli < line.quantity_milli
+        {
+            return None;
+        }
+        Some(ReceiptMovement {
+            id: format!("{}-{index}", receipt.fulfillment_id),
+            order_id: detail.id.clone(),
+            number: detail.number.clone(),
+            warehouse: warehouse.clone(),
+            product: item.product_id.clone(),
+            quantity: line.quantity_milli,
+            value: line.value_minor,
+        })
+    }).collect()
+}
+
+#[component]
+fn PostedMovement(port: Port, expected: ReceiptMovement) -> Element {
+    let id = expected.id.clone();
+    let record = use_resource(move || {
+        let p = port.0.clone();
+        let id = id.clone();
+        async move { p.get_movement(&id).await }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut request = record;
+        request.restart();
+    });
+    let got = record.read();
+    match view((*got).as_ref()) {
+        View::Wait => rsx! { p { class: "sup-muted", "Loading inventory movement…" } },
+        View::Fail(error) => fail_block(error, retry),
+        View::Ready(Some(row)) if expected.matches(row) => movement_detail_view(row),
+        _ => fail_block(&SupplyError::Unavailable("Receipt movement could not be verified.".into()), retry),
+    }
+}
+
+#[component]
+fn ReceiptMovements(port: Port, rows: Vec<ReceiptMovement>) -> Element {
+    let mut selected = use_signal(|| None::<usize>);
+    let picked = *selected.read();
+    rsx! {
+        h3 { class: "sup-h3", "Posted inventory movements" }
+        for (index, row) in rows.iter().enumerate() {
+            button {
+                key: "{row.id}",
+                class: "sup-row",
+                onclick: move |_| selected.set(Some(index)),
+                "View movement {row.id}"
+            }
+        }
+        if let Some(row) = picked.and_then(|index| rows.get(index)) {
+            PostedMovement { key: "{row.id}", port: port.clone(), expected: row.clone() }
+        }
+    }
+}
+
 fn po_record_sections(
     port: Arc<dyn SupplyPort>,
     detail: PurchaseOrderDetail,
     on_transitioned: Callback<String>,
+    posted: Signal<Option<crate::port::ReceiptReceipt>>,
 ) -> Element {
+    let receipt_scope = scope_key("", &port, &detail.id);
+    let evidence = posted.read().as_ref().and_then(|receipt| receipt_movements(&detail, receipt));
     let total = detail.subtotal_minor.saturating_add(detail.tax_minor);
     let lines = detail
         .lines
@@ -14364,7 +14788,10 @@ fn po_record_sections(
         PurchaseOrderReviseJourneyView { port: Port(port.clone()), detail: detail.clone(), on_saved: on_transitioned.clone() }
         PurchaseOrderTransitionJourneyView { port: Port(port.clone()), detail: detail.clone(), on_saved: on_transitioned.clone() }
         if matches!(detail.state.as_str(), "confirmed" | "partially_fulfilled") {
-            GoodsReceiptJourneyView { port: Port(port.clone()), order_id: detail.id.clone(), on_received: on_transitioned }
+            GoodsReceiptJourneyView { key: "{receipt_scope}:{detail.version}", port: Port(port.clone()), order_id: detail.id.clone(), on_received: on_transitioned, posted: posted }
+        }
+        if let Some(rows) = evidence {
+            ReceiptMovements { key: "{receipt_scope}:{detail.version}:posted", port: Port(port.clone()), rows: rows }
         }
     }
 }
@@ -14808,6 +15235,7 @@ fn PurchaseOrderListJourneyScopedView(port: Port) -> Element {
 }
 
 fn purchase_order_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
+    let mut posted = use_signal(|| None::<crate::port::ReceiptReceipt>);
     let first = port.clone();
     let orders = use_resource(move || {
         let p = first.clone();
@@ -14901,6 +15329,9 @@ fn purchase_order_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                                     class: if selected_now.as_ref() == Some(&row.id) { "sup-row sup-row-active" } else { "sup-row" },
                                     aria_pressed: if selected_now.as_ref() == Some(&row.id) { "true" } else { "false" },
                                     onclick: move |_| {
+                                        if wanted.peek().as_ref() != Some(&row.id) {
+                                            posted.set(None);
+                                        }
                                         wanted.set(Some(row.id.clone()));
                                         let mut r = record;
                                         r.restart();
@@ -14922,7 +15353,7 @@ fn purchase_order_list_journey_body(port: Arc<dyn SupplyPort>) -> Element {
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry_record),
                     View::Ready(Some(Some(detail))) => rsx! {
-                        {po_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                        {po_record_sections(port.clone(), detail.clone(), on_transitioned, posted)}
                     },
                     View::Ready(Some(None)) => not_found("Purchase order not found"),
                     View::Ready(None) => rsx! { p { class: "sup-muted", "Choose a purchase order to review it." } },
@@ -14946,6 +15377,7 @@ fn PurchaseOrderRecordView(port: Port, holding_slug: String, id: String) -> Elem
 }
 
 fn purchase_order_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let posted = use_signal(|| None::<crate::port::ReceiptReceipt>);
     let mut held = use_signal(|| (port.clone(), id.clone()));
     let held_now = held.read().clone();
     if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
@@ -14977,7 +15409,7 @@ fn purchase_order_record_body(port: Arc<dyn SupplyPort>, holding_slug: String, i
                     View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(Some(detail)) => rsx! {
-                        {po_record_sections(port.clone(), detail.clone(), on_transitioned)}
+                        {po_record_sections(port.clone(), detail.clone(), on_transitioned, posted)}
                     },
                     View::Ready(None) => not_found("Purchase order not found"),
                 }
@@ -18014,7 +18446,7 @@ pub fn QualityDispositionJourney(
     detail: QualityDetail,
     on_acted: Callback<String>,
 ) -> Element {
-    let scope = scope_key("", &port, &format!("quality-disposition\u{1f}{}", detail.hold.id));
+    let scope = scope_key("", &port, &format!("quality-disposition\u{1f}{}\u{1f}{}", detail.hold.id, detail.hold.version));
     rsx! {
         QualityDispositionJourneyScopedView { key: "{scope}", port: Port(port), detail: detail, on_acted: on_acted }
     }
@@ -18047,6 +18479,7 @@ fn quality_disposition_journey_body(
     let mut attempts = use_signal(|| 0_u64);
     let mut problems = use_signal(|| Vec::<String>::new());
     let mut announced = use_signal(|| None::<String>);
+    let mut refreshed = use_signal(|| None::<String>);
     let mut disposition_date = use_signal(String::new);
     let initial_quantity = detail
         .hold
@@ -18079,14 +18512,40 @@ fn quality_disposition_journey_body(
     };
     let saving = held_for_hold && (*got_made).is_none() && decided.is_none();
     let replay_held = held_for_hold && act_error.as_ref().is_some_and(retryable);
+    let hold_effect = hold_id_now.clone();
     use_effect(move || {
         let got = made.read();
-        if let View::Ready(Some(receipt)) = view((*got).as_ref()) {
-            let tag = format!("{}:{}", receipt.id, receipt.version);
-            if announced.read().as_deref() != Some(tag.as_str()) {
-                announced.set(Some(tag));
-                on_acted.call(receipt.id.clone());
+        match view((*got).as_ref()) {
+            View::Ready(Some(receipt)) => {
+                let held_now = draft.read().clone();
+                let verified = matches!(
+                    &held_now,
+                    Some((id, input, _))
+                        if *id == hold_effect
+                            && receipt.id == hold_effect
+                            && input.expected_version.checked_add(1) == Some(receipt.version)
+                );
+                if verified {
+                    let tag = format!("{}:{}", receipt.id, receipt.version);
+                    if announced.read().as_deref() != Some(tag.as_str()) {
+                        announced.set(Some(tag));
+                        on_acted.call(receipt.id.clone());
+                    }
+                }
             }
+            View::Fail(error) if quality_disposition_stale(error) => {
+                let held_now = draft.read().clone();
+                if let Some((id, _, key)) = held_now.filter(|held| held.0 == hold_effect) {
+                    let tag = format!("{id}:{key}");
+                    if refreshed.read().as_deref() != Some(tag.as_str()) {
+                        refreshed.set(Some(tag));
+                        draft.set(None);
+                        problems.set(Vec::new());
+                        on_acted.call(id);
+                    }
+                }
+            }
+            _ => {}
         }
     });
     let retry_made = Callback::new(move |_: ()| {
@@ -21841,6 +22300,21 @@ mod tests {
     }
 
     #[test]
+    fn quality_disposition_stale_matches_conflict_only() {
+        let conflict = SupplyError::Conflict {
+            code: None,
+            message: "changed".to_owned(),
+        };
+        assert!(quality_disposition_stale(&conflict));
+        assert!(!retryable(&conflict));
+        assert!(!quality_disposition_stale(&SupplyError::Invalid("no".to_owned())));
+        assert!(!quality_disposition_stale(&SupplyError::Forbidden));
+        assert!(!quality_disposition_stale(&SupplyError::Unauthorized));
+        assert!(!quality_disposition_stale(&SupplyError::NotFound));
+        assert!(!quality_disposition_stale(&SupplyError::Unavailable("down".to_owned())));
+    }
+
+    #[test]
     fn supplier_save_helpers_cover_server_rules() {
         let ok = supplier_save_problems(
             "SUP-1", "Acme Supplies", "45", "12.50", "active", "", "unknown", None, false,
@@ -23598,6 +24072,69 @@ mod tests {
     }
 
     #[test]
+    fn posted_receipt_requires_the_same_order_revision_and_inventory_row() {
+        let mut order = po_detail("partially_fulfilled", false);
+        order.lines[0].fulfilled_milli = 1000;
+        let receipt = crate::port::ReceiptReceipt {
+            order_id: order.id.clone(),
+            fulfillment_id: "delivery-key".into(),
+            state: order.state.clone(),
+            version: order.version,
+            total_value_minor: 100,
+            lines: vec![crate::port::ReceiptLineReceipt {
+                line_id: order.lines[0].id.clone(),
+                quantity_milli: 1000,
+                value_minor: 100,
+            }],
+        };
+        let rows = receipt_movements(&order, &receipt).unwrap();
+        let mut movement = Movement {
+            id: "delivery-key-0".into(),
+            warehouse_id: "wh-1".into(),
+            product_id: "prod-1".into(),
+            sku: "CRT-1".into(),
+            warehouse_name: "Main".into(),
+            quantity_milli: 1000,
+            value_minor: 100,
+            movement_date: "2026-12-01".into(),
+            source_type: "fulfillment".into(),
+            source_id: "order-1".into(),
+            order_number: "PO-1".into(),
+            fulfillment_date: "2026-12-01".into(),
+            created_at: 1,
+        };
+        assert!(rows[0].matches(&movement));
+        movement.id = "delivery-prior-0".into();
+        assert!(!rows[0].matches(&movement));
+        movement.id = "delivery-key-0".into();
+        movement.source_id = "order-2".into();
+        assert!(!rows[0].matches(&movement));
+        movement.source_id = "order-1".into();
+        movement.warehouse_id = "wh-2".into();
+        assert!(!rows[0].matches(&movement));
+        order.version += 1;
+        assert!(receipt_movements(&order, &receipt).is_none());
+        order.version -= 1;
+        order.lines[0].fulfilled_milli = 0;
+        assert!(receipt_movements(&order, &receipt).is_none());
+    }
+
+    #[test]
+    fn receipt_stale_matches_conflict_only() {
+        let conflict = SupplyError::Conflict {
+            code: None,
+            message: "changed".to_owned(),
+        };
+        assert!(receipt_stale(&conflict));
+        assert!(!receipt_replay_held(Some("order-1"), "order-1", Some(&conflict)));
+        assert!(!receipt_stale(&SupplyError::Invalid("no".to_owned())));
+        assert!(!receipt_stale(&SupplyError::Forbidden));
+        assert!(!receipt_stale(&SupplyError::Unauthorized));
+        assert!(!receipt_stale(&SupplyError::NotFound));
+        assert!(!receipt_stale(&SupplyError::Unavailable("down".to_owned())));
+    }
+
+    #[test]
     fn receipt_serial_and_quarantine_rules() {
         let mut source = receipt_source("partially_fulfilled");
         source.lines[0].tracking_mode = "serial".to_owned();
@@ -23883,6 +24420,14 @@ mod tests {
             can_prepare,
             quantity_matches: true,
             price_variance: false,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: None,
             accounts: Vec::new(),
         }
     }
@@ -23955,13 +24500,73 @@ mod tests {
             .is_some_and(|note| note.contains("voids its unposted AP draft")));
         assert!(decide_invoiced_note(&review).is_none());
         assert!(decide_invoiced_note(&bill_fixture("invoiced", false, false)).is_none());
-        assert!(bill_prepare_note(&approved)
-            .is_some_and(|note| note.contains("assigned invoicing owner")
-                && note.contains("not available in this view")));
+        assert!(bill_prepare_ready(&approved));
+        assert!(bill_prepare_note(&approved).is_none());
         let not_owner = bill_fixture("approved", true, false);
         assert!(bill_prepare_note(&not_owner)
             .is_some_and(|note| note.contains("does not include preparing")));
         assert!(bill_prepare_note(&review).is_none());
+    }
+
+    #[test]
+    fn bill_prepare_handoff_rules_and_confirmation() {
+        let approved = bill_fixture("approved", true, true);
+        assert!(bill_prepare_ready(&approved));
+        let mut mismatch = approved.clone();
+        mismatch.quantity_matches = false;
+        assert!(!bill_prepare_ready(&mismatch));
+        assert!(bill_prepare_note(&mismatch)
+            .is_some_and(|note| note.contains("Quantities must match")));
+        let mut variance = approved.clone();
+        variance.price_variance = true;
+        assert!(!bill_prepare_ready(&variance));
+        assert!(bill_prepare_note(&variance)
+            .is_some_and(|note| note.contains("price variance")));
+        variance.variance_account_id = Some("acc1".to_owned());
+        assert!(bill_prepare_ready(&variance));
+        let mut no_receipts = approved.clone();
+        no_receipts.receipt_count = 0;
+        assert!(!bill_prepare_ready(&no_receipts));
+        let mut invoiced = approved.clone();
+        invoiced.bill.state = "invoiced".to_owned();
+        invoiced.invoice_id = Some("invoice-key1".to_owned());
+        assert!(!bill_prepare_ready(&invoiced));
+        let receipt = BillInvoiceReceipt {
+            id: "po1".to_owned(),
+            invoice_id: "invoice-key1".to_owned(),
+        };
+        let mut found = invoiced.clone();
+        found.version = 4;
+        assert!(bill_handoff_confirmed(&receipt, &approved, Some(&found)).is_ok());
+        assert!(bill_handoff_confirmed(&receipt, &approved, Some(&invoiced)).is_err());
+        assert!(bill_handoff_confirmed(&receipt, &approved, None).is_err());
+        let mut wrong_order = found.clone();
+        wrong_order.order_id = "po2".into();
+        assert!(bill_handoff_confirmed(&receipt, &approved, Some(&wrong_order)).is_err());
+        let mut wrong_receipt = receipt.clone();
+        wrong_receipt.id = "po2".into();
+        assert!(bill_handoff_confirmed(&wrong_receipt, &approved, Some(&found)).is_err());
+        let mut wrong_invoice = found.clone();
+        wrong_invoice.invoice_id = Some("invoice-other".to_owned());
+        assert!(bill_handoff_confirmed(&receipt, &approved, Some(&wrong_invoice)).is_err());
+        assert!(bill_prepare_stale(&SupplyError::Conflict {
+            code: None,
+            message: "stale".to_owned(),
+        }));
+        assert!(!bill_prepare_stale(&SupplyError::Invalid("no".to_owned())));
+        assert!(bill_prepare_replay_held(
+            Some("bill1"),
+            "bill1",
+            Some(&SupplyError::Unavailable("down".to_owned()))
+        ));
+        assert!(!bill_prepare_replay_held(
+            Some("bill1"),
+            "bill1",
+            Some(&SupplyError::Conflict {
+                code: None,
+                message: "stale".to_owned(),
+            })
+        ));
     }
 
     fn register_lot(id: &str, warehouse_id: &str, product_id: &str) -> StockRegisterLot {

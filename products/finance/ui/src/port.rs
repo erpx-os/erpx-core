@@ -582,6 +582,215 @@ pub struct InvoiceDetail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoicePost {
+    pub detail: InvoiceDetail,
+    pub scope: String,
+    pub period: String,
+    pub date: String,
+    pub fx: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PostedInvoice {
+    pub id: String,
+    pub status: String,
+    pub journal_id: String,
+}
+
+pub fn can_post_invoice(detail: &InvoiceDetail) -> bool {
+    detail.access.read
+        && detail.access.write
+        && detail.access.approve
+        && invoice_post_shape(detail)
+}
+
+pub(crate) fn invoice_post_shape(detail: &InvoiceDetail) -> bool {
+    detail.invoice.state == "draft"
+        && matches!(
+            (detail.kind.as_str(), detail.source_type.as_str()),
+            ("receivable" | "payable", "standalone") | ("payable", "commerce_fulfillment")
+        )
+        && !detail.invoice.id.trim().is_empty()
+        && (1..=9_007_199_254_740_990).contains(&detail.version)
+}
+
+impl InvoicePost {
+    fn request(&self) -> Result<(String, String, String), FinanceError> {
+        if !can_post_invoice(&self.detail) || self.scope.trim().is_empty() {
+            return Err(FinanceError::Forbidden(
+                "Review the draft with a Company Finance approver.".into(),
+            ));
+        }
+        if self.period.trim().is_empty()
+            || self.period.chars().count() > 128
+            || !valid_date(&self.date)
+        {
+            return Err(FinanceError::Invalid(
+                "Choose an open period and entry date.".into(),
+            ));
+        }
+        let owner = if self.detail.kind == "payable" {
+            "payables"
+        } else {
+            "sales/invoices"
+        };
+        let suffix = format!("/{owner}/{}/post", escape(&self.detail.invoice.id));
+        let mut payload = serde_json::json!({
+            "periodId": self.period.trim(),
+            "entryDate": self.date,
+            "expectedVersion": self.detail.version
+        });
+        if !self.fx.trim().is_empty() {
+            let micros = parse_fx_micros(&self.fx).ok_or_else(|| {
+                FinanceError::Invalid(
+                    "Use a positive exchange rate with up to six decimal places.".into(),
+                )
+            })?;
+            payload["fxRate"] = Value::String(fx_text(micros));
+        }
+        let body = payload.to_string();
+        let key = wire_command_key("finance-invoice-post", &[&self.scope, &suffix, &body]);
+        Ok((suffix, body, key))
+    }
+}
+
+fn posted_invoice_of(value: &Value, id: &str) -> Result<PostedInvoice, FinanceError> {
+    let malformed = || {
+        FinanceError::Unavailable(
+            "Unconfirmed posting. Refresh this invoice before trying again.".into(),
+        )
+    };
+    let posted = PostedInvoice {
+        id: req_text(value, "id").ok_or_else(malformed)?,
+        status: req_text(value, "status").ok_or_else(malformed)?,
+        journal_id: req_text(value, "journalId")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(malformed)?,
+    };
+    if posted.id != id || posted.status != "posted" {
+        return Err(malformed());
+    }
+    Ok(posted)
+}
+
+#[cfg(test)]
+mod invoice_post_tests {
+    use super::*;
+    fn input() -> InvoicePost {
+        InvoicePost {
+            detail: InvoiceDetail {
+                invoice: Invoice {
+                    id: "i/1".into(),
+                    number: "1".into(),
+                    counterparty: "Party".into(),
+                    total_minor: 123,
+                    currency: "EUR".into(),
+                    state: "draft".into(),
+                },
+                version: 7,
+                kind: "payable".into(),
+                source_type: "standalone".into(),
+                access: Access {
+                    read: true,
+                    write: true,
+                    approve: true,
+                    ..Access::default()
+                },
+            },
+            scope: "company-a".into(),
+            period: "p".into(),
+            date: "2026-02-28".into(),
+            fx: "1.123456".into(),
+        }
+    }
+    #[test]
+    fn invoice_post_retries_preserve_scope_version_and_exact_rate() {
+        let mut input = input();
+        let request = input.request().unwrap();
+        assert_eq!(request, input.request().unwrap());
+        assert_eq!(request.0, "/payables/i%2F1/post");
+        let body: Value = serde_json::from_str(&request.1).unwrap();
+        assert_eq!(body["periodId"], "p");
+        assert_eq!(body["entryDate"], "2026-02-28");
+        assert_eq!(body["expectedVersion"], 7);
+        assert_eq!(body["fxRate"], "1.123456");
+        input.scope = "company-b".into();
+        assert_ne!(request.2, input.request().unwrap().2);
+        input.scope = "company-a".into();
+        input.detail.kind = "receivable".into();
+        assert_eq!(input.request().unwrap().0, "/sales/invoices/i%2F1/post");
+        input.fx = "1.1234567".into();
+        assert!(matches!(
+            input.request(),
+            Err(FinanceError::Invalid(_))
+        ));
+        input.fx.clear();
+        input.detail.access.approve = false;
+        assert!(matches!(
+            input.request(),
+            Err(FinanceError::Forbidden(_))
+        ));
+        input.detail.access.approve = true;
+        input.scope.clear();
+        assert!(matches!(
+            input.request(),
+            Err(FinanceError::Forbidden(_))
+        ));
+        input.scope = "company-a".into();
+        input.period = " ".into();
+        assert!(input.request().is_err());
+        input.period = "p".into();
+        input.date = "2026-02-30".into();
+        assert!(input.request().is_err());
+        input.date = "2026-02-28".into();
+        input.detail.version = 0;
+        assert!(input.request().is_err());
+        input.detail.version = 7;
+        input.detail.kind = "other".into();
+        assert!(input.request().is_err());
+    }
+    #[test]
+    fn invoice_post_binds_fulfillment_payable_but_never_a_delivery_receivable() {
+        let mut held = input();
+        held.detail.source_type = "commerce_fulfillment".into();
+        held.detail.invoice.id = "invoice-supply-bill-1".into();
+        held.fx.clear();
+        let request = held.request().unwrap();
+        assert_eq!(request.0, "/payables/invoice-supply-bill-1/post");
+        assert_eq!(request, held.request().unwrap());
+        held.detail.access.approve = false;
+        assert!(matches!(held.request(), Err(FinanceError::Forbidden(_))));
+        held.detail.access.approve = true;
+        held.detail.kind = "receivable".into();
+        assert!(matches!(held.request(), Err(FinanceError::Forbidden(_))));
+        held.detail.kind = "payable".into();
+        held.detail.source_type = "other".into();
+        assert!(matches!(held.request(), Err(FinanceError::Forbidden(_))));
+    }
+
+    #[test]
+    fn posted_invoice_receipt_requires_exact_id_status_and_journal() {
+        let posted = posted_invoice_of(
+            &serde_json::json!({"id": "i/1", "status": "posted", "journalId": "j-1"}),
+            "i/1",
+        )
+        .unwrap();
+        assert_eq!(posted.id, "i/1");
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.journal_id, "j-1");
+        for value in [
+            serde_json::json!({"id": "other", "status": "posted", "journalId": "j"}),
+            serde_json::json!({"id": "i/1", "status": "draft", "journalId": "j"}),
+            serde_json::json!({"id": "i/1", "status": "posted", "journalId": " "}),
+            serde_json::json!({"id": "i/1", "status": "posted"}),
+            serde_json::json!({"id": "i/1", "status": "posted", "journalId": 7}),
+        ] {
+            assert!(posted_invoice_of(&value, "i/1").is_err());
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Voided {
     pub id: String,
     pub status: String,
@@ -941,6 +1150,310 @@ pub struct PaymentDetail {
     pub allocations: Vec<PaymentAllocation>,
     pub access: Access,
     pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentWorkspace {
+    pub detail: PaymentDetail,
+    pub settlement: Option<PaymentSettlement>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentSettlement {
+    detail: PaymentDetail,
+    invoice_outstanding: i64,
+    scope: String,
+    pub(crate) invoice: String,
+    pub(crate) number: String,
+    pub(crate) banks: Vec<BankTransaction>,
+    pub(crate) periods: Vec<PeriodRef>,
+}
+
+impl PaymentSettlement {
+    fn from_workspace(detail: &PaymentDetail, data: &Value, scope: Option<String>) -> Option<Self> {
+        let p = &detail.payment;
+        let payer = detail.current_user_id.as_deref()?;
+        let approver = detail.approved_by.as_deref()?;
+        let invoice = detail.settlement_invoice_id.as_deref()?;
+        if !detail.access.read
+            || !detail.access.can_pay()
+            || payer.trim().is_empty()
+            || approver.trim().is_empty()
+            || detail.created_by.trim().is_empty()
+            || payer == approver
+            || payer == detail.created_by
+            || approver == detail.created_by
+            || detail.released_by.as_deref() != Some(payer)
+            || detail.bank_account.as_deref()?.trim().is_empty()
+            || !p.id.starts_with("pay-")
+            || p.status != "released"
+            || detail.journal_id.is_some()
+            || !detail.allocations.is_empty()
+            || detail.withheld_minor != 0
+            || p.amount_minor <= 0
+            || p.outstanding_minor != p.amount_minor
+            || !valid_date(&p.payment_date)
+            || !(1..9_007_199_254_740_991).contains(&detail.version)
+            || p.amount_minor > MAX_MINOR
+            || invoice.trim().is_empty()
+            || !data["reversal"].is_null()
+        {
+            return None;
+        }
+        let (kind, signed) = match p.kind.as_str() {
+            "receipt" => ("receivable", p.amount_minor),
+            "payment" => ("payable", -p.amount_minor),
+            _ => return None,
+        };
+        let [row] = data["invoices"].as_array()?.as_slice() else {
+            return None;
+        };
+        if row["id"] != invoice
+            || row["kind"] != kind
+            || !matches!(row["status"].as_str(), Some("posted" | "partially_paid"))
+            || req_minor(row, "outstanding_minor")? < p.amount_minor
+            || row["version"].as_i64()? < 1
+        {
+            return None;
+        }
+        let mut banks = Vec::new();
+        for row in data["bankTransactions"].as_array()? {
+            let bank = bank_txn_of(row)?;
+            if bank.currency != p.currency
+                || bank.amount_minor != signed
+                || bank.version > 9_007_199_254_740_991
+                || !valid_date(&bank.transaction_date)
+                || bank.transaction_date < p.payment_date
+                || bank.matched_id.is_some()
+                || bank.matched_type.is_some()
+                || !matches!(bank.match_status.as_str(), "unmatched" | "proposed")
+                || banks.iter().any(|b: &BankTransaction| b.id == bank.id)
+            {
+                return None;
+            }
+            banks.push(bank);
+        }
+        let mut periods = Vec::new();
+        for row in data["periods"].as_array()? {
+            let id = req_text(row, "id")?;
+            let start_date = req_text(row, "start_date")?;
+            let end_date = req_text(row, "end_date")?;
+            if id.trim().is_empty()
+                || !valid_date(&start_date)
+                || !valid_date(&end_date)
+                || end_date < start_date
+                || periods.iter().any(|p: &PeriodRef| p.id == id)
+                || row.get("state").is_some_and(|s| s != "open")
+            {
+                return None;
+            }
+            periods.push(PeriodRef {
+                id,
+                name: req_text(row, "name")?,
+                start_date,
+                end_date,
+                state: "open".into(),
+            });
+        }
+        Some(Self {
+            detail: detail.clone(),
+            scope: scope?,
+            invoice: invoice.into(),
+            invoice_outstanding: req_minor(row, "outstanding_minor")?,
+            number: req_text(row, "invoice_number")?,
+            banks,
+            periods,
+        })
+    }
+
+    pub(crate) fn request(
+        &self,
+        bank: &str,
+        period: &str,
+        reference: &str,
+        proof: &str,
+    ) -> Result<(String, String, String), FinanceError> {
+        let invalid = || {
+            FinanceError::Invalid("Choose matching evidence, an open period covering the bank date, a bank reference and payment proof.".into())
+        };
+        let evidence = self
+            .banks
+            .iter()
+            .find(|b| b.id == bank)
+            .ok_or_else(invalid)?;
+        let reference = reference.trim();
+        let proof = proof.trim();
+        if !(2..=160).contains(&reference.encode_utf16().count())
+            || !(3..=1000).contains(&proof.encode_utf16().count())
+            || !self.periods.iter().any(|p| {
+                p.id == period
+                    && p.start_date <= evidence.transaction_date
+                    && p.end_date >= evidence.transaction_date
+            })
+        {
+            return Err(invalid());
+        }
+        let minor = self.detail.payment.outstanding_minor;
+        let suffix = format!("/payments/{}/confirm", escape(&self.detail.payment.id));
+        let body = serde_json::json!({
+            "expectedVersion": self.detail.version, "periodId": period,
+            "bankTransactionId": bank, "bankVersion": evidence.version,
+            "bankReference": reference, "proof": proof,
+            "allocations": [{"invoiceId":self.invoice,"amount":format!("{}.{:02}",minor/100,minor%100)}],
+            "attachmentSetIds": []
+        }).to_string();
+        let key = wire_command_key("finance-payment-confirm", &[&self.scope, &suffix, &body]);
+        Ok((suffix, body, key))
+    }
+
+    fn journal(&self, data: &Value, bank: &str) -> Option<String> {
+        if data["id"] != self.detail.payment.id
+            || data["status"] != "settled"
+            || data["version"] != self.detail.version + 1
+            || data["bankTransactionId"] != bank
+            || data["withheldMinor"] != 0
+            || data["netBankMinor"] != self.detail.payment.outstanding_minor
+        {
+            return None;
+        }
+        req_text(data, "journalId").filter(|v| !v.trim().is_empty())
+    }
+
+    fn verified(&self, found: &PaymentDetail, journal: &str) -> bool {
+        found.payment.id == self.detail.payment.id
+            && found.version == self.detail.version + 1
+            && found.payment.status == "settled"
+            && found.payment.outstanding_minor == 0
+            && found.access.read
+            && found.current_user_id == self.detail.current_user_id
+            && found.created_by == self.detail.created_by
+            && found.approved_by == self.detail.approved_by
+            && found.released_by == self.detail.released_by
+            && found.party_id == self.detail.party_id
+            && found.bank_account == self.detail.bank_account
+            && found.withheld_minor == 0
+            && found.payment.amount_minor == self.detail.payment.amount_minor
+            && found.payment.currency == self.detail.payment.currency
+            && found.payment.kind == self.detail.payment.kind
+            && found.journal_id.as_deref() == Some(journal)
+            && found.settlement_invoice_id.as_deref() == Some(self.invoice.as_str())
+            && matches!(found.allocations.as_slice(), [a] if a.invoice_id == self.invoice && a.amount_minor == self.detail.payment.outstanding_minor)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SettlementReceipt {
+    scope: String,
+    payment: String,
+    payer: String,
+    version: i64,
+    invoice: String,
+    journal: String,
+    account: String,
+    bank: BankTransaction,
+}
+
+impl SettlementReceipt {
+    pub(crate) fn applies(&self, detail: &PaymentDetail, scope: &str) -> bool {
+        self.scope == scope
+            && detail.has_settlement_evidence()
+            && detail.payment.id == self.payment
+            && detail.current_user_id.as_deref() == Some(self.payer.as_str())
+            && detail.released_by == detail.current_user_id
+            && detail.version == self.version
+            && detail.payment.currency == self.bank.currency
+            && detail.bank_account.as_deref() == Some(self.account.as_str())
+            && match detail.payment.kind.as_str() {
+                "payment" => self.bank.amount_minor == -detail.payment.amount_minor,
+                "receipt" => self.bank.amount_minor == detail.payment.amount_minor,
+                _ => false,
+            }
+            && detail.journal_id.as_deref() == Some(self.journal.as_str())
+            && detail.settlement_invoice_id.as_deref() == Some(self.invoice.as_str())
+    }
+
+    pub(crate) fn bank_id(&self) -> &str {
+        &self.bank.id
+    }
+
+    pub(crate) fn matches_bank(&self, found: &BankMatch) -> bool {
+        let row = &found.selected;
+        found.access.read
+            && row.id == self.bank.id
+            && row.version == self.bank.version + 1
+            && row.match_status == "matched"
+            && row.matched_type.as_deref() == Some("payment")
+            && row.matched_id.as_deref() == Some(self.payment.as_str())
+            && row.currency == self.bank.currency
+            && row.amount_minor == self.bank.amount_minor
+            && row.bank_account == self.account
+            && row.statement_number == self.bank.statement_number
+            && row.transaction_date == self.bank.transaction_date
+            && row.external_id == self.bank.external_id
+    }
+}
+
+impl PaymentSettlement {
+    pub(crate) fn amounts(&self) -> (i64, i64, &str) {
+        (
+            self.detail.payment.outstanding_minor,
+            self.invoice_outstanding - self.detail.payment.outstanding_minor,
+            &self.detail.payment.currency,
+        )
+    }
+
+    pub(crate) fn receipt(&self, bank: &str, journal: &str) -> Option<SettlementReceipt> {
+        Some(SettlementReceipt {
+            scope: self.scope.clone(),
+            payment: self.detail.payment.id.clone(),
+            payer: self.detail.current_user_id.clone()?,
+            version: self.detail.version.checked_add(1)?,
+            invoice: self.invoice.clone(),
+            journal: journal.into(),
+            account: self.detail.bank_account.clone()?,
+            bank: self.banks.iter().find(|b| b.id == bank)?.clone(),
+        })
+    }
+}
+
+impl PaymentDetail {
+    pub(crate) fn has_settlement_evidence(&self) -> bool {
+        self.access.read
+            && self.payment.status == "settled"
+            && self.payment.outstanding_minor == 0
+            && self.withheld_minor == 0
+            && self.payment.amount_minor > 0
+            && self
+                .journal_id
+                .as_deref()
+                .is_some_and(|id| !id.trim().is_empty())
+            && matches!(self.allocations.as_slice(), [a] if self.settlement_invoice_id.as_deref() == Some(a.invoice_id.as_str()) && a.amount_minor == self.payment.amount_minor)
+    }
+
+    pub(crate) fn settlement_journal(&self, found: &JournalDetail) -> bool {
+        self.has_settlement_evidence()
+            && found.access.read
+            && found.journal.state == "posted"
+            && self.journal_id.as_deref() == Some(found.journal.id.as_str())
+            && found.source_type.as_deref() == Some("payment")
+            && found.source_id.as_deref() == Some(self.payment.id.as_str())
+            && found.journal.currency == self.payment.currency
+            && found.balanced()
+            && found.debit_total == self.payment.amount_minor
+            && found.journal.total_minor == self.payment.amount_minor
+            && found.lines.iter().any(|line| {
+                self.bank_account.as_deref() == Some(line.account_id.as_str())
+                    && match self.payment.kind.as_str() {
+                        "receipt" => {
+                            line.debit_minor == self.payment.amount_minor && line.credit_minor == 0
+                        }
+                        "payment" => {
+                            line.credit_minor == self.payment.amount_minor && line.debit_minor == 0
+                        }
+                        _ => false,
+                    }
+            })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4323,6 +4836,16 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn invoice_post_scope(&self) -> Option<String> {
+        None
+    }
+    fn post_invoice<'a>(&'a self, _input: &'a InvoicePost) -> Fut<'a, PostedInvoice> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "invoice posting is not available on this connection".into(),
+            ))
+        })
+    }
     fn void_invoice<'a>(
         &'a self,
         id: &'a str,
@@ -4595,6 +5118,33 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn get_payment_workspace<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentWorkspace>> {
+        Box::pin(async move {
+            Ok(self
+                .get_payment_detail(id)
+                .await?
+                .map(|detail| PaymentWorkspace {
+                    detail,
+                    settlement: None,
+                }))
+        })
+    }
+
+    fn settle_payment<'a>(
+        &'a self,
+        _: &'a PaymentSettlement,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "Payment settlement is unavailable on this connection.".into(),
+            ))
+        })
+    }
+
     fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
         let _ = id;
         Box::pin(async move {
@@ -6516,10 +7066,25 @@ impl<T: Transport> HttpFinancePort<T> {
         body: &str,
         extra: &[(String, String)],
     ) -> Result<TransportResponse, FinanceError> {
+        self.post_in_scope(suffix, body, extra, None)
+    }
+
+    fn post_in_scope(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+        scope: Option<&str>,
+    ) -> Result<TransportResponse, FinanceError> {
         if self.slug.is_empty() {
             return Err(FinanceError::Invalid("holding slug is required".into()));
         }
         let (stamp, mut headers) = self.stamp_and_headers();
+        if scope.is_some_and(|expected| {
+            wire_command_key("finance-post-scope", &[&self.slug, &stamp]) != expected
+        }) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
         headers.extend(
             extra
                 .iter()
@@ -7118,7 +7683,7 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(ExpensePage { items, access })
     }
 
-    fn payment_by_id(&self, id: &str) -> Result<Option<PaymentDetail>, FinanceError> {
+    fn payment_workspace_by_id(&self, id: &str) -> Result<Option<PaymentWorkspace>, FinanceError> {
         if id.trim().is_empty() {
             return Err(FinanceError::Invalid("payment id is required".into()));
         }
@@ -7138,7 +7703,11 @@ impl<T: Transport> HttpFinancePort<T> {
         let mut detail = payment_detail_of(&data, id, company.as_deref())?;
         detail.access = access_of_body(&reply.body).unwrap_or_default();
         detail.current_user_id = context_user_id(&reply.body);
-        Ok(Some(detail))
+        let scope = held.as_ref()
+            .filter(|c| c.branch().is_none() && c.department().is_none())
+            .map(|_| wire_command_key("finance-post-scope", &[&self.slug, &stamp]));
+        let settlement = PaymentSettlement::from_workspace(&detail, &data, scope);
+        Ok(Some(PaymentWorkspace { detail, settlement }))
     }
 
     fn payment_decision(
@@ -21472,6 +22041,30 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.invoice_by_id(id) })
     }
 
+    fn invoice_post_scope(&self) -> Option<String> {
+        let held = self.held_context()?;
+        if held.branch().is_some() || held.department().is_some() {
+            return None;
+        }
+        let stamp = ContextIdentity::stamp_with_user(&Some(held), self.context_user.as_deref());
+        Some(wire_command_key(
+            "finance-post-scope",
+            &[&self.slug, &stamp],
+        ))
+    }
+
+    fn post_invoice<'a>(&'a self, input: &'a InvoicePost) -> Fut<'a, PostedInvoice> {
+        Box::pin(async move {
+            let (suffix, body, key) = input.request()?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key),
+            ];
+            let reply = self.post_in_scope(&suffix, &body, &extra, Some(&input.scope))?;
+            posted_invoice_of(&data_of(&reply.body)?, &input.detail.invoice.id)
+        })
+    }
+
     fn void_invoice<'a>(
         &'a self,
         id: &'a str,
@@ -21845,8 +22438,51 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.supplier_batch_by_id(id) })
     }
 
+    fn get_payment_workspace<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentWorkspace>> {
+        Box::pin(async move { self.payment_workspace_by_id(id) })
+    }
+
+    fn settle_payment<'a>(
+        &'a self,
+        settlement: &'a PaymentSettlement,
+        bank: &'a str,
+        period: &'a str,
+        reference: &'a str,
+        proof: &'a str,
+    ) -> Fut<'a, String> {
+        Box::pin(async move {
+            let (suffix, body, key) = settlement.request(bank, period, reference, proof)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key),
+            ];
+            let reply = self.post_in_scope(&suffix, &body, &extra, Some(&settlement.scope))?;
+            let unknown = || {
+                FinanceError::Unavailable(
+                    "Refresh the payment and check its journal before taking further action."
+                        .into(),
+                )
+            };
+            let data = data_of(&reply.body).map_err(|_| unknown())?;
+            let journal = settlement.journal(&data, bank).ok_or_else(unknown)?;
+            if self.invoice_post_scope().as_ref() != Some(&settlement.scope) {
+                return Err(unknown());
+            }
+            let refreshed = self
+                .payment_workspace_by_id(&settlement.detail.payment.id)
+                .map_err(|_| unknown())?
+                .ok_or_else(unknown)?;
+            if self.invoice_post_scope().as_ref() != Some(&settlement.scope)
+                || !settlement.verified(&refreshed.detail, &journal)
+            {
+                return Err(unknown());
+            }
+            Ok(journal)
+        })
+    }
+
     fn get_payment_detail<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentDetail>> {
-        Box::pin(async move { self.payment_by_id(id) })
+        Box::pin(async move { Ok(self.payment_workspace_by_id(id)?.map(|w| w.detail)) })
     }
 
     fn approve_payment<'a>(
@@ -30303,6 +30939,210 @@ mod detail_tests {
         get_port(vec![reply(&body)]).0.with_context(
             Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
         )
+    }
+
+    fn settlement_workspace() -> Value {
+        let mut value: Value = serde_json::from_str(&payment_workspace_body()).unwrap();
+        value["context"]["permissions"] = serde_json::json!([
+            "finance.read",
+            "finance.write",
+            "finance.pay",
+            "module.finance.read"
+        ]);
+        let image = &mut value["data"];
+        image["payment"]["status"] = serde_json::json!("released");
+        image["payment"]["approved_by"] = serde_json::json!("user-3");
+        image["payment"]["released_by"] = serde_json::json!("user-1");
+        image["payment"]["version"] = serde_json::json!(3);
+        image["allocations"] = serde_json::json!([]);
+        image["invoices"] = serde_json::json!([{"id":"inv-1","invoice_number":"INV-1","kind":"payable","outstanding_minor":3000,"status":"posted","version":2}]);
+        image["bankTransactions"] = serde_json::json!([{"id":"bt-1","version":7,"external_id":"EXT","amount_minor":-2550,"currency":"THB","match_status":"unmatched","transaction_date":"2026-01-16"}]);
+        image["periods"] = serde_json::json!([{"id":"jan","name":"January","start_date":"2026-01-01","end_date":"2026-01-31"}]);
+        value
+    }
+
+    fn selected_settlement(value: Value) -> Option<PaymentSettlement> {
+        let port = payment_detail_port(value.to_string()).with_context_user("user-1");
+        run(port.get_payment_workspace("pay-1"))
+            .unwrap()
+            .unwrap()
+            .settlement
+    }
+
+    #[test]
+    fn payment_settlement_locks_evidence_amount_and_version() {
+        let item = selected_settlement(settlement_workspace()).unwrap();
+        let request = item.request("bt-1", "jan", " Ref ", " Verified ").unwrap();
+        assert_eq!(
+            request,
+            item.request("bt-1", "jan", "Ref", "Verified").unwrap()
+        );
+        assert_eq!(request.0, "/payments/pay-1/confirm");
+        assert_eq!(
+            serde_json::from_str::<Value>(&request.1).unwrap(),
+            serde_json::json!({
+                "periodId":"jan","bankTransactionId":"bt-1","bankVersion":7,"expectedVersion":3,"proof":"Verified",
+                "bankReference":"Ref","allocations":[{"invoiceId":"inv-1","amount":"25.50"}],"attachmentSetIds":[]
+            })
+        );
+        assert!(item.request("other", "jan", "Ref", "Verified").is_err());
+        assert!(item.request("bt-1", "feb", "Ref", "Verified").is_err());
+        let mut other = item.clone();
+        other.scope.push('x');
+        assert_ne!(
+            request.2,
+            other.request("bt-1", "jan", "Ref", "Verified").unwrap().2
+        );
+    }
+
+    #[test]
+    fn payment_settlement_blocks_changed_or_unauthorized_sources() {
+        for (path, replacement) in [
+            (
+                "/context/permissions",
+                serde_json::json!(["finance.read", "finance.write"]),
+            ),
+            ("/data/payment/approved_by", serde_json::json!("user-1")),
+            ("/data/payment/released_by", serde_json::json!("user-4")),
+            ("/data/payment/created_by", serde_json::json!("user-1")),
+            ("/data/invoices/0/id", serde_json::json!("other")),
+            (
+                "/data/invoices/0/outstanding_minor",
+                serde_json::json!(2549),
+            ),
+            (
+                "/data/bankTransactions/0/amount_minor",
+                serde_json::json!(2550),
+            ),
+            ("/data/bankTransactions/0/version", serde_json::json!(0)),
+            (
+                "/data/bankTransactions/0/match_status",
+                serde_json::json!("matched"),
+            ),
+        ] {
+            let mut value = settlement_workspace();
+            *value.pointer_mut(path).unwrap() = replacement;
+            assert!(selected_settlement(value).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn payment_settlement_requires_exact_journal_and_allocation_readback() {
+        let item = selected_settlement(settlement_workspace()).unwrap();
+        let receipt = serde_json::json!({"id":"pay-1","status":"settled","version":4,"journalId":"j-1","bankTransactionId":"bt-1","netBankMinor":2550,"withheldMinor":0});
+        let journal = item.journal(&receipt, "bt-1").unwrap();
+        assert!(item.journal(&receipt, "bt-2").is_none());
+        let mut detail = item.detail.clone();
+        detail.version = 4;
+        detail.payment.status = "settled".into();
+        detail.payment.outstanding_minor = 0;
+        detail.journal_id = Some(journal.clone());
+        assert!(!item.verified(&detail, &journal));
+        detail.allocations.push(PaymentAllocation {
+            id: "a".into(),
+            invoice_id: "inv-1".into(),
+            invoice_number: "INV-1".into(),
+            status: "partially_paid".into(),
+            amount_minor: 2550,
+            created_at: 10,
+        });
+        assert!(item.verified(&detail, &journal));
+        assert!(!item.verified(&detail, "other"));
+        detail.allocations[0].amount_minor -= 1;
+        assert!(!item.verified(&detail, &journal));
+    }
+
+    #[test]
+    fn payment_settlement_refuses_scope_drift_and_unverified_success() {
+        let item = selected_settlement(settlement_workspace()).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let writer = |company: &str| {
+            HttpFinancePort::new("http://bank.test","acme",Vec::new(),Fake {
+            status:200,
+            body:serde_json::json!({"data":{"id":"pay-1","status":"settled","version":4,"journalId":"j-1","bankTransactionId":"bt-1","netBankMinor":2550,"withheldMinor":0}}).to_string(),
+            seen:seen.clone(),
+        }).with_context(Context::new(company,"asg-a",1,1,None,None).unwrap()).with_context_user("user-1")
+        };
+        let settle = |company: &str| {
+            run(writer(company).settle_payment(&item, "bt-1", "jan", "Ref", "Verified"))
+        };
+        assert!(matches!(settle("co-b"), Err(FinanceError::Unavailable(_))));
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(matches!(settle("co-a"), Err(FinanceError::Unavailable(_))));
+        let calls = seen.lock().unwrap();
+        let (suffix, body, key) = item.request("bt-1", "jan", "Ref", "Verified").unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with(&format!("/finance{suffix}")));
+        assert_eq!(calls[0].1, body);
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn settlement_evidence_locks_invoice_balance_and_matched_bank() {
+        let item = selected_settlement(settlement_workspace()).unwrap();
+        assert_eq!(item.amounts(), (2550, 450, "THB"));
+        let receipt = item.receipt("bt-1", "j-1").unwrap();
+        let mut bank = BankMatch {
+            selected: item.banks[0].clone(),
+            payments: Vec::new(),
+            access: item.detail.access.clone(),
+        };
+        assert!(!receipt.matches_bank(&bank));
+        bank.selected.bank_account = "bank-1".into();
+        bank.selected.version += 1;
+        bank.selected.match_status = "matched".into();
+        bank.selected.matched_type = Some("payment".into());
+        bank.selected.matched_id = Some("pay-1".into());
+        assert!(receipt.matches_bank(&bank));
+        bank.selected.bank_account = "bank-2".into();
+        assert!(!receipt.matches_bank(&bank));
+        bank.selected.bank_account = "bank-1".into();
+        bank.selected.amount_minor = 2550;
+        assert!(!receipt.matches_bank(&bank));
+        bank.selected.amount_minor = -2550;
+        bank.selected.matched_id = Some("other".into());
+        assert!(!receipt.matches_bank(&bank));
+        bank.selected.matched_id = Some("pay-1".into());
+        bank.access.read = false;
+        assert!(!receipt.matches_bank(&bank));
+    }
+
+    #[test]
+    fn settlement_evidence_requires_matching_posted_journal_and_payer() {
+        let item = selected_settlement(settlement_workspace()).unwrap();
+        let receipt = item.receipt("bt-1", "j-1").unwrap();
+        let mut payment = item.detail.clone();
+        payment.version = 4;
+        payment.payment.status = "settled".into();
+        payment.payment.outstanding_minor = 0;
+        payment.journal_id = Some("j-1".into());
+        payment.allocations.push(PaymentAllocation {
+            id: "a".into(),
+            invoice_id: "inv-1".into(),
+            invoice_number: "INV-1".into(),
+            status: "partially_paid".into(),
+            amount_minor: 2550,
+            created_at: 10,
+        });
+        assert!(receipt.applies(&payment, &item.scope));
+        assert!(!receipt.applies(&payment, "other"));
+        payment.current_user_id = Some("other".into());
+        assert!(!receipt.applies(&payment, &item.scope));
+        let mut found = journal_detail_of(&serde_json::json!({
+            "journal":{"id":"j-1","journal_number":"J-1","status":"posted","currency":"THB","source_type":"payment","source_id":"pay-1","memo":"Payment settlement"},
+            "lines":[{"account_id":"payable","debit_minor":2550,"credit_minor":0},{"account_id":"bank-1","debit_minor":0,"credit_minor":2550}]
+        }),"j-1").unwrap();
+        assert!(!payment.settlement_journal(&found));
+        found.access.read = true;
+        assert!(payment.settlement_journal(&found));
+        found.source_id = Some("other".into());
+        assert!(!payment.settlement_journal(&found));
+        found.source_id = Some("pay-1".into());
+        found.lines[1].account_id = "bank-2".into();
+        assert!(!payment.settlement_journal(&found));
+        found.lines[1].account_id = "bank-1".into();
+        found.journal.state = "draft".into();
+        assert!(!payment.settlement_journal(&found));
     }
 
     #[test]

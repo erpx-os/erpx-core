@@ -809,7 +809,7 @@ mod tests {
     const NOW_TS: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
 
     struct ConnRepo<'c> {
-        connection: sqlx::Transaction<'c, PgConnection>,
+        connection: sqlx::Transaction<'c, sqlx::Postgres>,
         log: Log,
         pending: Vec<String>,
         committed: Vec<String>,
@@ -817,7 +817,7 @@ mod tests {
     }
 
     impl<'c> ConnRepo<'c> {
-        fn new(connection: sqlx::Transaction<'c, PgConnection>, log: Log, detail: Option<Value>) -> Self {
+        fn new(connection: sqlx::Transaction<'c, sqlx::Postgres>, log: Log, detail: Option<Value>) -> Self {
             Self { connection, log, pending: Vec::new(), committed: Vec::new(), detail }
         }
         fn note(&mut self, name: &str) {
@@ -858,14 +858,14 @@ mod tests {
 
     async fn begin_serializable<'c>(
         connection: &'c mut PgConnection,
-    ) -> sqlx::Transaction<'c, PgConnection> {
+    ) -> sqlx::Transaction<'c, sqlx::Postgres> {
         connection
             .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
             .await
             .unwrap()
     }
 
-    async fn end_tx(connection: sqlx::Transaction<'_, PgConnection>) {
+    async fn end_tx(connection: sqlx::Transaction<'_, sqlx::Postgres>) {
         let _ = connection.rollback().await;
     }
 

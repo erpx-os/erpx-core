@@ -31,3 +31,4 @@ pub mod native_r3_rfq;
 pub mod procurement_work;
 pub mod owner_projection_head;
 pub mod supplier_payment_read;
+pub mod supplier_bill_handoff;

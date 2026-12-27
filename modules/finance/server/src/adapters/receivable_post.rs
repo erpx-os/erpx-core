@@ -304,6 +304,7 @@ async fn posting_lines(
         total_minor: invoice.total_minor,
         outstanding_minor: invoice.outstanding_minor,
     };
+    invoice.subtotal_minor.checked_add(invoice.tax_minor).ok_or_else(super::invoice_post_revision::changed)?;
     validate_receivable_post_amounts(&amounts).map_err(Error::from)?;
     let chart = chart_for_debit(c, &actor.company_id, &invoice.debit_account_id).await?;
     let debit = account(
@@ -341,6 +342,24 @@ async fn posting_lines(
             "RECEIVABLE_ACCOUNTS_INVALID",
             "Use active receivable, revenue and output tax accounts on one Company ledger.",
         ));
+    }
+    if invoice.source_type.as_deref() == Some("standalone") {
+        let revision = super::invoice_post_revision::locked_revision(
+            c, &actor.company_id, &invoice.id, invoice.line_revision, false,
+        )
+        .await?;
+        for (id, is_tax) in revision.accounts {
+            let value = account(c, &actor.company_id, &chart, &invoice.currency, &id).await?;
+            let allowed = if is_tax {
+                receivable_tax_allowed(&value.facts())
+            } else {
+                receivable_credit_allowed(&value.facts())
+            };
+            if !allowed {
+                return Err(super::invoice_post_revision::changed());
+            }
+        }
+        return Ok((chart, revision.lines));
     }
     let integer_lines = receivable_post_lines(
         &debit.id,
@@ -866,7 +885,7 @@ mod tests {
              ('inv-ar-commerce','company','party-cust','receivable','INV-AR-3','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-ar','acct-rev','acct-vat-out','commerce_fulfillment','ful-1',3,'draft',1,1,'whole_document','creator-user',0,0),\
              ('inv-ar-commerce2','company','party-cust','receivable','INV-AR-4','2026-01-02','2026-02-01','THB',25000,1750,26750,26750,'acct-ar','acct-rev','acct-vat-out','commerce_fulfillment','ful-2',3,'draft',1,1,'whole_document','creator-user',0,0);\
              INSERT INTO finance_invoice_line_versions(id,company_id,invoice_id,source_version,ordinal,description,quantity_millis,unit_price_minor,tax_bps,subtotal_minor,tax_minor,total_minor,currency,account_id,tax_account_id,source_snapshot_json,origin_kind,created_by,created_at) VALUES\
-             ('inv-ar-draft:v1:0','company','inv-ar-draft',1,0,'Service',1000,25000,700,25000,1750,26750,'THB','acct-rev','acct-vat-out','{}','native_line','creator-user',0);\
+             ('inv-ar-draft:v1:0','company','inv-ar-draft',1,0,'Service',1000,25000,700,25000,1750,26750,'THB','acct-rev','acct-vat-out','{\"companyId\":\"company\",\"party\":{\"id\":\"party-cust\",\"version\":1},\"netAccount\":{\"id\":\"acct-rev\",\"version\":1},\"taxAccount\":{\"id\":\"acct-vat-out\",\"version\":1},\"controlAccount\":{\"id\":\"acct-ar\",\"version\":1}}','native_line','creator-user',0);\
              INSERT INTO money_transaction_snapshots(company_id,source_type,source_id,amount_kind,transaction_date,currency,currency_scale,amount_units,usd_units,captured_at) VALUES\
              ('company','finance_invoice','inv-ar-draft','draft:v1','2026-01-02','THB',2,26750,26750,0),\
              ('company','commerce_invoice_source','inv-ar-commerce','total','2026-01-02','THB',2,26750,26750,0);",
@@ -909,6 +928,15 @@ mod tests {
                 attempt(&pool, "poster-user", "ar-post-missing-001", "inv-ar-missing", false, &input(Some(1))).await,
                 "INVOICE_NOT_FOUND",
             );
+
+            sqlx::query("UPDATE finance_accounts SET version=2 WHERE id='acct-rev' AND company_id='company'")
+                .execute(pool.raw()).await.unwrap();
+            business(
+                attempt(&pool, "poster-user", "ar-post-success-01", "inv-ar-draft", false, &input(Some(1))).await,
+                "INVOICE_LINES_CHANGED",
+            );
+            sqlx::query("UPDATE finance_accounts SET version=1 WHERE id='acct-rev' AND company_id='company'")
+                .execute(pool.raw()).await.unwrap();
 
             let posted = attempt(&pool, "poster-user", "ar-post-success-01", "inv-ar-draft", false, &input(Some(1)))
                 .await

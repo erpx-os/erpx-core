@@ -39,11 +39,19 @@ pub struct BillAccount {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BillDetail {
     pub bill: Bill,
+    pub order_id: String,
     pub version: i64,
     pub can_review: bool,
     pub can_prepare: bool,
     pub quantity_matches: bool,
     pub price_variance: bool,
+    pub fulfillment_id: String,
+    pub fulfillment_version: i64,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub invoice_id: Option<String>,
+    pub receipt_count: i64,
+    pub variance_account_id: Option<String>,
     pub accounts: Vec<BillAccount>,
 }
 
@@ -60,6 +68,12 @@ pub struct BillDecisionReceipt {
     pub id: String,
     pub version: i64,
     pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BillInvoiceReceipt {
+    pub id: String,
+    pub invoice_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1857,6 +1871,21 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn bill_invoice_href(&self, _detail: &BillDetail) -> Option<String> {
+        None
+    }
+
+    fn invoice_bill<'a>(
+        &'a self,
+        _detail: &'a BillDetail,
+        _key: &'a str,
+    ) -> Fut<'a, BillInvoiceReceipt> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "preparing supplier bill invoices is not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn get_bill_policy<'a>(&'a self) -> Fut<'a, BillPolicyView> {
         Box::pin(async move {
             Err(SupplyError::Unavailable(
@@ -3512,6 +3541,129 @@ fn capture_receipt_of(
         version,
         receipt_count,
     })
+}
+
+fn bill_invoice_body(detail: &BillDetail, key: &str) -> Result<String, SupplyError> {
+    let invalid = |message: &str| SupplyError::Invalid(message.to_owned());
+    if !valid_key(key) {
+        return Err(invalid("Idempotency key is required."));
+    }
+    if detail.bill.state != "approved" {
+        return Err(invalid(
+            "Only an approved bill can be prepared as an AP invoice.",
+        ));
+    }
+    if !detail.can_prepare {
+        return Err(invalid(
+            "AP preparation is assigned to the purchase-order invoicing owner.",
+        ));
+    }
+    if !detail.quantity_matches {
+        return Err(invalid(
+            "Quantities must match the goods receipts before AP preparation.",
+        ));
+    }
+    if detail.price_variance
+        && detail
+            .variance_account_id
+            .as_deref()
+            .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(invalid(
+            "Choose the Company-approved expense account for purchase price variance.",
+        ));
+    }
+    if detail.invoice_id.is_some() || detail.receipt_count < 1 {
+        return Err(invalid("Refresh the bill before preparing its AP invoice."));
+    }
+    if !valid_match_id(&detail.bill.id)
+        || !valid_match_id(&detail.order_id)
+        || !valid_match_id(&detail.fulfillment_id)
+    {
+        return Err(invalid("Refresh the bill before preparing its AP invoice."));
+    }
+    if !(1..=MAX_SAFE).contains(&detail.version)
+        || !(1..=MAX_SAFE).contains(&detail.fulfillment_version)
+    {
+        return Err(invalid("Refresh the bill before preparing its AP invoice."));
+    }
+    if !valid_date(&detail.invoice_date)
+        || !valid_date(&detail.due_date)
+        || detail.due_date < detail.invoice_date
+    {
+        return Err(invalid("The approved bill dates are invalid. Refresh the bill."));
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": detail.fulfillment_version,
+        "date": detail.invoice_date,
+        "dueDate": detail.due_date,
+        "matchId": detail.bill.id,
+        "matchVersion": detail.version,
+    })
+    .to_string())
+}
+
+fn bill_invoice_receipt_of(data: &Value, key: &str, order_id: &str) -> Result<BillInvoiceReceipt, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed supplier bill invoice receipt".into());
+    let object = data.as_object().ok_or_else(bad)?;
+    if object.len() != 2 {
+        return Err(bad());
+    }
+    let rid = req_text(data, "id").ok_or_else(bad)?;
+    if rid != order_id || !valid_match_id(&rid) {
+        return Err(bad());
+    }
+    let invoice_id = req_text(data, "invoiceId").ok_or_else(bad)?;
+    if invoice_id != format!("invoice-{key}") {
+        return Err(SupplyError::Unavailable(
+            "supplier bill invoice receipt id mismatch".into(),
+        ));
+    }
+    Ok(BillInvoiceReceipt {
+        id: rid,
+        invoice_id,
+    })
+}
+
+fn bill_handoff_of(
+    raw: &Value,
+) -> Option<(String, i64, String, String, Option<String>, i64, Option<String>)> {
+    let fulfillment_id = req_text(raw, "fulfillment_id")?;
+    let fulfillment_version = req_minor(raw, "fulfillment_version")?;
+    let invoice_date = req_text(raw, "invoice_date")?;
+    let due_date = req_text(raw, "due_date")?;
+    let receipt_count = req_minor(raw, "receipt_count")?;
+    if !valid_match_id(&fulfillment_id)
+        || !(1..=MAX_SAFE).contains(&fulfillment_version)
+        || !valid_date(&invoice_date)
+        || !valid_date(&due_date)
+        || due_date < invoice_date
+        || !(0..=MAX_SAFE).contains(&receipt_count)
+    {
+        return None;
+    }
+    let invoice_id = match raw.get("invoice_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() && value.len() <= 200 => {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
+    let variance_account_id = match raw.get("variance_account_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.is_empty() => None,
+        Some(Value::String(value)) if value.len() <= 200 => Some(value.clone()),
+        _ => return None,
+    };
+    Some((
+        fulfillment_id,
+        fulfillment_version,
+        invoice_date,
+        due_date,
+        invoice_id,
+        receipt_count,
+        variance_account_id,
+    ))
 }
 
 fn promise_id_ok(value: &str) -> bool {
@@ -6639,6 +6791,27 @@ fn receipt_milli(value: &str) -> Option<i64> {
     (1..=MAX_SAFE).contains(&milli).then_some(milli)
 }
 
+impl ReceiptReceipt {
+    pub(crate) fn binds_posting(&self, input: &ReceiptInput, key: &str) -> bool {
+        valid_key(key)
+            && self.fulfillment_id == format!("delivery-{key}")
+            && input.expected_version.checked_add(1) == Some(self.version)
+            && matches!(self.state.as_str(), "partially_fulfilled" | "fulfilled")
+            && (1..=20).contains(&self.lines.len())
+            && self.lines.len() == input.lines.len()
+            && bounded_at_least_zero(self.total_value_minor)
+            && self.lines.iter().try_fold(0_i64, |total, line| total.checked_add(line.value_minor))
+                == Some(self.total_value_minor)
+            && self.lines.iter().zip(&input.lines).enumerate().all(|(index, (row, draft))| {
+                !row.line_id.is_empty()
+                    && row.line_id == draft.line_id.trim()
+                    && self.lines[..index].iter().all(|prior| prior.line_id != row.line_id)
+                    && receipt_milli(draft.quantity.trim()) == Some(row.quantity_milli)
+                    && bounded_at_least_zero(row.value_minor)
+            })
+    }
+}
+
 fn receipt_optional_text(
     value: &Option<String>,
     max: usize,
@@ -7668,6 +7841,7 @@ fn quality_disposition_receipt_of(
     data: &Value,
     hold_id: &str,
     expected_version: i64,
+    key: &str,
 ) -> Result<QualityDispositionReceipt, SupplyError> {
     let bad = || SupplyError::Unavailable("malformed quality disposition receipt".into());
     let object = data.as_object().ok_or_else(bad)?;
@@ -7683,7 +7857,7 @@ fn quality_disposition_receipt_of(
         || status != "disposition_pending"
         || expected_version.checked_add(1) != Some(version)
         || !(1..=MAX_SAFE).contains(&version)
-        || !valid_stock_id(&count_id)
+        || count_id != format!("quality-scrap-{key}")
     {
         return Err(bad());
     }
@@ -8795,13 +8969,35 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 })
                 .collect::<Result<Vec<BillAccount>, SupplyError>>()?;
             let (quantity_matches, price_variance) = bill_proof(raw, &data);
+            let (
+                fulfillment_id,
+                fulfillment_version,
+                invoice_date,
+                due_date,
+                invoice_id,
+                receipt_count,
+                variance_account_id,
+            ) = bill_handoff_of(raw).ok_or_else(|| {
+                SupplyError::Unavailable("malformed supplier bill handoff fields".into())
+            })?;
+            let order_id = req_text(raw, "order_id")
+                .filter(|id| valid_match_id(id))
+                .ok_or_else(|| SupplyError::Unavailable("Missing supplier bill order.".into()))?;
             Ok(Some(BillDetail {
                 bill,
+                order_id,
                 version,
                 can_review,
                 can_prepare,
                 quantity_matches,
                 price_variance,
+                fulfillment_id,
+                fulfillment_version,
+                invoice_date,
+                due_date,
+                invoice_id,
+                receipt_count,
+                variance_account_id,
                 accounts,
             }))
         })
@@ -8842,6 +9038,41 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let reply = self.post("/supplier-bills/capture", &body, &key)?;
             let data = data_of(&reply.body)?;
             capture_receipt_of(&data, &key, &input)
+        })
+    }
+
+    fn bill_invoice_href(&self, detail: &BillDetail) -> Option<String> {
+        let context = self.context.as_ref()?;
+        let id = detail.invoice_id.as_deref()?;
+        if context.branch().is_some()
+            || context.department().is_some()
+            || detail.bill.state != "invoiced"
+            || !valid_match_id(&self.slug)
+            || !valid_match_id(id)
+            || !id.starts_with("invoice-")
+            || !valid_key(id.strip_prefix("invoice-")?)
+        {
+            return None;
+        }
+        Some(format!("/holdings/{}/finance/documents/invoices/{id}/overview", self.slug))
+    }
+
+    fn invoice_bill<'a>(
+        &'a self,
+        detail: &'a BillDetail,
+        key: &'a str,
+    ) -> Fut<'a, BillInvoiceReceipt> {
+        let detail = detail.clone();
+        let key = key.to_owned();
+        Box::pin(async move {
+            let body = bill_invoice_body(&detail, &key)?;
+            let suffix = format!(
+                "/commerce/fulfillments/{}/invoice",
+                escape(&detail.fulfillment_id)
+            );
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            bill_invoice_receipt_of(&data, &key, &detail.order_id)
         })
     }
 
@@ -10336,7 +10567,7 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
             let suffix = format!("/quality/{}/disposition", escape(&id));
             let reply = self.post(&suffix, &body, &key)?;
             let data = data_of(&reply.body)?;
-            quality_disposition_receipt_of(&data, &id, input.expected_version)
+            quality_disposition_receipt_of(&data, &id, input.expected_version, &key)
         })
     }
     fn list_quality_alerts<'a>(&'a self) -> Fut<'a, QualityAlertPage> {
@@ -11638,27 +11869,27 @@ mod tests {
             "id": "hold-1",
             "status": "disposition_pending",
             "version": 3,
-            "countId": "count-1",
+            "countId": format!("quality-scrap-{key}"),
         });
-        let parsed = quality_disposition_receipt_of(&receipt, "hold-1", 2).expect("receipt");
+        let parsed = quality_disposition_receipt_of(&receipt, "hold-1", 2, key).expect("receipt");
         assert_eq!(parsed.id, "hold-1");
         assert_eq!(parsed.status, "disposition_pending");
         assert_eq!(parsed.version, 3);
-        assert_eq!(parsed.count_id, "count-1");
+        assert_eq!(parsed.count_id, format!("quality-scrap-{key}"));
         let mut extra = receipt.clone();
         extra["extra"] = serde_json::json!(1);
         assert!(matches!(
-            quality_disposition_receipt_of(&extra, "hold-1", 2),
+            quality_disposition_receipt_of(&extra, "hold-1", 2, key),
             Err(SupplyError::Unavailable(_))
         ));
         let wrong = serde_json::json!({
             "id": "hold-9",
             "status": "disposition_pending",
             "version": 3,
-            "countId": "count-1",
+            "countId": format!("quality-scrap-{key}"),
         });
         assert!(matches!(
-            quality_disposition_receipt_of(&wrong, "hold-1", 2),
+            quality_disposition_receipt_of(&wrong, "hold-1", 2, key),
             Err(SupplyError::Unavailable(_))
         ));
         let no_count = serde_json::json!({
@@ -11668,21 +11899,27 @@ mod tests {
             "countId": "",
         });
         assert!(matches!(
-            quality_disposition_receipt_of(&no_count, "hold-1", 2),
+            quality_disposition_receipt_of(&no_count, "hold-1", 2, key),
             Err(SupplyError::Unavailable(_))
         ));
         let wrong_status = serde_json::json!({
             "id": "hold-1",
             "status": "held",
             "version": 3,
-            "countId": "count-1",
+            "countId": format!("quality-scrap-{key}"),
         });
         assert!(matches!(
-            quality_disposition_receipt_of(&wrong_status, "hold-1", 2),
+            quality_disposition_receipt_of(&wrong_status, "hold-1", 2, key),
+            Err(SupplyError::Unavailable(_))
+        ));
+        let mut wrong_count = receipt.clone();
+        wrong_count["countId"] = serde_json::json!("count-1");
+        assert!(matches!(
+            quality_disposition_receipt_of(&wrong_count, "hold-1", 2, key),
             Err(SupplyError::Unavailable(_))
         ));
         assert!(matches!(
-            quality_disposition_receipt_of(&receipt, "hold-1", 3),
+            quality_disposition_receipt_of(&receipt, "hold-1", 3, key),
             Err(SupplyError::Unavailable(_))
         ));
     }
@@ -11725,7 +11962,7 @@ mod tests {
     #[test]
     fn http_dispose_quality_hold_shape_receipt_and_errors() {
         let key = "supply-quality-0123456789abcdef0123456789abcdef-1";
-        let body = "{\"data\":{\"id\":\"hold-1\",\"status\":\"disposition_pending\",\"version\":3,\"countId\":\"count-1\"}}";
+        let body = "{\"data\":{\"id\":\"hold-1\",\"status\":\"disposition_pending\",\"version\":3,\"countId\":\"quality-scrap-supply-quality-0123456789abcdef0123456789abcdef-1\"}}";
         let rec = PostRec::new(200, body);
         let port = post_http(rec.clone());
         let receipt = run(
@@ -11735,7 +11972,7 @@ mod tests {
         assert_eq!(receipt.id, "hold-1");
         assert_eq!(receipt.status, "disposition_pending");
         assert_eq!(receipt.version, 3);
-        assert_eq!(receipt.count_id, "count-1");
+        assert_eq!(receipt.count_id, "quality-scrap-supply-quality-0123456789abcdef0123456789abcdef-1");
         let calls = rec.calls();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "POST");
@@ -11800,7 +12037,7 @@ mod tests {
         ));
         let wrong_receipt = PostRec::new(
             200,
-            "{\"data\":{\"id\":\"hold-9\",\"status\":\"disposition_pending\",\"version\":3,\"countId\":\"count-1\"}}",
+            "{\"data\":{\"id\":\"hold-9\",\"status\":\"disposition_pending\",\"version\":3,\"countId\":\"quality-scrap-supply-quality-0123456789abcdef0123456789abcdef-1\"}}",
         );
         assert!(matches!(
             run(post_http(wrong_receipt).dispose_quality_hold(
@@ -14848,6 +15085,37 @@ mod tests {
     }
 
     #[test]
+    fn receipt_posting_requires_canonical_line_order_quantity_and_total() {
+        let mut input = receipt_input();
+        let mut second = input.lines[0].clone();
+        second.line_id = "line-2".into();
+        input.lines.push(second);
+        let mut receipt = ReceiptReceipt {
+            order_id: "order-1".into(),
+            fulfillment_id: "delivery-supply-receipt-test-1".into(),
+            state: "fulfilled".into(),
+            version: 4,
+            total_value_minor: 6000,
+            lines: input.lines.iter().map(|line| ReceiptLineReceipt {
+                line_id: line.line_id.clone(),
+                quantity_milli: 2500,
+                value_minor: 3000,
+            }).collect(),
+        };
+        let key = "supply-receipt-test-1";
+        assert!(receipt.binds_posting(&input, key));
+        assert!(!receipt.binds_posting(&input, "supply-receipt-test-2"));
+        receipt.lines.swap(0, 1);
+        assert!(!receipt.binds_posting(&input, key));
+        receipt.lines.swap(0, 1);
+        receipt.lines[1].quantity_milli += 1;
+        assert!(!receipt.binds_posting(&input, key));
+        receipt.lines[1].quantity_milli -= 1;
+        receipt.lines[1].value_minor += 1;
+        assert!(!receipt.binds_posting(&input, key));
+    }
+
+    #[test]
     fn receipt_milli_bounds() {
         assert_eq!(receipt_milli("1"), Some(1000));
         assert_eq!(receipt_milli("1.5"), Some(1500));
@@ -15042,7 +15310,7 @@ mod tests {
     fn http_bill_detail_proof_is_fail_closed() {
         let detail = |flag: &str, line: &str| {
             let body = format!(
-                "{{\"data\":{{\"bill\":{{\"id\":\"bill1\",\"reference\":\"INV-900\",\"status\":\"review\",\"currency\":\"THB\",\"subtotal_minor\":170000,\"tax_minor\":16400,\"supplier_name\":\"Acme\",\"order_number\":\"PO-1\",\"version\":3{flag}}},\"lines\":[{line}],\"receipts\":[],\"events\":[],\"accounts\":[],\"canReview\":true,\"canPrepare\":false}},\"context\":{{}}}}"
+                "{{\"data\":{{\"bill\":{{\"id\":\"bill1\",\"reference\":\"INV-900\",\"status\":\"review\",\"currency\":\"THB\",\"subtotal_minor\":170000,\"tax_minor\":16400,\"supplier_name\":\"Acme\",\"order_number\":\"PO-1\",\"version\":3,\"order_id\":\"po1\",\"fulfillment_id\":\"ful1\",\"fulfillment_version\":2,\"invoice_date\":\"2027-01-20\",\"due_date\":\"2027-02-19\",\"invoice_id\":null,\"receipt_count\":1,\"variance_account_id\":null{flag}}},\"lines\":[{line}],\"receipts\":[],\"events\":[],\"accounts\":[],\"canReview\":true,\"canPrepare\":false}},\"context\":{{}}}}"
             );
             let found = run(http(Rec::new(200, &body)).get_bill_detail("bill1"))
                 .expect("detail stays readable")
@@ -15060,6 +15328,181 @@ mod tests {
         let malformed = matched.replace("\"quantity_milli\":10000", "\"quantity_milli\":\"10000\"");
         assert_eq!(detail(",\"quantity_matches\":true", &malformed), (false, true));
         assert_eq!(detail(",\"quantity_matches\":true", ""), (false, true));
+    }
+
+    #[test]
+    fn bill_invoice_body_and_receipt_keep_handoff_guards() {
+        let detail = BillDetail {
+            bill: Bill {
+                id: "bill1".to_owned(),
+                reference: "INV-900".to_owned(),
+                supplier: "Acme".to_owned(),
+                order_number: "PO-1".to_owned(),
+                total_minor: 186_400,
+                currency: "THB".to_owned(),
+                state: "approved".to_owned(),
+            },
+            version: 3,
+            can_review: true,
+            can_prepare: true,
+            quantity_matches: true,
+            price_variance: false,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: None,
+            accounts: Vec::new(),
+        };
+        let request = bill_invoice_body(&detail, "supply-bill-test-1").expect("valid handoff");
+        let body: Value = serde_json::from_str(&request).expect("handoff body");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["date"], "2027-01-20");
+        assert_eq!(body["dueDate"], "2027-02-19");
+        assert_eq!(body["matchId"], "bill1");
+        assert_eq!(body["matchVersion"], 3);
+        assert_eq!(body.as_object().expect("body object").len(), 5);
+        let mut wrong_state = detail.clone();
+        wrong_state.bill.state = "review".to_owned();
+        assert!(matches!(
+            bill_invoice_body(&wrong_state, "supply-bill-test-1"),
+            Err(SupplyError::Invalid(_))
+        ));
+        let mut not_owner = detail.clone();
+        not_owner.can_prepare = false;
+        assert!(bill_invoice_body(&not_owner, "supply-bill-test-1").is_err());
+        let mut mismatch = detail.clone();
+        mismatch.quantity_matches = false;
+        assert!(bill_invoice_body(&mismatch, "supply-bill-test-1").is_err());
+        let mut variance = detail.clone();
+        variance.price_variance = true;
+        assert!(bill_invoice_body(&variance, "supply-bill-test-1").is_err());
+        variance.variance_account_id = Some("acc1".to_owned());
+        assert!(bill_invoice_body(&variance, "supply-bill-test-1").is_ok());
+        let mut invoiced = detail.clone();
+        invoiced.invoice_id = Some("invoice-1".to_owned());
+        assert!(bill_invoice_body(&invoiced, "supply-bill-test-1").is_err());
+        let mut no_receipts = detail.clone();
+        no_receipts.receipt_count = 0;
+        assert!(bill_invoice_body(&no_receipts, "supply-bill-test-1").is_err());
+        let mut stale = detail.clone();
+        stale.fulfillment_version = 0;
+        assert!(bill_invoice_body(&stale, "supply-bill-test-1").is_err());
+        let mut bad_dates = detail.clone();
+        bad_dates.due_date = "2027-01-19".to_owned();
+        assert!(bill_invoice_body(&bad_dates, "supply-bill-test-1").is_err());
+        assert!(bill_invoice_body(&detail, "short").is_err());
+        let good =
+            serde_json::json!({"id": "po1", "invoiceId": "invoice-supply-bill-test-1"});
+        let receipt = bill_invoice_receipt_of(&good, "supply-bill-test-1", "po1").expect("receipt");
+        assert_eq!(receipt.id, "po1");
+        assert_eq!(receipt.invoice_id, "invoice-supply-bill-test-1");
+        assert_eq!(
+            bill_invoice_receipt_of(
+                &serde_json::json!({"id": "po1", "invoiceId": "invoice-other"}),
+                "supply-bill-test-1",
+                "po1",
+            ),
+            Err(SupplyError::Unavailable(
+                "supplier bill invoice receipt id mismatch".to_owned()
+            ))
+        );
+        for value in [
+            serde_json::json!({"id": "po2", "invoiceId": "invoice-supply-bill-test-1"}),
+            serde_json::json!({"id": "po1", "invoiceId": "invoice-supply-bill-test-1", "x": 1}),
+            serde_json::json!({"id": "", "invoiceId": "invoice-supply-bill-test-1"}),
+            serde_json::json!({"invoiceId": "invoice-supply-bill-test-1"}),
+            serde_json::json!({"id": "po1", "invoiceId": 7}),
+        ] {
+            assert_eq!(
+                bill_invoice_receipt_of(&value, "supply-bill-test-1", "po1"),
+                Err(SupplyError::Unavailable(
+                    "malformed supplier bill invoice receipt".to_owned()
+                )),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn http_bill_invoice_posts_match_and_receipt() {
+        let detail = BillDetail {
+            bill: Bill {
+                id: "bill1".to_owned(),
+                reference: "INV-900".to_owned(),
+                supplier: "Acme".to_owned(),
+                order_number: "PO-1".to_owned(),
+                total_minor: 186_400,
+                currency: "THB".to_owned(),
+                state: "approved".to_owned(),
+            },
+            version: 3,
+            can_review: true,
+            can_prepare: true,
+            quantity_matches: true,
+            price_variance: false,
+            order_id: "po1".to_owned(),
+            fulfillment_id: "ful1".to_owned(),
+            fulfillment_version: 2,
+            invoice_date: "2027-01-20".to_owned(),
+            due_date: "2027-02-19".to_owned(),
+            invoice_id: None,
+            receipt_count: 1,
+            variance_account_id: None,
+            accounts: Vec::new(),
+        };
+        let body =
+            "{\"data\":{\"id\":\"po1\",\"invoiceId\":\"invoice-supply-bill-test-1\"}}";
+        let port = post_http(PostRec::new(200, body));
+        let receipt = run(port.invoice_bill(&detail, "supply-bill-test-1")).expect("invoice bill");
+        let mut confirmed = detail.clone();
+        confirmed.bill.state = "invoiced".into();
+        confirmed.invoice_id = Some(receipt.invoice_id.clone());
+        let scoped = post_http(PostRec::new(200, body))
+            .with_context(Context::new("co1", "asg1", 7, 3, None, None).unwrap());
+        assert_eq!(port.bill_invoice_href(&confirmed), None);
+        assert_eq!(scoped.bill_invoice_href(&detail), None);
+        assert_eq!(
+            scoped.bill_invoice_href(&confirmed).as_deref(),
+            Some("/holdings/acme/finance/documents/invoices/invoice-supply-bill-test-1/overview")
+        );
+        confirmed.invoice_id = Some("invoice-../wrong".into());
+        assert_eq!(scoped.bill_invoice_href(&confirmed), None);
+        assert_eq!(receipt.id, "po1");
+        assert_eq!(receipt.invoice_id, "invoice-supply-bill-test-1");
+        let calls = port.transport.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert!(
+            calls[0].1.contains("/commerce/fulfillments/ful1/invoice"),
+            "{}",
+            calls[0].1
+        );
+        assert!(calls[0].2.iter().any(|(name, value)| {
+            name == "idempotency-key" && value == "supply-bill-test-1"
+        }));
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["matchId"], "bill1");
+        assert_eq!(sent["matchVersion"], 3);
+        assert_eq!(sent["expectedVersion"], 2);
+        let denied_body =
+            "{\"error\":{\"code\":\"PERMISSION_REQUIRED\",\"message\":\"denied\"}}";
+        let denied = post_http(PostRec::new(403, denied_body));
+        assert_eq!(
+            run(denied.invoice_bill(&detail, "supply-bill-test-1")).expect_err("denied invoice"),
+            SupplyError::Forbidden
+        );
+        let local = post_http(PostRec::new(200, body));
+        let mut unapproved = detail.clone();
+        unapproved.bill.state = "review".to_owned();
+        assert!(matches!(
+            run(local.invoice_bill(&unapproved, "supply-bill-test-1")),
+            Err(SupplyError::Invalid(_))
+        ));
+        assert!(local.transport.calls().is_empty());
     }
 
     #[test]

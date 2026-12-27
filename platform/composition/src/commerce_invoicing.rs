@@ -90,6 +90,9 @@ use erpx_platform_shared_server::public::{
     AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis, UserId,
 };
 use erpx_pms_server::public::feature_availability::assert_production_module_enabled_pg;
+use erpx_procurement_server::public::supplier_bill_handoff::{
+    BillHandoffBill, handoff_requirement, require_invoice_handoff,
+};
 use erpx_workflow_server::public::flow_resolution::{
     BLOCKER_INELIGIBLE_PRIMARY, BLOCKER_NO_ELIGIBLE, BLOCKER_REPAIR, BLOCKER_SELECT_PRIMARY,
     FlowResolutionActor, InvoiceRequestFact,
@@ -686,20 +689,12 @@ async fn resolve_supplier_bill(
     .bind(company_id)
     .fetch_one(&mut *connection)
     .await?;
-    if !history && input.match_id.is_none() && !required {
+    let Some(match_id) = handoff_requirement(history, required, input.match_id.as_deref())
+        .map_err(PgTransactionError::Business)?
+    else {
         return Ok(None);
-    }
-    let Some(match_id) = input.match_id.as_deref() else {
-        let message = if required {
-            "Company policy requires an independently approved supplier invoice match before AP can be prepared."
-        } else {
-            "Use the approved supplier invoice review for this receipt."
-        };
-        return Err(PgTransactionError::Business(conflict409(
-            "SUPPLIER_BILL_MATCH_REQUIRED",
-            message,
-        )));
     };
+    let match_id = match_id.as_str();
     // TS `get()` authorizeRead carries `finance.read`.
     if !session.has_permission("finance.read") {
         return Err(PgTransactionError::Business(permission_required()));
@@ -707,7 +702,7 @@ async fn resolve_supplier_bill(
     let bill = sqlx::query(
         "SELECT m.id,m.fulfillment_id,m.status,m.quantity_matches,m.invoice_date,m.due_date,\
          m.subtotal_minor,m.tax_minor,m.currency,m.clearing_account_id,m.payable_account_id,\
-         m.tax_account_id,m.version \
+         m.tax_account_id,m.supplier_id,m.expected_subtotal_minor,m.variance_account_id,m.version \
          FROM procurement_bill_matches m \
          WHERE m.id=$1 AND m.company_id=$2 \
          AND ($3::text IS NULL OR m.branch_id=$3) \
@@ -740,30 +735,44 @@ async fn resolve_supplier_bill(
         )
     })
     .collect();
-    let bill_fulfillment = text(&bill, "fulfillment_id")?;
-    let bill_status = text(&bill, "status")?;
-    let invoice_date = text(&bill, "invoice_date")?;
-    let due_date = text(&bill, "due_date")?;
-    if bill_fulfillment != fulfillment_id
-        || bill_status != "approved"
-        || !truthy(&bill, "quantity_matches")
-        || input.date != invoice_date
-        || input.due_date != due_date
-        || receipts.is_empty()
-    {
-        return Err(PgTransactionError::Business(conflict409(
-            "SUPPLIER_BILL_MATCH_REQUIRED",
-            "Use the approved review, its primary receipt and its invoice dates.",
-        )));
-    }
+    let clearing_account_id = opt_text(&bill, "clearing_account_id")?;
+    let payable_account_id = opt_text(&bill, "payable_account_id")?;
+    let tax_account_id = opt_text(&bill, "tax_account_id")?;
+    let subtotal_minor = integer(&bill, "subtotal_minor")?;
+    let tax_minor = integer(&bill, "tax_minor")?;
+    let currency = text(&bill, "currency")?;
+    let version = integer(&bill, "version")?;
+    require_invoice_handoff(
+        &BillHandoffBill {
+            fulfillment_id: text(&bill, "fulfillment_id")?,
+            status: text(&bill, "status")?,
+            quantity_matches: truthy(&bill, "quantity_matches"),
+            invoice_date: text(&bill, "invoice_date")?,
+            due_date: text(&bill, "due_date")?,
+            currency: currency.clone(),
+            supplier_id: text(&bill, "supplier_id")?,
+            expected_subtotal_minor: integer(&bill, "expected_subtotal_minor")?,
+            subtotal_minor,
+            tax_minor,
+            clearing_account_id: clearing_account_id.clone().unwrap_or_default(),
+            payable_account_id: payable_account_id.clone().unwrap_or_default(),
+            tax_account_id: tax_account_id.clone().unwrap_or_default(),
+            variance_account_id: opt_text(&bill, "variance_account_id")?,
+        },
+        receipts.len(),
+        fulfillment_id,
+        &input.date,
+        &input.due_date,
+    )
+    .map_err(PgTransactionError::Business)?;
     Ok(Some(MatchedBill {
-        subtotal_minor: integer(&bill, "subtotal_minor")?,
-        tax_minor: integer(&bill, "tax_minor")?,
-        currency: text(&bill, "currency")?,
-        clearing_account_id: opt_text(&bill, "clearing_account_id")?,
-        payable_account_id: opt_text(&bill, "payable_account_id")?,
-        tax_account_id: opt_text(&bill, "tax_account_id")?,
-        version: integer(&bill, "version")?,
+        subtotal_minor,
+        tax_minor,
+        currency,
+        clearing_account_id,
+        payable_account_id,
+        tax_account_id,
+        version,
         receipts,
     }))
 }

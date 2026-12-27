@@ -58,7 +58,7 @@ use crate::port::{
     JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, Payment, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodCloseResult, PeriodCloseWorkspace,
     PeriodCreateInput, StarterCreateInput,
-    PeriodPage, PeriodRef, PostedAccrualRun, PostedJournal, PreparedAccrualRun, PreparedAssetPolicy,
+    PeriodPage, PeriodRef, PostedAccrualRun, PostedInvoice, PostedJournal, PreparedAccrualRun, PreparedAssetPolicy,
     PreparedAssetPolicyRun,
     ConfirmedRefund, ExceptedRefund,
     PreparedAccountingProfile, PreparedBookAdjustment, PreparedBookRule, PreparedRefundInstruction,
@@ -436,6 +436,56 @@ fn void_shape(detail: &InvoiceDetail) -> bool {
 
 pub fn can_void(detail: &InvoiceDetail) -> bool {
     void_shape(detail) && detail.access.can_write()
+}
+
+pub fn invoice_post_note(detail: &InvoiceDetail, scoped: bool) -> Option<String> {
+    if scoped && crate::port::can_post_invoice(detail) {
+        None
+    } else if crate::port::invoice_post_shape(detail) && !scoped {
+        Some(
+            "Posting needs a Company Finance assignment. Switch to the Company assignment, then reload this invoice."
+                .to_owned(),
+        )
+    } else if crate::port::invoice_post_shape(detail) {
+        Some(
+            "Your role can view this invoice but cannot post it. Posting needs the finance.write and finance.approve permissions, and the poster must differ from the creator."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+pub fn invoice_post_notice(receipt: &PostedInvoice, number: &str) -> String {
+    format!(
+        "Invoice {number} posted \u{2014} server confirms status {} with journal {}.",
+        receipt.status, receipt.journal_id
+    )
+}
+
+pub fn confirm_invoice_post(
+    receipt: &PostedInvoice,
+    expected_version: i64,
+    found: &InvoiceDetail,
+) -> Result<(), String> {
+    if receipt.id.trim().is_empty() || receipt.id != found.invoice.id {
+        return Err(
+            "Confirmation mismatch: the confirmed posting is for a different invoice.".into(),
+        );
+    }
+    if receipt.status != "posted" || receipt.journal_id.trim().is_empty() {
+        return Err("Confirmation mismatch: the confirmed posting is incomplete.".into());
+    }
+    if found.invoice.state != "posted" {
+        return Err("Confirmation mismatch: the invoice record is not posted.".into());
+    }
+    let wanted_version = expected_version
+        .checked_add(1)
+        .ok_or("Confirmation mismatch: the invoice version overflowed.")?;
+    if found.version != wanted_version {
+        return Err("Confirmation mismatch: the invoice record version differs.".into());
+    }
+    Ok(())
 }
 
 pub fn void_note(detail: &InvoiceDetail) -> Option<String> {
@@ -10495,6 +10545,220 @@ impl PartialEq for VoidPort {
     }
 }
 
+async fn invoice_with_scope(
+    port: &dyn FinancePort,
+    id: &str,
+) -> Result<Option<(InvoiceDetail, Option<String>)>, FinanceError> {
+    let scope = port.invoice_post_scope();
+    let result = port.get_invoice_detail(id).await?;
+    if scope != port.invoice_post_scope() {
+        return Err(FinanceError::Unavailable(
+            "The selected company or role changed. Reload the invoice.".into(),
+        ));
+    }
+    Ok(result.map(|detail| (detail, scope)))
+}
+
+#[component]
+fn InvoicePostView(
+    port: VoidPort,
+    detail: InvoiceDetail,
+    scope: String,
+    done: Callback<()>,
+) -> Element {
+    let mut period = use_signal(String::new);
+    let mut date = use_signal(String::new);
+    let mut fx = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<FinanceError>);
+    let mut receipt = use_signal(|| None::<PostedInvoice>);
+    let mut verified_version = use_signal(|| None::<i64>);
+    let mut verify_error = use_signal(|| None::<String>);
+    let reader = port.0.clone();
+    let mut periods = use_resource(move || {
+        let reader = reader.clone();
+        async move { reader.list_periods().await }
+    });
+    let ready = periods.read().clone();
+    let Some(ready) = ready else {
+        return rsx! {p { class: "fin-muted", "Loading open periods\u{2026}" }};
+    };
+    let entries = match ready {
+        Ok(entries) => entries,
+        Err(e) => return fail_block(&e, Callback::new(move |_: ()| periods.restart())),
+    };
+    let selected = period.read().clone();
+    let entry = date.read().clone();
+    let rate = fx.read().clone();
+    let held_receipt = receipt.read().clone();
+    let blocked = *busy.read()
+        || held_receipt.is_some()
+        || !entries
+            .iter()
+            .any(|p| p.id == selected && p.state == "open")
+        || !valid_date(&entry)
+        || period_date_block(&entries, &selected, &entry).is_some()
+        || (!rate.trim().is_empty() && parse_fx_micros(&rate).is_none());
+    let locked = *busy.read()
+        || held_receipt.is_some()
+        || matches!(error.read().as_ref(), Some(FinanceError::Unavailable(_)));
+    let reviewed = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if blocked || *busy.peek() || receipt.peek().is_some() {
+            return;
+        }
+        let input = crate::port::InvoicePost {
+            detail: reviewed.clone(),
+            scope: scope.clone(),
+            period: selected.clone(),
+            date: entry.clone(),
+            fx: rate.clone(),
+        };
+        let writer = port.0.clone();
+        let invoice_id = input.detail.invoice.id.clone();
+        let expected_version = input.detail.version;
+        busy.set(true);
+        error.set(None);
+        verify_error.set(None);
+        spawn(async move {
+            match writer.post_invoice(&input).await {
+                Ok(posted) => {
+                    match invoice_with_scope(writer.as_ref(), &invoice_id).await {
+                        Ok(Some((found, found_scope)))
+                            if found_scope.as_deref() == Some(input.scope.as_str()) =>
+                        {
+                            match confirm_invoice_post(&posted, expected_version, &found) {
+                                Ok(()) => {
+                                    verified_version.set(Some(found.version));
+                                    receipt.set(Some(posted));
+                                }
+                                Err(message) => {
+                                    verify_error.set(Some(message));
+                                    receipt.set(Some(posted));
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            verify_error.set(Some(
+                                "The selected company or role changed. Reload this invoice to confirm the posting."
+                                    .to_owned(),
+                            ));
+                            receipt.set(Some(posted));
+                        }
+                        Err(problem) => {
+                            verify_error.set(Some(format!(
+                                "Posted, but the refreshed invoice could not be confirmed: {problem}. Reload this invoice to check it."
+                            )));
+                            receipt.set(Some(posted));
+                        }
+                    }
+                }
+                Err(problem) => error.set(Some(problem)),
+            }
+            busy.set(false);
+        });
+    });
+    let total_text = money(detail.invoice.total_minor, &detail.invoice.currency);
+    let number = detail.invoice.number.clone();
+    rsx! {
+        section { class: "fin-card", aria_label: "Post invoice",
+            h3 { class: "fin-h2", "Post this invoice" }
+            p { class: "fin-muted",
+                "Posting approves and posts this {detail.kind} draft invoice {number} (total {total_text}) to its journal. It requires finance.write and finance.approve on a Company assignment, and the poster must be a different person from the creator \u{2014} the server re-checks your current permission and refuses if the period no longer accepts the entry date or the invoice changed since it was loaded."
+            }
+            label { class: "fin-label", r#for: "fin-invoice-post-period", "Open period"
+                select {
+                    id: "fin-invoice-post-period",
+                    value: "{period}",
+                    disabled: locked,
+                    onchange: move |event| period.set(event.value()),
+                    option { value: "", "Choose a period" }
+                    for p in entries.iter().filter(|p| p.state == "open") {
+                        option { key: "{p.id}", value: "{p.id}", "{p.name} \u{00b7} {p.start_date} \u{2013} {p.end_date}" }
+                    }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-invoice-post-date", "Entry date"
+                input {
+                    id: "fin-invoice-post-date",
+                    r#type: "date",
+                    value: "{date}",
+                    disabled: locked,
+                    oninput: move |event| date.set(event.value()),
+                }
+            }
+            label { class: "fin-label", r#for: "fin-invoice-post-fx", "Exchange rate (only if the journal requires it)"
+                input {
+                    id: "fin-invoice-post-fx",
+                    r#type: "text",
+                    inputmode: "decimal",
+                    value: "{fx}",
+                    disabled: locked,
+                    oninput: move |event| fx.set(event.value()),
+                }
+            }
+            if let Some(reason) = period_date_block(&entries, &period.read(), &date.read()) {
+                p { class: "fin-error", role: "alert", "{reason}" }
+            }
+            if !fx.read().trim().is_empty() && parse_fx_micros(&fx.read()).is_none() {
+                p {
+                    class: "fin-error",
+                    role: "alert",
+                    "Use a positive exchange rate with up to six decimal places."
+                }
+            }
+            if let Some(problem) = error.read().as_ref() {
+                p { class: "fin-error", role: "alert", "{problem}" }
+                div { class: "fin-void-actions",
+                    if matches!(problem, FinanceError::Unavailable(_)) {
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: *busy.read(),
+                            onclick: move |_| submit.call(()),
+                            "Retry unchanged posting"
+                        }
+                    }
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        disabled: *busy.read(),
+                        onclick: move |_| done.call(()),
+                        "Reload invoice"
+                    }
+                }
+            }
+            if let Some(posted) = held_receipt.as_ref() {
+                if let Some(version) = *verified_version.read() {
+                    p { class: "fin-balance-ok", role: "status", "{invoice_post_notice(posted, &number)}" }
+                    p {
+                        class: "fin-balance-ok",
+                        role: "status",
+                        "Verified \u{2014} the refreshed invoice record is posted at version {version}."
+                    }
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        onclick: move |_| done.call(()),
+                        "Refresh invoice"
+                    }
+                }
+                if let Some(problem) = verify_error.read().as_ref() {
+                    p { class: "fin-error", role: "alert", "{problem}" }
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        onclick: move |_| done.call(()),
+                        "Reload invoice"
+                    }
+                }
+            }
+            button {
+                class: "fin-btn",
+                disabled: blocked || locked,
+                onclick: move |_| submit.call(()),
+                if *busy.read() { "Posting\u{2026}" } else { "Post invoice" }
+            }
+        }
+    }
+}
+
 #[component]
 fn InvoiceVoidView(port: VoidPort, detail: InvoiceDetail, done: Callback<()>) -> Element {
     InvoiceVoid(port.0, detail, done)
@@ -13756,6 +14020,212 @@ struct PayPort(Arc<dyn FinancePort>);
 impl PartialEq for PayPort {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaymentProofSelection {
+    Journal,
+    Bank,
+}
+
+enum PaymentProofRead {
+    Journal(JournalDetail),
+    Bank(BankTransaction),
+}
+
+#[component]
+fn PaymentEvidenceView(
+    port: PayPort,
+    scope: String,
+    detail: PaymentDetail,
+    receipt: Option<crate::port::SettlementReceipt>,
+) -> Element {
+    let mut selection = use_signal(|| None::<PaymentProofSelection>);
+    let reader = port.0.clone();
+    let expected = scope.clone();
+    let payment = detail.clone();
+    let proof = receipt.clone();
+    let mut evidence = use_resource(move || {
+        let reader = reader.clone();
+        let expected = expected.clone();
+        let payment = payment.clone();
+        let proof = proof.clone();
+        async move {
+            let target = (*selection.read())?;
+            let stale = || {
+                FinanceError::Unavailable(
+                    "Evidence no longer matches this payment. Refresh the payment.".into(),
+                )
+            };
+            if reader.invoice_post_scope().as_ref() != Some(&expected) {
+                return Some((target, Err(stale())));
+            }
+            let result = match target {
+                PaymentProofSelection::Journal => match payment.journal_id.as_deref() {
+                    Some(id) => match reader.get_journal_detail(id).await {
+                        Ok(Some(found)) if payment.settlement_journal(&found) => {
+                            Ok(PaymentProofRead::Journal(found))
+                        }
+                        Ok(_) => Err(stale()),
+                        Err(error) => Err(error),
+                    },
+                    None => Err(stale()),
+                },
+                PaymentProofSelection::Bank => {
+                    match proof.filter(|p| p.applies(&payment, &expected)) {
+                        Some(proof) => match reader.get_bank_match(proof.bank_id()).await {
+                            Ok(found) if proof.matches_bank(&found) => {
+                                Ok(PaymentProofRead::Bank(found.selected))
+                            }
+                            Ok(_) => Err(stale()),
+                            Err(error) => Err(error),
+                        },
+                        None => Err(stale()),
+                    }
+                }
+            };
+            Some((
+                target,
+                if reader.invoice_post_scope().as_ref() == Some(&expected) {
+                    result
+                } else {
+                    Err(stale())
+                },
+            ))
+        }
+    });
+    if port.0.invoice_post_scope().as_ref() != Some(&scope) {
+        return rsx! {};
+    }
+    let read = evidence.read();
+    let selected = *selection.read();
+    let visible = read
+        .as_ref()
+        .and_then(Option::as_ref)
+        .filter(|(target, _)| Some(*target) == selected)
+        .map(|(_, result)| result);
+    rsx! {
+        section { class: "fin-card", aria_label: "Settlement evidence",
+            h3 { class: "fin-h2", "Settlement evidence" }
+            button { r#type: "button", class: "fin-btn", onclick: move |_| selection.set(Some(PaymentProofSelection::Journal)), "View posted journal" }
+            if let Some(proof) = receipt.as_ref().filter(|p| p.applies(&detail, &scope)) {
+                button { r#type: "button", class: "fin-btn", onclick: move |_| selection.set(Some(PaymentProofSelection::Bank)), "View matched bank transaction " {proof.bank_id()} }
+            }
+            if selected.is_some() {
+                button { r#type: "button", onclick: move |_| selection.set(None), "Close evidence" }
+                match view(visible) {
+                    View::Wait => rsx! { p { role: "status", "Loading evidence…" } },
+                    View::Fail(error) => fail_block(error, Callback::new(move |_: ()| evidence.restart())),
+                    View::Ready(PaymentProofRead::Journal(found)) => rsx! { JournalDetailView { detail: found.clone() } },
+                    View::Ready(PaymentProofRead::Bank(found)) => bank_transaction_detail(found),
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn PaymentSettlementView(
+    port: PayPort,
+    settlement: crate::port::PaymentSettlement,
+    done: Callback<()>,
+    confirmed: Callback<Option<crate::port::SettlementReceipt>>,
+) -> Element {
+    let mut bank = use_signal(String::new);
+    let mut period = use_signal(String::new);
+    let mut reference = use_signal(String::new);
+    let mut proof = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<FinanceError>);
+    let mut journal = use_signal(|| None::<String>);
+    let locked = *busy.read() || journal.read().is_some() || failed.read().is_some();
+    let selected = bank.read().clone();
+    let period_id = period.read().clone();
+    let reference_text = reference.read().clone();
+    let proof_text = proof.read().clone();
+    let blocked = locked
+        || settlement
+            .request(&selected, &period_id, &reference_text, &proof_text)
+            .is_err();
+    let (amount, balance, currency) = settlement.amounts();
+    let allocation = money(amount, currency);
+    let remaining = money(balance, currency);
+    let reviewed = settlement.clone();
+    let submit = move |_| {
+        if blocked || *busy.peek() || failed.peek().is_some() || journal.peek().is_some() {
+            return;
+        }
+        busy.set(true);
+        let writer = port.0.clone();
+        let reviewed = reviewed.clone();
+        let selected = selected.clone();
+        let period_id = period_id.clone();
+        let reference_text = reference_text.clone();
+        let proof_text = proof_text.clone();
+        spawn(async move {
+            match writer
+                .settle_payment(
+                    &reviewed,
+                    &selected,
+                    &period_id,
+                    &reference_text,
+                    &proof_text,
+                )
+                .await
+            {
+                Ok(id) => {
+                    confirmed.call(reviewed.receipt(&selected, &id));
+                    journal.set(Some(id));
+                    done.call(());
+                }
+                Err(problem) => failed.set(Some(problem)),
+            }
+            busy.set(false);
+        });
+    };
+    rsx! {
+        section { class: "fin-card", aria_label: "Settle payment",
+            h3 { class: "fin-h2", "Settle against invoice {settlement.number}" }
+            p { "Allocate {allocation} to invoice {settlement.number}. Estimated invoice balance after payment is {remaining}." }
+            if settlement.banks.is_empty() || settlement.periods.is_empty() {
+                p { class: "fin-muted", "An eligible bank transaction and an open accounting period are required." }
+            } else {
+                label { class: "fin-label", "Bank transaction"
+                    select { value: "{bank}", disabled: locked, onchange: move |e| bank.set(e.value()),
+                        option { value: "", "Choose bank evidence" }
+                        for item in &settlement.banks {
+                            option { key: "{item.id}", value: "{item.id}",
+                                "{item.transaction_date} · {item.statement_number} · {item.external_id} · "
+                                {money(item.amount_minor, &item.currency)}
+                            }
+                        }
+                    }
+                }
+                label { class: "fin-label", "Open period covering the bank date"
+                    select { value: "{period}", disabled: locked, onchange: move |e| period.set(e.value()),
+                        option { value: "", "Choose an open period" }
+                        for item in &settlement.periods {
+                            option { key: "{item.id}", value: "{item.id}", "{item.name} · {item.start_date} – {item.end_date}" }
+                        }
+                    }
+                }
+                label { class: "fin-label", "Bank reference"
+                    input { value: "{reference}", disabled: locked, maxlength: "160", oninput: move |e| reference.set(e.value()) }
+                }
+                label { class: "fin-label", "Payment proof"
+                    textarea { value: "{proof}", disabled: locked, maxlength: "1000", oninput: move |e| proof.set(e.value()) }
+                }
+                button { r#type: "button", class: "fin-btn", disabled: blocked, onclick: submit, "Confirm full allocation and post journal" }
+                if let Some(problem) = failed.read().as_ref() {
+                    p { class: "fin-error", role: "alert", "{problem}. Check the payment and journal before trying again." }
+                    button { r#type: "button", disabled: *busy.read(), onclick: move |_| done.call(()), "Reload payment" }
+                }
+                if let Some(id) = journal.read().as_ref() {
+                    p { role: "status", "Verified settlement with journal {id}." }
+                }
+            }
+        }
     }
 }
 
@@ -17310,7 +17780,7 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
         let p = second.clone();
         async move {
             match picked.read().clone() {
-                Some(id) => Some((id.clone(), p.get_invoice_detail(&id).await)),
+                Some(id) => Some((id.clone(), invoice_with_scope(p.as_ref(), &id).await)),
                 None => None,
             }
         }
@@ -17517,7 +17987,7 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                     match (*got_record).as_ref().and_then(|came| fresh(came, id)) {
                         None => rsx! { p { class: "fin-muted", "Loading…" } },
                         Some(Err(error)) => fail_block(error, retry_record),
-                        Some(Ok(Some(detail))) => rsx! {
+                        Some(Ok(Some((detail, scope)))) => rsx! {
                             match (detail.invoice.id == *id, invoice_denied_note(&detail.access)) {
                                 (false, _) => rsx! {
                                     p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
@@ -17527,6 +17997,14 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                                 },
                                 (true, None) => rsx! {
                                     {invoice_detail(detail)}
+                                    if let Some(stamp) = scope.as_ref().filter(|_| crate::port::can_post_invoice(detail)) {
+                                        InvoicePostView {
+                                            key: "{stamp}-{detail.invoice.id}-{detail.version}",
+                                            port: VoidPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed
+                                        }
+                                    } else if let Some(note) = invoice_post_note(detail, scope.is_some()) {
+                                        p { class: "fin-muted", role: "status", "{note}" }
+                                    }
                                     InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
                                 },
                             }
@@ -17565,7 +18043,7 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
             if want.is_empty() {
                 Ok(None)
             } else {
-                p.get_invoice_detail(&want).await
+                invoice_with_scope(p.as_ref(), &want).await
             }
         }
     });
@@ -17586,7 +18064,7 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => match (invoice_is(detail, &id), invoice_denied_note(&detail.access)) {
+                    View::Ready(Some((detail, scope))) => match (invoice_is(detail, &id), invoice_denied_note(&detail.access)) {
                         (false, _) => rsx! {
                             p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
                         },
@@ -17594,6 +18072,14 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                         (true, None) => rsx! {
                             div { key: "{detail.invoice.id}",
                                 {invoice_detail(detail)}
+                                if let Some(stamp) = scope.as_ref().filter(|_| crate::port::can_post_invoice(detail)) {
+                                    InvoicePostView {
+                                        key: "{stamp}-{detail.invoice.id}-{detail.version}",
+                                        port: VoidPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed
+                                    }
+                                } else if let Some(note) = invoice_post_note(detail, scope.is_some()) {
+                                    p { class: "fin-muted", role: "status", "{note}" }
+                                }
                                 InvoiceVoidView { port: VoidPort(port.clone()), detail: detail.clone(), done: refreshed }
                             }
                         },
@@ -19017,11 +19503,77 @@ fn PaymentCreateChildView(
     PaymentCreateView(port.0, access, invoices, payments, done)
 }
 
+async fn scoped_payment_workspace(
+    port: &dyn FinancePort,
+    id: &str,
+) -> Result<Option<(crate::port::PaymentWorkspace, Option<String>)>, FinanceError> {
+    if id.is_empty() {
+        return Ok(None);
+    }
+    let scope = port.invoice_post_scope();
+    let workspace = port.get_payment_workspace(id).await?;
+    if port.invoice_post_scope() != scope
+        || workspace
+            .as_ref()
+            .is_some_and(|record| record.detail.payment.id != id)
+    {
+        return Err(FinanceError::Unavailable(
+            "Payment scope changed. Reload the record.".into(),
+        ));
+    }
+    Ok(workspace.map(|record| (record, scope)))
+}
+
+fn payment_panel(
+    port: &Arc<dyn FinancePort>,
+    workspace: &crate::port::PaymentWorkspace,
+    scope: &Option<String>,
+    mut receipt: Signal<Option<crate::port::SettlementReceipt>>,
+    refreshed: Callback<()>,
+    retry: Callback<()>,
+) -> Element {
+    if scope != &port.invoice_post_scope() {
+        return fail_block(
+            &FinanceError::Unavailable("Payment scope changed. Reload the record.".into()),
+            retry,
+        );
+    }
+    let detail = &workspace.detail;
+    if let Some(note) = payment_denied_note(&detail.access) {
+        return rsx! { p { class: "fin-error", role: "alert", "{note}" } };
+    }
+    rsx! {
+        div { key: "{detail.payment.id}",
+            {payment_detail(detail)}
+            PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+            if let Some(input) = &workspace.settlement {
+                PaymentSettlementView { key: "{detail.payment.id}-{detail.version}", port: PayPort(port.clone()), settlement: input.clone(), done: refreshed, confirmed: move |value| receipt.set(value) }
+            }
+            if let Some(stamp) = scope.as_ref().filter(|_| detail.has_settlement_evidence()) {
+                PaymentEvidenceView {
+                    key: "{stamp}-{detail.payment.id}-{detail.version}",
+                    port: PayPort(port.clone()),
+                    scope: stamp.clone(),
+                    detail: detail.clone(),
+                    receipt: receipt.read().clone()
+                }
+            }
+            SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
+        }
+    }
+}
+
+fn listed_payment<'a>(page: Option<&PaymentPage>, selected: Option<&'a str>) -> Option<&'a str> {
+    let page = page?;
+    selected.filter(|id| page.access.read && page.items.iter().any(|row| row.id == *id))
+}
+
 #[allow(non_snake_case)]
 fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
     let mut live_scope = use_signal(|| scope_now.clone());
     let mut picked = use_signal(|| None::<String>);
+    let receipt = use_signal(|| None::<crate::port::SettlementReceipt>);
     if *live_scope.read() != scope_now {
         live_scope.set(scope_now.clone());
         picked.set(None);
@@ -19041,7 +19593,7 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
             match picked.read().clone() {
                 Some(id) => {
                     let stamp = live_scope.read().clone();
-                    Some((format!("{stamp}\u{1f}{id}"), p.get_payment_detail(&id).await))
+                    Some((format!("{stamp}\u{1f}{id}"), scoped_payment_workspace(p.as_ref(), &id).await))
                 }
                 None => None,
             }
@@ -19129,30 +19681,13 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                     }
                 }
             }
-            if let Some(id) = &want {
+            if let Some(id) = listed_payment(page_data.as_ref(), want.as_deref()) {
                 section { class: "fin-card", aria_label: "Payment record",
                     h2 { class: "fin-h2", "Payment {id}" }
                     match (*got_record).as_ref().and_then(|came| want_key.as_deref().and_then(|key| fresh(came, key))) {
                         None => rsx! { p { class: "fin-muted", "Loading…" } },
                         Some(Err(error)) => fail_block(error, retry_record),
-                        Some(Ok(Some(detail))) => rsx! {
-                            if detail.payment.id == *id {
-                                match payment_denied_note(&detail.access) {
-                                    Some(note) => rsx! {
-                                        p { class: "fin-error", role: "alert", "{note}" }
-                                    },
-                                    None => rsx! {
-                                        div { key: "{detail.payment.id}",
-                                            {payment_detail(detail)}
-                                            PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                                            SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                                        }
-                                    },
-                                }
-                            } else {
-                                p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
-                            }
-                        },
+                        Some(Ok(Some((workspace, scope)))) => payment_panel(&port, workspace, scope, receipt, refreshed, retry_record),
                         Some(Ok(None)) => not_found("Payment not found"),
                     }
                 }
@@ -19186,18 +19721,13 @@ fn PaymentRecordBodyView(port: AppPort, holding_slug: String, id: String) -> Ele
 
 #[allow(non_snake_case)]
 fn PaymentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let receipt = use_signal(|| None::<crate::port::SettlementReceipt>);
     let first = port.clone();
     let want = id.clone();
     let record = use_resource(move || {
         let p = first.clone();
         let want = want.trim().to_owned();
-        async move {
-            if want.is_empty() {
-                Ok(None)
-            } else {
-                p.get_payment_detail(&want).await
-            }
-        }
+        async move { scoped_payment_workspace(p.as_ref(), &want).await }
     });
     let got = record.read();
     let retry = Callback::new(move |_: ()| {
@@ -19216,18 +19746,7 @@ fn PaymentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
-                    View::Ready(Some(detail)) => match payment_denied_note(&detail.access) {
-                        Some(note) => rsx! {
-                            p { class: "fin-error", role: "alert", "{note}" }
-                        },
-                        None => rsx! {
-                            div { key: "{detail.payment.id}",
-                                {payment_detail(detail)}
-                                PaymentDecisionView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                                SalesReceiptIssueView { port: PayPort(port.clone()), detail: detail.clone(), done: refreshed }
-                            }
-                        },
-                    },
+                    View::Ready(Some((workspace, scope))) => payment_panel(&port, workspace, scope, receipt, refreshed, retry),
                     View::Ready(None) => not_found("Payment not found"),
                 }
             }
@@ -44583,6 +45102,89 @@ mod review_tests {
     }
 
     #[test]
+    fn invoice_post_confirmation_requires_posted_next_version() {
+        let receipt = PostedInvoice {
+            id: "inv1".to_owned(),
+            status: "posted".to_owned(),
+            journal_id: "journal-1".to_owned(),
+        };
+        assert!(confirm_invoice_post(
+            &receipt,
+            3,
+            &inv_detail("posted", 4, "receivable", "standalone")
+        )
+        .is_ok());
+        assert!(confirm_invoice_post(
+            &receipt,
+            3,
+            &inv_detail("draft", 3, "receivable", "standalone")
+        )
+        .is_err());
+        assert!(confirm_invoice_post(
+            &receipt,
+            3,
+            &inv_detail("posted", 3, "receivable", "standalone")
+        )
+        .is_err());
+        assert!(confirm_invoice_post(
+            &receipt,
+            3,
+            &inv_detail("posted", 5, "receivable", "standalone")
+        )
+        .is_err());
+        let mut other = inv_detail("posted", 4, "receivable", "standalone");
+        other.invoice.id = "inv2".to_owned();
+        assert!(confirm_invoice_post(&receipt, 3, &other).is_err());
+        let mut incomplete = receipt.clone();
+        incomplete.journal_id = " ".to_owned();
+        assert!(confirm_invoice_post(
+            &incomplete,
+            3,
+            &inv_detail("posted", 4, "receivable", "standalone")
+        )
+        .is_err());
+        assert!(crate::port::can_post_invoice(&inv_detail(
+            "draft",
+            3,
+            "receivable",
+            "standalone"
+        )));
+        assert!(crate::port::can_post_invoice(&inv_detail(
+            "draft",
+            3,
+            "payable",
+            "standalone"
+        )));
+        assert!(!crate::port::can_post_invoice(&inv_detail(
+            "draft",
+            3,
+            "receivable",
+            "commerce_fulfillment"
+        )));
+        let matched = inv_detail("draft", 3, "payable", "commerce_fulfillment");
+        assert!(crate::port::can_post_invoice(&matched));
+        assert!(invoice_post_note(&matched, false).unwrap().contains("Company"));
+        assert!(invoice_post_note(&matched, true).is_none());
+        let mut no_approve = inv_detail("draft", 3, "receivable", "standalone");
+        no_approve.access.approve = false;
+        assert!(!crate::port::can_post_invoice(&no_approve));
+        assert!(invoice_post_note(&no_approve, true)
+            .expect("approval note")
+            .contains("finance.approve"));
+        assert!(invoice_post_note(&no_approve, false)
+            .expect("scope note")
+            .contains("Company"));
+        assert_eq!(
+            invoice_post_note(&inv_detail("draft", 3, "receivable", "standalone"), true),
+            None
+        );
+        assert_eq!(
+            invoice_post_note(&inv_detail("posted", 4, "receivable", "standalone"), true),
+            None
+        );
+    }
+
+    #[test]
     fn invoice_denial_matches_read_access() {
         let mut denied = inv_detail("draft", 3, "receivable", "standalone");
         denied.access = Access::none();
@@ -46507,6 +47109,31 @@ mod review_tests {
             access,
             current_user_id: current_user_id.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn selected_payment_is_hidden_after_list_denial_or_removal() {
+        let detail = payment(
+            "released",
+            3,
+            full_access(),
+            "creator",
+            Some("reviewer"),
+            Some("bank"),
+            Some("payer"),
+        );
+        let mut page = PaymentPage {
+            items: vec![detail.payment],
+            access: full_access(),
+        };
+        assert_eq!(listed_payment(Some(&page), Some("pay1")), Some("pay1"));
+        assert!(listed_payment(Some(&page), Some("foreign")).is_none());
+        page.access = Access::none();
+        assert!(listed_payment(Some(&page), Some("pay1")).is_none());
+        page.access = full_access();
+        page.items.clear();
+        assert!(listed_payment(Some(&page), Some("pay1")).is_none());
+        assert!(listed_payment(None, Some("pay1")).is_none());
     }
 
     #[test]
