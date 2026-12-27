@@ -1,5 +1,4 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import type { WorkContext } from '@erpx/identity-access-server/public/authorization';
 import type { OrganizationAccessData } from '@erpx/organization-ui/lib/organization-access';
@@ -13,9 +12,7 @@ import { nativeOrganizationConfigured } from './native-organization-config';
 type NativeOrganizationIncomingHeaders = Pick<Headers, 'get'>;
 
 type PeopleOrganizationAccessDependencies = Readonly<{
-  /** Request headers. Defaults to the Next request scope; supplied by tests
-   * and by callers that already hold the rendered request. */
-  request?: () => Promise<NativeOrganizationIncomingHeaders>;
+  request: () => Promise<NativeOrganizationIncomingHeaders>;
   /** Native access page composition. Defaults to the feature-organization
    * owner helper; supplied by tests. */
   page?: typeof nativeOrganizationAccessPage;
@@ -33,12 +30,12 @@ type PeopleOrganizationAccessDependencies = Readonly<{
 export async function organizationAccessNativeFirst(
   actor: WorkContext,
   retained: () => Promise<OrganizationAccessData>,
-  dependencies: PeopleOrganizationAccessDependencies = {},
+  dependencies: PeopleOrganizationAccessDependencies,
 ): Promise<OrganizationAccessData> {
   if (!nativeOrganizationConfigured()) return retained();
   let incoming: NativeOrganizationIncomingHeaders;
   try {
-    incoming = await (dependencies.request ?? headers)();
+    incoming = await dependencies.request();
   } catch {
     // Configured native reads are request scoped. Without the rendered request
     // headers the owner ingress cannot be addressed, so fail closed instead of
