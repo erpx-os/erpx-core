@@ -730,6 +730,28 @@ fn provider_link_ticket(confirmed: bool) -> Ticket {
 }
 
 #[test]
+fn ticket_provider_refresh_surfaces_confirmed_status_and_amount_due() {
+    let mut fake = Fake::full();
+    let tender_log = fake.tender_log.clone();
+    let swap = fake.swap.clone();
+    *swap.lock().expect("ticket swap lock") = Some(provider_link_ticket(false));
+    let mut live = Live::start(fake.port(), ticket);
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Refresh payment status"));
+    assert!(shown.contains("Amount due 123.45 THB"));
+    assert!(shown.contains("qr-data-wire1108-test"));
+    assert!(!shown.contains("without charging again"));
+    *swap.lock().expect("ticket swap lock") = Some(provider_link_ticket(true));
+    live.click(&["Refresh payment status"]);
+    let shown = live.tree.text_of(0);
+    assert!(shown.contains("Stripe payment confirmed \u{00b7} accounting pending"));
+    assert!(shown.contains("without charging again"));
+    assert!(shown.contains("Amount due 123.45 THB"));
+    assert!(!shown.contains("qr-data-wire1108-test"));
+    assert_eq!(tender_log.lock().expect("tender log lock").len(), 0);
+}
+
+#[test]
 fn ticket_provider_link_shows_checkout_and_qr_until_confirmed() {
     let mut fake = Fake::full();
     let swap = fake.swap.clone();

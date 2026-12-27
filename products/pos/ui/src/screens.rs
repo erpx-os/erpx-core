@@ -248,6 +248,14 @@ pub fn due_minor(ticket: &Ticket) -> Option<i64> {
         .filter(|due| *due >= 0)
 }
 
+pub fn outstanding_minor(ticket: &Ticket) -> Option<i64> {
+    ticket
+        .sale
+        .total_minor
+        .checked_sub(paid_minor(ticket)?)
+        .filter(|due| *due >= 0)
+}
+
 pub fn returnable_milli(line: &Line) -> i64 {
     (line.quantity_milli - line.returned_milli).max(0)
 }
@@ -865,6 +873,27 @@ pub fn pay_checkout_ready(pay: &Pay) -> bool {
 
 pub fn pay_qr_ready(pay: &Pay) -> bool {
     !pay.provider_confirmed && !pay.qr_data.is_empty() && pay.state == "pending"
+}
+
+pub fn pay_refresh_ready(ticket: &Ticket, pay: &Pay) -> bool {
+    (ticket.can_sell || ticket.can_read)
+        && pay_action_eligible(pay)
+        && matches!(
+            ticket.sale.state.as_str(),
+            "open" | "held" | "payment_pending"
+        )
+}
+
+pub fn provider_posting_pending(ticket: &Ticket) -> bool {
+    ticket.sale.state != "completed"
+        && ticket
+            .payments
+            .iter()
+            .any(|pay| pay.provider_confirmed)
+}
+
+pub fn provider_posting_pending_text() -> &'static str {
+    "Stripe confirmed payment. The manager or Finance must resolve the accounting exception and recover this bill without charging again."
 }
 
 pub fn pay_cancel_label(pay: &Pay) -> &'static str {
@@ -3269,6 +3298,7 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
     let version = ready.as_ref().map(|found| found.version).unwrap_or(0);
     let due_opt = ready.as_ref().and_then(due_minor);
     let due = due_opt.unwrap_or(0);
+    let outstanding_opt = ready.as_ref().and_then(outstanding_minor);
     let can_pay = ready
         .as_ref()
         .map(|found| {
@@ -4990,6 +5020,9 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                 section { class: "pos-ready", aria_label: "Checkout readiness",
                     h3 { class: "pos-h3", "Checkout" }
                     p { class: "pos-muted", "Paid {money(paid, &found.sale.currency)} of {money(found.sale.total_minor, &found.sale.currency)}" }
+                    if let Some(outstanding) = outstanding_opt {
+                        p { class: "pos-muted", "Amount due {money(outstanding, &found.sale.currency)}" }
+                    }
                     if issues.is_empty() {
                         p { class: "pos-ready-ok", role: "status", "Ready to complete this sale." }
                     } else {
@@ -5216,6 +5249,9 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                 if !pay_rows.is_empty() {
                     section { class: "pos-ready", aria_label: "Existing payments",
                         h3 { class: "pos-h3", "Existing payments" }
+                        if provider_posting_pending(found) {
+                            p { class: "pos-muted", role: "status", "{provider_posting_pending_text()}" }
+                        }
                         if !found.can_sell {
                             p { class: "pos-muted", "Your role cannot retry or cancel an existing payment." }
                         }
@@ -5245,6 +5281,16 @@ fn CashTicketBody(port: Arc<dyn PosPort>, id: String, front: bool) -> Element {
                                 }
                                 if pay_qr_ready(&pay) {
                                     p { class: "pos-muted", "PromptPay QR payload: {pay.qr_data}" }
+                                }
+                                if pay_refresh_ready(found, &pay) {
+                                    button {
+                                        class: "pos-btn pos-btn-ghost",
+                                        type: "button",
+                                        disabled: busy || dirty,
+                                        aria_label: "Refresh payment status from the server",
+                                        onclick: move |_| refresh_ticket.call(()),
+                                        "Refresh payment status"
+                                    }
                                 }
                                 if let Some(identity) = &identity {
                                     if pay.method == "stripe_promptpay" && matches!(pay.state.as_str(), "requested" | "exception") {
@@ -14701,6 +14747,56 @@ mod tests {
         let mut unversioned = card;
         unversioned.version = 0;
         assert!(pay_identity(&unversioned).is_none());
+    }
+
+    #[test]
+    fn pay_refresh_ready_and_posting_pending_follow_provider_confirmation() {
+        fn stripe(state: &str, confirmed: bool) -> Pay {
+            Pay {
+                state: state.to_owned(),
+                method: "stripe_promptpay".to_owned(),
+                amount_minor: 10000,
+                refunded_minor: 0,
+                id: "pay-1".to_owned(),
+                version: 2,
+                payer_email: "payer@example.test".to_owned(),
+                checkout_url: String::new(),
+                qr_data: String::new(),
+                provider_confirmed: confirmed,
+            }
+        }
+        let pending = stripe("pending", false);
+        let waiting = ticket(10000, vec![pending.clone()], Vec::new(), true);
+        assert!(pay_refresh_ready(&waiting, &pending));
+        assert!(!provider_posting_pending(&waiting));
+        assert_eq!(outstanding_minor(&waiting), Some(10000));
+        let confirmed = stripe("pending", true);
+        let posting = ticket(10000, vec![confirmed.clone()], Vec::new(), true);
+        assert!(pay_refresh_ready(&posting, &confirmed));
+        assert!(provider_posting_pending(&posting));
+        assert_eq!(due_minor(&posting), Some(0));
+        assert_eq!(outstanding_minor(&posting), Some(10000));
+        let succeeded = stripe("succeeded", true);
+        assert!(!pay_refresh_ready(&posting, &succeeded));
+        let settled = ticket(10000, vec![succeeded.clone()], Vec::new(), true);
+        assert_eq!(outstanding_minor(&settled), Some(0));
+        let mut over_refunded = succeeded.clone();
+        over_refunded.refunded_minor = 10001;
+        let malformed = ticket(10000, vec![over_refunded], Vec::new(), true);
+        assert_eq!(outstanding_minor(&malformed), None);
+        let cash = pay(10000, 0);
+        assert!(!pay_refresh_ready(&posting, &cash));
+        let mut completed = posting.clone();
+        completed.sale.state = "completed".to_owned();
+        assert!(!provider_posting_pending(&completed));
+        assert!(!pay_refresh_ready(&completed, &confirmed));
+        let mut read_only = posting.clone();
+        read_only.can_sell = false;
+        assert!(pay_refresh_ready(&read_only, &confirmed));
+        let mut denied = posting.clone();
+        denied.can_sell = false;
+        denied.can_read = false;
+        assert!(!pay_refresh_ready(&denied, &confirmed));
     }
 
     #[test]
