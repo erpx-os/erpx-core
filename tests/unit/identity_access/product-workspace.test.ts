@@ -807,9 +807,9 @@ it('keeps financial source entry closed to missing owner proof, scope, module ce
 });
 
 
-async function financialOwnerPage(name:'Expenses'|'PayrollPage',ports:Record<string,unknown>){
+async function financialOwnerPage(name:'Expenses',ports:Record<string,unknown>){
  const {readFile}=await import('node:fs/promises'),ts=await import('typescript');
- const file=name==='Expenses'?"platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/expenses/screen.tsx":"platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/people/payroll/screen.tsx";
+ const file="platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/expenses/screen.tsx";
  const source=await readFile(new URL('../../../'+file,import.meta.url),'utf8'),tree=ts.createSourceFile(file,source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX),node=tree.statements.find(node=>ts.isFunctionDeclaration(node)&&node.name?.text===name);
  if(!node||!ts.isFunctionDeclaration(node))throw Error('ACTUAL_FINANCIAL_PAGE_REQUIRED');
  const declaration=node.getText(tree).replace(/^export\s+default\s+/,''),code=ts.transpileModule(declaration,{compilerOptions:{esModuleInterop: false, target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.React,jsxFactory:'createElement',jsxFragmentFactory:'Fragment'}}).outputText;
@@ -823,11 +823,16 @@ it('renders the actual Expense collection without the unavailable New claim hand
  const page=await financialOwnerPage('Expenses',ports),props={params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({})};
  expect(renderToStaticMarkup(await page(props))).toContain('New expense claim');financial=true;const html=renderToStaticMarkup(await page(props));expect(html).not.toContain('New expense claim');expect(html).toContain('Employee expenses');expect(html).toContain('No matching claims');expect(source).toHaveBeenLastCalledWith(actor,'expense');
 });
-it('retains actual Payroll payment presentation but omits preparation only for the named financial source',async()=>{
- const React=await import('react'),{renderToStaticMarkup}=await import('react-dom/server'),{createElement}=React;
- let financial=false;const source=vi.fn(async()=>financial),actor={...access(),companyId:'c2',holdingSlug:'acme'},seen:Array<Record<string,unknown>>=[];
- const wrap=({children}:{children?:import('react').ReactNode})=>createElement('section',{},children),ports={createElement,Fragment:React.Fragment,requireWorkContext:async()=>actor,peopleFinancialSourcePresentation:source,payrollPurchaseControls:async()=>({newWork:true}),hasPermission:(_actor:unknown,permission:string)=>permission==='payroll.prepare',ownedPeoplePayrollSummary:async()=>[],ownedPeoplePayrollRuns:async()=>[],payrollReadiness:async()=>null,workspaceBase:()=>'/holdings/acme',publicScope:()=>({kind:'holding',holdingSlug:'acme'}),PayrollEnvironment:wrap,PageContent:wrap,PayrollDashboard:(props:Record<string,unknown>)=>{seen.push(props);return createElement('section',{},props.canPrepare?'Prepare payroll':'Payment runs');},Card:wrap,TableFrame:wrap,Table:wrap,RecordLink:wrap,minorToDecimal:()=>'',canonicalUiHref:(href:string)=>href,pageError:(error:unknown)=>{throw error;}};
- const page=await financialOwnerPage('PayrollPage',ports),props={params:Promise.resolve({holdingSlug:'acme'})};expect(renderToStaticMarkup(await page(props))).toContain('Prepare payroll');financial=true;expect(renderToStaticMarkup(await page(props))).toContain('Payment runs');expect(seen.at(-1)).toMatchObject({canPrepare:false,redacted:true});expect(source).toHaveBeenLastCalledWith(actor,'payroll');
+it('pins the retired TS payroll dashboard presenter to its Dioxus successor mount',async()=>{
+ const {readFile,access:fsAccess}=await import('node:fs/promises');
+ const gone=async(path:string)=>{try{await fsAccess(new URL('../../../'+path,import.meta.url));return false;}catch{return true;}};
+ expect(await gone("platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/people/payroll/screen.tsx")).toBe(true);
+ expect(await gone("products/people/ui/src/routes/holdings/[holdingSlug]/people-organization/people/payroll/dashboard/page.tsx")).toBe(true);
+ const screens=await readFile(new URL('../../../products/people/ui-dioxus/src/screens.rs',import.meta.url),'utf8');
+ const launcher=await readFile(new URL('../../../apps/launcher/src/people.rs',import.meta.url),'utf8');
+ expect(screens).toContain('pub fn PayrollDashboard');
+ expect(launcher).toContain('entry_for_holding_payroll_dashboard');
+ expect(launcher).toContain('Screen::PayrollDashboard');
 });
 
 it('selects financial presentation from the actual canonical request and current selected owner entry, preserving ordinary and unexpected failures',async()=>{

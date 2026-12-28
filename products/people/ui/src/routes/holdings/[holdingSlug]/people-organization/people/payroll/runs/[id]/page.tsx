@@ -1,3 +1,0 @@
-import Screen from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/people/payroll/history/screen";
-import {notFound} from 'next/navigation';
-export default async function Page({params,searchParams}:{params:Promise<{holdingSlug:string;id:string;recordSection?:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>}) {const p={...await params,recordSection:"overview"};const props={params:Promise.resolve({...p,...{}}),searchParams:Promise.resolve({...await searchParams,...{},detailKind:"payroll_run",detailId:p.id})} as Parameters<typeof Screen>[0]; return (await Screen(props))??notFound();}
