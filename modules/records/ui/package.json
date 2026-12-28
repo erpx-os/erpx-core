@@ -105,7 +105,6 @@
     "./components/loaders/modules--commerce-controls": "./src/components/loaders/modules--commerce-controls.tsx",
     "./components/loaders/workplace--record-sections": "./src/components/loaders/workplace--record-sections.tsx",
     "./components/loaders/workplace--request-ai": "./src/components/loaders/workplace--request-ai.tsx",
-    "./components/loaders/legal--legal-workspace": "./src/components/loaders/legal--legal-workspace.tsx",
     "./components/loaders/modules--support-evidence-console": "./src/components/loaders/modules--support-evidence-console.tsx",
     "./components/loaders/modules--customer-followups": "./src/components/loaders/modules--customer-followups.tsx",
     "./components/loaders/modules--department-override-decision": "./src/components/loaders/modules--department-override-decision.tsx",
