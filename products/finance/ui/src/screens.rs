@@ -56,7 +56,8 @@ use crate::port::{
     InstrumentReverseInput, InstrumentRun, InstrumentRunPrepareInput, InstrumentWorkspace,
     PreparedInstrument, PreparedInstrumentRun, ReversedInstrument,
     WrittenFixedAsset,
-    FinanceError, FinancePort, Invoice, InvoiceDetail, InvoicePage, Journal, JournalDetail,
+    FinanceError, FinancePort, Invoice, InvoiceAgingRow, InvoiceDetail, InvoiceListFilters,
+    InvoicePage, Journal, JournalDetail,
     JournalDraftInput, JournalLine, JournalLineDraft, JournalPage, AllocatedPayment,
     Payment, PaymentAllocation, PaymentCandidate,
     PaymentCreateInput, PaymentDetail, PaymentPage, PeriodCloseResult, PeriodCloseWorkspace,
@@ -248,11 +249,124 @@ pub fn retryable(error: &FinanceError) -> bool {
 }
 
 pub fn invoice_row(invoice: &Invoice) -> Row {
+    let mut sub = join_bits(&[&invoice.counterparty, &invoice.state]);
+    if let Some(due_date) = invoice.due_date.as_deref().filter(|value| !value.is_empty()) {
+        if !sub.is_empty() {
+            sub.push_str(" \u{00b7} ");
+        }
+        sub.push_str(&format!("Due {due_date}"));
+    }
+    if let Some(outstanding_minor) = invoice.outstanding_minor {
+        if !sub.is_empty() {
+            sub.push_str(" \u{00b7} ");
+        }
+        sub.push_str(&format!(
+            "Outstanding {}",
+            money(outstanding_minor, &invoice.currency)
+        ));
+    }
     Row {
         id: invoice.id.clone(),
         title: invoice.number.clone(),
-        sub: join_bits(&[&invoice.counterparty, &invoice.state]),
+        sub,
         amount: money(invoice.total_minor, &invoice.currency),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgingSummary {
+    pub bucket: String,
+    pub currency: String,
+    pub count: usize,
+    pub total_minor: i128,
+    pub oldest_due: String,
+}
+
+pub fn aging_summary(rows: &[InvoiceAgingRow]) -> Vec<AgingSummary> {
+    let mut grouped: Vec<AgingSummary> = Vec::new();
+    for row in rows {
+        if let Some(current) = grouped
+            .iter_mut()
+            .find(|item| item.bucket == row.bucket && item.currency == row.currency)
+        {
+            current.total_minor += i128::from(row.outstanding_minor);
+            current.count += 1;
+            if row.due_date < current.oldest_due {
+                current.oldest_due = row.due_date.clone();
+            }
+        } else {
+            grouped.push(AgingSummary {
+                bucket: row.bucket.clone(),
+                currency: row.currency.clone(),
+                count: 1,
+                total_minor: i128::from(row.outstanding_minor),
+                oldest_due: row.due_date.clone(),
+            });
+        }
+    }
+    grouped.sort_by(|left, right| {
+        left.bucket
+            .cmp(&right.bucket)
+            .then_with(|| left.currency.cmp(&right.currency))
+    });
+    grouped
+}
+
+pub fn aging_legacy_count(rows: &[InvoiceAgingRow]) -> usize {
+    rows.iter().filter(|row| row.legacy_date_evidence).count()
+}
+
+pub fn invoice_list_filters_for(
+    filter: TodayFilter,
+    q: &str,
+    status: &str,
+    kind: &str,
+    queue: &str,
+    chart_id: Option<&str>,
+) -> InvoiceListFilters {
+    let mut status = status.trim().to_owned();
+    let mut kind = kind.trim().to_owned();
+    let mut queue = queue.trim().to_owned();
+    match filter {
+        TodayFilter::InvoiceDraft => {
+            if status.is_empty() {
+                status = "draft".to_owned();
+            }
+        }
+        TodayFilter::InvoiceReceivableOpen => {
+            if queue.is_empty() {
+                queue = "open".to_owned();
+            }
+            if kind.is_empty() {
+                kind = "receivable".to_owned();
+            }
+        }
+        TodayFilter::InvoicePayableOpen => {
+            if queue.is_empty() {
+                queue = "open".to_owned();
+            }
+            if kind.is_empty() {
+                kind = "payable".to_owned();
+            }
+        }
+        TodayFilter::All | TodayFilter::JournalDraft => {}
+    }
+    InvoiceListFilters {
+        q: q.trim().to_owned(),
+        kind,
+        status,
+        queue,
+        chart_id: chart_id.filter(|value| !value.trim().is_empty()).map(str::to_owned),
+    }
+}
+
+pub fn invoice_today_restricts(filter: TodayFilter, applied: &InvoiceListFilters) -> bool {
+    match filter {
+        TodayFilter::InvoiceDraft => applied.status == "draft",
+        TodayFilter::InvoiceReceivableOpen | TodayFilter::InvoicePayableOpen => {
+            applied.queue == "open"
+        }
+        TodayFilter::All | TodayFilter::JournalDraft => false,
     }
 }
 
@@ -18849,10 +18963,24 @@ fn InvoiceListBodyView(port: AppPort, holding_slug: String, filter: TodayFilter)
 
 #[allow(non_snake_case)]
 fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: TodayFilter) -> Element {
+    let mut q_in = use_signal(String::new);
+    let mut status_in = use_signal(String::new);
+    let mut kind_in = use_signal(String::new);
+    let mut queue_in = use_signal(String::new);
+    let mut chart_in = use_signal(String::new);
+    let mut asof_in = use_signal(String::new);
+    let mut applied = use_signal(|| invoice_list_filters_for(filter, "", "", "", "", None));
+    let mut applied_asof = use_signal(String::new);
+    let charts_port = port.clone();
+    let charts = use_resource(move || {
+        let p = charts_port.clone();
+        async move { p.list_charts().await }
+    });
     let first = port.clone();
     let list = use_resource(move || {
         let p = first.clone();
-        async move { p.list_invoices(None).await }
+        let filters = applied.read().clone();
+        async move { p.list_invoices_filtered(&filters, None).await }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -18884,10 +19012,13 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
     let more_port = port.clone();
     let more_res = use_resource(move || {
         let p = more_port.clone();
+        let filters = applied.read().clone();
         async move {
             let _run = more_tick.read();
             match more_req.read().clone() {
-                Some(cursor) => Some((cursor.clone(), p.list_invoices(Some(&cursor)).await)),
+                Some(cursor) => {
+                    Some((cursor.clone(), p.list_invoices_filtered(&filters, Some(&cursor)).await))
+                }
                 None => None,
             }
         }
@@ -18922,18 +19053,20 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
     });
     let got = list.read();
     let more_now = more_items.read().clone();
+    let applied_now = applied.read().clone();
+    let restrict_today = invoice_today_restricts(filter, &applied_now);
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => {
             let mut items: Vec<Invoice> = page
                 .items
                 .iter()
-                .filter(|invoice| invoice_matches(filter, invoice))
+                .filter(|invoice| !restrict_today || invoice_matches(filter, invoice))
                 .cloned()
                 .collect();
             items.extend(
                 more_now
                     .iter()
-                    .filter(|invoice| invoice_matches(filter, invoice))
+                    .filter(|invoice| !restrict_today || invoice_matches(filter, invoice))
                     .cloned(),
             );
             (items.iter().map(invoice_row).collect(), None)
@@ -18945,6 +19078,11 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
         (
             "No records match this filter",
             "None of the loaded records match the filter from Today. Load more to check further records.",
+        )
+    } else if !applied_now.is_empty() {
+        (
+            "No documents match these filters",
+            "No invoices match the active filters. Adjust the filters and apply again.",
         )
     } else {
         (
@@ -19011,6 +19149,118 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
         let mut l = list;
         l.restart();
     });
+    let recv_port = port.clone();
+    let recv_aging = use_resource(move || {
+        let p = recv_port.clone();
+        let filters = applied.read().clone();
+        let as_of = applied_asof.read().clone();
+        async move {
+            if filters.kind == "payable" {
+                return None;
+            }
+            let as_of_trimmed = as_of.trim().to_owned();
+            if as_of_trimmed.is_empty() {
+                return None;
+            }
+            if !valid_date(&as_of_trimmed) {
+                return Some(Err(FinanceError::Invalid(
+                    "Use a valid aging date (YYYY-MM-DD).".into(),
+                )));
+            }
+            Some(
+                p.list_invoice_aging("receivable", &as_of_trimmed, filters.chart_id.as_deref())
+                    .await,
+            )
+        }
+    });
+    let pay_port = port.clone();
+    let pay_aging = use_resource(move || {
+        let p = pay_port.clone();
+        let filters = applied.read().clone();
+        let as_of = applied_asof.read().clone();
+        async move {
+            if filters.kind == "receivable" {
+                return None;
+            }
+            let as_of_trimmed = as_of.trim().to_owned();
+            if as_of_trimmed.is_empty() {
+                return None;
+            }
+            if !valid_date(&as_of_trimmed) {
+                return Some(Err(FinanceError::Invalid(
+                    "Use a valid aging date (YYYY-MM-DD).".into(),
+                )));
+            }
+            Some(
+                p.list_invoice_aging("payable", &as_of_trimmed, filters.chart_id.as_deref())
+                    .await,
+            )
+        }
+    });
+    let apply_filters = Callback::new(move |_: ()| {
+        let chart_text = chart_in.read().trim().to_owned();
+        let next = invoice_list_filters_for(
+            filter,
+            &q_in.read(),
+            &status_in.read(),
+            &kind_in.read(),
+            &queue_in.read(),
+            if chart_text.is_empty() {
+                None
+            } else {
+                Some(chart_text.as_str())
+            },
+        );
+        applied_asof.set(asof_in.read().trim().to_owned());
+        applied.set(next);
+        reset_more.call(());
+        let mut l = list;
+        l.restart();
+    });
+    let clear_filters = Callback::new(move |_: ()| {
+        q_in.set(String::new());
+        status_in.set(String::new());
+        kind_in.set(String::new());
+        queue_in.set(String::new());
+        chart_in.set(String::new());
+        asof_in.set(String::new());
+        applied_asof.set(String::new());
+        applied.set(invoice_list_filters_for(filter, "", "", "", "", None));
+        reset_more.call(());
+        let mut l = list;
+        l.restart();
+    });
+    let retry_recv = Callback::new(move |_: ()| {
+        let mut r = recv_aging;
+        r.restart();
+    });
+    let retry_pay = Callback::new(move |_: ()| {
+        let mut r = pay_aging;
+        r.restart();
+    });
+    let charts_now = charts.read().clone();
+    let (chart_options, charts_failed) = match view(charts_now.as_ref()) {
+        View::Ready(ready) => (ready.clone(), false),
+        View::Fail(_) => (Vec::new(), true),
+        View::Wait => (Vec::new(), false),
+    };
+    let applied_asof_now = applied_asof.read().clone();
+    let show_recv = applied_now.kind != "payable";
+    let show_pay = applied_now.kind != "receivable";
+    let (recv_rows, recv_error) = match (*recv_aging.read()).clone() {
+        Some(Some(Ok(ready))) => (Some(ready), None),
+        Some(Some(Err(error))) => (None, Some(error)),
+        _ => (None, None),
+    };
+    let (pay_rows, pay_error) = match (*pay_aging.read()).clone() {
+        Some(Some(Ok(ready))) => (Some(ready), None),
+        Some(Some(Err(error))) => (None, Some(error)),
+        _ => (None, None),
+    };
+    let recv_summary = recv_rows.as_deref().map(aging_summary).unwrap_or_default();
+    let pay_summary = pay_rows.as_deref().map(aging_summary).unwrap_or_default();
+    let recv_legacy = recv_rows.as_deref().map(aging_legacy_count).unwrap_or(0);
+    let pay_legacy = pay_rows.as_deref().map(aging_legacy_count).unwrap_or(0);
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -19019,6 +19269,89 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                 h2 { class: "fin-h2", "Invoices" }
                 if let Some(line) = filter.line() {
                     p { class: "fin-muted", "{line}" }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-inv-q", "Search documents"
+                        input {
+                            id: "fin-inv-q",
+                            r#type: "text",
+                            placeholder: "Invoice number or party",
+                            value: "{q_in}",
+                            oninput: move |event| q_in.set(event.value()),
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-inv-status", "Status"
+                        select {
+                            id: "fin-inv-status",
+                            value: "{status_in}",
+                            onchange: move |event| status_in.set(event.value()),
+                            option { value: "", "All statuses" }
+                            for (value, label) in [
+                                ("draft", "Draft"),
+                                ("posted", "Posted"),
+                                ("partially_paid", "Partially paid"),
+                                ("paid", "Paid"),
+                                ("voided", "Voided"),
+                                ("no_charge_confirmed", "No-charge confirmed"),
+                            ] {
+                                option { key: "{value}", value: "{value}", "{label}" }
+                            }
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-inv-chart", "Chart"
+                        select {
+                            id: "fin-inv-chart",
+                            value: "{chart_in}",
+                            disabled: charts_failed,
+                            onchange: move |event| chart_in.set(event.value()),
+                            option { value: "", "All charts" }
+                            for chart in chart_options.clone() {
+                                option { key: "{chart.id}", value: "{chart.id}", "{chart.name} \u{00b7} {chart.base_currency}" }
+                            }
+                        }
+                    }
+                    if charts_failed {
+                        p { class: "fin-muted", "Chart list unavailable. The chart filter is disabled." }
+                    }
+                    label { class: "fin-label", r#for: "fin-inv-kind", "Type"
+                        select {
+                            id: "fin-inv-kind",
+                            value: "{kind_in}",
+                            onchange: move |event| kind_in.set(event.value()),
+                            option { value: "", "All types" }
+                            option { value: "receivable", "Receivables" }
+                            option { value: "payable", "Payables" }
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-inv-queue", "Queue"
+                        select {
+                            id: "fin-inv-queue",
+                            value: "{queue_in}",
+                            onchange: move |event| queue_in.set(event.value()),
+                            option { value: "", "All documents" }
+                            option { value: "open", "Open posted obligations" }
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-inv-asof", "Aging as of"
+                        input {
+                            id: "fin-inv-asof",
+                            r#type: "date",
+                            value: "{asof_in}",
+                            oninput: move |event| asof_in.set(event.value()),
+                        }
+                    }
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            onclick: move |_| apply_filters.call(()),
+                            "Apply filters"
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            onclick: move |_| clear_filters.call(()),
+                            "Clear filters"
+                        }
+                    }
                 }
                 if waiting {
                     p { class: "fin-muted", "Loading…" }
@@ -19059,6 +19392,66 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                 }
                 if let Some(error) = &more_error_now {
                     {fail_block(error, retry_more)}
+                }
+            }
+            section { class: "fin-card", aria_label: "Aging summary",
+                h2 { class: "fin-h2", "Aging summary" }
+                if applied_asof_now.is_empty() {
+                    p { class: "fin-muted", "Set an aging as-of date and apply the filters to see the aging summary." }
+                } else {
+                    p { class: "fin-muted", "Open posted obligations grouped by days overdue as of {applied_asof_now}. Amounts remain separated by currency." }
+                    if show_recv {
+                        h3 { class: "fin-h2", "Receivables aging" }
+                        if let Some(error) = &recv_error {
+                            {fail_block(error, retry_recv)}
+                        }
+                        if recv_error.is_none() && recv_rows.is_none() {
+                            p { class: "fin-muted", "Loading\u{2026}" }
+                        }
+                        if recv_legacy > 0 {
+                            p { class: "fin-muted", "{recv_legacy} legacy documents lack dated recognition or settlement journals. Retain opening-balance evidence before using these historical amounts for period close." }
+                        }
+                        if recv_rows.is_some() && recv_summary.is_empty() {
+                            p { class: "fin-muted", "No open receivables." }
+                        }
+                        div { class: "fin-rows",
+                            for item in recv_summary.clone() {
+                                div { class: "fin-row",
+                                    span {
+                                        span { class: "fin-row-title", "{item.bucket} \u{00b7} {item.currency}" }
+                                        span { class: "fin-row-sub", "Oldest due {item.oldest_due} \u{00b7} {item.count} documents" }
+                                    }
+                                    span { class: "fin-row-amount", "{money128(item.total_minor, &item.currency)}" }
+                                }
+                            }
+                        }
+                    }
+                    if show_pay {
+                        h3 { class: "fin-h2", "Payables aging" }
+                        if let Some(error) = &pay_error {
+                            {fail_block(error, retry_pay)}
+                        }
+                        if pay_error.is_none() && pay_rows.is_none() {
+                            p { class: "fin-muted", "Loading\u{2026}" }
+                        }
+                        if pay_legacy > 0 {
+                            p { class: "fin-muted", "{pay_legacy} legacy documents lack dated recognition or settlement journals. Retain opening-balance evidence before using these historical amounts for period close." }
+                        }
+                        if pay_rows.is_some() && pay_summary.is_empty() {
+                            p { class: "fin-muted", "No open payables." }
+                        }
+                        div { class: "fin-rows",
+                            for item in pay_summary.clone() {
+                                div { class: "fin-row",
+                                    span {
+                                        span { class: "fin-row-title", "{item.bucket} \u{00b7} {item.currency}" }
+                                        span { class: "fin-row-sub", "Oldest due {item.oldest_due} \u{00b7} {item.count} documents" }
+                                    }
+                                    span { class: "fin-row-amount", "{money128(item.total_minor, &item.currency)}" }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if let Some(id) = &want {
@@ -46767,6 +47160,317 @@ fn HotelDocumentRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id:
     }
 }
 
+#[allow(non_snake_case)]
+pub fn GroupEditions(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            GroupEditionsBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn GroupEditionsBodyView(port: AppPort, holding_slug: String) -> Element {
+    GroupEditionsBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn GroupEditionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let editions_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_group_editions().await }
+    });
+    let got = editions_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = editions_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Group reporting editions", &holding_slug)}
+            section { class: "fin-card", aria_label: "Group reporting editions",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(page) => match group_edition_denied_note(&page.access) {
+                        Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
+                        None => rsx! {
+                            if page.items.is_empty() {
+                                p { class: "fin-muted", "No group reporting editions yet." }
+                            }
+                            for edition in &page.items {
+                                p { class: "fin-muted", key: "{edition.id}",
+                                    "Edition {edition.edition} · {edition.start_date} to {edition.end_date} · {edition.currency} · {edition.status} · version {edition.version}"
+                                }
+                            }
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn GroupFinance(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            GroupFinanceBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn GroupFinanceBodyView(port: AppPort, holding_slug: String) -> Element {
+    GroupFinanceBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn GroupFinanceBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let group_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_group_finance_workspace().await }
+    });
+    let got = group_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = group_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Group finance", &holding_slug)}
+            section { class: "fin-card", aria_label: "Group finance",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(workspace) => {
+                        if !workspace.can_read() {
+                            rsx! { p { class: "fin-error", role: "alert", "Your role cannot view group finance." } }
+                        } else {
+                            rsx! {
+                                h2 { class: "fin-h2", "Intercompany transactions" }
+                                if workspace.transactions.is_empty() {
+                                    p { class: "fin-muted", "No intercompany transactions." }
+                                }
+                                for transaction in &workspace.transactions {
+                                    p { class: "fin-muted", key: "{transaction.id}",
+                                        "{transaction.reference} · {money(transaction.amount_minor, &transaction.currency)} · {transaction.status}"
+                                    }
+                                }
+                                h2 { class: "fin-h2", "Consolidation runs" }
+                                if workspace.runs.is_empty() {
+                                    p { class: "fin-muted", "No consolidation runs yet." }
+                                }
+                                for run in &workspace.runs {
+                                    p { class: "fin-muted", key: "{run.id}",
+                                        "{run.presentation_currency} · as of {run.as_of_date} · {run.status}"
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ThaiTax(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            ThaiTaxBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn ThaiTaxBodyView(port: AppPort, holding_slug: String) -> Element {
+    ThaiTaxBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ThaiTaxBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let identities_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_thai_tax_identity_workspace().await }
+    });
+    let second = port.clone();
+    let withholding_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.get_withholding_workspace(None).await }
+    });
+    let identities_got = identities_res.read();
+    let withholding_got = withholding_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut a = identities_res;
+        a.restart();
+        let mut b = withholding_res;
+        b.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Thai statutory identities", &holding_slug)}
+            section { class: "fin-card", aria_label: "Thai statutory identities",
+                match view((*identities_got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(identities) => {
+                        if !identities.access.read {
+                            rsx! { p { class: "fin-error", role: "alert", "Your role cannot view Thai tax identities." } }
+                        } else {
+                            rsx! {
+                                if identities.identities.is_empty() {
+                                    p { class: "fin-muted", "No Thai tax identities yet." }
+                                }
+                                for identity in &identities.identities {
+                                    p { class: "fin-muted", key: "{identity.id}",
+                                        "{identity.legal_name} · {identity.tax_id} · {identity.status}"
+                                    }
+                                }
+                                match view((*withholding_got).as_ref()) {
+                                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                                    View::Fail(error) => fail_block(error, retry),
+                                    View::Ready(withholding) => {
+                                        if !withholding.access.read {
+                                            rsx! { p { class: "fin-error", role: "alert", "Your role cannot view supplier withholding." } }
+                                        } else {
+                                            rsx! {
+                                                h2 { class: "fin-h2", "Supplier withholding work" }
+                                                if withholding.assessments.is_empty() {
+                                                    p { class: "fin-muted", "No withholding assessments." }
+                                                }
+                                                for assessment in &withholding.assessments {
+                                                    p { class: "fin-muted", key: "{assessment.id}",
+                                                        "{assessment.payment_number} · {assessment.status} · {assessment.form_kind}"
+                                                    }
+                                                }
+                                                h2 { class: "fin-h2", "Retained issued documents" }
+                                                if withholding.documents.is_empty() {
+                                                    p { class: "fin-muted", "No Thai tax documents have been issued in this Company." }
+                                                }
+                                                for document in &withholding.documents {
+                                                    p { class: "fin-muted", key: "{document.id}",
+                                                        "{document.document_number} · {document.issue_date} · edition {document.edition}"
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn ExpenseSetup(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            ExpenseSetupBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn ExpenseSetupBodyView(port: AppPort, holding_slug: String) -> Element {
+    ExpenseSetupBody(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn ExpenseSetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let setup_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_expense_setup_workspace().await }
+    });
+    let got = setup_res.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = setup_res;
+        r.restart();
+    });
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            {head("Expense posting setup", &holding_slug)}
+            section { class: "fin-card", aria_label: "Expense posting setup",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(workspace) => {
+                        if !workspace.access.read {
+                            rsx! { p { class: "fin-error", role: "alert", "Your role cannot view expense posting setup." } }
+                        } else {
+                            let configured = match workspace.configured {
+                                Some(true) => "yes",
+                                Some(false) => "no",
+                                None => "not reported",
+                            };
+                            let default_currency =
+                                workspace.default_currency.as_deref().unwrap_or("-");
+                            rsx! {
+                                if let Some(reason) = &workspace.unavailable_reason {
+                                    p { class: "fin-muted", role: "status", "{reason}" }
+                                }
+                                p { class: "fin-muted",
+                                    "Available {workspace.available} · Configured {configured} · Default currency {default_currency}"
+                                }
+                                if workspace.mapping_present {
+                                    p { class: "fin-muted", "Expense posting mapping is available." }
+                                } else {
+                                    p { class: "fin-muted", "No expense posting mapping returned." }
+                                }
+                                h2 { class: "fin-h2", "Charts" }
+                                if workspace.charts.is_empty() {
+                                    p { class: "fin-muted", "No charts returned." }
+                                }
+                                for chart in &workspace.charts {
+                                    p { class: "fin-muted", key: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                                }
+                                h2 { class: "fin-h2", "Accounts" }
+                                if workspace.accounts.is_empty() {
+                                    p { class: "fin-muted", "No accounts returned." }
+                                }
+                                for account in &workspace.accounts {
+                                    p { class: "fin-muted", key: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                }
+                                h2 { class: "fin-h2", "Periods" }
+                                if workspace.periods.is_empty() {
+                                    p { class: "fin-muted", "No periods returned." }
+                                }
+                                for period in &workspace.periods {
+                                    p { class: "fin-muted", key: "{period.id}", "{period.name} · {period.start_date} to {period.end_date} · {period.state}" }
+                                }
+                                h2 { class: "fin-h2", "Rates" }
+                                if workspace.rates.is_empty() {
+                                    p { class: "fin-muted", "No rates returned." }
+                                }
+                                for rate in &workspace.rates {
+                                    p { class: "fin-muted", key: "{rate.id}", "{rate.currency} · {rate.effective_date} · {rate.currency_per_usd} per USD" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FinanceTab {
     Home,
@@ -47344,6 +48048,8 @@ mod review_tests {
                 total_minor: 500,
                 currency: "THB".to_owned(),
                 state: state.to_owned(),
+                due_date: None,
+                outstanding_minor: None,
             },
             version,
             kind: kind.to_owned(),
@@ -47427,6 +48133,8 @@ mod review_tests {
             total_minor: 0,
             currency: "THB".to_owned(),
             state: "draft".to_owned(),
+            due_date: None,
+            outstanding_minor: None,
         };
         let merged = merge_invoices(
             &[inv("a"), inv("b")],
@@ -54136,6 +54844,8 @@ mod review_tests {
             total_minor: 100,
             currency: "THB".to_owned(),
             state: state.to_owned(),
+            due_date: None,
+            outstanding_minor: None,
         };
         assert!(invoice_matches(TodayFilter::InvoiceDraft, &invoice("draft")));
         assert!(!invoice_matches(TodayFilter::InvoiceDraft, &invoice("posted")));
@@ -54172,6 +54882,102 @@ mod review_tests {
         assert!(TodayFilter::InvoiceReceivableOpen
             .line()
             .is_some_and(|line| line.contains("does not separate receivable")));
+    }
+
+    #[test]
+    fn invoice_list_filters_combine_today_defaults_with_user_inputs() {
+        let draft = invoice_list_filters_for(TodayFilter::InvoiceDraft, " ac ", "", "", "", None);
+        assert_eq!(draft.q, "ac");
+        assert_eq!(draft.status, "draft");
+        let overridden = invoice_list_filters_for(
+            TodayFilter::InvoiceDraft,
+            "",
+            "posted",
+            "",
+            "",
+            Some("ch1"),
+        );
+        assert_eq!(overridden.status, "posted");
+        assert_eq!(overridden.chart_id.as_deref(), Some("ch1"));
+        let recv_open =
+            invoice_list_filters_for(TodayFilter::InvoiceReceivableOpen, "", "", "", "", None);
+        assert_eq!(recv_open.queue, "open");
+        assert_eq!(recv_open.kind, "receivable");
+        let pay_open =
+            invoice_list_filters_for(TodayFilter::InvoicePayableOpen, "", "", "receivable", "", None);
+        assert_eq!(pay_open.queue, "open");
+        assert_eq!(pay_open.kind, "receivable");
+        let plain = invoice_list_filters_for(TodayFilter::All, "  ", "", "", "", Some("  "));
+        assert!(plain.is_empty());
+        assert!(invoice_today_restricts(TodayFilter::InvoiceDraft, &draft));
+        assert!(!invoice_today_restricts(
+            TodayFilter::InvoiceDraft,
+            &overridden
+        ));
+        assert!(invoice_today_restricts(
+            TodayFilter::InvoiceReceivableOpen,
+            &recv_open
+        ));
+        assert!(!invoice_today_restricts(TodayFilter::All, &recv_open));
+    }
+
+    #[test]
+    fn invoice_row_shows_due_and_outstanding_when_present() {
+        let invoice = Invoice {
+            id: "inv1".to_owned(),
+            number: "INV-1".to_owned(),
+            counterparty: "Acme".to_owned(),
+            total_minor: 186_400,
+            currency: "THB".to_owned(),
+            state: "posted".to_owned(),
+            due_date: Some("2026-05-01".to_owned()),
+            outstanding_minor: Some(50_000),
+        };
+        let row = invoice_row(&invoice);
+        assert_eq!(
+            row.sub,
+            "Acme \u{00b7} posted \u{00b7} Due 2026-05-01 \u{00b7} Outstanding 500.00 THB"
+        );
+        assert_eq!(row.amount, "1,864.00 THB");
+        let bare = Invoice {
+            due_date: None,
+            outstanding_minor: None,
+            ..invoice
+        };
+        assert_eq!(invoice_row(&bare).sub, "Acme \u{00b7} posted");
+    }
+
+    #[test]
+    fn aging_summary_groups_by_bucket_and_currency() {
+        let row = |bucket: &str, currency: &str, due_date: &str, amount: i64, legacy: bool| {
+            InvoiceAgingRow {
+                id: format!("{bucket}-{currency}-{due_date}"),
+                number: "INV".to_owned(),
+                counterparty: "Acme".to_owned(),
+                currency: currency.to_owned(),
+                due_date: due_date.to_owned(),
+                bucket: bucket.to_owned(),
+                outstanding_minor: amount,
+                legacy_date_evidence: legacy,
+            }
+        };
+        let rows = vec![
+            row("31-60", "THB", "2026-04-10", 300, false),
+            row("31-60", "THB", "2026-04-01", 200, true),
+            row("31-60", "USD", "2026-04-05", 50, false),
+            row("current", "THB", "2026-05-20", 900, false),
+        ];
+        let summary = aging_summary(&rows);
+        assert_eq!(summary.len(), 3);
+        assert_eq!(summary[0].bucket, "31-60");
+        assert_eq!(summary[0].currency, "THB");
+        assert_eq!(summary[0].count, 2);
+        assert_eq!(summary[0].total_minor, 500);
+        assert_eq!(summary[0].oldest_due, "2026-04-01");
+        assert_eq!(summary[1].currency, "USD");
+        assert_eq!(summary[2].bucket, "current");
+        assert_eq!(aging_legacy_count(&rows), 1);
+        assert!(aging_summary(&[]).is_empty());
     }
 
     #[test]
@@ -58054,6 +58860,8 @@ mod exit_next_map_record_tests {
                 total_minor: 1070_00,
                 currency: "THB".to_owned(),
                 state: "posted".to_owned(),
+                due_date: None,
+                outstanding_minor: None,
             },
             version: 2,
             kind: "receivable".to_owned(),

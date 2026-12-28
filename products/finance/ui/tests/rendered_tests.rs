@@ -1202,6 +1202,8 @@ fn sample_invoice_detail() -> InvoiceDetail {
             total_minor: 186_400,
             currency: "THB".to_owned(),
             state: "paid".to_owned(),
+            due_date: None,
+            outstanding_minor: None,
         },
         version: 2,
         kind: "receivable".to_owned(),
@@ -1694,6 +1696,8 @@ impl Fake {
                     total_minor: 5_000,
                     currency: "THB".to_owned(),
                     state: "draft".to_owned(),
+                    due_date: None,
+                    outstanding_minor: None,
                 },
             ],
             journals: vec![journal_detail.journal.clone()],
@@ -1929,6 +1933,14 @@ impl Fake {
 }
 
 impl FinancePort for Fake {
+    fn list_invoices_filtered<'a>(
+        &'a self,
+        _filters: &'a erpx_finance_product_ui::port::InvoiceListFilters,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, InvoicePage> {
+        self.list_invoices(cursor)
+    }
+
     fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
         let page = InvoicePage {
             items: self.invoices.clone(),

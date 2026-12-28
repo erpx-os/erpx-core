@@ -232,6 +232,8 @@ impl Mock {
                     total_minor: 186_400,
                     currency: "THB".to_owned(),
                     state: "paid".to_owned(),
+                    due_date: None,
+                    outstanding_minor: None,
                 },
                 Invoice {
                     id: "inv2".to_owned(),
@@ -240,6 +242,8 @@ impl Mock {
                     total_minor: 5_000,
                     currency: "THB".to_owned(),
                     state: "draft".to_owned(),
+                    due_date: None,
+                    outstanding_minor: None,
                 },
             ],
             journals: vec![Journal {
@@ -1609,6 +1613,8 @@ fn invoice_detail(state: &str) -> InvoiceDetail {
             total_minor: 500,
             currency: "THB".to_owned(),
             state: state.to_owned(),
+            due_date: None,
+            outstanding_minor: None,
         },
         version: 3,
         kind: "receivable".to_owned(),
@@ -2515,6 +2521,8 @@ fn merge_pages_dedupe_by_id() {
         total_minor: 100,
         currency: "THB".to_owned(),
         state: "paid".to_owned(),
+        due_date: None,
+        outstanding_minor: None,
     };
     let b = Invoice {
         id: "inv2".to_owned(),
@@ -2523,6 +2531,8 @@ fn merge_pages_dedupe_by_id() {
         total_minor: 200,
         currency: "THB".to_owned(),
         state: "draft".to_owned(),
+        due_date: None,
+        outstanding_minor: None,
     };
     let c = Invoice {
         id: "inv3".to_owned(),
@@ -2531,6 +2541,8 @@ fn merge_pages_dedupe_by_id() {
         total_minor: 300,
         currency: "THB".to_owned(),
         state: "draft".to_owned(),
+        due_date: None,
+        outstanding_minor: None,
     };
     let merged = merge_invoices(&[a.clone()], &[b.clone()], &[a, b, c]);
     assert_eq!(merged.len(), 2);
@@ -7032,13 +7044,16 @@ fn invoice_documents_allowed_and_rejects_wrong_id_and_tenant() {
     assert!(case_has(&allowed_list, "1,864.00 THB"));
     assert!(!case_has(&allowed_list, "Invoice not found"));
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "GET");
-    assert_eq!(
-        calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices"
-    );
-    assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().any(|call| call.1.ends_with("/finance/charts")));
+    let invoice_call = calls
+        .iter()
+        .find(|call| {
+            call.1 == "http://127.0.0.1:4100/api/v1/holdings/acme/finance/invoices"
+        })
+        .expect("invoice list call");
+    assert_eq!(invoice_call.0, "GET");
+    assert_eq!(header(&invoice_call.2, "x-erpx-context-company"), Some("co1"));
     let record_body = r#"{"data":{"invoice":{"id":"inv1","invoice_number":"INV-1","status":"paid","total_minor":186400,"currency":"THB","party_name":"Acme","version":2,"kind":"receivable","source_type":"standalone"}},"context":{"permissions":["finance.read"]}}"#;
     let allowed_record = render_inv(inv_record_root, http(Rec::new(200, record_body)), "acme", "inv1");
     assert!(case_has(&allowed_record, "Finance · acme"));

@@ -12,12 +12,16 @@ use erpx_finance_product_ui::{
     BankMatchGroupRecord,
     BankReconciliation, BookMappings, BankTransactionRecord, BusinessBillRecord, CashForecastRecord,
     CollectionCaseRecord,
-    CalculationRunRecordPaneSection, ContractRecord, ExpenseNew, FinanceApp, FinanceHome, FinancePort, FinanceTab,
+    BookAdjustments, CalculationRunRecordPaneSection, Collections, ContractRecord, Contracts,
+    DueDrafts, Engines, ExpenseNew, ExpenseSetup,
+    FinanceApp, FinanceHome, FinancePort, FinanceTab, GroupEditions, GroupFinance, Instruments,
+    ThaiTax,
     InstrumentRunRecord,
     FinanceAccountRecordSection, FixedAssetRecord, FixedAssets, HttpFinancePort, InvoiceList, InvoiceRecordSection,
     JournalCreate, JournalList,
     JournalRecord,
-    PaymentList, PaymentRecord, RefundList, RefundRecord, Reports, Sales, SalesReceiptRecord,
+    PaymentList, PaymentRecord, RefundList, RefundRecord, Reports, Sales, SalesNew,
+    SalesReceiptRecord,
     SalesSettings, Setup, TaxCorrectionRecord, TaxPackages,
     TaxEntryRecord, TaxPackageRecord, TodayScreen, finance_tab, record_section,
 };
@@ -76,6 +80,7 @@ enum Screen {
     Journals,
     NewJournal,
     NewExpense,
+    NewInvoice,
     Expense,
     Journal,
     Bank,
@@ -129,12 +134,22 @@ enum Screen {
     CalculationRun,
     SupplierBatch,
     SupplierBatches,
+    BookAdjustments,
+    Engines,
+    DueDrafts,
+    Collections,
+    Contracts,
+    Instruments,
+    GroupFinance,
+    GroupEditions,
+    ThaiTax,
+    ExpenseSetup,
     RoleChoice,
     Launch,
 }
 
 impl Screen {
-    fn all() -> [Screen; 61] {
+    fn all() -> [Screen; 72] {
         [
             Screen::Home,
             Screen::Today,
@@ -197,6 +212,17 @@ impl Screen {
             Screen::CalculationRun,
             Screen::Books,
             Screen::Expense,
+            Screen::BookAdjustments,
+            Screen::Engines,
+            Screen::DueDrafts,
+            Screen::Collections,
+            Screen::Contracts,
+            Screen::Instruments,
+            Screen::GroupFinance,
+            Screen::GroupEditions,
+            Screen::ThaiTax,
+            Screen::ExpenseSetup,
+            Screen::NewInvoice,
         ]
     }
 
@@ -263,6 +289,17 @@ impl Screen {
             Screen::InstrumentRun => "fin-instrument-run",
             Screen::CalculationRun => "fin-calculation-run",
             Screen::SupplierBatches => "fin-supplier-batches",
+            Screen::BookAdjustments => "fin-book-adjustments",
+            Screen::Engines => "fin-engines",
+            Screen::DueDrafts => "fin-due-drafts",
+            Screen::Collections => "fin-collections",
+            Screen::Contracts => "fin-contracts",
+            Screen::Instruments => "fin-instruments",
+            Screen::GroupFinance => "fin-group",
+            Screen::GroupEditions => "fin-group-editions",
+            Screen::ThaiTax => "fin-thai-tax",
+            Screen::ExpenseSetup => "fin-expense-setup",
+            Screen::NewInvoice => "fin-new-invoice",
             Screen::RoleChoice => "fin-role-choice",
             Screen::Launch => "fin-launch",
         }
@@ -331,6 +368,17 @@ impl Screen {
             Screen::InstrumentRun => "Instrument run",
             Screen::CalculationRun => "Calculation run",
             Screen::SupplierBatches => "Supplier batches",
+            Screen::BookAdjustments => "Book adjustments",
+            Screen::Engines => "Calculations",
+            Screen::DueDrafts => "Due drafts",
+            Screen::Collections => "Collections",
+            Screen::Contracts => "Contracts",
+            Screen::Instruments => "Instruments",
+            Screen::GroupFinance => "Group finance",
+            Screen::GroupEditions => "Group editions",
+            Screen::ThaiTax => "Thai tax",
+            Screen::ExpenseSetup => "Expense setup",
+            Screen::NewInvoice => "New invoice",
             Screen::RoleChoice => "Work role",
             Screen::Launch => "Launch",
         }
@@ -455,6 +503,12 @@ fn section_screen(name: &str) -> Option<Screen> {
         FinanceTab::Setup => Screen::Setup,
         FinanceTab::Books => Screen::Books,
         FinanceTab::FixedAssets => Screen::FixedAssets,
+        FinanceTab::DueDrafts => Screen::DueDrafts,
+        FinanceTab::BookAdjustments => Screen::BookAdjustments,
+        FinanceTab::Engines => Screen::Engines,
+        FinanceTab::Instruments => Screen::Instruments,
+        FinanceTab::Collections => Screen::Collections,
+        FinanceTab::Contracts => Screen::Contracts,
         _ => return None,
     })
 }
@@ -525,7 +579,8 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             }
             return role_entry_for(slug, Some(query));
         }
-        let entry = entry_for_documents_invoice(path, slug)
+        let entry = entry_for_invoices_new(path, slug, query)
+            .or_else(|| entry_for_documents_invoice(path, slug))
             .or_else(|| entry_for_cash_payment_refund(path, slug))
             .or_else(|| entry_for_business_record(path, slug))
             .or_else(|| entry_for_cash_record(path, slug))
@@ -535,8 +590,12 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             .or_else(|| entry_for_finance_plan(path, slug))
             .or_else(|| entry_for_finance_group_pair(path, slug))
             .or_else(|| entry_for_supplier_batch(path, slug))
+            .or_else(|| entry_for_accounting_lists(path, slug))
+            .or_else(|| entry_for_document_lists(path, slug))
+            .or_else(|| entry_for_collections_list(path, slug))
             .or_else(|| entry_for_group_edition(path, slug))
             .or_else(|| entry_for_sales(path, slug))
+            .or_else(|| entry_for_group_lists(path, slug))
             .or_else(|| entry_for_group_edition_source(path, slug))
             .or_else(|| entry_for_expense_record(path, slug))
             .or_else(|| entry_for_expense_new(path, slug))
@@ -554,6 +613,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             .or_else(|| entry_for_thai_document(path, slug))
             .or_else(|| entry_for_setup_policy(path, slug))
             .or_else(|| entry_for_setup_index(path, slug))
+            .or_else(|| entry_for_setup_lists(path, slug))
             .or_else(|| entry_for_today_index(path, slug))
             .or_else(|| entry_for_reports_index(path, slug))
             .or_else(|| entry_for_journal_record(path, slug))
@@ -586,9 +646,24 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if parts[0] != "" || parts[1] != "finance" || parts[2] != slug {
             return Entry::Unavailable;
         }
+        if parts[3] == "invoices" {
+            match invoices_new_query(query) {
+                InvoicesNew::Yes => return Entry::Section(Screen::NewInvoice),
+                InvoicesNew::Bad => return Entry::Unavailable,
+                InvoicesNew::No => {}
+            }
+        }
         return section_screen(parts[3]).map_or(Entry::Unavailable, Entry::Section);
     }
     if parts.get(3) == Some(&"reports") && parts.get(4) == Some(&"group-editions") {
+        if parts.len() == 5
+            && parts[0] == ""
+            && parts[1] == "finance"
+            && parts[2] == slug
+            && seg_ok(slug)
+        {
+            return Entry::Section(Screen::GroupEditions);
+        }
         if parts.len() != 8
             || parts[0] != ""
             || parts[1] != "finance"
@@ -671,7 +746,11 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return Entry::Unavailable;
         }
         if parts.len() == 5 {
-            return Entry::Section(Screen::Invoices);
+            return match invoices_new_query(query) {
+                InvoicesNew::Yes => Entry::Section(Screen::NewInvoice),
+                InvoicesNew::Bad => Entry::Unavailable,
+                InvoicesNew::No => Entry::Section(Screen::Invoices),
+            };
         }
         let id = parts[5];
         if id.trim() != id || !id_ok(id) {
@@ -744,6 +823,8 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             ("sales", 6, Some("settings")) if !slug.is_empty() => {
                 Entry::Section(Screen::SalesSettings)
             }
+            ("due-drafts", 5, None) if !slug.is_empty() => Entry::Section(Screen::DueDrafts),
+            ("contracts", 5, None) if !slug.is_empty() => Entry::Section(Screen::Contracts),
             _ => Entry::Unavailable,
         };
     }
@@ -753,6 +834,8 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
                 Entry::Section(Screen::Setup)
             }
             (5, "books") if !slug.is_empty() => Entry::Section(Screen::Books),
+            (5, "thai-tax") if !slug.is_empty() => Entry::Section(Screen::ThaiTax),
+            (5, "expenses") if !slug.is_empty() => Entry::Section(Screen::ExpenseSetup),
             _ => Entry::Unavailable,
         };
     }
@@ -768,6 +851,25 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             Entry::Section(Screen::TodayWaiting)
         } else {
             Entry::Unavailable
+        };
+    }
+    if parts.len() == 5 && parts[3] == "accounting" && !slug.is_empty() {
+        return match parts[4] {
+            "book-adjustments" => Entry::Section(Screen::BookAdjustments),
+            "engines" => Entry::Section(Screen::Engines),
+            "instruments" => Entry::Section(Screen::Instruments),
+            _ => Entry::Unavailable,
+        };
+    }
+    if parts.len() == 5 && parts[3] == "cash" && parts[4] == "collections" && !slug.is_empty() {
+        return Entry::Section(Screen::Collections);
+    }
+    if parts.len() == 5 && parts[3] == "reports" && !slug.is_empty() {
+        return match parts[4] {
+            "company" => Entry::Section(Screen::Reports),
+            "group" => Entry::Section(Screen::GroupFinance),
+            "group-editions" => Entry::Section(Screen::GroupEditions),
+            _ => Entry::Unavailable,
         };
     }
     let id = parts[4];
@@ -1424,6 +1526,26 @@ fn entry_for_setup_index(path: &str, slug: &str) -> Option<Entry> {
     Some(Entry::Unavailable)
 }
 
+fn entry_for_setup_lists(path: &str, slug: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = holdings_finance_at(&parts, true)?;
+    let screen = match (
+        parts.get(at + 1).copied(),
+        parts.get(at + 2).copied(),
+    ) {
+        (Some("setup"), Some("thai-tax")) => Screen::ThaiTax,
+        (Some("setup"), Some("expenses")) => Screen::ExpenseSetup,
+        _ => return None,
+    };
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    if parts.len() != at + 3 {
+        return Some(Entry::Unavailable);
+    }
+    Some(Entry::Section(screen))
+}
+
 fn entry_for_today_index(path: &str, slug: &str) -> Option<Entry> {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() < 4 || parts.get(1) != Some(&"holdings") {
@@ -1527,10 +1649,13 @@ fn entry_for_reports_index(path: &str, slug: &str) -> Option<Entry> {
     if parts[2] != slug || !seg_ok(slug) {
         return Some(Entry::Unavailable);
     }
-    if parts.len() != at + 2 {
-        return Some(Entry::Unavailable);
+    if parts.len() == at + 2 {
+        return Some(Entry::Section(Screen::Reports));
     }
-    Some(Entry::Section(Screen::Reports))
+    if parts.len() == at + 3 && parts[at + 2] == "company" {
+        return Some(Entry::Section(Screen::Reports));
+    }
+    Some(Entry::Unavailable)
 }
 
 fn entry_for_record_catch_all(path: &str, slug: &str) -> Option<Entry> {
@@ -1786,6 +1911,40 @@ fn entry_for_sales(path: &str, slug: &str) -> Option<Entry> {
     } else {
         Entry::Unavailable
     })
+}
+
+fn entry_for_group_lists(path: &str, slug: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts.windows(3).any(|w| {
+        w[0] == "finance" && w[1] == "reports" && matches!(w[2], "group" | "group-editions")
+    });
+    if !candidate {
+        return None;
+    }
+    let Some(finance_at) = holdings_finance_at(&parts, true) else {
+        return Some(Entry::Unavailable);
+    };
+    let screen = match (
+        parts.get(finance_at + 1).copied(),
+        parts.get(finance_at + 2).copied(),
+    ) {
+        (Some("reports"), Some("group")) => Screen::GroupFinance,
+        (Some("reports"), Some("group-editions")) => Screen::GroupEditions,
+        _ => return Some(Entry::Unavailable),
+    };
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    if parts.len() == finance_at + 3 {
+        return Some(Entry::Section(screen));
+    }
+    if screen == Screen::GroupEditions
+        && parts.len() == finance_at + 6
+        && parts.get(finance_at + 4) == Some(&"source")
+    {
+        return None;
+    }
+    Some(Entry::Unavailable)
 }
 
 fn entry_for_group_edition_source(path: &str, slug: &str) -> Option<Entry> {
@@ -2418,6 +2577,83 @@ fn entry_for_fixed_asset_record(path: &str, slug: &str) -> Option<Entry> {
     Some(Entry::Link(Link::FixedAsset(id.to_owned())))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InvoicesNew {
+    No,
+    Yes,
+    Bad,
+}
+
+fn invoices_new_query(query: &str) -> InvoicesNew {
+    let mut new_value: Option<&str> = None;
+    let mut kind_value: Option<&str> = None;
+    let mut bad = false;
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = part.split_once('=') else {
+            bad = true;
+            continue;
+        };
+        if value.is_empty() || value.len() > 200 {
+            bad = true;
+        }
+        match key {
+            "new" => {
+                if new_value.is_some() {
+                    bad = true;
+                }
+                new_value = Some(value);
+            }
+            "kind" => {
+                if kind_value.is_some() {
+                    bad = true;
+                }
+                kind_value = Some(value);
+            }
+            "q" | "status" | "queue" | "chartId" | "asOf" | "cursor" => {}
+            _ => {
+                bad = true;
+            }
+        }
+    }
+    match new_value {
+        None => InvoicesNew::No,
+        Some("1") if !bad && kind_value.is_none_or(|kind| kind == "receivable") => {
+            InvoicesNew::Yes
+        }
+        Some(_) => InvoicesNew::Bad,
+    }
+}
+
+fn entry_for_invoices_new(path: &str, slug: &str, query: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts
+        .windows(2)
+        .any(|w| w[0] == "documents" && w[1] == "invoices");
+    if !candidate {
+        return None;
+    }
+    let finance_at = holdings_finance_at(&parts, true)?;
+    if parts.get(finance_at + 1) != Some(&"documents")
+        || parts.get(finance_at + 2) != Some(&"invoices")
+    {
+        return None;
+    }
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return None;
+    }
+    if parts.len() != finance_at + 3 {
+        return None;
+    }
+    match invoices_new_query(query) {
+        InvoicesNew::Yes => Some(Entry::Section(Screen::NewInvoice)),
+        InvoicesNew::Bad => Some(Entry::Unavailable),
+        InvoicesNew::No => None,
+    }
+}
+
 fn entry_for_documents_invoice(path: &str, slug: &str) -> Option<Entry> {
     let parts: Vec<&str> = path.split('/').collect();
     let candidate = parts
@@ -2707,6 +2943,89 @@ fn entry_for_supplier_batch(path: &str, slug: &str) -> Option<Entry> {
         Err(()) => return Some(Entry::Unavailable),
     };
     Some(Entry::Link(Link::SupplierBatch(id)))
+}
+
+fn entry_for_accounting_lists(path: &str, slug: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts.windows(2).any(|w| {
+        w[0] == "accounting"
+            && matches!(w[1], "book-adjustments" | "engines" | "instruments")
+    });
+    if !candidate {
+        return None;
+    }
+    let Some(finance_at) = holdings_finance_at(&parts, true) else {
+        return Some(Entry::Unavailable);
+    };
+    let screen = match (
+        parts.get(finance_at + 1).copied(),
+        parts.get(finance_at + 2).copied(),
+    ) {
+        (Some("accounting"), Some("book-adjustments")) => Screen::BookAdjustments,
+        (Some("accounting"), Some("engines")) => Screen::Engines,
+        (Some("accounting"), Some("instruments")) => Screen::Instruments,
+        _ => return Some(Entry::Unavailable),
+    };
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    if parts.len() != finance_at + 3 {
+        return Some(Entry::Unavailable);
+    }
+    Some(Entry::Section(screen))
+}
+
+fn entry_for_document_lists(path: &str, slug: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts
+        .windows(2)
+        .any(|w| w[0] == "documents" && matches!(w[1], "due-drafts" | "contracts"));
+    if !candidate {
+        return None;
+    }
+    let Some(finance_at) = holdings_finance_at(&parts, true) else {
+        return Some(Entry::Unavailable);
+    };
+    let screen = match (
+        parts.get(finance_at + 1).copied(),
+        parts.get(finance_at + 2).copied(),
+    ) {
+        (Some("documents"), Some("due-drafts")) => Screen::DueDrafts,
+        (Some("documents"), Some("contracts")) => Screen::Contracts,
+        _ => return Some(Entry::Unavailable),
+    };
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    if parts.len() != finance_at + 3 {
+        return Some(Entry::Unavailable);
+    }
+    Some(Entry::Section(screen))
+}
+
+fn entry_for_collections_list(path: &str, slug: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts
+        .windows(2)
+        .any(|w| w[0] == "cash" && w[1] == "collections");
+    if !candidate {
+        return None;
+    }
+    let Some(finance_at) = holdings_finance_at(&parts, true) else {
+        return Some(Entry::Unavailable);
+    };
+    if parts.get(finance_at + 1) != Some(&"cash")
+        || parts.get(finance_at + 2) != Some(&"collections")
+    {
+        return Some(Entry::Unavailable);
+    }
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    if parts.len() != finance_at + 3 {
+        return Some(Entry::Unavailable);
+    }
+    Some(Entry::Section(Screen::Collections))
 }
 
 fn entry_for_group_edition(path: &str, slug: &str) -> Option<Entry> {
@@ -3091,6 +3410,11 @@ fn NewJournalView(port: Port, slug: String) -> Element {
 #[component]
 fn NewExpenseView(port: Port, slug: String) -> Element {
     ExpenseNew(port.0, slug)
+}
+
+#[component]
+fn NewInvoiceView(port: Port, slug: String) -> Element {
+    SalesNew(port.0, slug)
 }
 
 #[component]
@@ -3615,11 +3939,61 @@ fn BooksView(port: Port, slug: String) -> Element {
 }
 
 #[component]
+fn BookAdjustmentsView(port: Port, slug: String) -> Element {
+    BookAdjustments(port.0, slug)
+}
+
+#[component]
+fn EnginesView(port: Port, slug: String) -> Element {
+    Engines(port.0, slug)
+}
+
+#[component]
+fn DueDraftsView(port: Port, slug: String) -> Element {
+    DueDrafts(port.0, slug)
+}
+
+#[component]
+fn CollectionsView(port: Port, slug: String) -> Element {
+    Collections(port.0, slug)
+}
+
+#[component]
+fn ContractsView(port: Port, slug: String) -> Element {
+    Contracts(port.0, slug)
+}
+
+#[component]
+fn InstrumentsView(port: Port, slug: String) -> Element {
+    Instruments(port.0, slug)
+}
+
+#[component]
+fn GroupFinanceView(port: Port, slug: String) -> Element {
+    GroupFinance(port.0, slug)
+}
+
+#[component]
+fn GroupEditionsView(port: Port, slug: String) -> Element {
+    GroupEditions(port.0, slug)
+}
+
+#[component]
+fn ThaiTaxView(port: Port, slug: String) -> Element {
+    ThaiTax(port.0, slug)
+}
+
+#[component]
+fn ExpenseSetupView(port: Port, slug: String) -> Element {
+    ExpenseSetup(port.0, slug)
+}
+
+#[component]
 fn AppView(port: Port, slug: String) -> Element {
     FinanceApp(port.0, slug)
 }
 
-const SCREEN_TAB_IDS: [&str; 61] = [
+const SCREEN_TAB_IDS: [&str; 72] = [
     "fx-fin-launcher-tab-0",
     "fx-fin-launcher-tab-1",
     "fx-fin-launcher-tab-2",
@@ -3681,6 +4055,17 @@ const SCREEN_TAB_IDS: [&str; 61] = [
     "fx-fin-launcher-tab-58",
     "fx-fin-launcher-tab-59",
     "fx-fin-launcher-tab-60",
+    "fx-fin-launcher-tab-61",
+    "fx-fin-launcher-tab-62",
+    "fx-fin-launcher-tab-63",
+    "fx-fin-launcher-tab-64",
+    "fx-fin-launcher-tab-65",
+    "fx-fin-launcher-tab-66",
+    "fx-fin-launcher-tab-67",
+    "fx-fin-launcher-tab-68",
+    "fx-fin-launcher-tab-69",
+    "fx-fin-launcher-tab-70",
+    "fx-fin-launcher-tab-71",
 ];
 
 fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
@@ -5224,6 +5609,11 @@ pub fn FinanceStandalone() -> Element {
                 NewExpenseView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::NewInvoice => rsx! {
+            div { key: "{Screen::NewInvoice.key()}-{stamp}",
+                NewInvoiceView { port: view.clone(), slug: slug.clone() }
+            }
+        },
         Screen::Journal => rsx! {
             { lookup("Journal", "Open journal", journal_text, journal_id) }
             if let Some(id) = &open_journal {
@@ -5612,6 +6002,56 @@ pub fn FinanceStandalone() -> Element {
                 SupplierBatchesView { port: view.clone(), slug: slug.clone() }
             }
         },
+        Screen::BookAdjustments => rsx! {
+            div { key: "{Screen::BookAdjustments.key()}-{stamp}",
+                BookAdjustmentsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Engines => rsx! {
+            div { key: "{Screen::Engines.key()}-{stamp}",
+                EnginesView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::DueDrafts => rsx! {
+            div { key: "{Screen::DueDrafts.key()}-{stamp}",
+                DueDraftsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Collections => rsx! {
+            div { key: "{Screen::Collections.key()}-{stamp}",
+                CollectionsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Contracts => rsx! {
+            div { key: "{Screen::Contracts.key()}-{stamp}",
+                ContractsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::Instruments => rsx! {
+            div { key: "{Screen::Instruments.key()}-{stamp}",
+                InstrumentsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::GroupFinance => rsx! {
+            div { key: "{Screen::GroupFinance.key()}-{stamp}",
+                GroupFinanceView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::GroupEditions => rsx! {
+            div { key: "{Screen::GroupEditions.key()}-{stamp}",
+                GroupEditionsView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ThaiTax => rsx! {
+            div { key: "{Screen::ThaiTax.key()}-{stamp}",
+                ThaiTaxView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::ExpenseSetup => rsx! {
+            div { key: "{Screen::ExpenseSetup.key()}-{stamp}",
+                ExpenseSetupView { port: view.clone(), slug: slug.clone() }
+            }
+        },
         Screen::RoleChoice => rsx! {
             match &role_now {
                 Some(role) if role.company == context.company() => rsx! {
@@ -5690,7 +6130,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 61);
+        assert_eq!(all.len(), 72);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -9432,6 +9872,46 @@ mod screen_tests {
     }
 
     #[test]
+    fn invoices_new_query_opens_create_only_for_valid_new_links() {
+        let create = Entry::Section(Screen::NewInvoice);
+        let list = Entry::Section(Screen::Invoices);
+        for raw in [
+            "/holdings/acme/finance/documents/invoices?new=1",
+            "/holdings/acme/finance/documents/invoices?new=1&kind=receivable",
+            "/holdings/acme/finance/documents/invoices?q=ac&status=draft&new=1",
+            "/holdings/acme/branches/bangkok/finance/documents/invoices?new=1",
+            "/finance/acme/documents/invoices?new=1",
+            "/finance/acme/invoices?new=1",
+            "/finance/acme/invoices?kind=receivable&new=1",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), create, "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/finance/documents/invoices",
+            "/holdings/acme/finance/documents/invoices?status=draft",
+            "/finance/acme/documents/invoices?status=draft",
+            "/finance/acme/invoices",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), list, "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/finance/documents/invoices?new=2",
+            "/holdings/acme/finance/documents/invoices?new=1&kind=payable",
+            "/holdings/acme/finance/documents/invoices?new=1&new=1",
+            "/holdings/acme/finance/documents/invoices?new=1&bogus=x",
+            "/finance/acme/documents/invoices?new=1&kind=payable",
+            "/finance/acme/invoices?new=2",
+            "/finance/acme/invoices?new=1&kind=payable",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn canonical_short_documents_invoice_links_open_typed_invoice_in_matching_workspace() {
         let invoice = Entry::Link(Link::Invoice("inv-1".to_owned(), "overview".to_owned()));
         let section = Entry::Section(Screen::Invoices);
@@ -11268,6 +11748,10 @@ mod screen_tests {
         );
         assert_eq!(
             entry_for("acme", Some("/holdings/acme/finance/reports/company".to_owned())),
+            Entry::Section(Screen::Reports)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/finance/reports/company/extra".to_owned())),
             Entry::Unavailable
         );
         assert_eq!(
@@ -11283,6 +11767,99 @@ mod screen_tests {
             follow(&Entry::Unavailable, &valid),
             Some((Screen::Setup, None))
         );
+    }
+
+    #[test]
+    fn canonical_list_indexes_open_sections_in_matching_workspace() {
+        for (raw, screen) in [
+            ("/holdings/acme/finance/accounting/book-adjustments", Screen::BookAdjustments),
+            ("/holdings/acme/@record/finance/accounting/book-adjustments", Screen::BookAdjustments),
+            ("/holdings/acme/branches/bangkok/finance/accounting/engines", Screen::Engines),
+            ("/holdings/acme/departments/sales/finance/accounting/instruments", Screen::Instruments),
+            ("/holdings/acme/finance/documents/due-drafts", Screen::DueDrafts),
+            ("/holdings/acme/finance/documents/contracts", Screen::Contracts),
+            ("/holdings/acme/finance/cash/collections", Screen::Collections),
+            ("/holdings/acme/finance/reports/group", Screen::GroupFinance),
+            ("/holdings/acme/finance/reports/group-editions", Screen::GroupEditions),
+            ("/holdings/acme/finance/setup/thai-tax", Screen::ThaiTax),
+            ("/holdings/acme/finance/setup/expenses", Screen::ExpenseSetup),
+            ("/finance/acme/book-adjustments", Screen::BookAdjustments),
+            ("/finance/acme/engines", Screen::Engines),
+            ("/finance/acme/instruments", Screen::Instruments),
+            ("/finance/acme/due-drafts", Screen::DueDrafts),
+            ("/finance/acme/collections", Screen::Collections),
+            ("/finance/acme/contracts", Screen::Contracts),
+            ("/finance/acme/documents/due-drafts", Screen::DueDrafts),
+            ("/finance/acme/documents/contracts", Screen::Contracts),
+            ("/finance/acme/accounting/book-adjustments", Screen::BookAdjustments),
+            ("/finance/acme/accounting/engines", Screen::Engines),
+            ("/finance/acme/accounting/instruments", Screen::Instruments),
+            ("/finance/acme/cash/collections", Screen::Collections),
+            ("/finance/acme/reports/company", Screen::Reports),
+            ("/finance/acme/reports/group", Screen::GroupFinance),
+            ("/finance/acme/reports/group-editions", Screen::GroupEditions),
+            ("/finance/acme/setup/thai-tax", Screen::ThaiTax),
+            ("/finance/acme/setup/expenses", Screen::ExpenseSetup),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Section(screen),
+                "{raw}"
+            );
+            assert_eq!(
+                follow(&Entry::Nav, &Entry::Section(screen)),
+                Some((screen, None)),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/finance/accounting/book-adjustments",
+            "/holdings/other/finance/documents/contracts",
+            "/holdings/other/finance/cash/collections",
+            "/holdings/other/finance/reports/group",
+            "/holdings/other/finance/setup/thai-tax",
+            "/holdings/acme/finance/accounting/book-adjustments/extra",
+            "/holdings/acme/finance/documents/due-drafts/draft-1",
+            "/holdings/acme/finance/cash/collections/case-1",
+            "/holdings/acme/finance/reports/group/extra",
+            "/holdings/acme/finance/reports/group-editions/ed-1/jrn-1",
+            "/holdings/acme/finance/setup/thai-tax/extra",
+            "/holdings/acme/finance/setup/expenses/mapping",
+            "/holdings/acme/branches//finance/accounting/engines",
+            "/finance/other/engines",
+            "/finance/acme/accounting/engines/extra",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        let source = include_str!("finance.rs");
+        for screen in [
+            "Screen::BookAdjustments =>",
+            "Screen::Engines =>",
+            "Screen::DueDrafts =>",
+            "Screen::Collections =>",
+            "Screen::Contracts =>",
+            "Screen::Instruments =>",
+            "Screen::GroupFinance =>",
+            "Screen::GroupEditions =>",
+            "Screen::ThaiTax =>",
+            "Screen::ExpenseSetup =>",
+        ] {
+            assert!(source.contains(screen), "{screen}");
+        }
+        assert!(source.contains("BookAdjustments(port.0, slug)"));
+        assert!(source.contains("Engines(port.0, slug)"));
+        assert!(source.contains("DueDrafts(port.0, slug)"));
+        assert!(source.contains("Collections(port.0, slug)"));
+        assert!(source.contains("Contracts(port.0, slug)"));
+        assert!(source.contains("Instruments(port.0, slug)"));
+        assert!(source.contains("GroupFinance(port.0, slug)"));
+        assert!(source.contains("GroupEditions(port.0, slug)"));
+        assert!(source.contains("ThaiTax(port.0, slug)"));
+        assert!(source.contains("ExpenseSetup(port.0, slug)"));
     }
 
     #[test]

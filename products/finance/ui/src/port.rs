@@ -18,6 +18,58 @@ pub struct Invoice {
     pub total_minor: i64,
     pub currency: String,
     pub state: String,
+    pub due_date: Option<String>,
+    pub outstanding_minor: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct InvoiceListFilters {
+    pub q: String,
+    pub kind: String,
+    pub status: String,
+    pub queue: String,
+    pub chart_id: Option<String>,
+}
+
+impl InvoiceListFilters {
+    pub fn is_empty(&self) -> bool {
+        self.q.is_empty()
+            && self.kind.is_empty()
+            && self.status.is_empty()
+            && self.queue.is_empty()
+            && self.chart_id.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvoiceAgingRow {
+    pub id: String,
+    pub number: String,
+    pub counterparty: String,
+    pub currency: String,
+    pub due_date: String,
+    pub bucket: String,
+    pub outstanding_minor: i64,
+    pub legacy_date_evidence: bool,
+}
+
+pub fn invoice_list_filters_ok(filters: &InvoiceListFilters) -> bool {
+    matches!(filters.kind.as_str(), "" | "receivable" | "payable")
+        && matches!(filters.queue.as_str(), "" | "open")
+        && matches!(
+            filters.status.as_str(),
+            "" | "draft"
+                | "posted"
+                | "partially_paid"
+                | "paid"
+                | "voided"
+                | "no_charge_confirmed"
+        )
+        && filters.q.chars().count() <= 200
+        && filters
+            .chart_id
+            .as_deref()
+            .is_none_or(|value| !value.is_empty() && value.chars().count() <= 200)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -724,6 +776,8 @@ mod invoice_post_tests {
                     total_minor: 123,
                     currency: "EUR".into(),
                     state: "draft".into(),
+                    due_date: None,
+                    outstanding_minor: None,
                 },
                 version: 7,
                 kind: "payable".into(),
@@ -3734,6 +3788,58 @@ pub struct ThaiTaxParty {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupChart {
+    pub id: String,
+    pub name: String,
+    pub base_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupAccount {
+    pub id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub currency: String,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupPeriod {
+    pub id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub state: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupRate {
+    pub id: String,
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub confirmed_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupWorkspace {
+    pub available: bool,
+    pub configured: Option<bool>,
+    pub default_currency: Option<String>,
+    pub currencies: Vec<String>,
+    pub charts: Vec<ExpenseSetupChart>,
+    pub accounts: Vec<ExpenseSetupAccount>,
+    pub periods: Vec<ExpenseSetupPeriod>,
+    pub rates: Vec<ExpenseSetupRate>,
+    pub unavailable_reason: Option<String>,
+    pub mapping_present: bool,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThaiTaxIdentityWorkspace {
     pub identities: Vec<ThaiTaxIdentity>,
     pub parties: Vec<ThaiTaxParty>,
@@ -4835,6 +4941,51 @@ pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, FinanceError>> + Sen
 
 pub trait FinancePort: Send + Sync {
     fn list_invoices<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, InvoicePage>;
+    fn list_invoices_filtered<'a>(
+        &'a self,
+        filters: &'a InvoiceListFilters,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, InvoicePage> {
+        Box::pin(async move {
+            if !invoice_list_filters_ok(filters) {
+                return Err(FinanceError::Invalid(
+                    "use the invoice list filters".into(),
+                ));
+            }
+            if filters.is_empty() {
+                self.list_invoices(cursor).await
+            } else {
+                Err(FinanceError::Unavailable(
+                    "invoice filters are not available on this connection".into(),
+                ))
+            }
+        })
+    }
+    fn list_invoice_aging<'a>(
+        &'a self,
+        kind: &'a str,
+        as_of: &'a str,
+        chart_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<InvoiceAgingRow>> {
+        Box::pin(async move {
+            if !matches!(kind, "receivable" | "payable") {
+                return Err(FinanceError::Invalid(
+                    "choose a receivable or payable aging kind".into(),
+                ));
+            }
+            if !valid_date(as_of.trim()) {
+                return Err(FinanceError::Invalid(
+                    "Use a valid aging date (YYYY-MM-DD).".into(),
+                ));
+            }
+            if chart_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200) {
+                return Err(FinanceError::Invalid("use the invoice list filters".into()));
+            }
+            Err(FinanceError::Unavailable(
+                "invoice aging is not available on this connection".into(),
+            ))
+        })
+    }
     fn list_document_invoices<'a>(
         &'a self,
         kind: &'a str,
@@ -5611,6 +5762,13 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "thai document detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_expense_setup_workspace<'a>(&'a self) -> Fut<'a, ExpenseSetupWorkspace> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense setup is not available on this connection".into(),
             ))
         })
     }
@@ -7326,22 +7484,45 @@ impl<T: Transport> HttpFinancePort<T> {
 
     fn invoice_page(&self, cursor: Option<&str>) -> Result<InvoicePage, FinanceError> {
         let (rows, next, access) = self.invoice_rows(cursor)?;
-        let items = rows
-            .iter()
-            .map(|row| {
-                invoice_of(row)
-                    .ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))
-            })
-            .collect::<Result<Vec<Invoice>, FinanceError>>()?;
-        let mut seen = std::collections::HashSet::new();
-        if items.iter().any(|item| !seen.insert(item.id.clone())) {
-            return Err(FinanceError::Unavailable("malformed invoice row".into()));
+        invoice_page_of(&rows, next, access)
+    }
+
+    fn invoice_page_filtered(
+        &self,
+        filters: &InvoiceListFilters,
+        cursor: Option<&str>,
+    ) -> Result<InvoicePage, FinanceError> {
+        if !invoice_list_filters_ok(filters) {
+            return Err(FinanceError::Invalid(
+                "use the invoice list filters".into(),
+            ));
         }
-        Ok(InvoicePage {
-            items,
-            next_cursor: next,
-            access,
-        })
+        let mut query: Vec<String> = Vec::new();
+        if !filters.q.is_empty() {
+            query.push(format!("q={}", escape(&filters.q)));
+        }
+        if !filters.kind.is_empty() {
+            query.push(format!("kind={}", escape(&filters.kind)));
+        }
+        if !filters.status.is_empty() {
+            query.push(format!("status={}", escape(&filters.status)));
+        }
+        if !filters.queue.is_empty() {
+            query.push(format!("queue={}", escape(&filters.queue)));
+        }
+        if let Some(chart_id) = filters.chart_id.as_deref() {
+            query.push(format!("chartId={}", escape(chart_id)));
+        }
+        if let Some(cursor) = cursor.filter(|value| !value.is_empty()) {
+            query.push(format!("cursor={}", escape(cursor)));
+        }
+        let suffix = if query.is_empty() {
+            "/invoices".to_owned()
+        } else {
+            format!("/invoices?{}", query.join("&"))
+        };
+        let (rows, next, access) = self.invoice_rows_suffix(&suffix)?;
+        invoice_page_of(&rows, next, access)
     }
 
     fn document_invoice_page_data(
@@ -7464,6 +7645,56 @@ impl<T: Transport> HttpFinancePort<T> {
         }
         let access = access_of_body(&reply.body).unwrap_or_default();
         Ok(PayableAgingBucketPage { items, access })
+    }
+
+    fn invoice_aging_data(
+        &self,
+        kind: &str,
+        as_of: &str,
+        chart_id: Option<&str>,
+    ) -> Result<Vec<InvoiceAgingRow>, FinanceError> {
+        if !matches!(kind, "receivable" | "payable") {
+            return Err(FinanceError::Invalid(
+                "choose a receivable or payable aging kind".into(),
+            ));
+        }
+        let as_of = as_of.trim();
+        if !valid_date(as_of) {
+            return Err(FinanceError::Invalid(
+                "Use a valid aging date (YYYY-MM-DD).".into(),
+            ));
+        }
+        if chart_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200) {
+            return Err(FinanceError::Invalid(
+                "use the invoice list filters".into(),
+            ));
+        }
+        let mut suffix = format!("/invoices/aging?kind={kind}&asOf={}", escape(as_of));
+        if let Some(chart_id) = chart_id {
+            suffix.push_str(&format!("&chartId={}", escape(chart_id)));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let reply = self.get(&suffix)?;
+        invoice_page_context_of(&reply.body, company.as_deref(), user.as_deref())?;
+        let data = data_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| FinanceError::Unavailable("missing invoice aging list".into()))?;
+        for row in rows {
+            row_company_scoped(row, company.as_deref(), "invoice aging row")?;
+        }
+        let malformed = || FinanceError::Unavailable("malformed invoice aging row".into());
+        let mut items = Vec::new();
+        for row in rows {
+            items.push(invoice_aging_of(row, kind, as_of).ok_or_else(malformed)?);
+        }
+        let mut seen = std::collections::HashSet::new();
+        if items.iter().any(|item| !seen.insert(item.id.clone())) {
+            return Err(malformed());
+        }
+        Ok(items)
     }
 
     fn journal_page(&self, cursor: Option<&str>) -> Result<JournalPage, FinanceError> {
@@ -8834,6 +9065,27 @@ impl<T: Transport> HttpFinancePort<T> {
             access_of_body(&reply.body).unwrap_or_default(),
             context_user_id(&reply.body),
             company.as_deref(),
+        )
+    }
+
+    fn expense_setup_workspace_data(&self) -> Result<ExpenseSetupWorkspace, FinanceError> {
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let reply = self.get("/expense-setup")?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        invoice_page_context_of(&reply.body, company.as_deref(), user.as_deref())?;
+        if company.as_deref().is_none_or(|value| value.is_empty()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let data = data_of(&reply.body)?;
+        expense_setup_workspace_of(
+            &data,
+            company.as_deref(),
+            access_of_body(&reply.body).unwrap_or_default(),
         )
     }
 
@@ -10806,8 +11058,8 @@ fn opt_str(row: &Value, key: &str) -> Option<String> {
     }
 }
 
-fn receivable_aging_bucket_of(row: &Value, as_of: &str) -> Option<ReceivableAgingBucketRow> {
-    if req_text(row, "kind").as_deref() != Some("receivable") {
+fn invoice_aging_of(row: &Value, kind: &str, as_of: &str) -> Option<InvoiceAgingRow> {
+    if req_text(row, "kind").as_deref() != Some(kind) {
         return None;
     }
     let bucket = req_text(row, "bucket")?;
@@ -10827,50 +11079,45 @@ fn receivable_aging_bucket_of(row: &Value, as_of: &str) -> Option<ReceivableAgin
         Some(Value::Bool(value)) => *value,
         Some(_) => return None,
     };
-    Some(ReceivableAgingBucketRow {
+    Some(InvoiceAgingRow {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
         number: req_text(row, "invoice_number")?,
         counterparty: req_text(row, "party_name")?,
         currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
         due_date,
         bucket,
-        as_of: returned_as_of,
         outstanding_minor: req_minor(row, "outstanding_minor").filter(|value| *value > 0)?,
         legacy_date_evidence,
     })
 }
 
+fn receivable_aging_bucket_of(row: &Value, as_of: &str) -> Option<ReceivableAgingBucketRow> {
+    let parsed = invoice_aging_of(row, "receivable", as_of)?;
+    Some(ReceivableAgingBucketRow {
+        id: parsed.id,
+        number: parsed.number,
+        counterparty: parsed.counterparty,
+        currency: parsed.currency,
+        due_date: parsed.due_date,
+        bucket: parsed.bucket,
+        as_of: as_of.to_owned(),
+        outstanding_minor: parsed.outstanding_minor,
+        legacy_date_evidence: parsed.legacy_date_evidence,
+    })
+}
+
 fn payable_aging_bucket_of(row: &Value, as_of: &str) -> Option<PayableAgingBucketRow> {
-    if req_text(row, "kind").as_deref() != Some("payable") {
-        return None;
-    }
-    let bucket = req_text(row, "bucket")?;
-    if !matches!(bucket.as_str(), "current" | "1-30" | "31-60" | "61-90" | "90+") {
-        return None;
-    }
-    let returned_as_of = req_text(row, "asOf").or_else(|| req_text(row, "as_of"))?;
-    if returned_as_of != as_of {
-        return None;
-    }
-    let due_date = req_text(row, "due_date")?;
-    if !valid_date(&due_date) {
-        return None;
-    }
-    let legacy_date_evidence = match row.get("legacy_date_evidence") {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(value)) => *value,
-        Some(_) => return None,
-    };
+    let parsed = invoice_aging_of(row, "payable", as_of)?;
     Some(PayableAgingBucketRow {
-        id: req_text(row, "id").filter(|value| !value.is_empty())?,
-        number: req_text(row, "invoice_number")?,
-        counterparty: req_text(row, "party_name")?,
-        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
-        due_date,
-        bucket,
-        as_of: returned_as_of,
-        outstanding_minor: req_minor(row, "outstanding_minor").filter(|value| *value > 0)?,
-        legacy_date_evidence,
+        id: parsed.id,
+        number: parsed.number,
+        counterparty: parsed.counterparty,
+        currency: parsed.currency,
+        due_date: parsed.due_date,
+        bucket: parsed.bucket,
+        as_of: as_of.to_owned(),
+        outstanding_minor: parsed.outstanding_minor,
+        legacy_date_evidence: parsed.legacy_date_evidence,
     })
 }
 
@@ -10900,11 +11147,41 @@ fn document_invoice_of(row: &Value, kind: &str) -> Option<DocumentInvoice> {
     })
 }
 
+fn invoice_page_of(
+    rows: &[Value],
+    next: Option<String>,
+    access: Access,
+) -> Result<InvoicePage, FinanceError> {
+    let items = rows
+        .iter()
+        .map(|row| {
+            invoice_of(row).ok_or_else(|| FinanceError::Unavailable("malformed invoice row".into()))
+        })
+        .collect::<Result<Vec<Invoice>, FinanceError>>()?;
+    let mut seen = std::collections::HashSet::new();
+    if items.iter().any(|item| !seen.insert(item.id.clone())) {
+        return Err(FinanceError::Unavailable("malformed invoice row".into()));
+    }
+    Ok(InvoicePage {
+        items,
+        next_cursor: next,
+        access,
+    })
+}
+
 fn invoice_of(row: &Value) -> Option<Invoice> {
     let id = req_text(row, "id")?;
     if id.is_empty() {
         return None;
     }
+    let due_date = opt_text(row, "due_date")?;
+    if due_date.as_deref().is_some_and(|value| !valid_date(value)) {
+        return None;
+    }
+    let outstanding_minor = match row.get("outstanding_minor") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(req_minor(row, "outstanding_minor").filter(|value| *value >= 0)?),
+    };
     Some(Invoice {
         id,
         number: req_text(row, "invoice_number")?,
@@ -10912,6 +11189,8 @@ fn invoice_of(row: &Value) -> Option<Invoice> {
         total_minor: req_minor(row, "total_minor")?,
         currency: req_text(row, "currency")?,
         state: req_text(row, "status")?,
+        due_date,
+        outstanding_minor,
     })
 }
 
@@ -16033,6 +16312,114 @@ fn thai_tax_party_of(row: &Value) -> Option<ThaiTaxParty> {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
         name: req_text(row, "name").filter(|value| !value.is_empty())?,
         kind: req_text(row, "kind").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn expense_setup_chart_of(row: &Value) -> Option<ExpenseSetupChart> {
+    Some(ExpenseSetupChart {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        base_currency: req_text(row, "baseCurrency").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn expense_setup_account_of(row: &Value) -> Option<ExpenseSetupAccount> {
+    Some(ExpenseSetupAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        chart_id: req_text(row, "chartId").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code")?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        category: req_text(row, "category")?,
+        currency: req_text(row, "currency")?,
+        control_kind: req_text(row, "controlKind")?,
+    })
+}
+
+fn expense_setup_period_of(row: &Value) -> Option<ExpenseSetupPeriod> {
+    Some(ExpenseSetupPeriod {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name").filter(|value| !value.is_empty())?,
+        start_date: req_text(row, "startDate").filter(|value| !value.is_empty())?,
+        end_date: req_text(row, "endDate").filter(|value| !value.is_empty())?,
+        state: req_text(row, "state").filter(|value| !value.is_empty())?,
+        version: row.get("version")?.as_i64().filter(|value| *value >= 1)?,
+    })
+}
+
+fn expense_setup_rate_of(row: &Value) -> Option<ExpenseSetupRate> {
+    Some(ExpenseSetupRate {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        effective_date: req_text(row, "effectiveDate").filter(|value| !value.is_empty())?,
+        currency_per_usd: req_text(row, "currencyPerUsd").filter(|value| !value.is_empty())?,
+        confirmed_at: row.get("confirmedAt")?.as_i64()?,
+    })
+}
+
+fn expense_setup_rows<T, F: Fn(&Value) -> Option<T>>(
+    view: &Value,
+    key: &str,
+    parse: F,
+) -> Option<Vec<T>> {
+    let rows = view.get(key)?.as_array()?;
+    rows.iter().map(parse).collect()
+}
+
+fn expense_setup_workspace_of(
+    data: &Value,
+    company: Option<&str>,
+    access: Access,
+) -> Result<ExpenseSetupWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed expense setup".into());
+    let view = data.get("prerequisites").ok_or_else(malformed)?;
+    if !view.is_object() {
+        return Err(malformed());
+    }
+    let claimed = req_text(view, "companyId").filter(|value| !value.is_empty()).ok_or_else(malformed)?;
+    if company.is_none_or(|want| want != claimed.as_str()) {
+        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+    }
+    let available = view.get("available").and_then(Value::as_bool).ok_or_else(malformed)?;
+    let configured = match view.get("configured") {
+        None | Some(Value::Null) => None,
+        Some(Value::Bool(value)) => Some(*value),
+        Some(_) => return Err(malformed()),
+    };
+    let default_currency = opt_text(view, "defaultCurrency").ok_or_else(malformed)?;
+    let currency_rows = view.get("currencies").and_then(Value::as_array).ok_or_else(malformed)?;
+    let mut currencies = Vec::new();
+    for row in currency_rows {
+        let Some(value) = row.as_str().filter(|value| !value.is_empty()) else {
+            return Err(malformed());
+        };
+        currencies.push(value.to_owned());
+    }
+    let charts = expense_setup_rows(view, "charts", expense_setup_chart_of).ok_or_else(malformed)?;
+    let accounts = expense_setup_rows(view, "accounts", expense_setup_account_of).ok_or_else(malformed)?;
+    let periods = expense_setup_rows(view, "periods", expense_setup_period_of).ok_or_else(malformed)?;
+    let rates = expense_setup_rows(view, "rates", expense_setup_rate_of).ok_or_else(malformed)?;
+    let mut seen = std::collections::HashSet::new();
+    if charts.iter().any(|row| !seen.insert(row.id.as_str()))
+        || accounts.iter().any(|row| !seen.insert(row.id.as_str()))
+        || periods.iter().any(|row| !seen.insert(row.id.as_str()))
+        || rates.iter().any(|row| !seen.insert(row.id.as_str()))
+    {
+        return Err(malformed());
+    }
+    let unavailable_reason = opt_text(view, "unavailableReason").ok_or_else(malformed)?;
+    let mapping_present = data.get("mapping").is_some_and(|value| !value.is_null());
+    Ok(ExpenseSetupWorkspace {
+        available,
+        configured,
+        default_currency,
+        currencies,
+        charts,
+        accounts,
+        periods,
+        rates,
+        unavailable_reason,
+        mapping_present,
+        access,
     })
 }
 
@@ -22699,6 +23086,23 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.invoice_page(cursor) })
     }
 
+    fn list_invoices_filtered<'a>(
+        &'a self,
+        filters: &'a InvoiceListFilters,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, InvoicePage> {
+        Box::pin(async move { self.invoice_page_filtered(filters, cursor) })
+    }
+
+    fn list_invoice_aging<'a>(
+        &'a self,
+        kind: &'a str,
+        as_of: &'a str,
+        chart_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<InvoiceAgingRow>> {
+        Box::pin(async move { self.invoice_aging_data(kind, as_of, chart_id) })
+    }
+
     fn list_document_invoices<'a>(
         &'a self,
         kind: &'a str,
@@ -23428,6 +23832,10 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         id: &'a str,
     ) -> Fut<'a, Option<ThaiDocumentDetail>> {
         Box::pin(async move { self.thai_document_detail(id) })
+    }
+
+    fn get_expense_setup_workspace<'a>(&'a self) -> Fut<'a, ExpenseSetupWorkspace> {
+        Box::pin(async move { self.expense_setup_workspace_data() })
     }
 
     fn get_thai_tax_identity_workspace<'a>(
@@ -24643,6 +25051,120 @@ mod detail_tests {
             run(port.list_invoices(None)).expect_err("duplicate"),
             FinanceError::Unavailable("malformed invoice row".into())
         );
+    }
+
+    #[test]
+    fn invoice_page_filtered_sends_filters_and_parses_due_and_outstanding() {
+        let row = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","kind":"receivable","total_minor":500,"outstanding_minor":200,"due_date":"2026-05-01","currency":"THB","status":"posted"}"#;
+        let body = format!(
+            r#"{{"data":{{"items":[{row}],"nextCursor":"cur9"}},"context":{{"permissions":["finance.read"]}}}}"#
+        );
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let filters = InvoiceListFilters {
+            q: "ac me".to_owned(),
+            kind: "receivable".to_owned(),
+            status: "posted".to_owned(),
+            queue: "open".to_owned(),
+            chart_id: Some("ch 1".to_owned()),
+        };
+        let page = run(port.list_invoices_filtered(&filters, Some("cur/1"))).expect("filtered page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].due_date.as_deref(), Some("2026-05-01"));
+        assert_eq!(page.items[0].outstanding_minor, Some(200));
+        assert_eq!(page.next_cursor.as_deref(), Some("cur9"));
+        assert_eq!(
+            seen.lock().expect("lock")[0],
+            "http://bank.test/api/v1/holdings/acme/finance/invoices?q=ac%20me&kind=receivable&status=posted&queue=open&chartId=ch%201&cursor=cur%2F1"
+        );
+    }
+
+    #[test]
+    fn invoice_page_filtered_rejects_invalid_filters_without_request() {
+        let (port, seen) = get_port(vec![]);
+        let bad_kind = InvoiceListFilters {
+            kind: "internal".to_owned(),
+            ..InvoiceListFilters::default()
+        };
+        assert_eq!(
+            run(port.list_invoices_filtered(&bad_kind, None)).expect_err("bad kind"),
+            FinanceError::Invalid("use the invoice list filters".into())
+        );
+        let bad_status = InvoiceListFilters {
+            status: "unknown".to_owned(),
+            ..InvoiceListFilters::default()
+        };
+        assert!(matches!(
+            run(port.list_invoices_filtered(&bad_status, None)).expect_err("bad status"),
+            FinanceError::Invalid(_)
+        ));
+        let long_q = InvoiceListFilters {
+            q: "x".repeat(201),
+            ..InvoiceListFilters::default()
+        };
+        assert!(matches!(
+            run(port.list_invoices_filtered(&long_q, None)).expect_err("long q"),
+            FinanceError::Invalid(_)
+        ));
+        let empty_chart = InvoiceListFilters {
+            chart_id: Some(String::new()),
+            ..InvoiceListFilters::default()
+        };
+        assert!(matches!(
+            run(port.list_invoices_filtered(&empty_chart, None)).expect_err("empty chart"),
+            FinanceError::Invalid(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+    }
+
+    #[test]
+    fn invoice_page_rejects_malformed_due_date_and_negative_outstanding() {
+        let bad_due = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"outstanding_minor":200,"due_date":"2026-13-40","currency":"THB","status":"posted"}"#;
+        let body = format!(
+            r#"{{"data":{{"items":[{bad_due}],"nextCursor":null}},"context":{{"permissions":["finance.read"]}}}}"#
+        );
+        let (port, _) = get_port(vec![reply(&body)]);
+        assert_eq!(
+            run(port.list_invoices(None)).expect_err("bad due date"),
+            FinanceError::Unavailable("malformed invoice row".into())
+        );
+        let negative = r#"{"id":"inv1","invoice_number":"INV-1","party_name":"Acme","total_minor":500,"outstanding_minor":-1,"due_date":"2026-05-01","currency":"THB","status":"posted"}"#;
+        let body = format!(
+            r#"{{"data":{{"items":[{negative}],"nextCursor":null}},"context":{{"permissions":["finance.read"]}}}}"#
+        );
+        let (port, _) = get_port(vec![reply(&body)]);
+        assert_eq!(
+            run(port.list_invoices(None)).expect_err("negative outstanding"),
+            FinanceError::Unavailable("malformed invoice row".into())
+        );
+    }
+
+    #[test]
+    fn invoice_aging_sends_kind_asof_chart_and_parses_rows() {
+        let row = r#"{"id":"inv1","kind":"receivable","invoice_number":"INV-1","party_name":"Acme","currency":"THB","due_date":"2026-04-01","bucket":"31-60","asOf":"2026-05-10","outstanding_minor":700,"legacy_date_evidence":true}"#;
+        let body = format!(
+            r#"{{"data":[{row}],"context":{{"permissions":["finance.read"]}}}}"#
+        );
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let rows = run(port.list_invoice_aging("receivable", "2026-05-10", Some("ch1")))
+            .expect("aging rows");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].bucket, "31-60");
+        assert_eq!(rows[0].outstanding_minor, 700);
+        assert!(rows[0].legacy_date_evidence);
+        assert_eq!(
+            seen.lock().expect("lock")[0],
+            "http://bank.test/api/v1/holdings/acme/finance/invoices/aging?kind=receivable&asOf=2026-05-10&chartId=ch1"
+        );
+        let (port, seen) = get_port(vec![]);
+        assert!(matches!(
+            run(port.list_invoice_aging("receivable", "2026-02-30", None)).expect_err("bad date"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(matches!(
+            run(port.list_invoice_aging("internal", "2026-05-10", None)).expect_err("bad kind"),
+            FinanceError::Invalid(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 0);
     }
 
     #[test]
@@ -28275,6 +28797,67 @@ mod detail_tests {
         ));
     }
 
+    fn expense_setup_body() -> String {
+        serde_json::json!({
+            "context": {"companyId": "co-1", "userId": "user-9", "permissions": ["finance.read"], "role": "accountant"},
+            "data": {
+                "prerequisites": {
+                    "companyId": "co-1",
+                    "available": true,
+                    "configured": true,
+                    "contextKey": "ctx-1",
+                    "defaultCurrency": "THB",
+                    "currencies": ["THB", "USD"],
+                    "canCreateChart": true,
+                    "canCreateAccount": true,
+                    "canCreatePeriod": true,
+                    "canConfirmRate": false,
+                    "charts": [{"id": "chart-1", "name": "Main", "baseCurrency": "THB"}],
+                    "accounts": [{"id": "acc-1", "chartId": "chart-1", "code": "5100", "name": "Travel", "category": "expense", "currency": "THB", "controlKind": "ledger"}],
+                    "periods": [{"id": "per-1", "name": "2026-01", "startDate": "2026-01-01", "endDate": "2026-01-31", "state": "open", "version": 1}],
+                    "rates": [{"id": "rate-1", "currency": "USD", "effectiveDate": "2026-01-01", "currencyPerUsd": "35.5", "confirmedAt": 1}],
+                    "unavailableReason": null
+                },
+                "mapping": {}
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn expense_setup_workspace_parses_and_binds_context() {
+        let (port, seen) = get_port(vec![reply(&expense_setup_body())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        let ws = run(port.get_expense_setup_workspace()).expect("expense setup");
+        assert!(ws.available);
+        assert_eq!(ws.configured, Some(true));
+        assert_eq!(ws.default_currency.as_deref(), Some("THB"));
+        assert_eq!(ws.currencies, vec!["THB".to_owned(), "USD".to_owned()]);
+        assert_eq!(ws.charts[0].base_currency, "THB");
+        assert_eq!(ws.accounts[0].code, "5100");
+        assert_eq!(ws.periods[0].state, "open");
+        assert_eq!(ws.rates[0].currency_per_usd, "35.5");
+        assert!(ws.mapping_present);
+        assert!(ws.access.read);
+        assert!(seen.lock().expect("lock")[0].ends_with("/finance/expense-setup"));
+        let mut wrong: Value = serde_json::from_str(&expense_setup_body()).expect("body");
+        wrong["data"]["prerequisites"]["companyId"] = serde_json::json!("co-2");
+        let (port, _) = get_port(vec![reply(&wrong.to_string())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        assert_eq!(
+            run(port.get_expense_setup_workspace()).expect_err("wrong company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        assert!(matches!(
+            run(SummaryOnly.get_expense_setup_workspace()),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
     #[test]
     fn prepare_tax_entry_posts_exact_shape_with_key() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -31884,6 +32467,8 @@ mod detail_tests {
                     total_minor: 500,
                     currency: "THB".into(),
                     state: "draft".into(),
+                    due_date: None,
+                    outstanding_minor: None,
                 }))
             })
         }
