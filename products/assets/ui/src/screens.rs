@@ -1667,7 +1667,7 @@ pub fn journal_href(holding_slug: &str, journal_id: &str) -> Option<String> {
     {
         return None;
     }
-    Some(format!("/holdings/{slug}/finance/journals/{id}"))
+    Some(format!("/holdings/{slug}/finance/accounting/journals/{id}"))
 }
 
 pub fn finance_asset_href(holding_slug: &str, asset_id: &str) -> Option<String> {
@@ -15647,11 +15647,11 @@ mod spare_journal_screen_tests {
     fn journal_href_accepts_record_ids_and_rejects_unsafe_text() {
         assert_eq!(
             journal_href("acme", " journal-1 "),
-            Some("/holdings/acme/finance/journals/journal-1".to_owned())
+            Some("/holdings/acme/finance/accounting/journals/journal-1".to_owned())
         );
         assert_eq!(
             journal_href("acme", "j_2.5:x"),
-            Some("/holdings/acme/finance/journals/j_2.5:x".to_owned())
+            Some("/holdings/acme/finance/accounting/journals/j_2.5:x".to_owned())
         );
         assert_eq!(journal_href("acme", ""), None);
         assert_eq!(journal_href("acme", "   "), None);
@@ -15684,9 +15684,9 @@ mod spare_journal_screen_tests {
         assert_eq!(links[0].id, "c1");
         assert_eq!(links[0].title, "Review accounting");
         assert_eq!(links[0].sub, "j1");
-        assert_eq!(links[0].amount, "/holdings/acme/finance/journals/j1");
+        assert_eq!(links[0].amount, "/holdings/acme/finance/accounting/journals/j1");
         assert_eq!(links[1].id, "c4");
-        assert_eq!(links[1].amount, "/holdings/acme/finance/journals/j4");
+        assert_eq!(links[1].amount, "/holdings/acme/finance/accounting/journals/j4");
         let empty = journal_view(true, Vec::new());
         assert!(spare_journal_links("acme", &empty).is_empty());
     }
@@ -16137,11 +16137,11 @@ mod pick_screen_tests {
         let links = financial_journal_links("acme", &view);
         assert_eq!(links.len(), 3);
         assert_eq!(links[0].title, "Acquisition journal evidence");
-        assert_eq!(links[0].amount, "/holdings/acme/finance/journals/j-act");
+        assert_eq!(links[0].amount, "/holdings/acme/finance/accounting/journals/j-act");
         assert_eq!(links[1].title, "Disposal journal evidence");
-        assert_eq!(links[1].amount, "/holdings/acme/finance/journals/j-disp");
+        assert_eq!(links[1].amount, "/holdings/acme/finance/accounting/journals/j-disp");
         assert_eq!(links[2].title, "Journal evidence");
-        assert_eq!(links[2].amount, "/holdings/acme/finance/journals/j-dep");
+        assert_eq!(links[2].amount, "/holdings/acme/finance/accounting/journals/j-dep");
         view.detail.activation_journal_id = Some("a/b".to_owned());
         view.disposals[0].journal_id = Some("  ".to_owned());
         view.depreciations[0].journal_id = "x?y".to_owned();

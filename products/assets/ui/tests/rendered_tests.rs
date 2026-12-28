@@ -1378,7 +1378,7 @@ fn asset_record_maintenance_shows_posted_spare_journal_links() {
     assert!(
         hrefs
             .iter()
-            .any(|href| href == "/holdings/acme/finance/journals/j1"),
+            .any(|href| href == "/holdings/acme/finance/accounting/journals/j1"),
         "{hrefs:?}"
     );
 }
@@ -1751,14 +1751,14 @@ fn financial_record_journal_evidence_shows_canonical_links_in_final_dom() {
     let hrefs = live.hrefs();
     let journals: Vec<String> = hrefs
         .into_iter()
-        .filter(|href| href.contains("/finance/journals/"))
+        .filter(|href| href.contains("/finance/accounting/journals/"))
         .collect();
     assert_eq!(
         journals,
         vec![
-            "/holdings/acme/finance/journals/j-act".to_owned(),
-            "/holdings/acme/finance/journals/j-disp".to_owned(),
-            "/holdings/acme/finance/journals/j-dep".to_owned(),
+            "/holdings/acme/finance/accounting/journals/j-act".to_owned(),
+            "/holdings/acme/finance/accounting/journals/j-disp".to_owned(),
+            "/holdings/acme/finance/accounting/journals/j-dep".to_owned(),
         ]
     );
 }
@@ -1776,7 +1776,7 @@ fn financial_record_journal_evidence_hidden_in_final_dom_on_forbidden() {
     assert!(!live.showing("Pump financial"), "{}", live.tree.text_of(0));
     let hrefs = live.hrefs();
     assert!(
-        hrefs.iter().all(|href| !href.contains("/finance/journals/")),
+        hrefs.iter().all(|href| !href.contains("/finance/accounting/journals/")),
         "{hrefs:?}"
     );
 }
@@ -1804,7 +1804,7 @@ fn financial_record_journal_evidence_hidden_in_final_dom_on_invalid_ids() {
     );
     let hrefs = live.hrefs();
     assert!(
-        hrefs.iter().all(|href| !href.contains("/finance/journals/")),
+        hrefs.iter().all(|href| !href.contains("/finance/accounting/journals/")),
         "{hrefs:?}"
     );
 }
