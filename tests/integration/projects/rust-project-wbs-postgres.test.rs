@@ -1,11 +1,15 @@
 //! Native Projects detail and WBS reads on migrated PostgreSQL.
 //! These tests prove owner SQL, Company/membership scope, bounded dependency
-//! facts, persisted-source readback and rollback; they do not prove a command,
-//! purchase, task or browser journey.
+//! facts, persisted-source readback and rollback, plus the WBS command chain;
+//! they do not prove a purchase, task or browser journey.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
+use erpx_projects_server::public::project_commands::{
+    MilestoneAction, PgProjectMilestoneCommands, ProjectCommandActor, SaveMilestoneCommand,
+    TransitionMilestoneCommand, save_milestone, transition_milestone,
+};
 use erpx_projects_server::public::project_wbs::{PgProjectWbsRead, ProjectReadActor, project_wbs};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
@@ -432,6 +436,270 @@ async fn cross_company_same_owner_wbs_reads_are_denied_and_leave_rows_unchanged(
         .await
         .unwrap();
         assert_eq!(foreign_milestones, 1);
+    })
+    .await;
+}
+
+fn cmd_actor(user: &str) -> ProjectCommandActor {
+    ProjectCommandActor {
+        user_id: user.into(),
+        company_id: CompanyId::new("company").unwrap(),
+        branch_id: None,
+        department_id: None,
+        assignment_id: "assignment-wbs-chain".into(),
+        permissions: vec!["records.write".into()],
+        modules: vec!["projects".into()],
+        expires_at: NOW.get() + 60_000,
+        active_staff: true,
+        wbs_new_work: true,
+        wbs_settle_existing: true,
+    }
+}
+
+async fn save_milestone_on(
+    pool: DatabasePool,
+    user: &'static str,
+    key: &'static str,
+    parent_milestone_id: Option<String>,
+    ordinal_position: i64,
+    title: &'static str,
+    reason: &'static str,
+) -> Result<(String, i64), PgTransactionError<BusinessError>> {
+    let input = SaveMilestoneCommand {
+        title: title.into(),
+        description: "WBS chain package".into(),
+        due_at: NOW.get() + 100_000,
+        owner_user_id: "member-user".into(),
+        parent_milestone_id,
+        parent_supplied: true,
+        ordinal_position: Some(ordinal_position),
+        depends_on_milestone_ids: None,
+        expected_version: 1,
+        reason: reason.into(),
+    };
+    PgUnitOfWork::new(pool)
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let input = input.clone();
+            Box::pin(async move {
+                let actor = cmd_actor(user);
+                let mut repository = PgProjectMilestoneCommands::new(connection);
+                let receipt = save_milestone(
+                    &actor,
+                    &mut repository,
+                    "project-owned",
+                    None,
+                    &input,
+                    key,
+                    NOW,
+                )
+                .await?;
+                Ok((receipt.id, receipt.version))
+            })
+        })
+        .await
+}
+
+async fn transition_milestone_on(
+    pool: DatabasePool,
+    user: &'static str,
+    key: &'static str,
+    milestone_id: String,
+    action: MilestoneAction,
+    expected_version: i64,
+    reason: &'static str,
+) -> Result<(String, i64, Option<String>), PgTransactionError<BusinessError>> {
+    PgUnitOfWork::new(pool)
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let milestone_id = milestone_id.clone();
+            Box::pin(async move {
+                let actor = cmd_actor(user);
+                let mut repository = PgProjectMilestoneCommands::new(connection);
+                let input = TransitionMilestoneCommand {
+                    action,
+                    expected_version,
+                    reason: reason.into(),
+                };
+                let receipt = transition_milestone(
+                    &actor,
+                    &mut repository,
+                    "project-owned",
+                    &milestone_id,
+                    &input,
+                    key,
+                    NOW,
+                )
+                .await?;
+                Ok((receipt.id, receipt.version, receipt.state))
+            })
+        })
+        .await
+}
+
+#[tokio::test]
+async fn wbs_chain_hierarchy_assignee_child_before_parent_then_persisted_reload() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::query(
+            "INSERT INTO staff_project_members(project_id,user_id,added_by,created_at) VALUES \
+             ('project-owned','member-user','owner',10)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        let (parent_id, parent_version) = save_milestone_on(
+            pool.clone(),
+            "owner",
+            "wbs-chain-parent-1",
+            None,
+            10,
+            "Chain parent",
+            "Create parent package",
+        )
+        .await
+        .unwrap();
+        assert_eq!(parent_id, "milestone-wbs-chain-parent-1");
+        assert_eq!(parent_version, 1);
+
+        let replay = save_milestone_on(
+            pool.clone(),
+            "owner",
+            "wbs-chain-parent-1",
+            None,
+            10,
+            "Chain parent",
+            "Create parent package",
+        )
+        .await
+        .unwrap();
+        assert_eq!(replay, (parent_id.clone(), 1));
+
+        let (child_id, child_version) = save_milestone_on(
+            pool.clone(),
+            "owner",
+            "wbs-chain-child-1",
+            Some(parent_id.clone()),
+            11,
+            "Chain child",
+            "Create child package",
+        )
+        .await
+        .unwrap();
+        assert_eq!(child_id, "milestone-wbs-chain-child-1");
+        assert_eq!(child_version, 1);
+
+        let denied = business(
+            transition_milestone_on(
+                pool.clone(),
+                "member-user",
+                "wbs-chain-assignee-start-1",
+                child_id.clone(),
+                MilestoneAction::Start,
+                1,
+                "Assignee starts child package",
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(denied.kind, FailureKind::Forbidden);
+        assert_eq!(denied.code, "PROJECT_OWNER_REQUIRED");
+
+        let started = transition_milestone_on(
+            pool.clone(),
+            "owner",
+            "wbs-chain-child-start-1",
+            child_id.clone(),
+            MilestoneAction::Start,
+            1,
+            "Start assigned child package",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            started,
+            (child_id.clone(), 2, Some("in_progress".to_owned()))
+        );
+
+        let refused = business(
+            transition_milestone_on(
+                pool.clone(),
+                "owner",
+                "wbs-chain-parent-close-early-1",
+                parent_id.clone(),
+                MilestoneAction::Complete,
+                1,
+                "Close parent before its child",
+            )
+            .await
+            .unwrap_err(),
+        );
+        assert_eq!(refused.kind, FailureKind::Conflict);
+        assert_eq!(refused.code, "PROJECT_MILESTONE_CHILDREN_OPEN");
+
+        let closed_child = transition_milestone_on(
+            pool.clone(),
+            "owner",
+            "wbs-chain-child-close-1",
+            child_id.clone(),
+            MilestoneAction::Complete,
+            2,
+            "Complete assigned child package",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            closed_child,
+            (child_id.clone(), 3, Some("completed".to_owned()))
+        );
+
+        let closed_parent = transition_milestone_on(
+            pool.clone(),
+            "owner",
+            "wbs-chain-parent-close-1",
+            parent_id.clone(),
+            MilestoneAction::Complete,
+            1,
+            "Complete parent package",
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            closed_parent,
+            (parent_id.clone(), 2, Some("completed".to_owned()))
+        );
+
+        let owner = actor("owner", "company", &["records.read"], &["projects"]);
+        PgUnitOfWork::new(pool.clone())
+            .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let current = owner.clone();
+                Box::pin(async move {
+                    let mut reader = PgProjectWbsRead::new(connection);
+                    let result = project_wbs(&current, &mut reader, "project-owned", NOW).await?;
+                    assert_eq!(result.milestones.len(), 7);
+                    let parent = result
+                        .milestones
+                        .iter()
+                        .find(|row| row.id == "milestone-wbs-chain-parent-1")
+                        .unwrap();
+                    assert_eq!(parent.state, "completed");
+                    assert_eq!(parent.version, 2);
+                    assert_eq!(parent.owner_user_id, "member-user");
+                    assert_eq!(parent.completed_at, Some(NOW.get()));
+                    let child = result
+                        .milestones
+                        .iter()
+                        .find(|row| row.id == "milestone-wbs-chain-child-1")
+                        .unwrap();
+                    assert_eq!(child.state, "completed");
+                    assert_eq!(child.version, 3);
+                    assert_eq!(child.parent_milestone_id.as_deref(), Some(parent.id.as_str()));
+                    assert_eq!(child.owner_user_id, "member-user");
+                    assert_eq!(child.completed_at, Some(NOW.get()));
+                    Ok(())
+                })
+            })
+            .await
+            .unwrap();
     })
     .await;
 }

@@ -18,11 +18,11 @@ use crate::port::{
     TaskCreationPersonOption, TaskCreationWorkspace,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask, ReviseReceipt,
     RevokeProjectTaskDelegation, SaveProject, SaveReceipt, SaveWorkLog, StructureReceipt,
-    TransitionMilestone,
+    TransitionMilestone, TransitionReceipt,
     TransitionProjectTask, UnassignTask, UpdateProjectTask, UploadStatus, Wbs, WorkLog,
     WorkLogPage, WorkerAccount,
     WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile,
-    WorkerSelection, WorkerStartupView, amount_minor_of, js_trim, save_command_key, stamp_guard,
+    WorkerSelection, WorkerStartupView, amount_minor_of, js_trim, save_command_key, stamp_guard, transition_next_state,
 };
 
 const CSS: &str = include_str!("projects.css");
@@ -109,6 +109,10 @@ pub fn write_denied(can_write: Option<bool>) -> bool {
 
 pub fn owner_write_visible(value: Option<&Result<ProjectAccess, ProjectsError>>) -> bool {
     !write_denied(access_write(value))
+}
+
+pub fn revoked_access<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
+    list_denied(value)
 }
 
 pub fn list_denied<T>(value: Option<&Result<T, ProjectsError>>) -> bool {
@@ -240,6 +244,22 @@ pub fn assignee_options(options: &TaskCreationOptions) -> Vec<AssigneeOption> {
     out
 }
 
+pub fn project_assignee_options(
+    options: &TaskCreationOptions,
+    owner_id: Option<&str>,
+    members: &[String],
+    roster_ready: bool,
+) -> Vec<AssigneeOption> {
+    if !roster_ready {
+        return Vec::new();
+    }
+    let eligible = owner_options(owner_id, members);
+    assignee_options(options)
+        .into_iter()
+        .filter(|option| eligible.iter().any(|seen| seen == &option.user_id))
+        .collect()
+}
+
 pub fn assignee_ids(options: &[AssigneeOption]) -> Vec<String> {
     options
         .iter()
@@ -313,6 +333,17 @@ pub fn record_href(
         return None;
     }
     project_link(holding_slug, project_id).map(|link| project_href(&link))
+}
+
+pub fn wbs_href(
+    holding_slug: &str,
+    project_id: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> Option<String> {
+    if !project_record_visible(project_id, record) {
+        return None;
+    }
+    project_link(holding_slug, project_id).map(|link| format!("{}/wbs", project_href(&link)))
 }
 
 pub fn milestones_visible(
@@ -854,7 +885,12 @@ fn record_section_query(query: Option<&str>) -> Option<Option<&'static str>> {
         if section.is_some() || value.is_empty() {
             return None;
         }
-        section = Some(record_section_of(&unescape(value)?)?);
+        let value = unescape(value)?;
+        section = Some(if value == "wbs" {
+            "structure"
+        } else {
+            record_section_of(&value)?
+        });
     }
     Some(section)
 }
@@ -882,7 +918,12 @@ pub fn record_link_of(href: &str) -> Option<ProjectRecordLink> {
         if parts[6].is_empty() {
             return None;
         }
-        Some(record_section_of(&unescape(parts[6])?)?)
+        let segment = unescape(parts[6])?;
+        if segment == "wbs" {
+            Some("structure")
+        } else {
+            Some(record_section_of(&segment)?)
+        }
     };
     let query_section = record_section_query(query)?;
     if let (Some(path_section), Some(query_section)) = (path_section, query_section) {
@@ -2356,6 +2397,65 @@ pub fn approval_readback_line(
     Some(line)
 }
 
+pub fn task_close_readback_line(
+    receipt: &ProjectTaskReceipt,
+    detail: &ProjectTaskDetail,
+    graph: &ProjectGraph,
+) -> Option<String> {
+    if receipt.id != detail.task.id
+        || receipt.version != detail.task.version
+        || receipt.state != detail.task.state
+        || !matches!(
+            receipt.state.as_str(),
+            "draft"
+                | "start_approval"
+                | "ready"
+                | "in_progress"
+                | "completion_approval"
+                | "rework"
+                | "completed"
+                | "cancelled"
+        )
+    {
+        return None;
+    }
+    let project_id = detail.task.project_id.as_deref()?;
+    if project_id.is_empty() || !graph_scoped(graph, project_id) {
+        return None;
+    }
+    let task = graph.tasks.iter().find(|found| found.id == receipt.id)?;
+    if task.version != receipt.version || task.state != receipt.state {
+        return None;
+    }
+    let label = project_task_state_label(&receipt.state);
+    match (&task.milestone_id, task.binding_version) {
+        (Some(milestone_id), Some(binding_version)) => {
+            if binding_version < 1 || milestone_id.is_empty() {
+                return None;
+            }
+            let parent = graph
+                .packages
+                .iter()
+                .find(|package| package.milestone.id == *milestone_id)?;
+            if !matches!(
+                parent.milestone.state.as_str(),
+                "planned" | "in_progress" | "completed" | "cancelled"
+            ) {
+                return None;
+            }
+            Some(format!(
+                "Task {} persisted as {label} (version {}) under milestone {milestone_id}: {}.",
+                receipt.id, receipt.version, parent.milestone.state
+            ))
+        }
+        (None, None) => Some(format!(
+            "Task {} persisted as {label} (version {}) with no parent milestone.",
+            receipt.id, receipt.version
+        )),
+        _ => None,
+    }
+}
+
 pub fn assignee_readback_line(
     task_id: &str,
     version: i64,
@@ -3648,6 +3748,78 @@ pub fn link_panel_visible(
     is_owner != Some(false) || linkable_len > 0 || !sources_ready
 }
 
+pub fn task_wbs_reload_line(
+    receipt: &ProjectTaskReceipt,
+    detail: &ProjectTaskDetail,
+    graph: &ProjectGraph,
+    wbs: &Wbs,
+) -> Option<String> {
+    if receipt.id != detail.task.id
+        || receipt.version != detail.task.version
+        || receipt.state != detail.task.state
+    {
+        return None;
+    }
+    let project_id = detail.task.project_id.as_deref()?;
+    if project_id.is_empty()
+        || !graph_scoped(graph, project_id)
+        || !wbs_visible(project_id, Some(&Ok(Some(wbs.clone()))))
+    {
+        return None;
+    }
+    let task = graph.tasks.iter().find(|found| found.id == receipt.id)?;
+    if task.version != receipt.version || task.state != receipt.state {
+        return None;
+    }
+    match (&task.milestone_id, task.binding_version) {
+        (Some(milestone_id), Some(_)) => {
+            let mut hits = wbs
+                .milestones
+                .iter()
+                .filter(|seen| seen.id == *milestone_id);
+            hits.next()?;
+            if hits.next().is_some() {
+                return None;
+            }
+            Some(format!(
+                "Work breakdown reloaded for {project_id}: milestone {milestone_id} present after task {} (version {}).",
+                receipt.id, receipt.version
+            ))
+        }
+        (None, None) => Some(format!(
+            "Work breakdown reloaded for {project_id} after task {} (version {}).",
+            receipt.id, receipt.version
+        )),
+        _ => None,
+    }
+}
+
+pub fn assigned_task_wbs_reload_line(
+    receipt: &StructureReceipt,
+    project_id: &str,
+    milestone_id: &str,
+    graph: &ProjectGraph,
+    wbs: &Wbs,
+) -> Option<String> {
+    assigned_task_readback_line(receipt, project_id, milestone_id, graph)?;
+    if !wbs_visible(project_id, Some(&Ok(Some(wbs.clone())))) {
+        return None;
+    }
+    let mut hits = wbs
+        .milestones
+        .iter()
+        .filter(|seen| seen.id == milestone_id);
+    let found = hits.next()?;
+    if hits.next().is_some() || !assignable_package(&found.state) {
+        return None;
+    }
+    Some(format!(
+        "Work breakdown reloaded for {project_id}: milestone {milestone_id} present after task {} assignment (binding version {}).",
+        receipt.task_id.as_deref()?,
+        receipt.binding_version?
+    ))
+}
+
 pub fn assigned_task_readback_line(
     receipt: &StructureReceipt,
     project_id: &str,
@@ -3970,6 +4142,27 @@ pub fn assign_task_option_draft(
     )
 }
 
+pub fn child_task_assign_draft(
+    project_id: &str,
+    expected_version: i64,
+    milestone: &Milestone,
+    task_id: &str,
+    task_version: i64,
+    reason: &str,
+    key: &str,
+) -> Result<AssignTask, String> {
+    assign_task_draft(
+        project_id,
+        expected_version,
+        milestone,
+        task_id,
+        &task_version.to_string(),
+        "0",
+        reason,
+        key,
+    )
+}
+
 pub fn unassign_task_option_draft(
     project_id: &str,
     expected_version: i64,
@@ -4284,6 +4477,38 @@ pub fn milestone_actions_for(milestone: &Milestone) -> Vec<&'static str> {
         .collect()
 }
 
+fn closure_pending(state: &str) -> bool {
+    !matches!(state, "completed" | "cancelled")
+}
+
+pub fn open_child_packages(milestones: &[Milestone], parent_id: &str) -> Vec<Row> {
+    if parent_id.is_empty() {
+        return Vec::new();
+    }
+    milestones
+        .iter()
+        .filter(|milestone| {
+            milestone.parent_milestone_id.as_deref() == Some(parent_id)
+                && closure_pending(&milestone.state)
+        })
+        .map(milestone_row)
+        .collect()
+}
+
+pub fn open_package_tasks(graph: &ProjectGraph, milestone_id: &str) -> Vec<Row> {
+    if milestone_id.is_empty() {
+        return Vec::new();
+    }
+    graph
+        .tasks
+        .iter()
+        .filter(|task| {
+            task.milestone_id.as_deref() == Some(milestone_id) && closure_pending(&task.state)
+        })
+        .map(graph_task_row)
+        .collect()
+}
+
 pub fn milestone_placed_readback_line(
     project_id: &str,
     receipt_id: &str,
@@ -4523,6 +4748,82 @@ pub fn milestone_move_readback_line(
     }
 }
 
+pub fn milestone_transition_resume_receipt(
+    held: &TransitionMilestone,
+    prior: &Milestone,
+    page: &MilestonePage,
+    wbs: &Wbs,
+) -> Option<TransitionReceipt> {
+    if held.project_id.is_empty()
+        || held.project_id != prior.project_id
+        || held.milestone_id != prior.id
+        || held.expected_version != prior.version
+        || held.expected_version < 1
+        || wbs.project.id != held.project_id
+    {
+        return None;
+    }
+    if !milestone_actions_for(prior)
+        .iter()
+        .any(|seen| *seen == held.action)
+    {
+        return None;
+    }
+    let state = transition_next_state(&held.action)?;
+    let version = held.expected_version.checked_add(1)?;
+    let mut page_hits = page
+        .items
+        .iter()
+        .filter(|seen| seen.id == held.milestone_id);
+    let found = page_hits.next()?;
+    if page_hits.next().is_some()
+        || found.project_id != held.project_id
+        || found.version != version
+        || found.state != state
+    {
+        return None;
+    }
+    let mut wbs_hits = wbs
+        .milestones
+        .iter()
+        .filter(|seen| seen.id == held.milestone_id);
+    let wbs_found = wbs_hits.next()?;
+    if wbs_hits.next().is_some()
+        || wbs_found.project_id != held.project_id
+        || wbs_found.version != version
+        || wbs_found.state != state
+    {
+        return None;
+    }
+    Some(TransitionReceipt {
+        id: held.milestone_id.clone(),
+        version,
+        state: state.to_owned(),
+    })
+}
+
+async fn milestone_transition_resumed_outcome(
+    port: &Arc<dyn ProjectsPort>,
+    draft: &TransitionMilestone,
+    prior: &Milestone,
+    error: ProjectsError,
+) -> Result<Option<TransitionReceipt>, ProjectsError> {
+    if !outcome_unknown(&error) {
+        return Err(error);
+    }
+    let page = match port.list_milestones(&draft.project_id).await {
+        Ok(page) => page,
+        _ => return Err(error),
+    };
+    let Some(wbs) = port.get_wbs(&draft.project_id).await.ok().flatten() else {
+        return Err(error);
+    };
+    match milestone_transition_resume_receipt(draft, prior, &page, &wbs) {
+        Some(receipt) => Ok(Some(receipt)),
+        None => Err(error),
+    }
+}
+
 pub fn action_label(action: &str) -> &'static str {
     match action {
         "start" => "Start",
@@ -4640,6 +4941,91 @@ pub fn transition_draft(
         reason: reason.to_owned(),
         key: key.to_owned(),
     })
+}
+
+pub fn closure_draft(
+    project_id: &str,
+    milestone: &Milestone,
+    milestones: &[Milestone],
+    open_tasks: &[Row],
+    reason: &str,
+    key: &str,
+) -> Result<TransitionMilestone, String> {
+    if !open_child_packages(milestones, &milestone.id).is_empty() {
+        return Err(
+            "Complete or cancel the child work packages before closing this package.".to_owned(),
+        );
+    }
+    if !open_tasks.is_empty() {
+        return Err(
+            "Complete or cancel the assigned tasks before closing this package.".to_owned(),
+        );
+    }
+    transition_draft(project_id, milestone, "complete", reason, key)
+}
+
+pub fn closure_wbs_readback_line(receipt: &TransitionReceipt, wbs: &Wbs) -> Option<String> {
+    if receipt.state != "completed"
+        || !wbs_visible(&wbs.project.id, Some(&Ok(Some(wbs.clone()))))
+    {
+        return None;
+    }
+    let mut hits = wbs
+        .milestones
+        .iter()
+        .filter(|seen| seen.id == receipt.id);
+    let found = hits.next()?;
+    if hits.next().is_some() || found.version != receipt.version || found.state != "completed" {
+        return None;
+    }
+    Some(format!(
+        "Package {} persisted as completed (version {}) in the reloaded work breakdown.",
+        receipt.id, receipt.version
+    ))
+}
+
+pub fn closure_dependency_reload_line(
+    receipt: &TransitionReceipt,
+    page: &MilestonePage,
+    wbs: &Wbs,
+) -> Option<String> {
+    closure_wbs_readback_line(receipt, wbs)?;
+    let project_id = &wbs.project.id;
+    if page
+        .items
+        .iter()
+        .any(|seen| seen.project_id != *project_id)
+    {
+        return None;
+    }
+    let mut hits = page
+        .items
+        .iter()
+        .filter(|seen| seen.id == receipt.id);
+    let closed = hits.next()?;
+    if hits.next().is_some()
+        || closed.version != receipt.version
+        || closed.state != "completed"
+        || !closed.blocked_by.is_empty()
+    {
+        return None;
+    }
+    let title = closed.title.clone();
+    let blocked = page
+        .items
+        .iter()
+        .chain(wbs.milestones.iter())
+        .any(|seen| {
+            seen.depends_on_ids.iter().any(|id| id == &receipt.id)
+                && seen.blocked_by.iter().any(|name| name == &title)
+        });
+    if blocked {
+        return None;
+    }
+    Some(format!(
+        "Dependencies reloaded for {project_id}: package {} completed (version {}) and no dependent remains blocked by it.",
+        receipt.id, receipt.version
+    ))
 }
 
 pub fn create_key(nonce: &str) -> String {
@@ -4881,6 +5267,22 @@ pub fn dependency_options(milestones: &[Milestone], exclude: Option<&str>) -> Ve
             sub: milestone.state.clone(),
         })
         .collect()
+}
+
+pub fn prerequisite_seed(milestone: &Milestone, milestones: &[Milestone]) -> Vec<String> {
+    let offered: Vec<String> = dependency_options(milestones, Some(&milestone.id))
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    let mut seed = Vec::new();
+    for dependency in &milestone.depends_on_ids {
+        if offered.iter().any(|seen| seen == dependency)
+            && !seed.iter().any(|seen| seen == dependency)
+        {
+            seed.push(dependency.clone());
+        }
+    }
+    seed
 }
 
 fn ordinal_of(text: &str) -> Result<i64, String> {
@@ -6600,13 +7002,14 @@ fn MilestoneRevise(
         String::new()
     };
     let seed_owner = milestone.owner_user_id.clone();
+    let seed_deps = prerequisite_seed(&milestone, &milestones);
     let mut title = use_signal(|| seed_title.clone());
     let mut description = use_signal(|| seed_description.clone());
     let mut due_date = use_signal(|| seed_due.clone());
     let mut owner = use_signal(|| seed_owner.clone());
     let mut parent_pick = use_signal(|| None::<Option<String>>);
     let mut ordinal_text = use_signal(String::new);
-    let mut deps_pick = use_signal(Vec::<String>::new);
+    let mut deps_pick = use_signal(|| seed_deps.clone());
     let mut deps_touched = use_signal(|| false);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<(ReviseMilestone, MilestonePlacement)>);
@@ -8119,7 +8522,7 @@ fn ProjectTaskCreate(
                 p { class: "proj-muted", role: "status", "This project is not active. New tasks are unavailable for this Project." }
             }
             if options.is_empty() {
-                p { class: "proj-muted", role: "status", "No active staff can own this task yet." }
+                p { class: "proj-muted", role: "status", "No project member can own this task yet." }
             }
             if let Some(done) = &receipt {
                 div { class: "proj-empty", role: "status",
@@ -8224,7 +8627,7 @@ fn ProjectTaskCreate(
                             return;
                         }
                         if !assignee_allowed(&draft_options, &assignee.read().clone()) {
-                            validation.set(Some("Choose an assignee from active staff.".to_owned()));
+                            validation.set(Some("Choose an assignee from the project members.".to_owned()));
                             return;
                         }
                         match transition_nonce() {
@@ -8317,7 +8720,30 @@ fn TaskTransition(
                             _ => None,
                         }
                     } else {
-                        None
+                        match p.get_project_task(&receipt.id).await {
+                            Ok(Some(detail)) => match detail.task.project_id.as_deref() {
+                                Some(project_id) => match p.get_project_graph(project_id).await {
+                                    Ok(Some(graph)) => match p.get_wbs(project_id).await {
+                                        Ok(Some(wbs)) => {
+                                            let close =
+                                                task_close_readback_line(&receipt, &detail, &graph);
+                                            let reload =
+                                                task_wbs_reload_line(&receipt, &detail, &graph, &wbs);
+                                            match (close, reload) {
+                                                (Some(close), Some(reload)) => {
+                                                    Some(format!("{close} {reload}"))
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    },
+                                    _ => None,
+                                },
+                                None => None,
+                            },
+                            _ => None,
+                        }
                     };
                     Ok(Some((receipt, readback)))
                 }
@@ -9532,6 +9958,340 @@ fn HandoffDecide(
 }
 
 #[component]
+fn TaskCreateUnderPanel(
+    port: EditorPort,
+    allowed: bool,
+    denied_reason: Option<String>,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    assignees: Vec<AssigneeOption>,
+    assignees_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    TaskCreateUnder(
+        port.0,
+        allowed,
+        denied_reason,
+        project_id,
+        project_state,
+        project_version,
+        milestone,
+        assignees,
+        assignees_ready,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn TaskCreateUnder(
+    port: Arc<dyn ProjectsPort>,
+    allowed: bool,
+    denied_reason: Option<String>,
+    project_id: String,
+    project_state: Option<String>,
+    project_version: i64,
+    milestone: Milestone,
+    assignees: Vec<AssigneeOption>,
+    assignees_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let seed_assignee = assignee_seed(&assignees, None);
+    let mut title = use_signal(String::new);
+    let mut description = use_signal(String::new);
+    let mut due_date = use_signal(String::new);
+    let mut start_approvers = use_signal(String::new);
+    let mut completion_approvers = use_signal(String::new);
+    let mut assignee = use_signal(|| seed_assignee.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<(CreateProjectTask, String, String, i64, Milestone)>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let submit_allowed = allowed;
+    let submit: Resource<
+        Result<
+            Option<((CreateProjectTaskReceipt, StructureReceipt), Option<String>)>,
+            ProjectsError,
+        >,
+    > = use_resource(move || {
+        let p = submit_port.clone();
+        async move {
+            if !submit_allowed {
+                return Ok(None);
+            }
+            match intent.read().clone() {
+                Some((create, reason, assign_key, expected_version, parent)) => {
+                    let receipt = p.create_project_task(&create).await?;
+                    let assign = child_task_assign_draft(
+                        &create.project_id,
+                        expected_version,
+                        &parent,
+                        &receipt.id,
+                        receipt.version,
+                        &reason,
+                        &assign_key,
+                    )
+                    .map_err(ProjectsError::Invalid)?;
+                    let placed = p.assign_task(&assign).await?;
+                    let readback = match p.get_project_graph(&create.project_id).await {
+                        Ok(Some(graph)) => {
+                            let line = assigned_task_readback_line(
+                                &placed,
+                                &create.project_id,
+                                &assign.milestone_id,
+                                &graph,
+                            );
+                            match (line, p.get_wbs(&create.project_id).await) {
+                                (Some(line), Ok(Some(wbs))) => {
+                                    match assigned_task_wbs_reload_line(
+                                        &placed,
+                                        &create.project_id,
+                                        &assign.milestone_id,
+                                        &graph,
+                                        &wbs,
+                                    ) {
+                                        Some(reload) => Some(format!("{line} {reload}")),
+                                        None => Some(line),
+                                    }
+                                }
+                                (line, _) => line,
+                            }
+                        }
+                        _ => None,
+                    };
+                    Ok(Some(((receipt, placed), readback)))
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_submit = submit.read();
+    let (placed, readback, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some((done, latest)))), Some(_)) => {
+                (Some(done.1.clone()), latest.clone(), None)
+            }
+            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+            _ => (None, None, None),
+        };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let title_now = title.read().clone();
+    let description_now = description.read().clone();
+    let due_now = due_date.read().clone();
+    let start_now = start_approvers.read().clone();
+    let completion_now = completion_approvers.read().clone();
+    let assignee_now = assignee.read().clone();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let assignable = assignable_package(&milestone.state);
+    let milestone_state = milestone.state.clone();
+    let milestone_title = milestone.title.clone();
+    let fields_blocked = submitting
+        || held
+        || placed.is_some()
+        || !allowed
+        || !assignees_ready
+        || assignees.is_empty()
+        || frozen
+        || !assignable;
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
+    let draft_options = assignees.clone();
+    let submit_reason = denied_reason.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Create task under this package",
+            h3 { class: "proj-h3", "Create task under this package" }
+            p { class: "proj-muted", "A new task is created in this project and assigned to {milestone_title}. Only the project owner may assign it, and the server re-checks sign-in, write permission, active staff for you and the assignee, the project, and the task, package and binding versions." }
+            if let Some(reason) = &denied_reason {
+                p { class: "proj-muted", role: "status", "{reason}" }
+            }
+            if !assignees_ready {
+                p { class: "proj-muted", role: "status", "Creating is available once the project members have loaded." }
+            }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. New tasks are unavailable for this project." }
+            }
+            if !assignable {
+                p { class: "proj-muted", role: "status", "This work package is {milestone_state}. Tasks can only be created under a planned or in-progress package." }
+            }
+            if assignees_ready && assignees.is_empty() {
+                p { class: "proj-muted", role: "status", "No project member can own this task yet." }
+            }
+            if let Some(done) = &placed {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Task created under this package" }
+                    p { class: "proj-muted", "Task {done.task_id.clone().unwrap_or_default()} is assigned to {milestone_title} (binding version {done.binding_version.unwrap_or_default()}, project version {done.version}). Reload to review the work breakdown." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload work breakdown"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {write_fail_block(error, retry_same, reload)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload work breakdown"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "child-task-title-{project_id}-{milestone.id}", "Title" }
+                input {
+                    id: "child-task-title-{project_id}-{milestone.id}",
+                    class: "proj-input",
+                    value: "{title_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| title.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "child-task-desc-{project_id}-{milestone.id}", "Description" }
+                textarea {
+                    id: "child-task-desc-{project_id}-{milestone.id}",
+                    class: "proj-input",
+                    value: "{description_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| description.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "child-task-due-{project_id}-{milestone.id}", "Due date (optional)" }
+                input {
+                    id: "child-task-due-{project_id}-{milestone.id}",
+                    r#type: "date",
+                    class: "proj-input",
+                    value: "{due_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| due_date.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "child-task-start-{project_id}-{milestone.id}", "Start approvers (optional)" }
+                input {
+                    id: "child-task-start-{project_id}-{milestone.id}",
+                    class: "proj-input",
+                    placeholder: "Member ids, comma-separated",
+                    value: "{start_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| start_approvers.set(event.value()),
+                }
+                label { class: "proj-label", r#for: "child-task-completion-{project_id}-{milestone.id}", "Completion approvers (optional)" }
+                input {
+                    id: "child-task-completion-{project_id}-{milestone.id}",
+                    class: "proj-input",
+                    placeholder: "Member ids, comma-separated",
+                    value: "{completion_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| completion_approvers.set(event.value()),
+                }
+                p { class: "proj-muted", "A task with approvers needs a due date and starts as a draft for review." }
+                span { class: "proj-label", "Assignee" }
+                div { class: "proj-tabs", role: "group", aria_label: "Task assignees",
+                    for opt in assignees.clone() {
+                        button {
+                            key: "{opt.user_id}",
+                            class: if assignee_now == opt.user_id { "proj-tab proj-tab-active" } else { "proj-tab" },
+                            aria_pressed: if assignee_now == opt.user_id { "true" } else { "false" },
+                            disabled: fields_blocked,
+                            onclick: move |_| assignee.set(opt.user_id.clone()),
+                            "{opt.label}"
+                        }
+                    }
+                }
+                label { class: "proj-label", r#for: "child-task-reason-{project_id}-{milestone.id}", "Reason" }
+                textarea {
+                    id: "child-task-reason-{project_id}-{milestone.id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        if !allowed {
+                            validation.set(Some(
+                                submit_reason
+                                    .clone()
+                                    .unwrap_or_else(|| TASK_LOCKED_TEXT.to_owned()),
+                            ));
+                            return;
+                        }
+                        if !assignee_allowed(&draft_options, &assignee.read().clone()) {
+                            validation.set(Some("Choose an assignee from the project members.".to_owned()));
+                            return;
+                        }
+                        if let Err(message) = structure_reason(&reason.read().clone()) {
+                            validation.set(Some(message));
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = create_project_task_key(&nonce);
+                                match create_project_task_draft(
+                                    &draft_project,
+                                    &title.read().clone(),
+                                    &description.read().clone(),
+                                    &assignee.read().clone(),
+                                    &due_date.read().clone(),
+                                    &start_approvers.read().clone(),
+                                    &completion_approvers.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(create) => {
+                                        validation.set(None);
+                                        intent.set(Some((
+                                            create,
+                                            reason.read().clone(),
+                                            assign_task_key(&nonce),
+                                            project_version,
+                                            draft_milestone.clone(),
+                                        )));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Creating…" } else { "Create task under this package" }
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn TaskAssignPanel(
     port: EditorPort,
     project_id: String,
@@ -9582,12 +10342,29 @@ fn TaskAssign(
                 Some(draft) => {
                     let receipt = p.assign_task(&draft).await?;
                     let readback = match p.get_project_graph(&draft.project_id).await {
-                        Ok(Some(graph)) => assigned_task_readback_line(
-                            &receipt,
-                            &draft.project_id,
-                            &draft.milestone_id,
-                            &graph,
-                        ),
+                        Ok(Some(graph)) => {
+                            let line = assigned_task_readback_line(
+                                &receipt,
+                                &draft.project_id,
+                                &draft.milestone_id,
+                                &graph,
+                            );
+                            match (line, p.get_wbs(&draft.project_id).await) {
+                                (Some(line), Ok(Some(wbs))) => {
+                                    match assigned_task_wbs_reload_line(
+                                        &receipt,
+                                        &draft.project_id,
+                                        &draft.milestone_id,
+                                        &graph,
+                                        &wbs,
+                                    ) {
+                                        Some(reload) => Some(format!("{line} {reload}")),
+                                        None => Some(line),
+                                    }
+                                }
+                                (line, _) => line,
+                            }
+                        }
                         _ => None,
                     };
                     Ok(Some((receipt, readback)))
@@ -12270,6 +13047,10 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         Some(id) => record_href(&holding_slug, id, (*got_record).as_ref()),
         None => None,
     };
+    let work_breakdown_href = match &want_first {
+        Some(id) => wbs_href(&holding_slug, id, (*got_record).as_ref()),
+        None => None,
+    };
     let record_ok = match &want_first {
         Some(id) => project_record_visible(id, (*got_record).as_ref()),
         None => false,
@@ -12345,7 +13126,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         can_write,
         (*got_members).as_ref(),
         (*got_record).as_ref(),
-    );
+    ) || revoked_access((*got_access).as_ref());
     let reload_home = Callback::new(move |_: ()| {
         let mut p = projects;
         p.restart();
@@ -12443,6 +13224,9 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                             {project_detail(project)}
                             if let Some(href) = &open_href {
                                 a { class: "proj-btn", href: "{href}", "Open project record" }
+                            }
+                            if let Some(href) = &work_breakdown_href {
+                                a { class: "proj-btn", href: "{href}", "Open work breakdown" }
                             }
                             if edit_denied {
                                 p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
@@ -12729,6 +13513,10 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         Some(id) => record_href(&holding_slug, id, (*got_record).as_ref()),
         None => None,
     };
+    let work_breakdown_href = match &want {
+        Some(id) => wbs_href(&holding_slug, id, (*got_record).as_ref()),
+        None => None,
+    };
     let owner_id = match (*got_record).as_ref() {
         Some(Ok(Some(project))) if record_ok => Some(project.owner.clone()),
         _ => None,
@@ -12806,7 +13594,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         access_write((*got_access).as_ref()),
         (*got_members).as_ref(),
         (*got_record).as_ref(),
-    );
+    ) || revoked_access((*got_access).as_ref());
     let reload_project = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
@@ -13022,6 +13810,9 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                 {project_detail(project)}
                                 if let Some(href) = &open_href {
                                     a { class: "proj-btn", href: "{href}", "Open project record" }
+                                }
+                                if let Some(href) = &work_breakdown_href {
+                                    a { class: "proj-btn", href: "{href}", "Open work breakdown" }
                                 }
                                 if edit_denied {
                                     p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
@@ -13329,7 +14120,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         access_write((*got_access).as_ref()),
         (*got_members).as_ref(),
         (*got).as_ref(),
-    );
+    ) || revoked_access((*got_access).as_ref());
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -13383,6 +14174,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         None
     };
     let back_href = project_record_back_href(&holding_slug, (*got).as_ref());
+    let work_breakdown_href = wbs_href(&holding_slug, &id, (*got).as_ref());
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
@@ -13397,6 +14189,9 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                     View::Ready(Some(project)) => rsx! {
                         if record_ok {
                         {project_detail(project)}
+                        if let Some(href) = &work_breakdown_href {
+                            a { class: "proj-btn", href: "{href}", "Open work breakdown" }
+                        }
                         if edit_denied {
                             p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
                         }
@@ -13672,7 +14467,7 @@ pub fn MilestoneList(
         access_write((*got_access).as_ref()),
         (*got_members).as_ref(),
         (*got_record).as_ref(),
-    );
+    ) || revoked_access((*got_access).as_ref());
     let members_fail_visible = section_fail_visible((*got_members).as_ref());
     let record_fail_visible = section_fail_visible((*got_record).as_ref());
     let rows = if show_milestones { rows } else { Vec::new() };
@@ -14487,7 +15282,7 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     let roster_ready = roster_ready && record_ok;
     let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
-    let (_owner_id, project_state, project_version) = match (*got_record).as_ref() {
+    let (owner_id, project_state, project_version) = match (*got_record).as_ref() {
         Some(Ok(Some(project))) if record_ok => (
             Some(project.owner.clone()),
             Some(project.state.clone()),
@@ -14539,7 +15334,12 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     };
     let want = if show_tasks { want } else { None };
     let assignees = match (*got_workspace).as_ref() {
-        Some(Ok(found)) => assignee_options(&found.options),
+        Some(Ok(found)) => project_assignee_options(
+            &found.options,
+            owner_id.as_deref(),
+            &roster_ids,
+            roster_ready,
+        ),
         _ => Vec::new(),
     };
     let assignee_key = assignee_ids(&assignees).join(",");
@@ -14735,14 +15535,15 @@ fn TaskNew(
     let roster_ready = roster_ready && workspace_visible;
     let roster_ids = if workspace_visible { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
-    let (project_state, project_version, project_title) =
+    let (project_state, project_version, project_title, project_owner) =
         match (*got_workspace).as_ref() {
             Some(Ok(found)) if workspace_visible => (
                 Some(found.project.state.clone()),
                 found.project.version,
                 Some(found.project.title.clone()),
+                Some(found.project.owner.clone()),
             ),
-            _ => (None, 0, None),
+            _ => (None, 0, None, None),
         };
     let intro = match &project_title {
         Some(title) => {
@@ -14783,7 +15584,12 @@ fn TaskNew(
         .unwrap_or_else(|| "All projects".to_owned());
     let due_seed = task_new_due_seed(initial_due_date.as_deref());
     let assignees = match (*got_workspace).as_ref() {
-        Some(Ok(found)) if workspace_visible => assignee_options(&found.options),
+        Some(Ok(found)) if workspace_visible => project_assignee_options(
+            &found.options,
+            project_owner.as_deref(),
+            &roster_ids,
+            roster_ready,
+        ),
         _ => Vec::new(),
     };
     let assignee_key = assignee_ids(&assignees).join(",");
@@ -14846,6 +15652,233 @@ pub fn ProjectStructure(
                 key: "structure-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
+            }
+        }
+    }
+}
+
+#[component]
+fn PackageClosurePanel(
+    port: EditorPort,
+    project_id: String,
+    project_state: Option<String>,
+    milestone: Milestone,
+    milestones: Vec<Milestone>,
+    open_tasks: Vec<Row>,
+    tasks_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    PackageClosure(
+        port.0,
+        project_id,
+        project_state,
+        milestone,
+        milestones,
+        open_tasks,
+        tasks_ready,
+        on_saved,
+    )
+}
+
+#[allow(non_snake_case)]
+fn PackageClosure(
+    port: Arc<dyn ProjectsPort>,
+    project_id: String,
+    project_state: Option<String>,
+    milestone: Milestone,
+    milestones: Vec<Milestone>,
+    open_tasks: Vec<Row>,
+    tasks_ready: bool,
+    on_saved: Callback<()>,
+) -> Element {
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<TransitionMilestone>);
+    let mut validation = use_signal(|| None::<String>);
+    let submit_port = port.clone();
+    let prior_milestone = milestone.clone();
+    let submit: Resource<Result<Option<(TransitionReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
+            let p = submit_port.clone();
+            let prior = prior_milestone.clone();
+            async move {
+                match intent.read().clone() {
+                    Some(draft) => {
+                        let outcome = match p.transition_milestone(&draft).await {
+                            Ok(receipt) => Ok(Some(receipt)),
+                            Err(error) => {
+                                milestone_transition_resumed_outcome(&p, &draft, &prior, error)
+                                    .await
+                            }
+                        };
+                        let receipt = match outcome? {
+                            Some(receipt) => receipt,
+                            None => return Ok(None),
+                        };
+                        let readback = match p.get_wbs(&draft.project_id).await {
+                            Ok(Some(wbs)) => {
+                                let line = closure_wbs_readback_line(&receipt, &wbs);
+                                match (line, p.list_milestones(&draft.project_id).await) {
+                                    (Some(line), Ok(page)) => {
+                                        match closure_dependency_reload_line(
+                                            &receipt, &page, &wbs,
+                                        ) {
+                                            Some(reload) => Some(format!("{line} {reload}")),
+                                            None => Some(line),
+                                        }
+                                    }
+                                    (line, _) => line,
+                                }
+                            }
+                            _ => None,
+                        };
+                        Ok(Some((receipt, readback)))
+                    }
+                    None => Ok(None),
+                }
+            }
+        });
+    let got_submit = submit.read();
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone())
+    {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
+    };
+    let submitting = intent.read().is_some() && (*got_submit).is_none();
+    let held = intent.read().is_some();
+    let reason_now = reason.read().clone();
+    let validation_now = validation.read().clone();
+    let milestone_state = milestone.state.clone();
+    let milestone_version = milestone.version;
+    let frozen = project_state.as_deref().is_some_and(project_frozen);
+    let already_closed = matches!(milestone_state.as_str(), "completed" | "cancelled");
+    let open_children = open_child_packages(&milestones, &milestone.id);
+    let child_titles = open_children
+        .iter()
+        .map(|row| row.title.clone())
+        .collect::<Vec<String>>()
+        .join(", ");
+    let task_titles = open_tasks
+        .iter()
+        .map(|row| row.title.clone())
+        .collect::<Vec<String>>()
+        .join(", ");
+    let fields_blocked = submitting
+        || held
+        || receipt.is_some()
+        || frozen
+        || !tasks_ready
+        || already_closed
+        || !open_children.is_empty()
+        || !open_tasks.is_empty();
+    let retry_same = Callback::new(move |_: ()| {
+        let mut s = submit;
+        s.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        intent.set(None);
+        validation.set(None);
+        let mut s = submit;
+        s.restart();
+        on_saved.call(());
+    });
+    let draft_project = project_id.clone();
+    let draft_milestone = milestone.clone();
+    let draft_milestones = milestones.clone();
+    let draft_tasks = open_tasks.clone();
+    rsx! {
+        div { class: "proj-editor", aria_label: "Close work package",
+            h3 { class: "proj-h3", "Close work package" }
+            p { class: "proj-muted", "Only the project owner may close this work package. Close child work packages and assigned tasks first; the server re-checks owner, version, children and tasks." }
+            if !tasks_ready {
+                p { class: "proj-muted", role: "status", "Closing is available once the project tasks have loaded." }
+            }
+            if frozen {
+                p { class: "proj-muted", role: "status", "This project is not active. Reopen it before closing work packages." }
+            }
+            if already_closed {
+                p { class: "proj-muted", role: "status", "This work package is already {milestone_state}." }
+            }
+            if !open_children.is_empty() {
+                p { class: "proj-muted", role: "status", "Complete or cancel the child work packages first: {child_titles}" }
+            }
+            if !open_tasks.is_empty() {
+                p { class: "proj-muted", role: "status", "Complete or cancel the assigned tasks first: {task_titles}" }
+            }
+            if let Some(done) = &receipt {
+                div { class: "proj-empty", role: "status",
+                    p { class: "proj-empty-title", "Work package closed" }
+                    p { class: "proj-muted", "Package {done.id} is now {done.state} (version {done.version}). Reload to review the work breakdown." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
+                    button {
+                        class: "proj-btn proj-btn-ghost",
+                        onclick: move |_| reload.call(()),
+                        "Reload work breakdown"
+                    }
+                }
+            }
+            if let Some(error) = &submit_error {
+                {write_fail_block(error, retry_same, reload)}
+                button {
+                    class: "proj-btn proj-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload.call(()),
+                    "Reload work breakdown"
+                }
+            }
+            if let Some(message) = &validation_now {
+                p { class: "proj-error", role: "alert", "{message}" }
+            }
+            div { class: "proj-form",
+                label { class: "proj-label", r#for: "structure-close-reason-{milestone.id}", "Reason" }
+                textarea {
+                    id: "structure-close-reason-{milestone.id}",
+                    class: "proj-input",
+                    value: "{reason_now}",
+                    disabled: fields_blocked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+                button {
+                    class: "proj-btn",
+                    type: "button",
+                    disabled: fields_blocked,
+                    onclick: move |_| {
+                        if intent.read().is_some() {
+                            let mut s = submit;
+                            s.restart();
+                            return;
+                        }
+                        match transition_nonce() {
+                            Some(nonce) => {
+                                let key = transition_key(&nonce, milestone_version);
+                                match closure_draft(
+                                    &draft_project,
+                                    &draft_milestone,
+                                    &draft_milestones,
+                                    &draft_tasks,
+                                    &reason.read().clone(),
+                                    &key,
+                                ) {
+                                    Ok(draft) => {
+                                        validation.set(None);
+                                        intent.set(Some(draft));
+                                        let mut s = submit;
+                                        s.restart();
+                                    }
+                                    Err(message) => {
+                                        validation.set(Some(message));
+                                    }
+                                }
+                            }
+                            None => {
+                                validation.set(Some("Refresh the page and try again.".to_owned()));
+                            }
+                        }
+                    },
+                    if submitting { "Closing…" } else { "Close work package" }
+                }
             }
         }
     }
@@ -14946,6 +15979,48 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             }
         }
     });
+    let want_wbs = project_id.clone();
+    let wbs = use_resource(move || {
+        let p = bound.read().clone();
+        let want_wbs = want_wbs.clone();
+        async move {
+            if want_wbs.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.get_wbs(&want_wbs).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
+    let want_workspace = project_id.clone();
+    let workspace = use_resource(move || {
+        let p = bound.read().clone();
+        let want_workspace = want_workspace.clone();
+        async move {
+            if want_workspace.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.get_project_task_creation_workspace(&want_workspace).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
+    let want_members = project_id.clone();
+    let members = use_resource(move || {
+        let p = bound.read().clone();
+        let want_members = want_members.clone();
+        async move {
+            if want_members.is_empty() {
+                Err(ProjectsError::Invalid("project id is required".into()))
+            } else {
+                let stamp = p.scope_stamp();
+                let outcome = p.list_members(&want_members).await;
+                stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+            }
+        }
+    });
     let mut picked = use_signal(|| None::<String>);
     let got = list.read();
     let (page, rows, list_error) = match view((*got).as_ref()) {
@@ -14976,9 +16051,16 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         a.restart();
         let mut g = graph;
         g.restart();
+        let mut b = wbs;
+        b.restart();
+        let mut w = workspace;
+        w.restart();
+        let mut m = members;
+        m.restart();
     });
     let got_access = access.read();
-    let structure_denied = !owner_write_visible((*got_access).as_ref());
+    let structure_denied =
+        !owner_write_visible((*got_access).as_ref()) || revoked_access((*got_access).as_ref());
     let owner_proof = access_owner((*got_access).as_ref());
     let got_record = record.read();
     let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
@@ -15033,7 +16115,8 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             .join(",")
     );
     let link_sources = linkable_actual_options(&sources, owner_proof);
-    let link_visible = link_panel_visible(owner_proof, link_sources.len(), sources_ready);
+    let link_visible = link_panel_visible(owner_proof, link_sources.len(), sources_ready)
+        && !revoked_access((*got_access).as_ref());
     let structure_locked_visible =
         owner_locked_visible((*got_access).as_ref(), (*got_record).as_ref());
     let logs_fail_visible = section_fail_visible((*got_logs).as_ref());
@@ -15091,6 +16174,91 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
             .collect::<Vec<String>>()
             .join(",")
     );
+    let got_wbs = wbs.read();
+    let wbs_ok = wbs_visible(&project_id, (*got_wbs).as_ref());
+    let got_members = members.read();
+    let (roster_ids, roster_ready) = match (*got_members).as_ref() {
+        Some(Ok(page)) => (
+            page.items
+                .iter()
+                .map(|member| member.user_id.clone())
+                .collect::<Vec<String>>(),
+            true,
+        ),
+        _ => (Vec::new(), false),
+    };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
+    let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
+    let owner_id = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) if record_ok => Some(project.owner.clone()),
+        _ => None,
+    };
+    let milestone_create_denied = project_edit_denied(
+        access_write((*got_access).as_ref()),
+        (*got_members).as_ref(),
+        (*got_record).as_ref(),
+    ) || revoked_access((*got_access).as_ref());
+    let members_error = match (*got_members).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let retry_members = Callback::new(move |_: ()| {
+        let mut m = members;
+        m.restart();
+    });
+    let members_fail_visible = section_fail_visible((*got_members).as_ref());
+    let got_child_workspace = workspace.read();
+    let child_create_allowed =
+        task_create_allowed((*got_child_workspace).as_ref()) && record_ok;
+    let child_denied_reason = task_create_denied_reason((*got_child_workspace).as_ref());
+    let child_assignees_ready =
+        task_workspace_visible(&project_id, (*got_child_workspace).as_ref()) && roster_ready;
+    let child_assignees = match (*got_child_workspace).as_ref() {
+        Some(Ok(found)) => project_assignee_options(
+            &found.options,
+            owner_id.as_deref(),
+            &roster_ids,
+            roster_ready,
+        ),
+        _ => Vec::new(),
+    };
+    let child_key = format!(
+        "{}-{}-{}-{}",
+        child_create_allowed,
+        child_assignees_ready,
+        roster_key,
+        assignee_ids(&child_assignees).join(",")
+    );
+    let closure_milestones = if show_milestones {
+        page.as_ref()
+            .map(|found| found.items.clone())
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let closure_children = match &picked_milestone {
+        Some(milestone) => open_child_packages(&closure_milestones, &milestone.id),
+        None => Vec::new(),
+    };
+    let closure_tasks = match (&graph_owned, &picked_id) {
+        (Some(found), Some(id)) => open_package_tasks(found, id),
+        _ => Vec::new(),
+    };
+    let closure_key = format!(
+        "{}-{}-{}",
+        wbs_ok,
+        closure_children
+            .iter()
+            .map(|row| format!("{}:{}", row.id, row.sub))
+            .collect::<Vec<String>>()
+            .join(","),
+        closure_tasks
+            .iter()
+            .map(|row| format!("{}:{}", row.id, row.sub))
+            .collect::<Vec<String>>()
+            .join(",")
+    );
     rsx! {
         div {
             section { class: "proj-card", aria_label: "Work packages",
@@ -15119,6 +16287,30 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                 span { class: "proj-row-sub", "{row.sub}" }
                             }
                         }
+                    }
+                }
+            }
+            section { class: "proj-card", aria_label: "Add milestone",
+                h2 { class: "proj-h2", "Add milestone" }
+                if members_fail_visible {
+                    if let Some(error) = &members_error {
+                        {fail_block(error, retry_members)}
+                    }
+                }
+                if milestone_create_denied {
+                    p { class: "proj-muted", role: "status", "{MILESTONE_LOCKED_TEXT}" }
+                }
+                if !milestone_create_denied && show_milestones {
+                    MilestoneCreatePanel {
+                        key: "mile-new-{project_id}-{roster_key}",
+                        port: EditorPort(port.clone()),
+                        project_id: project_id.clone(),
+                        project_state: project_state.clone(),
+                        owner_id: owner_id.clone(),
+                        members: roster_ids.clone(),
+                        members_ready: roster_ready,
+                        milestones: closure_milestones.clone(),
+                        on_saved: reload_structure,
                     }
                 }
             }
@@ -15166,6 +16358,21 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                 }
                                 }
                                 if !structure_denied {
+                                TaskCreateUnderPanel {
+                                    key: "structure-child-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{child_key}",
+                                    port: EditorPort(port.clone()),
+                                    allowed: child_create_allowed,
+                                    denied_reason: child_denied_reason.clone(),
+                                    project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
+                                    project_version,
+                                    milestone: milestone.clone(),
+                                    assignees: child_assignees.clone(),
+                                    assignees_ready: child_assignees_ready,
+                                    on_saved: reload_structure,
+                                }
+                                }
+                                if !structure_denied {
                                 TaskUnassignPanel {
                                     key: "structure-unassign-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{tasks_key}",
                                     port: EditorPort(port.clone()),
@@ -15174,6 +16381,19 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                                     project_version,
                                     milestone: milestone.clone(),
                                     tasks: unassign_opts.clone(),
+                                    tasks_ready,
+                                    on_saved: reload_structure,
+                                }
+                                }
+                                if !structure_denied {
+                                PackageClosurePanel {
+                                    key: "structure-close-{milestone.id}-v{milestone.version}-pv{project_version}-{project_state.clone().unwrap_or_default()}-{closure_key}",
+                                    port: EditorPort(port.clone()),
+                                    project_id: project_id.clone(),
+                                    project_state: project_state.clone(),
+                                    milestone: milestone.clone(),
+                                    milestones: closure_milestones.clone(),
+                                    open_tasks: closure_tasks.clone(),
                                     tasks_ready,
                                     on_saved: reload_structure,
                                 }
@@ -16702,6 +17922,31 @@ mod tests {
     }
 
     #[test]
+    fn revoked_access_denies_cached_wbs_actions() {
+        let forbidden: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Forbidden("revoked".to_owned()));
+        let missing: Result<ProjectAccess, ProjectsError> = Err(ProjectsError::NotFound);
+        let down: Result<ProjectAccess, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        let allowed = Ok(ProjectAccess {
+            is_owner: true,
+            can_write: true,
+        });
+        assert!(revoked_access(Some(&forbidden)));
+        assert!(revoked_access(Some(&missing)));
+        assert!(!revoked_access(Some(&down)));
+        assert!(!revoked_access::<ProjectAccess>(None));
+        assert!(!revoked_access(Some(&allowed)));
+        assert!(owner_write_visible(Some(&allowed)));
+        assert!(
+            !owner_write_visible(Some(&forbidden)) || revoked_access(Some(&forbidden))
+        );
+        assert!(
+            !owner_write_visible(Some(&missing)) || revoked_access(Some(&missing))
+        );
+    }
+
+    #[test]
     fn list_denied_only_hides_on_explicit_refusal() {
         let loaded: Result<Vec<String>, ProjectsError> = Ok(Vec::new());
         let forbidden: Result<Vec<String>, ProjectsError> =
@@ -16985,6 +18230,38 @@ mod tests {
         assert!(none.is_empty());
         assert!(!assignee_allowed(&none, "user-1"));
         assert_eq!(assignee_seed(&none, Some("user-1")), "");
+    }
+
+    #[test]
+    fn project_assignee_options_intersect_active_staff_with_owner_and_members() {
+        let options = assignee_fixture();
+        let members = vec!["user-2".to_owned(), "user-3".to_owned()];
+        assert_eq!(
+            assignee_ids(&project_assignee_options(
+                &options,
+                Some("owner-1"),
+                &members,
+                true
+            )),
+            vec!["user-2", "user-3", "owner-1"]
+        );
+        assert_eq!(
+            assignee_ids(&project_assignee_options(
+                &options,
+                Some("owner-1"),
+                &members,
+                false
+            )),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            assignee_ids(&project_assignee_options(&options, None, &[], true)),
+            Vec::<String>::new()
+        );
+        let scoped = project_assignee_options(&options, Some("owner-1"), &members, true);
+        assert!(!assignee_allowed(&scoped, "user-1"));
+        assert!(assignee_allowed(&scoped, "user-2"));
+        assert_eq!(assignee_seed(&scoped, Some("user-1")), "user-2");
     }
 
     #[test]
@@ -17452,6 +18729,32 @@ mod tests {
         assert_eq!(project_record_link("acme", "project-1", "bogus"), None);
         assert_eq!(project_record_link("a/b", "project-1", "tasks"), None);
         assert_eq!(project_record_link("acme", "", "tasks"), None);
+    }
+
+    #[test]
+    fn wbs_href_exact_holding_route_scoped_and_denied_state() {
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert_eq!(
+            wbs_href("acme", "project-1", Some(&found)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/wbs")
+        );
+        assert_eq!(
+            record_link_of(&wbs_href("acme", "project-1", Some(&found)).unwrap_or_default()),
+            Some(ProjectRecordLink {
+                slug: "acme".to_owned(),
+                id: "project-1".to_owned(),
+                section: "structure",
+            })
+        );
+        assert_eq!(wbs_href("acme", "project-2", Some(&found)), None);
+        assert_eq!(wbs_href("acme", "", Some(&found)), None);
+        assert_eq!(wbs_href("acme", "project-1", None), None);
+        assert_eq!(wbs_href("a/b", "project-1", Some(&found)), None);
+        let missing: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert_eq!(wbs_href("acme", "project-1", Some(&missing)), None);
+        let denied: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(wbs_href("acme", "project-1", Some(&denied)), None);
     }
 
     #[test]
@@ -18795,6 +20098,69 @@ mod tests {
     }
 
     #[test]
+    fn child_task_assign_draft_binds_new_task_under_selected_package() {
+        let nonce = "0123456789abcdef0123456789abcdef";
+        let key = assign_task_key(nonce);
+        let package = mile("planned", 2);
+        let draft = child_task_assign_draft(
+            "project-1",
+            5,
+            &package,
+            "task-1",
+            1,
+            "Place the new task under this package.",
+            &key,
+        )
+        .expect("child task assign draft");
+        assert_eq!(draft.project_id, "project-1");
+        assert_eq!(draft.expected_version, 5);
+        assert_eq!(draft.task_id, "task-1");
+        assert_eq!(draft.task_version, 1);
+        assert_eq!(draft.milestone_id, package.id);
+        assert_eq!(draft.milestone_version, 2);
+        assert_eq!(draft.binding_version, 0);
+        assert_eq!(draft.key, key);
+        assert!(child_task_assign_draft(
+            "project-1",
+            5,
+            &package,
+            "task-1",
+            0,
+            "Place the new task under this package.",
+            &key,
+        )
+        .is_err());
+        assert_eq!(
+            child_task_assign_draft(
+                "project-1",
+                5,
+                &mile("completed", 2),
+                "task-1",
+                1,
+                "Place the new task under this package.",
+                &key,
+            )
+            .expect_err("terminal child parent"),
+            "Reopen the milestone before assigning tasks to it."
+        );
+        let mut foreign = package.clone();
+        foreign.project_id = "project-2".to_owned();
+        assert_eq!(
+            child_task_assign_draft(
+                "project-1",
+                5,
+                &foreign,
+                "task-1",
+                1,
+                "Place the new task under this package.",
+                &key,
+            )
+            .expect_err("foreign child parent"),
+            "Reload the work breakdown and try again."
+        );
+    }
+
+    #[test]
     fn unassign_draft_rejects_terminal_package() {
         let nonce = "0123456789abcdef0123456789abcdef";
         let key = unassign_task_key(nonce);
@@ -18927,6 +20293,294 @@ mod tests {
             milestone_actions_for(&mile("planned", 1)),
             vec!["start", "complete", "cancel"]
         );
+    }
+
+    #[test]
+    fn closure_draft_closes_child_before_parent_and_requires_tasks_closed() {
+        let key = transition_key("0123456789abcdef0123456789abcdef", 2);
+        let parent = mile("in_progress", 2);
+        let mut open_child = mile("planned", 1);
+        open_child.id = "milestone-2".to_owned();
+        open_child.title = "Child".to_owned();
+        open_child.parent_milestone_id = Some("milestone-1".to_owned());
+        let mut done_child = open_child.clone();
+        done_child.id = "milestone-3".to_owned();
+        done_child.state = "completed".to_owned();
+        let mut foreign_child = open_child.clone();
+        foreign_child.id = "milestone-4".to_owned();
+        foreign_child.parent_milestone_id = Some("milestone-9".to_owned());
+        let milestones = vec![parent.clone(), open_child.clone(), done_child, foreign_child];
+        assert_eq!(
+            open_child_packages(&milestones, "milestone-1")
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["milestone-2"]
+        );
+        assert!(open_child_packages(&milestones, "").is_empty());
+        assert_eq!(
+            closure_draft("project-1", &parent, &milestones, &[], "All children finished", &key)
+                .expect_err("open child blocks parent close"),
+            "Complete or cancel the child work packages before closing this package."
+        );
+        let mut closed_child = open_child;
+        closed_child.state = "cancelled".to_owned();
+        let milestones = vec![parent.clone(), closed_child];
+        let graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: Vec::new(),
+            tasks: vec![gtask("task-1", 4, Some("milestone-1"), Some(1))],
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        let open_task_rows = open_package_tasks(&graph, "milestone-1");
+        assert_eq!(open_task_rows.len(), 1);
+        assert_eq!(
+            closure_draft(
+                "project-1",
+                &parent,
+                &milestones,
+                &open_task_rows,
+                "All tasks finished",
+                &key
+            )
+            .expect_err("open task blocks package close"),
+            "Complete or cancel the assigned tasks before closing this package."
+        );
+        let draft = closure_draft(
+            "project-1",
+            &parent,
+            &milestones,
+            &[],
+            "All children finished",
+            &key,
+        )
+        .expect("closed children and tasks allow close");
+        assert_eq!(draft.action, "complete");
+        assert_eq!(draft.milestone_id, "milestone-1");
+        assert_eq!(draft.expected_version, 2);
+    }
+
+    #[test]
+    fn closure_wbs_readback_confirms_only_persisted_completed_package() {
+        let receipt = TransitionReceipt {
+            id: "milestone-1".to_owned(),
+            version: 3,
+            state: "completed".to_owned(),
+        };
+        let done = mile("completed", 3);
+        let wbs = Wbs {
+            project: proj("active", 2),
+            milestones: vec![done],
+        };
+        assert_eq!(
+            closure_wbs_readback_line(&receipt, &wbs).as_deref(),
+            Some(
+                "Package milestone-1 persisted as completed (version 3) in the reloaded work breakdown."
+            )
+        );
+        let stale = TransitionReceipt {
+            version: 2,
+            ..receipt.clone()
+        };
+        assert_eq!(closure_wbs_readback_line(&stale, &wbs), None);
+        let mut moved = wbs.clone();
+        moved.milestones[0].state = "in_progress".to_owned();
+        assert_eq!(closure_wbs_readback_line(&receipt, &moved), None);
+        let mut foreign = wbs.clone();
+        foreign.project.id = "project-2".to_owned();
+        assert_eq!(closure_wbs_readback_line(&receipt, &foreign), None);
+    }
+
+    #[test]
+    fn task_wbs_reload_line_confirms_only_bound_task_in_visible_wbs() {
+        let mut detail = task_detail(&["complete"]);
+        detail.task.state = "completed".to_owned();
+        detail.task.version = 4;
+        let receipt = ProjectTaskReceipt {
+            id: "task-1".to_owned(),
+            version: 4,
+            state: "completed".to_owned(),
+        };
+        let mut graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: Vec::new(),
+            tasks: vec![gtask("task-1", 4, Some("milestone-1"), Some(1))],
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        graph.tasks[0].state = "completed".to_owned();
+        let parent = mile("in_progress", 2);
+        let wbs = Wbs {
+            project: proj("active", 1),
+            milestones: vec![parent],
+        };
+        assert_eq!(
+            task_wbs_reload_line(&receipt, &detail, &graph, &wbs).as_deref(),
+            Some(
+                "Work breakdown reloaded for project-1: milestone milestone-1 present after task task-1 (version 4)."
+            )
+        );
+        let mut missing = wbs.clone();
+        missing.milestones.clear();
+        assert_eq!(task_wbs_reload_line(&receipt, &detail, &graph, &missing), None);
+        let mut foreign = wbs.clone();
+        foreign.project.id = "project-2".to_owned();
+        assert_eq!(
+            task_wbs_reload_line(&receipt, &detail, &graph, &foreign),
+            None
+        );
+        let mut stale_graph = graph.clone();
+        stale_graph.tasks[0] = gtask("task-1", 3, Some("milestone-1"), Some(1));
+        assert_eq!(
+            task_wbs_reload_line(&receipt, &detail, &stale_graph, &wbs),
+            None
+        );
+    }
+
+    #[test]
+    fn assigned_task_wbs_reload_line_confirms_only_bound_task_in_visible_wbs() {
+        let receipt = StructureReceipt {
+            id: "project-1".to_owned(),
+            version: 6,
+            status: "active".to_owned(),
+            task_id: Some("task-1".to_owned()),
+            binding_version: Some(1),
+            actual_id: None,
+        };
+        let graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: vec![GraphPackage {
+                milestone: mile("in_progress", 2),
+                wbs: "1".to_owned(),
+                depth: 0,
+                tasks: Vec::new(),
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            }],
+            tasks: vec![gtask("task-1", 4, Some("milestone-1"), Some(1))],
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        let wbs = Wbs {
+            project: proj("active", 1),
+            milestones: vec![mile("in_progress", 2)],
+        };
+        assert_eq!(
+            assigned_task_wbs_reload_line(&receipt, "project-1", "milestone-1", &graph, &wbs)
+                .as_deref(),
+            Some(
+                "Work breakdown reloaded for project-1: milestone milestone-1 present after task task-1 assignment (binding version 1)."
+            )
+        );
+        let mut foreign = wbs.clone();
+        foreign.project.id = "project-2".to_owned();
+        assert_eq!(
+            assigned_task_wbs_reload_line(&receipt, "project-1", "milestone-1", &graph, &foreign),
+            None
+        );
+        let mut stale = receipt.clone();
+        stale.binding_version = Some(2);
+        assert_eq!(
+            assigned_task_wbs_reload_line(&stale, "project-1", "milestone-1", &graph, &wbs),
+            None
+        );
+        let mut closed = wbs.clone();
+        closed.milestones[0].state = "completed".to_owned();
+        assert_eq!(
+            assigned_task_wbs_reload_line(&receipt, "project-1", "milestone-1", &graph, &closed),
+            None
+        );
+    }
+
+    #[test]
+    fn closure_dependency_reload_line_confirms_only_dependency_loaded_close() {
+        let receipt = TransitionReceipt {
+            id: "milestone-1".to_owned(),
+            version: 3,
+            state: "completed".to_owned(),
+        };
+        let done = mile("completed", 3);
+        let mut dependent = mile("planned", 1);
+        dependent.id = "milestone-2".to_owned();
+        dependent.title = "Frame".to_owned();
+        dependent.depends_on_ids = vec!["milestone-1".to_owned()];
+        dependent.depends_on = vec!["Foundation".to_owned()];
+        let page = MilestonePage {
+            items: vec![done.clone(), dependent.clone()],
+        };
+        let wbs = Wbs {
+            project: proj("active", 2),
+            milestones: vec![done, dependent],
+        };
+        assert_eq!(
+            closure_dependency_reload_line(&receipt, &page, &wbs).as_deref(),
+            Some(
+                "Dependencies reloaded for project-1: package milestone-1 completed (version 3) and no dependent remains blocked by it."
+            )
+        );
+        let mut blocked_page = page.clone();
+        blocked_page.items[1].blocked_by = vec!["Foundation".to_owned()];
+        assert_eq!(
+            closure_dependency_reload_line(&receipt, &blocked_page, &wbs),
+            None
+        );
+        let mut stale_page = page.clone();
+        stale_page.items[0].version = 2;
+        assert_eq!(
+            closure_dependency_reload_line(&receipt, &stale_page, &wbs),
+            None
+        );
+        let mut foreign_page = page.clone();
+        foreign_page.items[1].project_id = "project-2".to_owned();
+        assert_eq!(
+            closure_dependency_reload_line(&receipt, &foreign_page, &wbs),
+            None
+        );
+    }
+
+    #[test]
+    fn record_link_of_accepts_exact_wbs_entry_as_structure() {
+        let wbs_link = record_link_of("/holdings/acme/projects-routines/projects/project-1/wbs")
+            .expect("exact wbs entry parses");
+        assert_eq!(wbs_link.slug, "acme");
+        assert_eq!(wbs_link.id, "project-1");
+        assert_eq!(wbs_link.section, "structure");
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/projects-routines/projects/project-1/wbs?recordSection=structure"
+            )
+            .map(|link| link.section),
+            Some("structure")
+        );
+        assert_eq!(
+            record_link_of(
+                "/holdings/acme/projects-routines/projects/project-1/wbs?recordSection=tasks"
+            ),
+            None
+        );
+        assert_eq!(record_section_of("wbs"), None);
     }
 
     #[test]
@@ -19806,6 +21460,36 @@ mod tests {
         let all_parents = parent_options(&rows, None);
         assert_eq!(all_parents.len(), 1);
         assert_eq!(all_parents[0].id, "milestone-1");
+    }
+
+    #[test]
+    fn prerequisite_seed_keeps_current_offered_predecessors_in_order() {
+        let mut rows = vec![
+            mile("planned", 1),
+            mile("completed", 1),
+            mile("planned", 1),
+            mile("cancelled", 1),
+        ];
+        rows[0].id = "milestone-1".to_owned();
+        rows[1].id = "milestone-2".to_owned();
+        rows[2].id = "milestone-3".to_owned();
+        rows[3].id = "milestone-4".to_owned();
+        let mut current = mile("planned", 2);
+        current.id = "milestone-1".to_owned();
+        current.depends_on_ids = vec![
+            "milestone-3".to_owned(),
+            "milestone-2".to_owned(),
+            "milestone-4".to_owned(),
+            "milestone-9".to_owned(),
+            "milestone-1".to_owned(),
+            "milestone-3".to_owned(),
+        ];
+        assert_eq!(
+            prerequisite_seed(&current, &rows),
+            vec!["milestone-3".to_owned(), "milestone-2".to_owned()]
+        );
+        current.depends_on_ids = Vec::new();
+        assert!(prerequisite_seed(&current, &rows).is_empty());
     }
 
     #[test]
@@ -22227,6 +23911,89 @@ mod tests {
         );
         assert_eq!(
             assignee_readback_line("task-1", 3, "in_progress", "", &detail),
+            None
+        );
+    }
+
+    #[test]
+    fn task_close_readback_line_confirms_only_persisted_close_under_parent_milestone() {
+        let mut detail = task_detail(&["complete"]);
+        detail.task.state = "completed".to_owned();
+        detail.task.version = 4;
+        let receipt = ProjectTaskReceipt {
+            id: "task-1".to_owned(),
+            version: 4,
+            state: "completed".to_owned(),
+        };
+        let mut graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: vec![GraphPackage {
+                milestone: mile("in_progress", 2),
+                wbs: "1".to_owned(),
+                depth: 0,
+                tasks: Vec::new(),
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            }],
+            tasks: vec![
+                gtask("task-1", 4, Some("milestone-1"), Some(1)),
+                gtask("task-2", 4, None, None),
+            ],
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        graph.tasks[0].state = "completed".to_owned();
+        graph.tasks[1].state = "completed".to_owned();
+        assert_eq!(
+            task_close_readback_line(&receipt, &detail, &graph).as_deref(),
+            Some(
+                "Task task-1 persisted as Completed (version 4) under milestone milestone-1: in_progress."
+            )
+        );
+        let mut unassigned_detail = detail.clone();
+        unassigned_detail.task.id = "task-2".to_owned();
+        let unassigned_receipt = ProjectTaskReceipt {
+            id: "task-2".to_owned(),
+            version: 4,
+            state: "completed".to_owned(),
+        };
+        assert_eq!(
+            task_close_readback_line(&unassigned_receipt, &unassigned_detail, &graph).as_deref(),
+            Some("Task task-2 persisted as Completed (version 4) with no parent milestone.")
+        );
+        let mut stale = detail.clone();
+        stale.task.version = 3;
+        assert_eq!(task_close_readback_line(&receipt, &stale, &graph), None);
+        let mut moved_detail = detail.clone();
+        moved_detail.task.state = "ready".to_owned();
+        assert_eq!(
+            task_close_readback_line(&receipt, &moved_detail, &graph),
+            None
+        );
+        let mut moved_graph = graph.clone();
+        moved_graph.tasks[0] = gtask("task-1", 4, Some("milestone-1"), None);
+        moved_graph.tasks[0].state = "completed".to_owned();
+        assert_eq!(
+            task_close_readback_line(&receipt, &detail, &moved_graph),
+            None
+        );
+        let mut foreign_graph = graph.clone();
+        foreign_graph.project.id = "project-2".to_owned();
+        assert_eq!(
+            task_close_readback_line(&receipt, &detail, &foreign_graph),
+            None
+        );
+        let mut bad_parent_graph = graph.clone();
+        bad_parent_graph.packages[0].milestone.state = "paused".to_owned();
+        assert_eq!(
+            task_close_readback_line(&receipt, &detail, &bad_parent_graph),
             None
         );
     }

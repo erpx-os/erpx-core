@@ -97,6 +97,11 @@ fn page_valid_slug(slug: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
 }
 
+fn decoded_page_slug(segment: &str) -> Option<String> {
+    let slug = page_pct_decode(segment)?;
+    page_valid_slug(&slug).then_some(slug)
+}
+
 fn page_pct_decode(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -119,7 +124,7 @@ fn project_id_ok(id: &str) -> bool {
         && !id.is_empty()
         && id != "."
         && id != ".."
-        && id.chars().count() <= 100
+        && id.chars().count() <= 180
         && !id.contains('/')
         && !id.contains('\\')
         && !id
@@ -153,6 +158,38 @@ fn typed_section(segment: &str) -> bool {
     matches!(segment, "wbs" | "milestones" | "members" | "graph")
 }
 
+fn query_section_value(value: &str) -> Option<&'static str> {
+    match value {
+        "wbs" => Some("structure"),
+        _ => record_section(value),
+    }
+}
+
+fn view_query(query: Option<&str>) -> Result<Option<&'static str>, ()> {
+    let Some(query) = query else {
+        return Ok(None);
+    };
+    let mut view = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if page_pct_decode(key).ok_or(())? != "view" {
+            continue;
+        }
+        if view.is_some() {
+            return Err(());
+        }
+        let value = page_pct_decode(value).ok_or(())?;
+        if value.is_empty() {
+            return Err(());
+        }
+        view = Some(record_section(&value).ok_or(())?);
+    }
+    Ok(view)
+}
+
 fn section_query(query: Option<&str>) -> Result<Option<&'static str>, ()> {
     let Some(query) = query else {
         return Ok(None);
@@ -173,7 +210,7 @@ fn section_query(query: Option<&str>) -> Result<Option<&'static str>, ()> {
         if value.is_empty() {
             return Err(());
         }
-        section = Some(record_section(&value).ok_or(())?);
+        section = Some(query_section_value(&value).ok_or(())?);
     }
     Ok(section)
 }
@@ -212,22 +249,14 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
     if parts.len() < 3 || parts[0] != "" || parts[1] != "holdings" {
         return None;
     }
-    let slug = parts[2];
-    if !page_valid_slug(slug) {
-        return None;
-    }
+    let slug = decoded_page_slug(parts[2])?;
     let rest = &parts[3..];
-    let (branch_slug, department_slug, tail): (Option<String>, Option<String>, &[&str]) = match rest
-    {
+    let (branch_raw, department_raw, tail): (Option<&str>, Option<&str>, &[&str]) = match rest {
         ["projects-routines", tail @ ..] => (None, None, tail),
         ["@record", "projects-routines", tail @ ..] => (None, None, tail),
-        ["branches", branch, "projects-routines", tail @ ..] if page_valid_slug(branch) => {
-            (Some((*branch).to_owned()), None, tail)
-        }
-        ["departments", department, "projects-routines", tail @ ..]
-            if page_valid_slug(department) =>
-        {
-            (None, Some((*department).to_owned()), tail)
+        ["branches", branch, "projects-routines", tail @ ..] => (Some(*branch), None, tail),
+        ["departments", department, "projects-routines", tail @ ..] => {
+            (None, Some(*department), tail)
         }
         [
             "branches",
@@ -236,25 +265,21 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
             department,
             "projects-routines",
             tail @ ..,
-        ] if page_valid_slug(branch) && page_valid_slug(department) => (
-            Some((*branch).to_owned()),
-            Some((*department).to_owned()),
-            tail,
-        ),
+        ] => (Some(*branch), Some(*department), tail),
         [
             "branches",
             branch,
             "@record",
             "projects-routines",
             tail @ ..,
-        ] if page_valid_slug(branch) => (Some((*branch).to_owned()), None, tail),
+        ] => (Some(*branch), None, tail),
         [
             "departments",
             department,
             "@record",
             "projects-routines",
             tail @ ..,
-        ] if page_valid_slug(department) => (None, Some((*department).to_owned()), tail),
+        ] => (None, Some(*department), tail),
         [
             "branches",
             branch,
@@ -263,15 +288,19 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
             "@record",
             "projects-routines",
             tail @ ..,
-        ] if page_valid_slug(branch) && page_valid_slug(department) => (
-            Some((*branch).to_owned()),
-            Some((*department).to_owned()),
-            tail,
-        ),
+        ] => (Some(*branch), Some(*department), tail),
         _ => return None,
     };
+    let branch_slug = match branch_raw {
+        Some(branch) => Some(decoded_page_slug(branch)?),
+        None => None,
+    };
+    let department_slug = match department_raw {
+        Some(department) => Some(decoded_page_slug(department)?),
+        None => None,
+    };
     let page = PageRef {
-        holding_slug: slug.to_owned(),
+        holding_slug: slug,
         branch_slug,
         department_slug,
         project_id: None,
@@ -310,7 +339,13 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
             if !project_id_ok(&id) {
                 return None;
             }
-            section_query(query).ok()?;
+            let query_section = section_query(query).ok()?;
+            let query_view = view_query(query).ok()?;
+            if let (Some(section), Some(view)) = (query_section, query_view) {
+                if section != view {
+                    return None;
+                }
+            }
             Some(PageRef {
                 project_id: Some(id),
                 ..page
@@ -327,7 +362,10 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
             let segment = page_pct_decode(segment_raw)?;
             if let Some(section) = record_section(&segment) {
                 let query_section = section_query(query).ok()?;
-                if query_section.is_none_or(|found| found == section) {
+                let query_view = view_query(query).ok()?;
+                if query_section.is_none_or(|found| found == section)
+                    && query_view.is_none_or(|found| found == section)
+                {
                     return Some(PageRef {
                         project_id: Some(id.clone()),
                         ..page
@@ -335,7 +373,12 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
                 }
                 return None;
             }
-            if typed_section(&segment) && section_query(query).ok()? == None {
+            let query_section = section_query(query).ok()?;
+            if typed_section(&segment)
+                && view_query(query).ok()? == None
+                && (query_section.is_none()
+                    || (segment == "wbs" && query_section == Some("structure")))
+            {
                 return Some(PageRef {
                     project_id: Some(id),
                     ..page
@@ -354,6 +397,7 @@ fn parse_page(path: &str, query: Option<&str>) -> Option<PageRef> {
             if page_pct_decode(first).as_deref() == Some("tasks")
                 && page_pct_decode(second).as_deref() == Some("new")
                 && section_query(query).ok()? == None
+                && view_query(query).ok()? == None
             {
                 return Some(page);
             }
@@ -880,7 +924,7 @@ mod tests {
     fn projects_page_validators_match_foundation_grammar() {
         assert!(project_id_ok("p1"));
         assert!(project_id_ok("project-1_2.3:4"));
-        assert!(project_id_ok(&"a".repeat(100)));
+        assert!(project_id_ok(&"a".repeat(180)));
         assert!(!project_id_ok(""));
         assert!(!project_id_ok("."));
         assert!(!project_id_ok(".."));
@@ -889,7 +933,7 @@ mod tests {
         assert!(!project_id_ok("p 1"));
         assert!(!project_id_ok("p/1"));
         assert!(!project_id_ok("p\\1"));
-        assert!(!project_id_ok(&"a".repeat(101)));
+        assert!(!project_id_ok(&"a".repeat(181)));
         assert!(worker_id_ok("person-9"));
         assert!(worker_id_ok("person.1:2_3"));
         assert!(!worker_id_ok(""));
@@ -917,6 +961,15 @@ mod tests {
             "/holdings/acme/projects-routines/projects/p1/milestones",
             "/holdings/acme/projects-routines/projects/p1/members",
             "/holdings/acme/projects-routines/projects/p1/graph",
+            "/holdings/%61cme/projects-routines/projects/p1/wbs",
+            "/holdings/%61cme/projects-routines/projects/p1/%77bs",
+            "/holdings/acme/branches/%62kk/departments/%6fps/projects-routines/projects/p1/wbs",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=wbs",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=structure",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=%77bs",
+            "/holdings/acme/@record/projects-routines/projects/p1/wbs?recordSection=wbs",
+            "/holdings/acme/projects-routines/projects/p1?recordSection=wbs",
+            "/holdings/acme/projects-routines/projects/p1?recordSection=wbs&view=structure",
             "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=2026-01-01",
             "/holdings/acme/projects-routines/projects/settings",
             "/holdings/acme/projects-routines/projects/settings/workers",
@@ -955,7 +1008,19 @@ mod tests {
             "/holdings/acme/projects-routines/projects/%2e%2e",
             "/holdings/acme/projects-routines/projects/p1/extra/deep",
             "/holdings/acme/branches/BKK/projects-routines/projects/p1",
-            "/holdings/%61cme/projects-routines/projects/p1",
+            "/holdings/%2561cme/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/BKK/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/ma%2Fy/projects-routines/projects/p1/wbs",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=bogus",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=%zz",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=wbs&recordSection=wbs",
+            "/holdings/acme/projects-routines/projects/p1/wbs?view=tasks",
+            "/holdings/acme/projects-routines/projects/p1/wbs?view=structure",
+            "/holdings/acme/projects-routines/projects/p1/wbs?view=bogus",
+            "/holdings/acme/projects-routines/projects/p1?view=wbs",
+            "/holdings/acme/projects-routines/projects/p1?recordSection=wbs&view=tasks",
+            "/holdings/acme/projects-routines/projects/p1/milestones?recordSection=structure",
             "/holdings/acme/projects-routines/other",
         ];
         for uri in refused {
@@ -965,11 +1030,28 @@ mod tests {
             };
             assert!(parse_page(path, query).is_none(), "{uri}");
         }
+        let long_id = format!("project-{}", "a".repeat(172));
+        for uri in [
+            format!("/holdings/acme/projects-routines/projects/{long_id}"),
+            format!("/holdings/acme/projects-routines/projects/{long_id}/wbs"),
+            format!("/holdings/%61cme/projects-routines/projects/{long_id}/%77bs"),
+        ] {
+            let (path, query) = match uri.split_once('?') {
+                Some((path, query)) => (path, Some(query)),
+                None => (uri.as_str(), None),
+            };
+            assert!(parse_page(path, query).is_some(), "{uri}");
+        }
         let overlong = format!(
             "/holdings/acme/projects-routines/projects/{}",
-            "a".repeat(101)
+            "a".repeat(181)
         );
         assert!(parse_page(&overlong, None).is_none());
+        let overlong_wbs = format!(
+            "/holdings/acme/projects-routines/projects/{}/wbs",
+            "a".repeat(181)
+        );
+        assert!(parse_page(&overlong_wbs, None).is_none());
     }
 
     #[test]
@@ -983,6 +1065,12 @@ mod tests {
         let typed =
             parse_page("/holdings/acme/projects-routines/projects/p1/wbs", None).expect("typed");
         assert_eq!(typed.project_id.as_deref(), Some("p1"));
+        let typed_query = parse_page(
+            "/holdings/acme/projects-routines/projects/p1/wbs",
+            Some("recordSection=wbs"),
+        )
+        .expect("typed wbs query");
+        assert_eq!(typed_query.project_id.as_deref(), Some("p1"));
         let task_new = parse_page(
             "/holdings/acme/projects-routines/projects/p1/tasks/new",
             None,
@@ -1067,6 +1155,8 @@ mod tests {
             "/holdings/acme/projects-routines/projects/settings/workers/person-9?personId=person-9",
             "/holdings/acme/@record/projects-routines/projects/p1/overview",
             "/holdings/acme/branches/bkk/departments/ops/projects-routines/projects/p1/graph",
+            "/holdings/%61cme/projects-routines/projects/p1/wbs",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=wbs",
         ] {
             let (status, content_type, body) =
                 get_with_hosts(&router, uri, &["acme.jesadakorn.com"]).await;
@@ -1080,7 +1170,7 @@ mod tests {
         let record = "/holdings/acme/projects-routines/projects/p1";
         let overlong = format!(
             "/holdings/acme/projects-routines/projects/{}",
-            "a".repeat(101)
+            "a".repeat(181)
         );
         for (uri, present) in [
             (record.to_owned(), vec![]),
@@ -1102,7 +1192,15 @@ mod tests {
                 vec!["acme.jesadakorn.com"],
             ),
             (
-                "/holdings/%61cme/projects-routines/projects/p1".to_owned(),
+                "/holdings/%2561cme/projects-routines/projects/p1/wbs".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/%6fther/projects-routines/projects/p1/wbs".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=tasks".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (

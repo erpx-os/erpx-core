@@ -187,6 +187,7 @@ pub struct StoredMilestoneReceipt {
     pub record_id: String,
     pub request_fingerprint: String,
     pub result_json: Option<String>,
+    pub authority_json: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -332,6 +333,14 @@ pub fn dependencies_incomplete() -> BusinessError {
         FailureKind::Conflict,
         "PROJECT_DEPENDENCIES_INCOMPLETE",
         "Complete the current prerequisites before starting or completing this milestone.",
+    )
+}
+
+pub fn children_open() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PROJECT_MILESTONE_CHILDREN_OPEN",
+        "Complete or cancel the child packages before closing this package.",
     )
 }
 

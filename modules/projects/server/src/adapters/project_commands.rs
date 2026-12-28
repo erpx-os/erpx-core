@@ -11,7 +11,8 @@ use crate::application::project_commands::{
 use crate::domain::project_commands::{
     DependencyFact, MilestoneCommandReceipt, ParentMilestone, ProjectCommandMilestone,
     ProjectCommandProject, SaveMilestonePlan, StoredMilestoneReceipt,
-    TransitionMilestonePlan, dependencies_incomplete, dependent_completed, dependency_changed,
+    TransitionMilestonePlan, children_open, dependencies_incomplete, dependent_completed,
+    dependency_changed,
     idempotency_conflict, member_required, missing_milestone, missing_project,
     prerequisite_still_used, source_changed, structure_frozen, transition_invalid,
 };
@@ -337,6 +338,24 @@ async fn completed_successor(
     .await?)
 }
 
+async fn has_open_child(
+    connection: &mut PgConnection,
+    company: &CompanyId,
+    project_id: &str,
+    milestone_id: &str,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM staff_project_milestones \
+         WHERE company_id=$1 AND project_id=$2 AND parent_milestone_id=$3 \
+           AND state IN ('planned','in_progress'))",
+    )
+    .bind(company.as_str())
+    .bind(project_id)
+    .bind(milestone_id)
+    .fetch_one(&mut *connection)
+    .await?)
+}
+
 struct ReceiptRequest<'a> {
     command_id: &'a str,
     operation: &'a str,
@@ -438,8 +457,8 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         key: &str,
     ) -> Result<Option<StoredMilestoneReceipt>, Error> {
         serializable_checked(&mut *self.connection).await?;
-        sqlx::query_as::<_, (String, String, String, Option<String>)>(
-            "SELECT operation,record_id,request_hash,result_json FROM command_receipts \
+        sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
+            "SELECT operation,record_id,request_hash,result_json,authority_json FROM command_receipts \
              WHERE command_id=$1",
         )
         .bind(key)
@@ -447,11 +466,12 @@ impl<'a> PgProjectMilestoneCommands<'a> {
         .await
         .map(|row| {
             row.map(
-                |(operation, record_id, request_fingerprint, result_json)| StoredMilestoneReceipt {
+                |(operation, record_id, request_fingerprint, result_json, authority_json)| StoredMilestoneReceipt {
                     operation,
                     record_id,
                     request_fingerprint,
                     result_json,
+                    authority_json,
                 },
             )
         })
@@ -613,6 +633,16 @@ impl<'a> PgProjectMilestoneCommands<'a> {
     ) -> Result<bool, Error> {
         serializable_checked(&mut *self.connection).await?;
         completed_successor(&mut *self.connection, company, project_id, milestone_id).await
+    }
+
+    pub async fn has_open_child(
+        &mut self,
+        company: &CompanyId,
+        project_id: &str,
+        milestone_id: &str,
+    ) -> Result<bool, Error> {
+        serializable_checked(&mut *self.connection).await?;
+        has_open_child(&mut *self.connection, company, project_id, milestone_id).await
     }
 
     pub async fn save(&mut self, plan: SaveMilestonePlan) -> Result<MilestoneCommandReceipt, Error> {
@@ -938,6 +968,20 @@ impl<'a> PgProjectMilestoneCommands<'a> {
             )
             .into());
         }
+        if matches!(
+            plan.action,
+            crate::domain::project_commands::MilestoneAction::Complete
+                | crate::domain::project_commands::MilestoneAction::Cancel
+        ) && has_open_child(
+            &mut *self.connection,
+            &plan.company_id,
+            &plan.project_id,
+            &plan.milestone.id,
+        )
+        .await?
+        {
+            return Err(children_open().into());
+        }
         match plan.action {
             crate::domain::project_commands::MilestoneAction::Start
             | crate::domain::project_commands::MilestoneAction::Complete => {
@@ -1242,6 +1286,18 @@ impl ProjectMilestoneCommandRepository for PgProjectMilestoneCommands<'_> {
                 milestone_id,
             )
             .await
+        })
+    }
+
+    fn has_open_child<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        project_id: &'a str,
+        milestone_id: &'a str,
+    ) -> ProjectCommandFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            PgProjectMilestoneCommands::has_open_child(self, company, project_id, milestone_id)
+                .await
         })
     }
 

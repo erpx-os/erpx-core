@@ -784,6 +784,123 @@ fn notifications_entry(slug: &str, raw: &str) -> Entry {
     Entry::Link(Link::Notifications)
 }
 
+fn project_scope_ok(raw: &str) -> bool {
+    staff_pct_decode(raw).is_some_and(|value| {
+        !value.is_empty()
+            && value.len() <= 128
+            && value
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    })
+}
+
+fn project_scope_at(parts: &[&str]) -> Option<Result<usize, ()>> {
+    let seg = |index: usize| parts.get(index).copied().unwrap_or("");
+    if seg(3) == "branches" && seg(5) == "projects-routines" && project_scope_ok(seg(4)) {
+        Some(Ok(5))
+    } else if seg(3) == "departments" && seg(5) == "projects-routines" && project_scope_ok(seg(4)) {
+        Some(Ok(5))
+    } else if seg(3) == "branches"
+        && seg(5) == "departments"
+        && seg(7) == "projects-routines"
+        && project_scope_ok(seg(4))
+        && project_scope_ok(seg(6))
+    {
+        Some(Ok(7))
+    } else if seg(3) == "branches" && seg(5) == "@record" && seg(6) == "projects-routines" && project_scope_ok(seg(4)) {
+        Some(Ok(6))
+    } else if seg(3) == "departments" && seg(5) == "@record" && seg(6) == "projects-routines" && project_scope_ok(seg(4)) {
+        Some(Ok(6))
+    } else if seg(3) == "branches"
+        && seg(5) == "departments"
+        && seg(7) == "@record"
+        && seg(8) == "projects-routines"
+        && project_scope_ok(seg(4))
+        && project_scope_ok(seg(6))
+    {
+        Some(Ok(8))
+    } else if (seg(3) == "branches" || seg(3) == "departments")
+        && (seg(5) == "projects-routines" || seg(5) == "@record" || seg(5) == "departments")
+    {
+        Some(Err(()))
+    } else {
+        None
+    }
+}
+
+fn project_wbs_denied(slug: &str, raw: &str, at: usize) -> bool {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if slug.is_empty() || staff_pct_decode(parts[2]).as_deref() != Some(slug) {
+        return true;
+    }
+    if authority_param_present(raw) {
+        return true;
+    }
+    if staff_pct_decode(parts.get(at + 1).copied().unwrap_or_default()).as_deref() != Some("projects") {
+        return false;
+    }
+    if let Some(id_raw) = parts.get(at + 2) {
+        let Some(id) = staff_pct_decode(id_raw) else {
+            return true;
+        };
+        if id.is_empty()
+            || id.trim() != id
+            || id == "."
+            || id == ".."
+            || id.chars().count() > 180
+            || id.contains('/')
+            || id.contains('\\')
+            || id.contains('%')
+            || id.chars().any(|character| character.is_control() || character.is_whitespace())
+        {
+            return true;
+        }
+    }
+    if let Some(segment_raw) = parts.get(at + 3) {
+        if staff_pct_decode(segment_raw).as_deref() != Some("wbs") {
+            return false;
+        }
+        if parts.len() > at + 4 {
+            return true;
+        }
+        let Some(query) = query else {
+            return false;
+        };
+        let mut seen_section = false;
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let Some(key) = staff_pct_decode(raw_key) else {
+                return true;
+            };
+            if key == "view" {
+                return true;
+            }
+            if key != "recordSection" {
+                continue;
+            }
+            if seen_section {
+                return true;
+            }
+            seen_section = true;
+            let Some(value) = staff_pct_decode(raw_value) else {
+                return true;
+            };
+            if value != "wbs" && value != "structure" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -827,6 +944,18 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         && holding_parts.get(3) == Some(&"projects-routines")
     {
         return staff_task_entry(slug, &raw);
+    }
+    if holding_parts.get(1) == Some(&"holdings") {
+        match project_scope_at(&holding_parts) {
+            Some(Ok(at)) => {
+                if project_wbs_denied(slug, &raw, at) {
+                    return Entry::Unavailable;
+                }
+                return Entry::Nav;
+            }
+            Some(Err(())) => return Entry::Unavailable,
+            None => {}
+        }
     }
     if holding_parts.get(1) == Some(&"holdings")
         && holding_parts.get(3) == Some(&"insights")
@@ -3930,6 +4059,63 @@ mod screen_tests {
         );
         assert_eq!(
             entry_for("", Some("/holdings/acme/projects-routines/tasks/t1".to_owned())),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_project_wbs_links_stay_nav_and_scoped_denied_links_fail_closed() {
+        for raw in [
+            "/holdings/acme/projects-routines/projects/p1/wbs",
+            "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=wbs",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs",
+            "/holdings/acme/departments/ops/projects-routines/projects/p1/wbs?recordSection=structure",
+            "/holdings/acme/branches/bkk/departments/ops/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/bkk/@record/projects-routines/projects/p1/wbs",
+            "/holdings/acme/departments/ops/@record/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/bkk/departments/ops/@record/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1",
+            "/holdings/acme/branches/bkk/projects-routines/projects",
+            "/holdings/acme/branches/bkk/projects-routines/projects/settings",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/tasks/new",
+            "/holdings/acme/departments/ops/@record/projects-routines/projects/p1/tasks/new",
+            "/holdings/acme/branches/bkk/projects-routines/projects/settings/workers/person-9",
+            "/holdings/acme/departments/ops/@record/projects-routines/projects/settings/workers/person-9",
+            "/holdings/acme/branches/bkk/projects-routines/tasks/t1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/projects-routines/projects/p1/wbs",
+            "/holdings/other/branches/bkk/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/BKK/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/../projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/%2e%2e/projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches//projects-routines/projects/p1/wbs",
+            "/holdings/acme/departments//projects-routines/projects/p1/wbs",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs?companyId=co-other",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs?recordSection=tasks",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs?recordSection=bogus",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs?recordSection=wbs&recordSection=wbs",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs?recordSection=",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs?view=tasks",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs/extra",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "northstar",
+                Some("/holdings/acme/branches/bkk/projects-routines/projects/p1/wbs".to_owned())
+            ),
             Entry::Unavailable
         );
     }

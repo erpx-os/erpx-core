@@ -376,6 +376,7 @@ pub struct StoredStructureReceipt {
     pub record_id: String,
     pub request_fingerprint: String,
     pub result_json: Option<String>,
+    pub authority_json: Option<String>,
 }
 
 #[derive(Clone, Debug)]

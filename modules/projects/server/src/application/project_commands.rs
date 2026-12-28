@@ -10,7 +10,7 @@ use crate::domain::project_commands::{
     DependencyFact, MilestoneAction, MilestoneCommandReceipt, ParentMilestone, ProjectCommandActor,
     ProjectCommandMilestone, ProjectCommandProject, SaveMilestoneCommand, SaveMilestonePlan,
     StoredMilestoneReceipt, TransitionMilestoneCommand, TransitionMilestonePlan,
-    authority_json, dependencies_incomplete, dependent_completed,
+    authority_json, children_open, dependencies_incomplete, dependent_completed,
     fingerprint, idempotency_conflict, incomplete_receipt, invalid_receipt, member_required,
     milestone_terminal, missing_milestone, missing_project, owner_required,
     prerequisite_still_used, structure_frozen, transition_invalid,
@@ -99,6 +99,12 @@ pub trait ProjectMilestoneCommandRepository: Send {
         project_id: &'a str,
         milestone_id: &'a str,
     ) -> ProjectCommandFuture<'a, bool, Self::Error>;
+    fn has_open_child<'a>(
+        &'a mut self,
+        company: &'a CompanyId,
+        project_id: &'a str,
+        milestone_id: &'a str,
+    ) -> ProjectCommandFuture<'a, bool, Self::Error>;
     fn save<'a>(
         &'a mut self,
         plan: SaveMilestonePlan,
@@ -137,6 +143,12 @@ fn replay(
         return Err(invalid_receipt());
     }
     Ok(Some(receipt))
+}
+
+fn stored_receipt_company(authority_json: Option<&str>) -> Option<String> {
+    let stored = authority_json?;
+    let value: serde_json::Value = serde_json::from_str(stored).ok()?;
+    value.get("companyId")?.as_str().map(str::to_owned)
 }
 
 fn check_save_receipt(
@@ -213,13 +225,39 @@ pub async fn save_milestone<R: ProjectMilestoneCommandRepository>(
         &record_id,
         &serde_json::to_value(input).map_err(|_| invalid_receipt())?,
     )?;
+    let stored = repository.stored_receipt(key.as_str()).await?;
+    let stored_company = stored
+        .as_ref()
+        .and_then(|found| stored_receipt_company(found.authority_json.as_deref()));
     if let Some(receipt) = replay(
-        repository.stored_receipt(key.as_str()).await?,
+        stored,
         operation,
         &record_id,
         &fingerprint,
         None,
     )? {
+        if stored_company.as_deref() != Some(actor.company_id.as_str()) {
+            return Err(missing_project().into());
+        }
+        let project = repository
+            .project(&actor.company_id, project_id.as_str(), &actor.user_id)
+            .await?
+            .ok_or_else(missing_project)?;
+        validate_current_project(actor, &project)?;
+        if project.id != project_id.as_str() {
+            return Err(missing_project().into());
+        }
+        if !project.is_owner {
+            return Err(owner_required().into());
+        }
+        let expected_receipt_version = if milestone_id.is_some() {
+            input.expected_version.checked_add(1)
+        } else {
+            Some(1)
+        };
+        if expected_receipt_version != Some(receipt.version) {
+            return Err(invalid_receipt().into());
+        }
         return Ok(receipt);
     }
     let project = repository
@@ -424,13 +462,38 @@ pub async fn transition_milestone<R: ProjectMilestoneCommandRepository>(
         milestone_id.as_str(),
         &serde_json::to_value(input).map_err(|_| invalid_receipt())?,
     )?;
+    let stored = repository.stored_receipt(key.as_str()).await?;
+    let stored_company = stored
+        .as_ref()
+        .and_then(|found| stored_receipt_company(found.authority_json.as_deref()));
     if let Some(receipt) = replay(
-        repository.stored_receipt(key.as_str()).await?,
+        stored,
         &operation,
         milestone_id.as_str(),
         &fingerprint,
         Some(next_state),
     )? {
+        if stored_company.as_deref() != Some(actor.company_id.as_str()) {
+            return Err(missing_project().into());
+        }
+        let project = repository
+            .project(
+                &actor.company_id,
+                project_id.as_str(),
+                &actor.user_id,
+            )
+            .await?
+            .ok_or_else(missing_project)?;
+        validate_current_project(actor, &project)?;
+        if project.id != project_id.as_str() {
+            return Err(missing_project().into());
+        }
+        if !project.is_owner {
+            return Err(owner_required().into());
+        }
+        if input.expected_version.checked_add(1) != Some(receipt.version) {
+            return Err(invalid_receipt().into());
+        }
         return Ok(receipt);
     }
     let project = repository
@@ -485,6 +548,17 @@ pub async fn transition_milestone<R: ProjectMilestoneCommandRepository>(
         if !incomplete.is_empty() {
             return Err(dependencies_incomplete().into());
         }
+    }
+    if matches!(input.action, MilestoneAction::Complete | MilestoneAction::Cancel)
+        && repository
+            .has_open_child(
+                &actor.company_id,
+                project_id.as_str(),
+                milestone_id.as_str(),
+            )
+            .await?
+    {
+        return Err(children_open().into());
     }
     if input.action == MilestoneAction::Cancel
         && repository

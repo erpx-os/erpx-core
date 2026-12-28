@@ -25,7 +25,7 @@ const VISIBLE_PROJECTS: &str = "SELECT p.id,p.company_id,p.branch_id,p.departmen
 
 const MILESTONES: &str = "SELECT m.id,m.company_id,m.project_id,m.parent_milestone_id,\
      m.ordinal_position::bigint AS ordinal_position,m.title,m.description,m.due_at,\
-     m.owner_user_id,p.legal_name AS owner_name,m.state,\
+     m.owner_user_id,COALESCE(p.legal_name,m.owner_user_id) AS owner_name,m.state,\
      (m.state IN ('planned','in_progress') AND \
      m.due_at<floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AS is_overdue,\
      m.version,m.created_by,m.completed_at,m.created_at,\

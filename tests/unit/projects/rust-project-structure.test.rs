@@ -697,6 +697,7 @@ async fn replay_returns_the_retained_receipt_without_committing() {
         record_id: "project".into(),
         request_fingerprint: fingerprint,
         result_json: Some(serde_json::to_string(&prior).unwrap()),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
     });
     let receipt = execute_structure_command(
         &actor("owner", &["records.write"]),
@@ -710,6 +711,142 @@ async fn replay_returns_the_retained_receipt_without_committing() {
     .unwrap();
     assert_eq!(receipt, prior);
     assert_eq!(repository.commits, 0);
+}
+
+#[tokio::test]
+async fn replay_is_bound_to_the_issued_project_actor_and_receipt() {
+    let input = ProjectStructureCommand::AssignTask {
+        expected_version: 4,
+        task_id: "task".into(),
+        task_version: 2,
+        milestone_id: "m-root".into(),
+        milestone_version: 3,
+        binding_version: 1,
+        reason: "Assign the current task.".into(),
+    };
+    let fingerprint = erpx_projects_server::public::project_structure::structure_fingerprint(
+        &input,
+        "project",
+    )
+    .unwrap();
+    let stored = |result: ProjectStructureReceipt| StoredStructureReceipt {
+        operation: "project.structure.assign-task".into(),
+        record_id: "project".into(),
+        request_fingerprint: fingerprint.clone(),
+        result_json: Some(serde_json::to_string(&result).unwrap()),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
+    };
+    let prior = ProjectStructureReceipt {
+        id: "project".into(),
+        version: 5,
+        status: "active".into(),
+        task_id: Some("task".into()),
+        binding_version: Some(2),
+        actual_id: None,
+        handoff_id: None,
+        snapshot_sha256: None,
+    };
+    let mut member = repo();
+    member.project = Some(command_project("active", "member"));
+    member.stored = Some(stored(prior.clone()));
+    let error = execute_structure_command(
+        &actor("member", &["records.write"]),
+        &mut member,
+        "project",
+        &input,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_OWNER_REQUIRED");
+    assert_eq!(member.commits, 0);
+    let mut absent = repo();
+    absent.project = None;
+    absent.stored = Some(stored(prior.clone()));
+    let error = execute_structure_command(
+        &actor("owner", &["records.write"]),
+        &mut absent,
+        "project",
+        &input,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(absent.commits, 0);
+    let mut wrong_version = repo();
+    wrong_version.stored = Some(stored(ProjectStructureReceipt {
+        version: 6,
+        ..prior.clone()
+    }));
+    let error = execute_structure_command(
+        &actor("owner", &["records.write"]),
+        &mut wrong_version,
+        "project",
+        &input,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_COMMAND_RECEIPT_INVALID");
+    assert_eq!(wrong_version.commits, 0);
+    let mut wrong_binding = repo();
+    wrong_binding.stored = Some(stored(ProjectStructureReceipt {
+        binding_version: Some(9),
+        ..prior.clone()
+    }));
+    let error = execute_structure_command(
+        &actor("owner", &["records.write"]),
+        &mut wrong_binding,
+        "project",
+        &input,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_COMMAND_RECEIPT_INVALID");
+    assert_eq!(wrong_binding.commits, 0);
+    let unassign = ProjectStructureCommand::UnassignTask {
+        expected_version: 4,
+        task_id: "task".into(),
+        task_version: 2,
+        binding_version: 1,
+        reason: "Remove the task from its package.".into(),
+    };
+    let mut retained = repo();
+    retained.stored = Some(StoredStructureReceipt {
+        operation: "project.structure.unassign-task".into(),
+        record_id: "project".into(),
+        request_fingerprint: erpx_projects_server::public::project_structure::structure_fingerprint(
+            &unassign,
+            "project",
+        )
+        .unwrap(),
+        result_json: Some(
+            serde_json::to_string(&ProjectStructureReceipt {
+                binding_version: Some(0),
+                ..prior.clone()
+            })
+            .unwrap(),
+        ),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
+    });
+    let receipt = execute_structure_command(
+        &actor("owner", &["records.write"]),
+        &mut retained,
+        "project",
+        &unassign,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.binding_version, Some(0));
+    assert_eq!(retained.commits, 0);
 }
 
 #[tokio::test]
@@ -730,6 +867,7 @@ async fn reused_key_with_a_different_request_is_a_conflict() {
         record_id: "project".into(),
         request_fingerprint: "different".into(),
         result_json: Some(serde_json::to_string(&prior).unwrap()),
+        authority_json: Some("{\"companyId\":\"company\"}".into()),
     });
     let input = ProjectStructureCommand::UnassignTask {
         expected_version: 4,
@@ -749,6 +887,69 @@ async fn reused_key_with_a_different_request_is_a_conflict() {
     .await
     .unwrap_err();
     assert_eq!(error.code, "COMMAND_KEY_CONFLICT");
+}
+
+#[tokio::test]
+async fn replay_with_a_foreign_stored_company_exposes_no_receipt() {
+    let input = ProjectStructureCommand::AssignTask {
+        expected_version: 4,
+        task_id: "task".into(),
+        task_version: 2,
+        milestone_id: "m-root".into(),
+        milestone_version: 3,
+        binding_version: 1,
+        reason: "Assign the current task.".into(),
+    };
+    let fingerprint = erpx_projects_server::public::project_structure::structure_fingerprint(
+        &input,
+        "project",
+    )
+    .unwrap();
+    let prior = ProjectStructureReceipt {
+        id: "project".into(),
+        version: 5,
+        status: "active".into(),
+        task_id: Some("task".into()),
+        binding_version: Some(2),
+        actual_id: None,
+        handoff_id: None,
+        snapshot_sha256: None,
+    };
+    let stored = |authority_json| StoredStructureReceipt {
+        operation: "project.structure.assign-task".into(),
+        record_id: "project".into(),
+        request_fingerprint: fingerprint.clone(),
+        result_json: Some(serde_json::to_string(&prior).unwrap()),
+        authority_json,
+    };
+    let mut foreign = repo();
+    foreign.stored = Some(stored(Some("{\"companyId\":\"foreign\"}".into())));
+    let error = execute_structure_command(
+        &actor("owner", &["records.write"]),
+        &mut foreign,
+        "project",
+        &input,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(foreign.commits, 0);
+    let mut missing = repo();
+    missing.stored = Some(stored(None));
+    let error = execute_structure_command(
+        &actor("owner", &["records.write"]),
+        &mut missing,
+        "project",
+        &input,
+        KEY,
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "PROJECT_NOT_FOUND");
+    assert_eq!(missing.commits, 0);
 }
 
 #[test]

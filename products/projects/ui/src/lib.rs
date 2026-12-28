@@ -54,6 +54,7 @@ pub use screens::{
     delegate_task_draft, delegate_task_key, project_task_detail_row, task_action_label,
     task_can_delegate, task_can_revise, task_can_update, task_create_denied, task_workspace_visible,
     approval_current_line, approval_readback_line, approval_state_line, assignee_readback_line,
+    task_close_readback_line,
     approval_step_decision_line, approval_step_line, approval_step_source,
     current_approval_step, pending_approval_actions, pending_approval_step,
     task_approval_visible, task_transition_actions,
