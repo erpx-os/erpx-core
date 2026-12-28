@@ -60,8 +60,6 @@
     "./routes/holdings/[holdingSlug]/@record/projects-routines/routines/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/projects-routines/routines/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/projects-routines/routines/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/projects-routines/routines/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/tasks/people_payroll/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/tasks/people_payroll/[id]/page.tsx",
-    "./routes/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/[recordSection]/page.tsx",
-    "./routes/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/knowledge/handbook/published/[id]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/work/department-approvals/[kind]/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/work/department-approvals/[kind]/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/work/routing/[kind]/[id]/[recordSection]/page": "./src/routes/holdings/[holdingSlug]/@record/work/routing/[kind]/[id]/[recordSection]/page.tsx",
     "./routes/holdings/[holdingSlug]/@record/overtime/[id]/page": "./src/routes/holdings/[holdingSlug]/@record/overtime/[id]/page.tsx",

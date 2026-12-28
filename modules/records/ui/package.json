@@ -27,7 +27,6 @@
     "./components/loaders/modules--payroll-controls": "./src/components/loaders/modules--payroll-controls.tsx",
     "./components/loaders/workplace--work-return": "./src/components/loaders/workplace--work-return.tsx",
     "./components/loaders/modules--marketing-console": "./src/components/loaders/modules--marketing-console.tsx",
-    "./components/loaders/workplace--handbook-controls": "./src/components/loaders/workplace--handbook-controls.tsx",
     "./components/loaders/pos-record": "./src/components/loaders/pos-record.tsx",
     "./components/loaders/modules--support-console": "./src/components/loaders/modules--support-console.tsx",
     "./components/loaders/finance--finance-record-workspace": "./src/components/loaders/finance--finance-record-workspace.tsx",

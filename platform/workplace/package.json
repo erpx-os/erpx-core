@@ -220,8 +220,6 @@
     "./routes/holdings/[holdingSlug]/_presenters/requests/screen": "./src/routes/holdings/[holdingSlug]/_presenters/requests/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/requests/[id]/screen": "./src/routes/holdings/[holdingSlug]/_presenters/requests/[id]/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/landed-costs/[id]/screen": "./src/routes/holdings/[holdingSlug]/_presenters/landed-costs/[id]/screen.tsx",
-    "./routes/holdings/[holdingSlug]/_presenters/handbook/loading": "./src/routes/holdings/[holdingSlug]/_presenters/handbook/loading.tsx",
-    "./routes/holdings/[holdingSlug]/_presenters/handbook/[id]/screen": "./src/routes/holdings/[holdingSlug]/_presenters/handbook/[id]/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/forbidden": "./src/routes/holdings/[holdingSlug]/_presenters/forbidden.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/iam/[[...section]]/screen": "./src/routes/holdings/[holdingSlug]/_presenters/iam/[[...section]]/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/pos/screen": "./src/routes/holdings/[holdingSlug]/_presenters/pos/screen.tsx",
