@@ -555,6 +555,17 @@ impl PlatformAdministrationStore for PgPlatformAdministration {
                             return Err(receipt_unavailable());
                         }
                     };
+                    if after.applied < before.applied {
+                        self.fail_migration_run(
+                            &plan,
+                            &run_id,
+                            version,
+                            after.applied as i64,
+                            "MIGRATION_RECEIPT_UNAVAILABLE",
+                        )
+                        .await;
+                        return Err(receipt_unavailable());
+                    }
                     let result = RunHoldingMigrationResult {
                         run_id: run_id.clone(),
                         holding_id: plan.holding.id.clone(),
@@ -733,7 +744,7 @@ async fn start_migration_transaction(
             )
             .into());
         }
-        return migration_run_result(&receipt)
+        return migration_run_result(&receipt, &plan.holding.id)
             .map(MigrationStart::Replay)
             .map_err(PgTransactionError::Business);
     }
@@ -817,7 +828,8 @@ async fn finalize_migration_success(
             )
             .into());
         }
-        return migration_run_result(&receipt).map_err(PgTransactionError::Business);
+        return migration_run_result(&receipt, &plan.holding.id)
+            .map_err(PgTransactionError::Business);
     }
     Ok(result)
 }

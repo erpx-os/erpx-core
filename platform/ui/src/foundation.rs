@@ -707,6 +707,29 @@ fn admin_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[
         && (sections.iter().any(|section| section.id() == "admin")
             || tiles.iter().any(|tile| area_term(tile) == "admin"))
 }
+fn admin_operations_route(row: &Row, slug: &str) -> bool {
+    if slug.is_empty() {
+        return false;
+    }
+    let Some(href) = row.href.as_deref() else {
+        return false;
+    };
+    let path = href.split(['?', '#']).next().unwrap_or_default();
+    let Some(path) = path.strip_prefix('/') else {
+        return false;
+    };
+    let segments: Vec<&str> = path.split('/').collect();
+    let scoped = match segments.as_slice() {
+        ["holdings", owner, rest @ ..] if *owner == slug => rest,
+        ["holdings", ..] => return false,
+        rest => rest,
+    };
+    let scoped = match scoped {
+        ["@record", rest @ ..] => rest,
+        rest => rest,
+    };
+    matches!(scoped, ["erpx-management", "operations"])
+}
 
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
     area == Some("identity_access")
@@ -17957,7 +17980,10 @@ fn live_admin_port(
 }
 
 #[component]
-fn AdminPanel(port: AdminShellPort, slug: String) -> Element {
+fn AdminPanel(port: AdminShellPort, slug: String, operations: bool) -> Element {
+    if operations {
+        return erpx_admin_product_ui::OperationsSection(port.0.clone(), slug, None, None);
+    }
     erpx_admin_product_ui::AdminRoot(port.0.clone(), slug, None, None)
 }
 
@@ -36473,6 +36499,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let active_manufacturing_record = active
         .as_ref()
         .and_then(|row| manufacturing_record(row, &panel_slug));
+    let active_admin_operations = active
+        .as_ref()
+        .is_some_and(|row| admin_operations_route(row, &panel_slug));
     let active_done = active.as_ref().is_none_or(|row| row.done);
     let active_pending = active.as_ref().is_some_and(|row| row.pending);
     let retry_target = if active_pending && !active_done {
@@ -37001,7 +37030,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if admin_on {
                     div { key: "admin-{mount_stamp}",
-                        AdminPanel { port: admin.clone(), slug: panel_slug.clone() }
+                        AdminPanel { port: admin.clone(), slug: panel_slug.clone(), operations: active_admin_operations }
                     }
                 }
                 if account_on {
@@ -40747,7 +40776,8 @@ mod tests {
         assert!(source.contains("erpx_admin_product_ui::AdminRoot(port.0.clone(), slug, None, None)"));
         assert!(source.contains("live_admin_port(held_now.clone(), admin_user_now)"));
         assert!(source.contains("let admin_user_now = legal_user_now.clone()"));
-        assert!(source.contains("AdminPanel { port: admin.clone(), slug: panel_slug.clone() }"));
+        assert!(source.contains("AdminPanel { port: admin.clone(), slug: panel_slug.clone(), operations: active_admin_operations }"));
+        assert!(source.contains("erpx_admin_product_ui::OperationsSection("));
         let init_start = source
             .find("let mut admin_port = use_signal")
             .expect("admin init");
@@ -40757,6 +40787,99 @@ mod tests {
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("context_live(work)"));
         assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn admin_operations_route_reads_only_the_holding_operations_destination() {
+        let rows = snapshot(&[
+            fin_item(
+                1,
+                "Platform operations",
+                "admin · operations",
+                Some("/holdings/acme/erpx-management/operations"),
+                None,
+            ),
+            fin_item(
+                2,
+                "Platform operations query",
+                "admin · operations",
+                Some("/holdings/acme/erpx-management/operations?from=2026-01-01#top"),
+                None,
+            ),
+            fin_item(
+                3,
+                "Platform operations bare",
+                "admin · operations",
+                Some("/erpx-management/operations"),
+                None,
+            ),
+            fin_item(
+                4,
+                "Platform operations drawer",
+                "admin · operations",
+                Some("/holdings/acme/@record/erpx-management/operations"),
+                None,
+            ),
+            fin_item(
+                5,
+                "Other holding",
+                "admin · operations",
+                Some("/holdings/other/erpx-management/operations"),
+                None,
+            ),
+            fin_item(
+                6,
+                "Operations record",
+                "admin · operations",
+                Some("/holdings/acme/erpx-management/operations/records/r-1"),
+                Some("r-1"),
+            ),
+            fin_item(7, "No href", "admin · operations", None, None),
+            fin_item(
+                8,
+                "Encoded segment",
+                "admin · operations",
+                Some("/holdings/acme/erpx%2dmanagement/operations"),
+                None,
+            ),
+            fin_item(
+                9,
+                "Executive destination",
+                "admin · executive",
+                Some("/holdings/acme/erpx-management/executive"),
+                None,
+            ),
+            fin_item(
+                10,
+                "Relative segment",
+                "admin · operations",
+                Some("holdings/acme/erpx-management/operations"),
+                None,
+            ),
+        ]);
+        assert!(admin_operations_route(&rows[0], "acme"));
+        assert!(admin_operations_route(&rows[1], "acme"));
+        assert!(admin_operations_route(&rows[2], "acme"));
+        assert!(admin_operations_route(&rows[3], "acme"));
+        assert!(!admin_operations_route(&rows[4], "acme"));
+        assert!(!admin_operations_route(&rows[5], "acme"));
+        assert!(!admin_operations_route(&rows[6], "acme"));
+        assert!(!admin_operations_route(&rows[7], "acme"));
+        assert!(!admin_operations_route(&rows[8], "acme"));
+        assert!(!admin_operations_route(&rows[9], "acme"));
+        assert!(!admin_operations_route(&rows[0], ""));
+        assert!(!admin_operations_route(&rows[0], "other"));
+    }
+
+    #[test]
+    fn admin_panel_mounts_platform_operations_behind_the_route_gate() {
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("fn admin_operations_route(row: &Row, slug: &str) -> bool"));
+        assert!(source.contains("matches!(scoped, [\"erpx-management\", \"operations\"])"));
+        assert!(source.contains(".is_some_and(|row| admin_operations_route(row, &panel_slug))"));
+        assert!(source.contains("fn AdminPanel(port: AdminShellPort, slug: String, operations: bool)"));
+        assert!(source.contains("erpx_admin_product_ui::OperationsSection("));
+        assert!(source.contains("AdminPanel { port: admin.clone(), slug: panel_slug.clone(), operations: active_admin_operations }"));
     }
 
     #[test]

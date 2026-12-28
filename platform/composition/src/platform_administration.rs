@@ -912,6 +912,7 @@ impl<C: Clock + Send + Sync + 'static> PlatformAdministrationService<C> {
                                 })?
                             }
                             PlatformHttpCommand::Migrate(input) => {
+                                require_platform_admin(&actor)?;
                                 let target = holdings
                                     .iter()
                                     .find(|holding| holding.id == input.holding_id)

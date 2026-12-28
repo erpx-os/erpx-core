@@ -598,6 +598,7 @@ pub fn migration_digest(
 
 pub fn migration_run_result(
     receipt: &MigrationRunReceipt,
+    holding_id: &str,
 ) -> Result<RunHoldingMigrationResult, erpx_platform_shared_server::public::BusinessError> {
     match receipt.status {
         MigrationRunStatus::Succeeded => {
@@ -607,12 +608,26 @@ pub fn migration_run_result(
                     "The previous migration receipt is unavailable.",
                 )
             })?;
-            serde_json::from_str(retained).map_err(|_| {
-                unavailable(
+            let result: RunHoldingMigrationResult =
+                serde_json::from_str(retained).map_err(|_| {
+                    unavailable(
+                        "COMMAND_RECEIPT_INVALID",
+                        "The previous migration receipt is unavailable.",
+                    )
+                })?;
+            if result.status != MigrationRunStatus::Succeeded
+                || result.holding_id != holding_id
+                || result.track != MIGRATION_TRACK
+                || result.run_id.trim().is_empty()
+                || result.applied_before < 0
+                || result.applied_after < result.applied_before
+            {
+                return Err(unavailable(
                     "COMMAND_RECEIPT_INVALID",
                     "The previous migration receipt is unavailable.",
-                )
-            })
+                ));
+            }
+            Ok(result)
         }
         MigrationRunStatus::Running => Err(conflict(
             "MIGRATION_IN_PROGRESS",
@@ -1066,31 +1081,90 @@ mod tests {
             result_json: Some(serde_json::to_string(&result).unwrap()),
             error: None,
         };
-        assert_eq!(migration_run_result(&succeeded).unwrap(), result);
+        assert_eq!(migration_run_result(&succeeded, "h001").unwrap(), result);
         assert_eq!(
-            migration_run_result(&MigrationRunReceipt {
-                status: MigrationRunStatus::Succeeded,
-                result_json: None,
-                ..succeeded.clone()
-            })
+            migration_run_result(
+                &MigrationRunReceipt {
+                    status: MigrationRunStatus::Succeeded,
+                    result_json: None,
+                    ..succeeded.clone()
+                },
+                "h001"
+            )
             .unwrap_err()
             .code,
             "COMMAND_RECEIPT_INVALID"
         );
-        assert_eq!(
-            migration_run_result(&MigrationRunReceipt {
+        for changed in [
+            RunHoldingMigrationResult {
+                holding_id: "h002".into(),
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                track: "holding-read".into(),
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
                 status: MigrationRunStatus::Running,
-                ..succeeded.clone()
-            })
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                status: MigrationRunStatus::Failed,
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                applied_before: 5,
+                applied_after: 4,
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                applied_before: -1,
+                ..result.clone()
+            },
+            RunHoldingMigrationResult {
+                run_id: " ".into(),
+                ..result.clone()
+            },
+        ] {
+            assert_eq!(
+                migration_run_result(
+                    &MigrationRunReceipt {
+                        result_json: Some(serde_json::to_string(&changed).unwrap()),
+                        ..succeeded.clone()
+                    },
+                    "h001"
+                )
+                .unwrap_err()
+                .code,
+                "COMMAND_RECEIPT_INVALID"
+            );
+        }
+        assert_eq!(
+            migration_run_result(&succeeded, "h002")
+                .unwrap_err()
+                .code,
+            "COMMAND_RECEIPT_INVALID"
+        );
+        assert_eq!(
+            migration_run_result(
+                &MigrationRunReceipt {
+                    status: MigrationRunStatus::Running,
+                    ..succeeded.clone()
+                },
+                "h001"
+            )
             .unwrap_err()
             .code,
             "MIGRATION_IN_PROGRESS"
         );
         assert_eq!(
-            migration_run_result(&MigrationRunReceipt {
-                status: MigrationRunStatus::Failed,
-                ..succeeded
-            })
+            migration_run_result(
+                &MigrationRunReceipt {
+                    status: MigrationRunStatus::Failed,
+                    ..succeeded
+                },
+                "h001"
+            )
             .unwrap_err()
             .code,
             "MIGRATION_FAILED"

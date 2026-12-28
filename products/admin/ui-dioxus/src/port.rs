@@ -11150,6 +11150,17 @@ fn run_migration_result_of(
     if !matches!(status.as_str(), "running" | "succeeded" | "failed") {
         return Err(malformed());
     }
+    if status == "running" {
+        return Err(AdminError::Conflict(
+            "The previous migration run is still in progress. Refresh to see the durable receipt."
+                .into(),
+        ));
+    }
+    if status == "failed" {
+        return Err(AdminError::Conflict(
+            "The previous migration run failed. Refresh to see the durable receipt.".into(),
+        ));
+    }
     let track = req_text(data, "track", 200).ok_or_else(malformed)?;
     if track != MIGRATION_TRACK {
         return Err(malformed());
@@ -11180,7 +11191,9 @@ fn run_migration_result_of(
         pending,
         finished_at: req_int(data, "finishedAt", 0).ok_or_else(malformed)?,
     };
-    if result.holding_id != checked.holding_id {
+    if result.holding_id != checked.holding_id
+        || result.applied_after < result.applied_before
+    {
         return Err(AdminError::Unavailable("migration result mismatch".into()));
     }
     Ok(result)
@@ -12709,6 +12722,53 @@ mod tests {
             "http://127.0.0.1:4100/api/v1/platform/operations/migrate"
         );
         assert!(calls[0].0.contains(r#""track":"holding-write""#), "{}", calls[0].0);
+    }
+
+    #[test]
+    fn migration_replay_only_succeeded_receipt_is_a_result() {
+        let draft = RunMigrationDraft {
+            holding_id: "h004".into(),
+            reason: "Apply reviewed write migrations".into(),
+        };
+        for (status, fragment) in [
+            ("running", "still in progress"),
+            ("failed", "run failed"),
+        ] {
+            let body = format!(
+                r#"{{"data":{{"runId":"run-1","holdingId":"h004","track":"holding-write","status":"{status}","appliedBefore":7,"appliedAfter":7,"pending":["0007_x"],"finishedAt":9}}}}"#
+            );
+            let rec = Rec::posting(200, &body);
+            let port = http(rec.clone());
+            let error = run(port.run_holding_migration(&draft, "ops-migration-key-1"))
+                .expect_err("non-succeeded receipt must not replay as success");
+            assert!(
+                matches!(&error, AdminError::Conflict(message) if message.contains(fragment)),
+                "{status}: {error:?}"
+            );
+            assert_eq!(rec.calls().len(), 1, "{status}");
+        }
+        let regressed = r#"{"data":{"runId":"run-1","holdingId":"h004","track":"holding-write","status":"succeeded","appliedBefore":8,"appliedAfter":7,"pending":[],"finishedAt":9}}"#;
+        let rec = Rec::posting(200, regressed);
+        let port = http(rec.clone());
+        let error = run(port.run_holding_migration(&draft, "ops-migration-key-1"))
+            .expect_err("regressed applied count must be rejected");
+        assert!(
+            matches!(&error, AdminError::Unavailable(message) if message.contains("mismatch")),
+            "{error:?}"
+        );
+        let succeeded = r#"{"data":{"runId":"run-1","holdingId":"h004","track":"holding-write","status":"succeeded","appliedBefore":7,"appliedAfter":8,"pending":[],"finishedAt":9}}"#;
+        let rec = Rec::posting(200, succeeded);
+        let port = http(rec.clone());
+        let first = run(port.run_holding_migration(&draft, "ops-migration-key-1")).expect("run");
+        let replay = run(port.run_holding_migration(&draft, "ops-migration-key-1")).expect("replay");
+        assert_eq!(first, replay);
+        assert_eq!(first.run_id, "run-1");
+        assert_eq!(rec.calls().len(), 2);
+        assert!(
+            rec.calls()
+                .iter()
+                .all(|(_, url, _)| url.ends_with("/operations/migrate"))
+        );
     }
 
     #[test]
@@ -14884,9 +14944,9 @@ mod tests {
             iam_workspace_of(&data(shared.clone()), Some("co1"), None, None).map(|workspace| workspace
                 .roles
                 .iter()
-                .map(|role| role.id.as_str())
+                .map(|role| role.id.clone())
                 .collect::<Vec<_>>()),
-            Ok(vec!["employee", "custom_clerk"])
+            Ok(vec!["employee".to_owned(), "custom_clerk".to_owned()])
         );
         assert!(iam_workspace_of(&data(shared), None, None, None).is_ok());
         assert!(iam_workspace_of(
@@ -14964,11 +15024,11 @@ mod tests {
             iam_workspace_of(&listed, Some("co1"), None, None).map(|workspace| workspace
                 .groups
                 .iter()
-                .map(|row| (row.id.as_str(), row.company_id.as_str(), row.name.as_str()))
+                .map(|row| (row.id.clone(), row.company_id.clone(), row.name.clone()))
                 .collect::<Vec<_>>()),
             Ok(vec![
-                ("conn-1:ext-9", "co1", "Ops"),
-                ("conn-1:ext-2", "co1", "")
+                ("conn-1:ext-9".to_owned(), "co1".to_owned(), "Ops".to_owned()),
+                ("conn-1:ext-2".to_owned(), "co1".to_owned(), "".to_owned())
             ])
         );
         assert_eq!(
@@ -15404,7 +15464,7 @@ mod tests {
     fn billing_workspace_rejects_mismatched_context_holding() {
         let data = serde_json::json!({
             "sandbox": true,
-            "now": 1733000000000,
+            "now": 1733000000000_i64,
             "account": {
                 "holding_id": "h001",
                 "version": 7,
@@ -15419,8 +15479,8 @@ mod tests {
             "periods": [{
                 "id": "per-1",
                 "month": "2026-11",
-                "start_at": 1730000000000,
-                "end_at": 1733000000000,
+                "start_at": 1730000000000_i64,
+                "end_at": 1733000000000_i64,
                 "plan_id": "standard",
                 "plan_revision": 2,
                 "support_satang": 9900,
@@ -15432,8 +15492,8 @@ mod tests {
                 "period_id": "per-1",
                 "category": "hosting",
                 "amount_satang": 12500,
-                "service_start": 1730000000000,
-                "service_end": 1731000000000,
+                "service_start": 1730000000000_i64,
+                "service_end": 1731000000000_i64,
                 "note": "November hosting",
                 "simulated": false,
                 "evidence_id": "ev-1",
@@ -16382,7 +16442,8 @@ mod tests {
         assert!(!choices.valid);
         assert_eq!(choices.selected_id, None);
         assert_eq!(choices.selected_version, None);
-        let ids: Vec<&str> = work_role_visible(&choices, "co1")
+        let visible = work_role_visible(&choices, "co1");
+        let ids: Vec<&str> = visible
             .iter()
             .map(|option| option.assignment_id.as_str())
             .collect();

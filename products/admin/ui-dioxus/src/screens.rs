@@ -2991,7 +2991,9 @@ pub fn ops_migration_draft(
 ) -> Option<RunMigrationDraft> {
     let holding = holding_id.trim();
     if !ops_holding_id_ok(holding)
-        || !holdings.iter().any(|row| row.id == holding)
+        || !holdings
+            .iter()
+            .any(|row| row.id == holding && row.status != "unavailable")
         || reason.chars().count() > 1000
         || !ops_reason_ready(reason, 3)
     {
@@ -3009,6 +3011,15 @@ pub fn ops_migration_ready(
     reason: &str,
 ) -> bool {
     ops_migration_draft(holdings, holding_id, reason).is_some()
+}
+
+pub fn ops_migration_can_run(
+    role: &str,
+    holdings: &[PlatformHoldingOp],
+    holding_id: &str,
+    reason: &str,
+) -> bool {
+    ops_manage_note(role).is_none() && ops_migration_ready(holdings, holding_id, reason)
 }
 
 pub fn ops_provision_key(draft: &ProvisionHoldingDraft) -> String {
@@ -3043,6 +3054,17 @@ pub fn ops_migration_key(draft: &RunMigrationDraft) -> String {
     wire_command_key(
         "admin-platform-run-holding-migration",
         &[&draft.holding_id, MIGRATION_TRACK, &draft.reason],
+    )
+}
+
+pub fn migration_should_hold(error: &AdminError) -> bool {
+    retryable(error)
+}
+
+pub fn ops_migration_recovery_line(draft: &RunMigrationDraft, key: &str) -> String {
+    format!(
+        "The migration response for {} may have been lost. Replay reuses the original idempotency key {}; the server returns the durable receipt instead of running the migration again.",
+        draft.holding_id, key
     )
 }
 
@@ -3114,6 +3136,12 @@ pub fn ops_recover_line(result: &RecoverDeadLetterResult) -> String {
 }
 
 pub fn ops_migration_line(result: &RunMigrationResult) -> String {
+    if result.status != "succeeded" {
+        return format!(
+            "Migration {} for {} did not succeed ({}). Refresh Platform operations to see the durable receipt.",
+            result.run_id, result.holding_id, result.status
+        );
+    }
     format!(
         "Migration {} for {} {}: {} applied before, {} after, {} pending.",
         result.run_id,
@@ -13835,6 +13863,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
     let mut failed_provision = use_signal(|| None::<AdminError>);
     let mut failed_recover = use_signal(|| None::<AdminError>);
     let mut failed_migration = use_signal(|| None::<AdminError>);
+    let mut held_migration = use_signal(|| None::<OpsMigrationAction>);
     let mut applied_provision = use_signal(|| None::<String>);
     let mut applied_recover = use_signal(|| None::<String>);
     let mut applied_migration = use_signal(|| None::<String>);
@@ -13852,7 +13881,11 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
             if let Some(slot) = page.slots.first() {
                 slot_text.set(slot.id.clone());
             }
-            if let Some(holding) = page.holdings.first() {
+            if let Some(holding) = page
+                .holdings
+                .iter()
+                .find(|holding| holding.status != "unavailable")
+            {
                 migrate_holding.set(holding.id.clone());
             }
             for holding in &page.holdings {
@@ -13980,6 +14013,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
         let mut migration_action = migration_action;
         let mut migration_receipt = migration_receipt;
         let mut failed_migration = failed_migration;
+        let mut held_migration = held_migration;
         let mut applied_migration = applied_migration;
         if migration_action.read().is_none() {
             return;
@@ -14004,12 +14038,18 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                 applied_migration.set(Some(fingerprint));
                 migration_receipt.set(Some(change));
                 failed_migration.set(None);
+                held_migration.set(None);
                 migration_action.set(None);
                 let mut w = workspace;
                 w.restart();
             }
             Ok(None) => {}
             Err(error) => {
+                if migration_should_hold(&error) {
+                    held_migration.set(migration_action.read().clone());
+                } else {
+                    held_migration.set(None);
+                }
                 failed_migration.set(Some(error));
                 migration_action.set(None);
             }
@@ -14110,6 +14150,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
         let mut failed_migration = failed_migration;
         let provision_action = provision_action;
         let recover_action = recover_action;
+        let held_migration = held_migration;
         let workspace = workspace;
         Callback::new(move |_: MouseEvent| {
             let mut migration_action = migration_action;
@@ -14118,6 +14159,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
             if provision_action.read().is_some()
                 || recover_action.read().is_some()
                 || migration_action.read().is_some()
+                || held_migration.read().is_some()
             {
                 return;
             }
@@ -14147,6 +14189,52 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
             migration_action.set(Some(OpsMigrationAction { draft, key }));
         })
     };
+    let on_migrate_replay = {
+        let mut migration_action = migration_action;
+        let mut failed_migration = failed_migration;
+        let mut held_migration = held_migration;
+        let provision_action = provision_action;
+        let recover_action = recover_action;
+        let workspace = workspace;
+        Callback::new(move |_: MouseEvent| {
+            let mut migration_action = migration_action;
+            let mut failed_migration = failed_migration;
+            let mut held_migration = held_migration;
+            if provision_action.read().is_some()
+                || recover_action.read().is_some()
+                || migration_action.read().is_some()
+            {
+                return;
+            }
+            let held = held_migration.read().clone();
+            let Some(held) = held else {
+                return;
+            };
+            let page = {
+                let got = workspace.read();
+                match (*got).as_ref() {
+                    Some(Ok(page)) => Some(page.clone()),
+                    _ => None,
+                }
+            };
+            let Some(page) = page else {
+                return;
+            };
+            if ops_manage_note(&page.actor_role).is_some() {
+                return;
+            }
+            {
+                let mut selected = migrate_holding;
+                selected.set(held.draft.holding_id.clone());
+            }
+            {
+                let mut selected = migrate_reason;
+                selected.set(held.draft.reason.clone());
+            }
+            failed_migration.set(None);
+            migration_action.set(Some(held));
+        })
+    };
     let got = workspace.read();
     let retry = Callback::new(move |_: ()| {
         let mut w = workspace;
@@ -14156,13 +14244,16 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
         let failed_provision = failed_provision;
         let failed_recover = failed_recover;
         let failed_migration = failed_migration;
+        let held_migration = held_migration;
         Callback::new(move |_: ()| {
             let mut failed_provision = failed_provision;
             failed_provision.set(None);
             let mut failed_recover = failed_recover;
             failed_recover.set(None);
             let mut failed_migration = failed_migration;
-            failed_migration.set(None);
+            if held_migration.read().is_none() {
+                failed_migration.set(None);
+            }
             let mut w = workspace;
             w.restart();
         })
@@ -14185,6 +14276,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
     let failed_provision_now = failed_provision.read().clone();
     let failed_recover_now = failed_recover.read().clone();
     let failed_migration_now = failed_migration.read().clone();
+    let migration_held_now = held_migration.read().clone();
     rsx! {
         div { class: "ad-root",
             style { "{CSS}" }
@@ -14204,7 +14296,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                         let recover_ok = ops_recover_ready(&page.holdings, &recover_holding_now, &recover_event_now, &recover_reason_now);
                         let recover_dead = ops_recover_row(&page.holdings, &recover_holding_now, &recover_event_now).map(|(_, dead)| dead.clone());
                         let recover_has_dead = page.holdings.iter().any(|holding| !holding.dead_letters.is_empty());
-                        let migration_ok = ops_migration_ready(&page.holdings, &migrate_holding_now, &migrate_reason_now);
+                        let migration_ok = ops_migration_can_run(&page.actor_role, &page.holdings, &migrate_holding_now, &migrate_reason_now);
                         rsx! {
                             {ops_detail_view(page)}
                             if let Some(note) = &manage_note {
@@ -14356,7 +14448,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                                     id: "ad-ops-migrate-holding",
                                     class: "ad-input",
                                     value: "{migrate_holding_now}",
-                                    disabled: busy || denied,
+                                    disabled: busy || denied || migration_held_now.is_some(),
                                     oninput: move |event| {
                                         let mut value = migrate_holding;
                                         value.set(event.value());
@@ -14367,7 +14459,7 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                                     id: "ad-ops-migrate-reason",
                                     class: "ad-input",
                                     value: "{migrate_reason_now}",
-                                    disabled: busy || denied,
+                                    disabled: busy || denied || migration_held_now.is_some(),
                                     oninput: move |event| {
                                         let mut value = migrate_reason;
                                         value.set(event.value());
@@ -14376,13 +14468,24 @@ fn operations_workspace_body(port: Arc<dyn AdminPort>, holding_slug: String) -> 
                                 div { class: "ad-action-row",
                                     button {
                                         class: "ad-btn",
-                                        disabled: busy || denied || !migration_ok,
+                                        disabled: busy || denied || !migration_ok || migration_held_now.is_some(),
                                         onclick: on_migrate,
                                         "Run holding migration"
                                     }
                                 }
                                 if let Some(error) = &failed_migration_now {
                                     {write_fail(error, refresh.clone())}
+                                }
+                                if let Some(held) = &migration_held_now {
+                                    p { class: "ad-muted", role: "status", "{ops_migration_recovery_line(&held.draft, &held.key)}" }
+                                    div { class: "ad-action-row",
+                                        button {
+                                            class: "ad-btn",
+                                            disabled: busy || denied,
+                                            onclick: on_migrate_replay,
+                                            "Replay with original key"
+                                        }
+                                    }
                                 }
                                 if let Some(change) = &migration_receipt_now {
                                     p { class: "ad-muted", role: "status", "{ops_migration_line(change)}" }
@@ -17720,6 +17823,97 @@ mod tests {
     }
 
     #[test]
+    fn ops_migration_denies_unavailable_holding_and_failed_receipt_line() {
+        let reason = "Apply reviewed write migrations";
+        let mut down = ops_holding();
+        down.id = "h005".into();
+        down.status = "unavailable".into();
+        let holdings = vec![down.clone(), ops_holding()];
+        assert!(ops_migration_draft(&[down], "h005", reason).is_none());
+        assert!(!ops_migration_ready(&holdings, "h005", reason));
+        assert!(ops_migration_draft(&holdings, "h004", reason)
+            .is_some_and(|draft| draft.holding_id == "h004"));
+        for status in ["running", "failed"] {
+            let line = ops_migration_line(&RunMigrationResult {
+                run_id: "run-1".into(),
+                holding_id: "h004".into(),
+                track: MIGRATION_TRACK.to_owned(),
+                status: status.into(),
+                applied_before: 7,
+                applied_after: 8,
+                pending: Vec::new(),
+                finished_at: 9,
+            });
+            assert!(line.contains("did not succeed"), "{status}: {line}");
+            assert!(line.contains(status), "{status}: {line}");
+            assert!(!line.contains("applied before"), "{status}: {line}");
+        }
+    }
+
+    #[test]
+    fn ops_migration_recovery_holds_original_key_after_lost_response() {
+        let draft = ops_migration_draft(&[ops_holding()], "h004", "Apply reviewed migrations")
+            .expect("migration draft");
+        let key = ops_migration_key(&draft);
+        assert!(migration_should_hold(&AdminError::Unavailable(
+            "transport".into()
+        )));
+        assert!(migration_should_hold(&AdminError::Conflict(
+            "MIGRATION_IN_PROGRESS".into()
+        )));
+        assert!(!migration_should_hold(&AdminError::Invalid(
+            "bad request".into()
+        )));
+        assert!(!migration_should_hold(&AdminError::NotFound));
+        let line = ops_migration_recovery_line(&draft, &key);
+        assert!(line.contains("h004"), "{line}");
+        assert!(line.contains(&key), "{line}");
+        assert!(line.contains("durable receipt"), "{line}");
+        let edited =
+            ops_migration_draft(&[ops_holding()], "h004", "Apply reviewed migrations again")
+                .expect("edited draft");
+        assert_ne!(ops_migration_key(&edited), key);
+        let other_holding =
+            ops_migration_draft(&[ops_holding()], "h004", "Apply reviewed migrations")
+                .expect("other draft");
+        assert_eq!(other_holding.holding_id, draft.holding_id);
+        assert_eq!(ops_migration_key(&other_holding), key);
+    }
+
+    #[test]
+    fn ops_migration_can_run_denies_auditor_and_unavailable_holding() {
+        let reason = "Apply reviewed write migrations";
+        let holdings = vec![ops_holding()];
+        assert!(ops_migration_can_run(
+            "platform_admin",
+            &holdings,
+            "h004",
+            reason
+        ));
+        for role in ["platform_auditor", "platform_owner", "holding_owner", "", "admin"] {
+            assert!(
+                !ops_migration_can_run(role, &holdings, "h004", reason),
+                "{role}"
+            );
+        }
+        let mut down = ops_holding();
+        down.id = "h005".into();
+        down.status = "unavailable".into();
+        assert!(!ops_migration_can_run(
+            "platform_admin",
+            &[down],
+            "h005",
+            reason
+        ));
+        assert!(!ops_migration_can_run(
+            "platform_admin",
+            &holdings,
+            "h004",
+            "no"
+        ));
+    }
+
+    #[test]
     fn ops_keys_are_deterministic_and_distinct() {
         let slots = vec![ops_slot()];
         let provision = ops_provision_draft(
@@ -18393,7 +18587,7 @@ mod tests {
             AdminWorkRoleStep::Fail(_)
         ));
         assert!(admin_work_role_choice_ok(&ready.expect("choices"), "asg-1", 2, 4));
-        let ready = Ok(AdminWorkRoleChoices {
+        let ready = Ok::<AdminWorkRoleChoices, AdminError>(AdminWorkRoleChoices {
             company_name: "Acme".to_owned(),
             options: vec![AdminWorkRoleOption {
                 assignment_id: "asg-1".to_owned(),
