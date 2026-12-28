@@ -112,12 +112,24 @@
       "path": "marketing"
     },
     {
+      "method": "POST",
+      "path": "marketing/leads"
+    },
+    {
       "method": "GET",
       "path": "marketing/leads/{candidate_id}/engagement-timeline"
     },
     {
       "method": "POST",
       "path": "marketing/leads/{candidate_id}/engagements"
+    },
+    {
+      "method": "GET",
+      "path": "marketing/leads/{candidate_id}"
+    },
+    {
+      "method": "POST",
+      "path": "marketing/leads/{candidate_id}/changes"
     },
     {
       "method": "GET",
@@ -2282,6 +2294,22 @@
     {
       "method": "POST",
       "path": "learning/benefits/consumption"
+    },
+    {
+      "method": "POST",
+      "path": "learning/evidence-detail"
+    },
+    {
+      "method": "POST",
+      "path": "learning/evidence-search"
+    },
+    {
+      "method": "GET",
+      "path": "assignments/active"
+    },
+    {
+      "method": "POST",
+      "path": "assignments/active"
     },
     {
       "method": "GET",
