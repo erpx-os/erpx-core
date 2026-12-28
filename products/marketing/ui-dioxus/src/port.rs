@@ -177,6 +177,42 @@ impl<T: Transport> HttpMarketingEngagementPort<T> {
         )
     }
 
+    fn capture_key(&self, input: &CaptureCandidate) -> String {
+        let company = self.context.as_ref().map_or("", |context| context.company());
+        let assignment = self
+            .context
+            .as_ref()
+            .map_or("", |context| context.assignment());
+        let branch = self
+            .context
+            .as_ref()
+            .and_then(|context| context.branch())
+            .unwrap_or("");
+        let department = self
+            .context
+            .as_ref()
+            .and_then(|context| context.department())
+            .unwrap_or("");
+        let form_version = input.form_version.to_string();
+        let mut parts: Vec<String> = vec![
+            self.slug.clone(),
+            company.to_owned(),
+            assignment.to_owned(),
+            branch.to_owned(),
+            department.to_owned(),
+            input.form_id.clone(),
+            form_version,
+            input.branch_id.clone(),
+            input.contact_name.clone(),
+            input.contact_detail.clone(),
+            input.consent_evidence.clone(),
+        ];
+        attribution_parts(&input.attribution, &mut parts);
+        parts.push(input.brief.clone());
+        let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+        shared_command_key("marketing-candidate", &refs)
+    }
+
     fn reply_error(status: u16, body: &str) -> EngagementError {
         let message =
             error_message(body).unwrap_or_else(|| format!("http {status}"));
@@ -526,10 +562,10 @@ impl<T: Transport + Send + Sync> MarketingEngagementPort for HttpMarketingEngage
         cursor_version: Option<i64>,
     ) -> Fut<'a, TimelinePage> {
         Box::pin(async move {
-            if candidate_id.is_empty()
-                || candidate_id.chars().count() > 200
+            if !valid_candidate_id(candidate_id)
                 || !(1..=TIMELINE_PAGE_LIMIT).contains(&limit)
-                || cursor_version.is_some_and(|version| version < 1)
+                || cursor_version
+                    .is_some_and(|version| !(1..=9_007_199_254_740_991).contains(&version))
             {
                 return Err(EngagementError::Invalid(
                     "review the engagement timeline request".into(),
@@ -550,6 +586,11 @@ impl<T: Transport + Send + Sync> MarketingEngagementPort for HttpMarketingEngage
         input: &'a RecordEngagement,
     ) -> Fut<'a, EngagementReceipt> {
         Box::pin(async move {
+            if !valid_candidate_id(candidate_id) {
+                return Err(EngagementError::Invalid(
+                    "review the engagement timeline request".into(),
+                ));
+            }
             let built = build_record_engagement(
                 input.expected_version,
                 &input.event_type,
@@ -700,26 +741,27 @@ pub fn build_capture_candidate(
     })
 }
 
+fn attribution_parts(attribution: &BTreeMap<String, String>, parts: &mut Vec<String>) {
+    for (key, value) in attribution {
+        parts.push(key.clone());
+        parts.push(value.clone());
+    }
+}
+
 pub fn capture_candidate_key(input: &CaptureCandidate) -> String {
-    let attribution = input
-        .attribution
-        .iter()
-        .map(|(key, value)| format!("{key}={value}"))
-        .collect::<Vec<String>>()
-        .join(";");
-    shared_command_key(
-        "marketing-candidate",
-        &[
-            &input.form_id,
-            &input.form_version.to_string(),
-            &input.branch_id,
-            &input.contact_name,
-            &input.contact_detail,
-            &input.consent_evidence,
-            &attribution,
-            &input.brief,
-        ],
-    )
+    let form_version = input.form_version.to_string();
+    let mut parts: Vec<String> = vec![
+        input.form_id.clone(),
+        form_version,
+        input.branch_id.clone(),
+        input.contact_name.clone(),
+        input.contact_detail.clone(),
+        input.consent_evidence.clone(),
+    ];
+    attribution_parts(&input.attribution, &mut parts);
+    parts.push(input.brief.clone());
+    let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
+    shared_command_key("marketing-candidate", &refs)
 }
 
 fn candidate_row_of(row: &Value) -> Result<CandidateRow, EngagementError> {
@@ -849,7 +891,7 @@ impl<T: Transport + Send + Sync> MarketingLeadCandidatePort for HttpMarketingEng
                 &input.attribution,
                 &input.brief,
             )?;
-            let key = capture_candidate_key(&built);
+            let key = self.capture_key(&built);
             if !valid_command_key(&key) {
                 return Err(EngagementError::Unavailable(
                     "a secure reference could not be created".into(),
@@ -1203,6 +1245,65 @@ mod tests {
     }
 
     #[test]
+    fn capture_key_is_stable_in_scope_and_changes_with_scope() {
+        let empty = BTreeMap::new();
+        let built = build_capture_candidate(
+            "form-1",
+            2,
+            "br1",
+            "Som Chai",
+            "som@test.example",
+            "consented on call",
+            &empty,
+            "wants a quote",
+        )
+        .expect("capture");
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        let first = port.capture_key(&built);
+        assert!(valid_command_key(&first), "key must be valid: {first}");
+        assert_eq!(first, port.capture_key(&built));
+        let refreshed = scoped_engagement_port("acme", "co-1", 43);
+        assert_eq!(first, refreshed.capture_key(&built));
+        let other_company = scoped_engagement_port("acme", "co-2", 42);
+        assert_ne!(first, other_company.capture_key(&built));
+        let other_slug = scoped_engagement_port("northstar", "co-1", 42);
+        assert_ne!(first, other_slug.capture_key(&built));
+    }
+
+    #[test]
+    fn capture_key_separates_attribution_keys_and_values() {
+        let build = |attribution: BTreeMap<String, String>| {
+            build_capture_candidate(
+                "form-1",
+                2,
+                "br1",
+                "Som Chai",
+                "som@test.example",
+                "consented on call",
+                &attribution,
+                "wants a quote",
+            )
+            .expect("capture")
+        };
+        let joined_pair = build(BTreeMap::from([(
+            "source".to_owned(),
+            "form;campaignId=camp-1".to_owned(),
+        )]));
+        let split_pair = build(BTreeMap::from([
+            ("source".to_owned(), "form".to_owned()),
+            ("campaignId".to_owned(), "camp-1".to_owned()),
+        ]));
+        let equals_key = build(BTreeMap::from([("a=b".to_owned(), "c".to_owned())]));
+        let equals_value = build(BTreeMap::from([("a".to_owned(), "b=c".to_owned())]));
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        for (left, right) in [(&joined_pair, &split_pair), (&equals_key, &equals_value)] {
+            assert_ne!(capture_candidate_key(left), capture_candidate_key(right));
+            assert_ne!(port.capture_key(left), port.capture_key(right));
+        }
+        assert_eq!(capture_candidate_key(&joined_pair), capture_candidate_key(&build(BTreeMap::from([("source".to_owned(), "form;campaignId=camp-1".to_owned())]))));
+    }
+
+    #[test]
     fn negative_or_malformed_roi_fails_closed() {
         for extra in [
             ",\"roi\":{\"financePostedRevenueMinor\":-1}",
@@ -1215,6 +1316,198 @@ mod tests {
                 "{extra}"
             );
         }
+    }
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let waker = Waker::noop();
+        let mut context = TaskContext::from_waker(waker);
+        let mut future = Box::pin(future);
+        match future.as_mut().poll(&mut context) {
+            Poll::Ready(value) => value,
+            Poll::Pending => panic!("test future must be ready"),
+        }
+    }
+
+    struct EngagementServer {
+        version: std::sync::Mutex<i64>,
+        rows: std::sync::Mutex<Vec<Value>>,
+        posts: std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+        gets: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl EngagementServer {
+        fn seeded() -> Self {
+            Self {
+                version: std::sync::Mutex::new(1),
+                rows: std::sync::Mutex::new(vec![serde_json::json!({
+                    "id": "submission-1",
+                    "candidate_id": "candidate-1",
+                    "version": 1,
+                    "event_type": "form_submit",
+                    "channel": "web",
+                    "evidence": "evidence",
+                    "actor_id": "owner",
+                    "created_at": 100
+                })]),
+                posts: std::sync::Mutex::new(Vec::new()),
+                gets: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn timeline_body(&self) -> String {
+            serde_json::json!({
+                "data": {
+                    "candidateId": "candidate-1",
+                    "candidateStatus": "pending",
+                    "candidateVersion": *self.version.lock().expect("version lock"),
+                    "items": self.rows.lock().expect("rows lock").clone(),
+                    "nextCursorVersion": Value::Null
+                }
+            })
+            .to_string()
+        }
+    }
+
+    impl Transport for EngagementServer {
+        fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.gets.lock().expect("gets lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: 200,
+                body: self.timeline_body(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts
+                .lock()
+                .expect("posts lock")
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            let command: Value = serde_json::from_str(body).expect("command body");
+            let expected = command["expectedVersion"].as_i64().expect("expected version");
+            let mut version = self.version.lock().expect("version lock");
+            if expected != *version {
+                return Ok(TransportResponse {
+                    status: 409,
+                    body: r#"{"error":{"code":"MARKETING_CANDIDATE_CHANGED","message":"The lead candidate changed. Reload and retry."}}"#
+                        .to_owned(),
+                });
+            }
+            *version += 1;
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .expect("idempotency key");
+            self.rows.lock().expect("rows lock").insert(
+                0,
+                serde_json::json!({
+                    "id": format!("marketing-engagement-{key}"),
+                    "candidate_id": "candidate-1",
+                    "version": *version,
+                    "event_type": command["eventType"].clone(),
+                    "channel": command["channel"].clone(),
+                    "evidence": command["reason"].clone(),
+                    "actor_id": "owner",
+                    "created_at": 1_800_000_000_000_i64
+                }),
+            );
+            Ok(TransportResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "data": {
+                        "id": "candidate-1",
+                        "status": "pending",
+                        "version": *version,
+                        "crmLeadId": Value::Null,
+                        "code": Value::Null,
+                        "name": Value::Null
+                    }
+                })
+                .to_string(),
+            })
+        }
+
+        fn patch(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn engagement_create_history_and_stale_denied_round_trip() {
+        let port = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            EngagementServer::seeded(),
+        );
+        let built = build_record_engagement(1, "email_open", "email", "Reviewed current candidate")
+            .expect("record");
+        let receipt = run(port.record_engagement("candidate-1", &built)).expect("create");
+        assert_eq!(
+            receipt,
+            EngagementReceipt {
+                id: "candidate-1".to_owned(),
+                version: 2
+            }
+        );
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 1);
+        let (url, headers, body) = &posts[0];
+        assert_eq!(
+            url,
+            "http://127.0.0.1:3100/api/v1/holdings/acme/marketing/leads/candidate-1/engagements"
+        );
+        assert_eq!(
+            header_values(headers, "idempotency-key"),
+            vec![port.engagement_key("candidate-1", &built).as_str()]
+        );
+        assert_eq!(
+            header_values(headers, "content-type"),
+            vec!["application/json"]
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("sent body"),
+            serde_json::json!({
+                "expectedVersion": 1,
+                "eventType": "email_open",
+                "channel": "email",
+                "reason": "Reviewed current candidate"
+            })
+        );
+        drop(posts);
+        let page = run(port.get_timeline("candidate-1", 50, None)).expect("history");
+        assert_eq!(
+            port.transport.gets.lock().expect("gets lock").clone(),
+            vec!["http://127.0.0.1:3100/api/v1/holdings/acme/marketing/leads/candidate-1/engagement-timeline?limit=50".to_owned()]
+        );
+        assert_eq!(page.candidate_status, "pending");
+        assert_eq!(page.candidate_version, 2);
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].version, 2);
+        assert_eq!(page.items[0].event_type, "email_open");
+        assert_eq!(page.items[0].channel, "email");
+        assert_eq!(page.items[0].evidence, "Reviewed current candidate");
+        assert_eq!(page.items[0].actor_id, "owner");
+        assert_eq!(page.items[0].created_at, 1_800_000_000_000);
+        assert_eq!(page.items[1].version, 1);
+        assert_eq!(page.items[1].event_type, "form_submit");
+        let stale = run(port.record_engagement("candidate-1", &built)).expect_err("stale denied");
+        assert_eq!(
+            stale,
+            EngagementError::Conflict("The lead candidate changed. Reload and retry.".to_owned())
+        );
+        assert_eq!(port.transport.posts.lock().expect("posts lock").len(), 2);
+        let after = run(port.get_timeline("candidate-1", 50, None)).expect("history after stale");
+        assert_eq!(after.candidate_version, 2);
+        assert_eq!(after.items.len(), 2);
+        assert_eq!(after.items[0].version, 2);
+        assert_eq!(after.items[0].evidence, "Reviewed current candidate");
     }
 
 }
