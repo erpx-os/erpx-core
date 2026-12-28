@@ -79,6 +79,16 @@ pub struct SupportAckReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRefund {
+    pub number: String,
+    pub amount_minor: i64,
+    pub outstanding_minor: i64,
+    pub currency: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalRecord {
     pub binding_id: String,
     pub binding_version: i64,
@@ -91,6 +101,7 @@ pub struct PortalRecord {
     pub updated_at: i64,
     pub fulfillments: Vec<Fulfillment>,
     pub actions: Vec<RecordAction>,
+    pub pending_refunds: Vec<PendingRefund>,
     pub shared_files: Vec<SharedFile>,
     pub purchase: Option<PurchaseControls>,
     pub support_threads: Option<Value>,
@@ -689,6 +700,50 @@ pub fn public_launch(
             None => PublicLaunchDecision::NotFound,
         }
     }
+}
+
+pub fn portal_order_deep_link(value: Option<&str>, holding_slug: &str) -> Option<String> {
+    let target = public_surface_target(value)?;
+    if target.host != PublicSurfaceHost::Portal {
+        return None;
+    }
+    let fragment_start = target
+        .target
+        .find('#')
+        .unwrap_or(target.target.len());
+    let path_end = target
+        .target
+        .find(|ch| ch == '?' || ch == '#')
+        .unwrap_or(target.target.len());
+    let mut segments = target.target[..path_end].split('/').skip(1);
+    if segments.next() != Some("customer-portal")
+        || segments.next() != Some(holding_slug)
+        || segments.next().is_some()
+    {
+        return None;
+    }
+    let query_start = target.target.find('?')?;
+    if query_start > fragment_start {
+        return None;
+    }
+    let mut order: Option<String> = None;
+    for pair in target.target[query_start + 1..fragment_start].split('&') {
+        let name = pair.split('=').next().unwrap_or_default();
+        let decoded = percent_decode(name).unwrap_or_else(|| name.to_owned());
+        if decoded != "order" {
+            continue;
+        }
+        if order.is_some() {
+            return None;
+        }
+        let raw = pair.split_once('=').map(|(_, value)| value)?;
+        let value = percent_decode(raw)?;
+        if !valid_id(&value) || value.contains('\\') {
+            return None;
+        }
+        order = Some(value);
+    }
+    order
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1311,6 +1366,41 @@ fn action_of(row: &Value) -> Option<RecordAction> {
     })
 }
 
+fn refund_of(row: &Value) -> Option<PendingRefund> {
+    let refund = PendingRefund {
+        number: req_text(row, "number")?,
+        amount_minor: req_int(row, "amountMinor").or_else(|| req_int(row, "amount_minor"))?,
+        outstanding_minor: req_int(row, "outstandingMinor")
+            .or_else(|| req_int(row, "outstanding_minor"))?,
+        currency: req_text(row, "currency")?,
+        status: req_text(row, "status")?,
+        created_at: req_int(row, "createdAt").or_else(|| req_int(row, "created_at"))?,
+    };
+    (bounded(&refund.number, 300)
+        && (1..=MAX_SAFE).contains(&refund.amount_minor)
+        && (1..=MAX_SAFE).contains(&refund.outstanding_minor)
+        && refund.outstanding_minor <= refund.amount_minor
+        && bounded(&refund.currency, 8)
+        && matches!(refund.status.as_str(), "pending" | "approved")
+        && (0..=MAX_SAFE).contains(&refund.created_at))
+        .then_some(refund)
+}
+
+fn refunds_of(row: &Value) -> Option<Vec<PendingRefund>> {
+    match row.get("pendingRefunds").or_else(|| row.get("pending_refunds")) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(rows)) if rows.len() <= 100 => {
+            let refunds = rows.iter().map(refund_of).collect::<Option<Vec<_>>>()?;
+            let mut seen = std::collections::BTreeSet::new();
+            refunds
+                .iter()
+                .all(|refund| seen.insert(refund.number.clone()))
+                .then_some(refunds)
+        }
+        _ => None,
+    }
+}
+
 fn shared_file_of(row: &Value) -> Option<SharedFile> {
     let link_id = req_text(row, "linkId")?;
     let label = req_text(row, "label")?;
@@ -1420,6 +1510,7 @@ fn record_of(row: &Value) -> Option<PortalRecord> {
         updated_at: req_int(row, "updated_at").filter(|value| (0..=MAX_SAFE).contains(value))?,
         fulfillments,
         actions,
+        pending_refunds: refunds_of(row)?,
         shared_files: shared_files_of(row, "sharedFiles")?,
         purchase: purchase_of(row)?,
         support_threads: support_threads_of(row)?,
@@ -2176,6 +2267,11 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
             }
             key_ok(key)?;
             let note = trimmed_note(note)?;
+            if action == "request_cancellation" && note.is_empty() {
+                return Err(PortalError::Invalid(
+                    "Record the reason you are requesting cancellation.".into(),
+                ));
+            }
             if attachment_set_ids.len() > 20 {
                 return Err(PortalError::Invalid("attach at most 20 evidence sets".into()));
             }
@@ -3414,6 +3510,64 @@ mod tests {
             None
         );
         assert_eq!(public_launch_path(Some("https://evil.test/customer-portal/h001")), None);
+    }
+
+    #[test]
+    fn portal_order_deep_link_requires_exact_portal_slug_and_single_order() {
+        for (target, slug, want) in [
+            (
+                "/customer-portal/acme?order=binding-1",
+                "acme",
+                Some("binding-1"),
+            ),
+            (
+                "/customer-portal/acme?order=binding-1#customer-order-binding-1",
+                "acme",
+                Some("binding-1"),
+            ),
+            (
+                "/customer-portal/acme?tag=one&order=binding-1",
+                "acme",
+                Some("binding-1"),
+            ),
+            (
+                "/customer-portal/acme?token=secret&order=binding-1",
+                "acme",
+                Some("binding-1"),
+            ),
+            (
+                "/customer-portal/acme?order=binding%2D1",
+                "acme",
+                Some("binding-1"),
+            ),
+        ] {
+            assert_eq!(
+                portal_order_deep_link(Some(target), slug),
+                want.map(|value| value.to_owned()),
+                "{target}"
+            );
+        }
+        for (target, slug) in [
+            ("/customer-portal/northstar?order=binding-1", "acme"),
+            ("/customer-portal/acme/tickets?order=binding-1", "acme"),
+            ("/customer-portal/acme", "acme"),
+            ("/customer-portal/acme?tag=one", "acme"),
+            ("/customer-portal/acme?order=", "acme"),
+            ("/customer-portal/acme?order", "acme"),
+            ("/customer-portal/acme?order=binding-1&order=binding-2", "acme"),
+            ("/customer-portal/acme#frag?order=binding-1", "acme"),
+            (
+                "https://evil.test/customer-portal/acme?order=binding-1",
+                "acme",
+            ),
+            ("//customer-portal/acme?order=binding-1", "acme"),
+            ("/customer-portal/acme?order=binding%5C1", "acme"),
+            ("/customer-portal/acme?order=binding%001", "acme"),
+            ("/legal-portal/acme?order=binding-1", "acme"),
+        ] {
+            assert_eq!(portal_order_deep_link(Some(target), slug), None, "{target}");
+        }
+        assert_eq!(portal_order_deep_link(None, "acme"), None);
     }
 
     #[test]

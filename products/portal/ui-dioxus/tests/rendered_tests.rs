@@ -11,8 +11,9 @@ use std::task::{Context, Poll, Waker};
 use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations, RenderTargetId};
 use dioxus::prelude::*;
 use erpx_portal_product_ui::port::{
-    BindingScope, EvidenceLink, EvidenceSet, Fulfillment, Fut, PortalError, PortalPage, PortalPort,
-    PortalRecord, PurchaseControls, QuickAccess, RecordAction, RecordReceipt, SharedFile,
+    BindingScope, EvidenceLink, EvidenceSet, Fulfillment, Fut, PendingRefund, PortalError,
+    PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, RecordAction,
+    RecordReceipt, SharedFile,
     SupportAckReceipt, Thread, ThreadResponse,
     TicketAckReceipt, TicketItem, TicketProjection, TicketResponse, login_context,
 };
@@ -122,6 +123,7 @@ struct DetailProps {
 
 fn detail_root(props: DetailProps) -> Element {
     let note = use_signal(String::new);
+    let cancel_reason = use_signal(String::new);
     let withdraw_reason = use_signal(String::new);
     rsx! {
         RecordDetail {
@@ -145,11 +147,13 @@ fn detail_root(props: DetailProps) -> Element {
             withdraw_failed: None,
             withdraw_notice: None,
             note,
+            cancel_reason,
             attempt: None,
             failed: None,
             notice: None,
             on_ack: Callback::new(|_: ()| {}),
             on_support: Callback::new(|_: ()| {}),
+            on_cancel: Callback::new(|_: ()| {}),
             on_retry: Callback::new(|_: ()| {}),
             on_retry_threads: Callback::new(|_: ()| {}),
             on_retry_evidence: Callback::new(|_: ()| {}),
@@ -677,6 +681,7 @@ fn sample_records() -> Vec<PortalRecord> {
                 action: "request_support".to_owned(),
                 created_at: 8,
             }],
+            pending_refunds: Vec::new(),
             shared_files: vec![SharedFile {
                 link_id: "link-1".to_owned(),
                 label: "Invoice".to_owned(),
@@ -702,6 +707,7 @@ fn sample_records() -> Vec<PortalRecord> {
             updated_at: 11,
             fulfillments: Vec::new(),
             actions: Vec::new(),
+            pending_refunds: Vec::new(),
             shared_files: Vec::new(),
             purchase: None,
             support_threads: None,
@@ -1561,6 +1567,57 @@ fn record_detail_suppresses_actions_for_denied_or_closed_records() {
     assert_lacks(&stale, "Withdraw file");
     assert_lacks(&stale, "Reason for withdrawing a file");
     assert!(!stale.tags.iter().any(|tag| tag == "input"));
+}
+
+#[test]
+fn record_detail_shows_pending_refunds_and_cancellation_for_confirmed_records() {
+    let mut record = open_record();
+    record.pending_refunds = vec![PendingRefund {
+        number: "RET-1".to_owned(),
+        amount_minor: 10000,
+        outstanding_minor: 4000,
+        currency: "THB".to_owned(),
+        status: "pending".to_owned(),
+        created_at: 1709251200000,
+    }];
+    let rendered = render(detail_root, detail_props(record, Some(sample_scope())));
+    assert_has(&rendered, "Pending refunds");
+    assert_has(&rendered, "RET-1");
+    assert_has(&rendered, "THB 40.00 outstanding of THB 100.00");
+    assert_has(&rendered, "pending");
+    assert_has(&rendered, "2024-03-01");
+    assert_has(&rendered, "Cancellation reason");
+    assert_has(&rendered, "Request cancellation");
+    assert!(rendered.tags.iter().any(|tag| tag == "textarea"));
+
+    let mut recorded = open_record();
+    recorded.actions.push(RecordAction {
+        action: "request_cancellation".to_owned(),
+        created_at: 8,
+    });
+    let recorded = render(
+        detail_root,
+        detail_props(recorded, Some(sample_scope())),
+    );
+    assert_has(
+        &recorded,
+        "Cancellation requested. The company will review your request.",
+    );
+    assert_lacks(&recorded, "Cancellation reason");
+    assert_lacks(&recorded, "Request cancellation");
+
+    let mut fulfilled = open_record();
+    fulfilled.state = "fulfilled".to_owned();
+    let fulfilled = render(
+        detail_root,
+        detail_props(fulfilled, Some(sample_scope())),
+    );
+    assert_lacks(&fulfilled, "Cancellation reason");
+    assert_lacks(&fulfilled, "Request cancellation");
+
+    let denied = render(detail_root, detail_props(open_record(), None));
+    assert_lacks(&denied, "Cancellation reason");
+    assert_lacks(&denied, "Request cancellation");
 }
 
 #[test]

@@ -17880,9 +17880,88 @@ fn portal_token_trims_and_bounds_length() {
     assert_eq!(portal_token(&"x".repeat(2048)), Some("x".repeat(2048)));
 }
 
+#[cfg(test)]
+#[test]
+fn portal_home_target_keeps_actual_order_on_exact_portal_path() {
+    for raw in [
+        "/customer-portal/acme?order=binding-1",
+        "/customer-portal/acme?order=binding-1#customer-order-binding-1",
+        "/dom/customer-portal/acme?order=binding-1",
+        "/blitz/customer-portal/acme?order=binding-1",
+        "  /customer-portal/acme?order=binding-1  ",
+    ] {
+        assert_eq!(
+            portal_home_target("acme", raw),
+            raw.trim()
+                .trim_start_matches("/dom")
+                .trim_start_matches("/blitz"),
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        portal_home_target("acme", "/dom/customer-portal/acme?order=binding-1"),
+        "/customer-portal/acme?order=binding-1"
+    );
+    assert_eq!(
+        portal_home_target("acme", "/blitz/customer-portal/acme?order=binding-1"),
+        "/customer-portal/acme?order=binding-1"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn portal_home_target_fails_closed_off_exact_portal_path() {
+    for (slug, raw) in [
+        ("acme", "/customer-portal/northstar?order=binding-1"),
+        ("acme", "/customer-portal/acme/tickets?order=binding-1"),
+        ("acme", "/holdings/acme?order=binding-1"),
+        ("acme", "/"),
+        ("acme", ""),
+    ] {
+        assert_eq!(
+            portal_home_target(slug, raw),
+            "/customer-portal/acme",
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn portal_home_view_routes_validated_location_into_deep_link() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("fn portal_home_target(slug: &str, raw: &str) -> String"));
+    let start = source
+        .find(concat!(
+            "fn PortalHome",
+            "View(port: PortalPort, slug: String) -> Element"
+        ))
+        .expect("PortalHomeView");
+    let rest = &source[start..];
+    let end = rest.find("\n#[component]").expect("next component");
+    let view = &rest[..end];
+    assert!(view.contains("portal_home_target(&slug, &portal_login_raw())"));
+    assert!(view.contains(
+        "erpx_portal_product_ui::PortalHomeDeepLink(port.0, slug, target)"
+    ));
+    assert!(!view.contains("erpx_portal_product_ui::PortalHome(port.0, slug)"));
+}
+
+fn portal_home_target(slug: &str, raw: &str) -> String {
+    let portal_path = format!("/customer-portal/{slug}");
+    let stripped = customer_strip_base(raw.trim());
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    if path == portal_path {
+        stripped.to_owned()
+    } else {
+        portal_path
+    }
+}
+
 #[component]
 fn PortalHomeView(port: PortalPort, slug: String) -> Element {
-    erpx_portal_product_ui::PortalHome(port.0, slug)
+    let target = portal_home_target(&slug, &portal_login_raw());
+    erpx_portal_product_ui::PortalHomeDeepLink(port.0, slug, target)
 }
 
 #[component]

@@ -6,9 +6,11 @@ use erpx_client::wire::{command_key, escape};
 
 use crate::port::{
     BindingScope, EvidenceLink, EvidenceReservation, EvidenceSet, LinkStatus, LoginContext,
-    LoginDirectory, PortalError, PortalPage, PortalPort, PortalRecord, RecordReceipt, Thread,
+    LoginDirectory, PendingRefund, PortalError, PortalPage, PortalPort, PortalRecord,
+    RecordReceipt, Thread,
     TicketItem, TicketProjection, UPLOAD_MAX_BYTES, UploadFile, enrollment_accept_key,
-    enrollment_signup_key, login_return_path, public_launch_path, upload_media_type,
+    enrollment_signup_key, login_return_path, portal_order_deep_link, public_launch_path,
+    upload_media_type,
 };
 
 const CSS: &str = include_str!("portal.css");
@@ -399,6 +401,56 @@ pub fn action_done(record: &PortalRecord, action: &str) -> bool {
     record.actions.iter().any(|done| done.action == action)
 }
 
+pub fn cancellable(record: &PortalRecord) -> bool {
+    !record.binding_id.is_empty()
+        && record.binding_version >= 1
+        && record.state == "confirmed"
+        && !action_done(record, "request_cancellation")
+}
+
+pub fn cancel_reason_ok(reason: &str) -> bool {
+    !reason.trim().is_empty() && note_ok(reason)
+}
+
+pub fn refund_line(refund: &PendingRefund) -> String {
+    format!(
+        "{} outstanding of {} \u{00b7} {} \u{00b7} {}",
+        money_text(&refund.currency, refund.outstanding_minor),
+        money_text(&refund.currency, refund.amount_minor),
+        refund.status,
+        format_day(refund.created_at)
+    )
+}
+
+fn money_text(currency: &str, amount_minor: i64) -> String {
+    let sign = if amount_minor < 0 { "-" } else { "" };
+    let magnitude = amount_minor.unsigned_abs();
+    format!(
+        "{currency} {sign}{}.{:02}",
+        magnitude / 100,
+        magnitude % 100
+    )
+}
+
+fn format_day(epoch_ms: i64) -> String {
+    let days = epoch_ms.div_euclid(86_400_000);
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
 pub fn shared_file_href(slug: &str, link_id: &str) -> String {
     format!(
         "/api/customer-portal/{}/attachments/shared/{}/content",
@@ -434,6 +486,18 @@ pub fn evidence_preview_ready(link: &EvidenceLink) -> bool {
 pub fn evidence_preview_href(slug: &str, link_id: &str) -> String {
     format!(
         "/api/customer-portal/{}/attachments/attachment-links/{}/content?variant=preview",
+        escape(slug),
+        escape(link_id)
+    )
+}
+
+pub fn evidence_download_ready(link: &EvidenceLink) -> bool {
+    link.ready()
+}
+
+pub fn evidence_download_href(slug: &str, link_id: &str) -> String {
+    format!(
+        "/api/customer-portal/{}/attachments/attachment-links/{}/content?variant=original",
         escape(slug),
         escape(link_id)
     )
@@ -542,6 +606,8 @@ pub fn quick_access_key(pinned_ids: Option<&[String]>, expected_version: i64) ->
 pub fn receipt_text(receipt: &RecordReceipt) -> String {
     if receipt.action == "request_support" {
         "Support request sent to the company.".to_owned()
+    } else if receipt.action == "request_cancellation" {
+        "Cancellation request recorded. The company will review your request.".to_owned()
     } else {
         "Delivery acknowledgement recorded.".to_owned()
     }
@@ -632,11 +698,13 @@ pub fn RecordDetail(
     withdraw_failed: Option<PortalError>,
     withdraw_notice: Option<String>,
     mut note: Signal<String>,
+    mut cancel_reason: Signal<String>,
     attempt: Option<RecordAttempt>,
     failed: Option<PortalError>,
     notice: Option<String>,
     on_ack: Callback<()>,
     on_support: Callback<()>,
+    on_cancel: Callback<()>,
     on_retry: Callback<()>,
     on_retry_threads: Callback<()>,
     on_retry_evidence: Callback<()>,
@@ -656,12 +724,19 @@ pub fn RecordDetail(
     };
     let acknowledged = action_done(&record, "acknowledge_delivery");
     let support_requested = action_done(&record, "request_support");
+    let cancelled = action_done(&record, "request_cancellation");
     let open = record_open(&record);
     let busy = attempt.is_some();
     let held = busy && failed.as_ref().is_some_and(retryable);
     let allowed = scope.is_some();
     let note_value = note.read().clone();
     let note_valid = note_ok(&note_value);
+    let cancel_value = cancel_reason.read().clone();
+    let cancel_valid = cancel_reason_ok(&cancel_value);
+    let cancel_mine = attempt
+        .as_ref()
+        .is_some_and(|held_attempt| held_attempt.action == "request_cancellation");
+    let cancel_held = held && cancel_mine;
     let files: Vec<(String, String)> = record
         .shared_files
         .iter()
@@ -678,7 +753,7 @@ pub fn RecordDetail(
     let upload_held = upload_busy && upload_failed.as_ref().is_some_and(upload_retryable);
     let can_upload = allowed && open && !support_requested;
     let upload_ready = upload_file.as_ref().is_some_and(upload_file_ok);
-    let evidence_links: Vec<(String, String, String, &'static str, bool)> = if allowed {
+    let evidence_links: Vec<(String, String, String, &'static str, bool, bool)> = if allowed {
         evidence
             .iter()
             .flat_map(|set| set.links.iter())
@@ -690,6 +765,7 @@ pub fn RecordDetail(
                     link.media_type.clone(),
                     evidence_state_text(link),
                     evidence_preview_ready(link),
+                    evidence_download_ready(link),
                 )
             })
             .collect()
@@ -712,6 +788,12 @@ pub fn RecordDetail(
             } else {
                 for fulfillment in &record.fulfillments {
                     p { "{fulfillment.number} · recorded {fulfillment.created_at}" }
+                }
+            }
+            if !record.pending_refunds.is_empty() {
+                h3 { class: "ptl-h3", "Pending refunds" }
+                for refund in &record.pending_refunds {
+                    p { "{refund.number} · {refund_line(refund)}" }
                 }
             }
             if acknowledged {
@@ -753,7 +835,7 @@ pub fn RecordDetail(
                 p { class: "ptl-muted", "No evidence files yet. Ready files will be attached to your support request." }
             } else {
                 ul {
-                    for (link_id, filename, media_type, state_text, preview) in &evidence_links {
+                    for (link_id, filename, media_type, state_text, preview, download) in &evidence_links {
                         {
                             let held_mine = withdraw_held
                                 && withdraw_attempt
@@ -780,6 +862,15 @@ pub fn RecordDetail(
                                         }
                                     } else {
                                         span { "{filename} · {media_type} · {state_text}" }
+                                    }
+                                    if *download {
+                                        a {
+                                            class: "ptl-file",
+                                            href: "{evidence_download_href(&slug, link_id)}",
+                                            download: "",
+                                            aria_label: "Download {filename}",
+                                            "Download original"
+                                        }
                                     }
                                     if can_withdraw {
                                         button {
@@ -917,6 +1008,49 @@ pub fn RecordDetail(
                             "Retry submitted action"
                         }
                     }
+                }
+            }
+            if cancelled {
+                p { class: "ptl-muted", role: "status", "Cancellation requested. The company will review your request." }
+            } else if allowed && open && cancellable(&record) {
+                h3 { class: "ptl-h3", "Cancellation" }
+                form {
+                    onsubmit: move |event| event.prevent_default(),
+                    label { class: "ptl-label", r#for: "ptl-cancel-reason", "Cancellation reason" }
+                    textarea {
+                        id: "ptl-cancel-reason",
+                        class: "ptl-input",
+                        maxlength: "500",
+                        rows: "3",
+                        placeholder: "Tell us why you are requesting cancellation",
+                        value: "{cancel_value}",
+                        disabled: busy,
+                        oninput: move |event| cancel_reason.set(event.value()),
+                    }
+                    if !cancel_value.trim().is_empty() && !cancel_valid {
+                        p { class: "ptl-error", role: "alert", "Record a note of at most 500 characters." }
+                    }
+                    div { class: "ptl-action-row",
+                        button {
+                            class: "ptl-btn",
+                            type: "button",
+                            disabled: busy || !cancel_valid,
+                            onclick: move |_| on_cancel.call(()),
+                            if busy && cancel_mine { "Sending…" } else { "Request cancellation" }
+                        }
+                        if cancel_held {
+                            button {
+                                class: "ptl-btn ptl-btn-ghost",
+                                type: "button",
+                                disabled: (busy && failed.is_none()) || !allowed,
+                                onclick: move |_| on_retry.call(()),
+                                "Retry submitted cancellation"
+                            }
+                        }
+                    }
+                }
+                if cancel_held {
+                    p { class: "ptl-muted", "The original cancellation request has no confirmed result. Retry it exactly as submitted." }
                 }
             }
             if let Some(message) = &notice {
@@ -1085,6 +1219,16 @@ pub fn PortalHomePreselected(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn PortalHomeDeepLink(
+    port: Arc<dyn PortalPort>,
+    holding_slug: String,
+    target: String,
+) -> Element {
+    let order = portal_order_deep_link(Some(&target), &holding_slug);
+    PortalHomePreselected(port, holding_slug, order)
+}
+
 #[component]
 fn PortalHomeBodyView(port: Port, holding_slug: String, order: Option<String>) -> Element {
     portal_home_body(port.0, holding_slug, order)
@@ -1154,6 +1298,7 @@ fn portal_home_body(
         }
     });
     let note = use_signal(String::new);
+    let cancel_reason = use_signal(String::new);
     let attempt = use_signal(|| None::<RecordAttempt>);
     let failed = use_signal(|| None::<PortalError>);
     let notice = use_signal(|| None::<String>);
@@ -1259,6 +1404,8 @@ fn portal_home_body(
         m.set(None);
         let mut n = note;
         n.set(String::new());
+        let mut cr = cancel_reason;
+        cr.set(String::new());
         let mut wa = withdraw_attempt;
         wa.set(None);
         let mut wf = withdraw_failed;
@@ -1402,6 +1549,12 @@ fn portal_home_body(
                 if receipt.action == "request_support" && note.read().trim() == current.note {
                     let mut n = note;
                     n.set(String::new());
+                }
+                if receipt.action == "request_cancellation"
+                    && cancel_reason.read().trim() == current.note
+                {
+                    let mut cr = cancel_reason;
+                    cr.set(String::new());
                 }
                 let mut lst = list;
                 lst.restart();
@@ -1962,6 +2115,19 @@ fn portal_home_body(
                                     arm_record(&mut att_sup, &mut fail_sup, &mut notice_sup, &record_note, "request_support", note_now.trim().to_owned(), attach_now.clone());
                                 }
                             });
+                            let record_cancel = record.clone();
+                            let mut att_cancel = attempt;
+                            let mut fail_cancel = failed;
+                            let mut notice_cancel = notice;
+                            let cancel_now = cancel_reason.read().clone();
+                            let on_cancel = Callback::new(move |_: ()| {
+                                if att_cancel.read().is_some() {
+                                    return;
+                                }
+                                if cancel_reason_ok(&cancel_now) {
+                                    arm_record(&mut att_cancel, &mut fail_cancel, &mut notice_cancel, &record_cancel, "request_cancellation", cancel_now.trim().to_owned(), Vec::new());
+                                }
+                            });
                             let held_withdraw = withdraw_attempt;
                             let fail_withdraw = withdraw_failed;
                             let notice_withdraw = withdraw_notice;
@@ -2140,11 +2306,13 @@ fn portal_home_body(
                                         withdraw_failed: withdraw_failed.read().clone(),
                                         withdraw_notice: withdraw_notice.read().clone(),
                                         note,
+                                        cancel_reason,
                                         attempt: attempt.read().clone(),
                                         failed: failed.read().clone(),
                                         notice: notice.read().clone(),
                                         on_ack,
                                         on_support,
+                                        on_cancel,
                                         on_retry: Callback::new(move |_: ()| {
                                             let mut f = failed;
                                             f.set(None);
@@ -3338,16 +3506,18 @@ mod tests {
     use super::{
         EnrollForm, EnrollView, LoginRoute, PortalHomePreselected, PortalLogin, RecordDetail,
         SignupArm, SignupIntent, TicketAckArm, TicketAttempt,
-        accept_retry_ready, accept_token_ok, enroll_view, evidence_preview_href,
+        accept_retry_ready, accept_token_ok, cancel_reason_ok, cancellable, enroll_view,
+        evidence_download_href, evidence_download_ready, evidence_preview_href,
         evidence_preview_ready, evidence_state_text, evidence_tag, fresh, login_directory_ready,
-        login_email_ok, login_password_ok, login_route, malformed_evidence_reply, order_anchor,
-        pinned_rows, record_scope_matches, retryable, scope_key, selected_record,
-        signup_arm, ticket_ack_arm, ticket_scope_matches, ticket_sign_in_href, upload_retryable,
+        login_email_ok, login_password_ok, login_route,
+        malformed_evidence_reply, order_anchor, pinned_rows, receipt_text, record_scope_matches,
+        refund_line, retryable, scope_key, selected_record, signup_arm, ticket_ack_arm,
+        ticket_scope_matches, ticket_sign_in_href, upload_retryable,
     };
     use crate::port::{
         BindingScope, EvidenceLink, EvidenceSet, Fulfillment, Fut, LoginContext, LoginDirectory,
-        PortalError, PortalPage, PortalPort, PortalRecord, QuickAccess, SharedFile, Thread,
-        TicketItem, TicketProjection,
+        PendingRefund, PortalError, PortalPage, PortalPort, PortalRecord, QuickAccess,
+        RecordAction, RecordReceipt, SharedFile, Thread, TicketItem, TicketProjection,
     };
 
     fn sample_link(id: &str, source: Option<&str>, state: &str, preview: bool) -> EvidenceLink {
@@ -3419,6 +3589,29 @@ mod tests {
     }
 
     #[test]
+    fn evidence_download_href_is_original_variant() {
+        assert_eq!(
+            evidence_download_href("acme", "link-1"),
+            "/api/customer-portal/acme/attachments/attachment-links/link-1/content?variant=original"
+        );
+        assert_eq!(
+            evidence_download_href("a/b c", "x/y"),
+            "/api/customer-portal/a%2Fb%20c/attachments/attachment-links/x%2Fy/content?variant=original"
+        );
+    }
+
+    #[test]
+    fn evidence_download_gate_requires_ready_link() {
+        assert!(evidence_download_ready(&sample_link("l1", Some("available"), "draft", true)));
+        assert!(evidence_download_ready(&sample_link("l2", Some("available"), "draft", false)));
+        assert!(evidence_download_ready(&sample_link("l3", Some("available"), "bound", false)));
+        assert!(!evidence_download_ready(&sample_link("l4", Some("scanning"), "draft", true)));
+        assert!(!evidence_download_ready(&sample_link("l5", Some("malware_rejected"), "draft", false)));
+        assert!(!evidence_download_ready(&sample_link("l6", Some("available"), "withdrawn", true)));
+        assert!(!evidence_download_ready(&sample_link("l7", None, "draft", false)));
+    }
+
+    #[test]
     fn evidence_state_text_covers_ready_bound_failed_and_waiting() {
         assert_eq!(
             evidence_state_text(&sample_link("s1", Some("available"), "draft", true)),
@@ -3487,6 +3680,7 @@ mod tests {
             updated_at: 10,
             fulfillments: Vec::new(),
             actions: Vec::new(),
+            pending_refunds: Vec::new(),
             shared_files: Vec::new(),
             purchase: None,
             support_threads: None,
@@ -3514,6 +3708,7 @@ mod tests {
     fn DetailRoot() -> Element {
         let withdraw_reason = use_signal(String::new);
         let note = use_signal(String::new);
+        let cancel_reason = use_signal(String::new);
         rsx! {
             RecordDetail {
                 slug: "acme".to_owned(),
@@ -3542,11 +3737,13 @@ mod tests {
                 withdraw_failed: None,
                 withdraw_notice: None,
                 note,
+                cancel_reason,
                 attempt: None,
                 failed: None,
                 notice: None,
                 on_ack: Callback::new(|_: ()| {}),
                 on_support: Callback::new(|_: ()| {}),
+                on_cancel: Callback::new(|_: ()| {}),
                 on_retry: Callback::new(|_: ()| {}),
                 on_retry_threads: Callback::new(|_: ()| {}),
                 on_retry_evidence: Callback::new(|_: ()| {}),
@@ -3577,6 +3774,7 @@ mod tests {
     fn DeniedDetailRoot() -> Element {
         let withdraw_reason = use_signal(String::new);
         let note = use_signal(String::new);
+        let cancel_reason = use_signal(String::new);
         rsx! {
             RecordDetail {
                 slug: "acme".to_owned(),
@@ -3606,11 +3804,13 @@ mod tests {
                 withdraw_failed: None,
                 withdraw_notice: None,
                 note,
+                cancel_reason,
                 attempt: None,
                 failed: None,
                 notice: None,
                 on_ack: Callback::new(|_: ()| {}),
                 on_support: Callback::new(|_: ()| {}),
+                on_cancel: Callback::new(|_: ()| {}),
                 on_retry: Callback::new(|_: ()| {}),
                 on_retry_threads: Callback::new(|_: ()| {}),
                 on_retry_evidence: Callback::new(|_: ()| {}),
@@ -3679,7 +3879,9 @@ mod tests {
         assert!(has("Withdraw file link-rejected.jpg"));
         assert!(!has("Withdraw file link-gone.jpg"));
         assert!(!has("attachment-links/link-rejected/content"));
-        assert!(!texts.iter().any(|text| text.contains("variant=original")));
+        assert!(has("/api/customer-portal/acme/attachments/attachment-links/link-ready/content?variant=original"));
+        assert!(has("Download original"));
+        assert!(has("/api/customer-portal/acme/attachments/attachment-links/link-bound/content?variant=original"));
     }
 
     struct Stub;
@@ -4288,6 +4490,14 @@ mod tests {
         assert!(source.contains("(None, true) => rsx!"));
     }
 
+    #[test]
+    fn portal_home_deep_link_wires_validated_order_into_preselected_home() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn PortalHomeDeepLink("));
+        assert!(source.contains("portal_order_deep_link(Some(&target), &holding_slug)"));
+        assert!(source.contains("PortalHomePreselected(port, holding_slug, order)"));
+    }
+
     struct ScopeDenied;
 
     impl PortalPort for ScopeDenied {
@@ -4533,5 +4743,64 @@ mod tests {
         assert!(has("/verify-email"));
         assert!(has("Check your email, password or approved Directory sign-in."));
         assert!(!has("You are signed in."));
+    }
+
+    #[test]
+    fn cancellable_only_for_confirmed_records_without_a_cancellation_request() {
+        let record = sample_record();
+        assert!(cancellable(&record));
+        let mut recorded = sample_record();
+        recorded.actions.push(RecordAction {
+            action: "request_cancellation".to_owned(),
+            created_at: 8,
+        });
+        assert!(!cancellable(&recorded));
+        let mut fulfilled = sample_record();
+        fulfilled.state = "fulfilled".to_owned();
+        assert!(!cancellable(&fulfilled));
+        let mut unversioned = sample_record();
+        unversioned.binding_version = 0;
+        assert!(!cancellable(&unversioned));
+    }
+
+    #[test]
+    fn cancel_reason_requires_a_bounded_reason() {
+        assert!(!cancel_reason_ok(""));
+        assert!(!cancel_reason_ok("   "));
+        assert!(!cancel_reason_ok(&"x".repeat(501)));
+        assert!(cancel_reason_ok("Changed plans"));
+        assert!(cancel_reason_ok(&"x".repeat(500)));
+    }
+
+    #[test]
+    fn refund_line_names_outstanding_amount_status_and_day() {
+        let refund = PendingRefund {
+            number: "RET-1".to_owned(),
+            amount_minor: 10000,
+            outstanding_minor: 4000,
+            currency: "THB".to_owned(),
+            status: "pending".to_owned(),
+            created_at: 1709251200000,
+        };
+        assert_eq!(
+            refund_line(&refund),
+            "THB 40.00 outstanding of THB 100.00 \u{00b7} pending \u{00b7} 2024-03-01"
+        );
+    }
+
+    #[test]
+    fn receipt_text_names_cancellation_requests() {
+        let receipt = RecordReceipt {
+            id: "a1".to_owned(),
+            binding_id: "binding-1".to_owned(),
+            order_id: "order-1".to_owned(),
+            action: "request_cancellation".to_owned(),
+            status: "recorded".to_owned(),
+            created_at: 1,
+        };
+        assert_eq!(
+            receipt_text(&receipt),
+            "Cancellation request recorded. The company will review your request."
+        );
     }
 }

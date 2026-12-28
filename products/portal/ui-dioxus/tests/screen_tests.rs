@@ -5,7 +5,8 @@ use std::task::{Context as TaskContext, Poll, Waker};
 use erpx_client::{Transport, TransportResponse};
 use erpx_portal_product_ui::port::{
     BindingScope, BytesTransport, EvidenceLink, EvidenceReservation, EvidenceSet, HttpPortalPort,
-    PortalError, PortalPage, PortalPort, PortalRecord, PurchaseControls, QuickAccess, Thread,
+    PendingRefund, PortalError, PortalPage, PortalPort, PortalRecord, PurchaseControls,
+    QuickAccess, Thread,
     ThreadResponse, TicketItem, TicketProjection, TicketResponse, UploadFile, upload_media_type,
 };
 use erpx_portal_product_ui::screens::{
@@ -216,6 +217,7 @@ fn sample_page() -> PortalPage {
             updated_at: 10,
             fulfillments: Vec::new(),
             actions: Vec::new(),
+            pending_refunds: Vec::new(),
             shared_files: Vec::new(),
             purchase: None,
             support_threads: None,
@@ -305,6 +307,49 @@ fn http_list_records_parse_page_and_url() {
     assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/customer-portal/acme");
     assert_eq!(header(&calls[0].2, "host"), Some("acme.jesadakorn.com"));
     assert_eq!(header(&calls[0].2, "accept"), Some("application/json"));
+}
+
+#[test]
+fn http_list_records_parses_scoped_pending_refunds_and_defaults_missing_to_empty() {
+    let body = RECORD_BODY.replace(
+        "\"sharedFiles\":[{\"linkId\":\"link-1\"",
+        "\"pendingRefunds\":[{\"number\":\"RET-1\",\"amountMinor\":10000,\"outstandingMinor\":4000,\"currency\":\"THB\",\"status\":\"pending\",\"createdAt\":1709251200000}],\"sharedFiles\":[{\"linkId\":\"link-1\"",
+    );
+    let port = http(Rec::new(200, &body));
+    let page = run(port.list_records()).expect("page");
+    assert_eq!(
+        page.items[0].pending_refunds,
+        vec![PendingRefund {
+            number: "RET-1".to_owned(),
+            amount_minor: 10000,
+            outstanding_minor: 4000,
+            currency: "THB".to_owned(),
+            status: "pending".to_owned(),
+            created_at: 1709251200000,
+        }]
+    );
+    assert!(page.items[1].pending_refunds.is_empty());
+    let bare = run(http(Rec::new(200, RECORD_BODY)).list_records()).expect("bare page");
+    assert!(bare.items[0].pending_refunds.is_empty());
+}
+
+#[test]
+fn http_list_records_rejects_malformed_pending_refunds() {
+    let bad = |refunds: &str| {
+        let body = RECORD_BODY.replace(
+            "\"sharedFiles\":[{\"linkId\":\"link-1\"",
+            &format!(
+                "\"pendingRefunds\":{refunds},\"sharedFiles\":[{{\"linkId\":\"link-1\""
+            ),
+        );
+        let port = http(Rec::new(200, &body));
+        let err = run(port.list_records()).expect_err("malformed refunds");
+        assert!(matches!(err, PortalError::Unavailable(_)), "{err:?}");
+    };
+    bad(r#"[{"number":"RET-1","amountMinor":100,"outstandingMinor":101,"currency":"THB","status":"pending","createdAt":1}]"#);
+    bad(r#"[{"number":"RET-1","amountMinor":100,"outstandingMinor":50,"currency":"THB","status":"settled","createdAt":1}]"#);
+    bad(r#"[{"number":"RET-1","amountMinor":100,"outstandingMinor":50,"currency":"THB","status":"pending","createdAt":1},{"number":"RET-1","amountMinor":200,"outstandingMinor":50,"currency":"THB","status":"approved","createdAt":2}]"#);
+    bad(r#"{"number":"RET-1"}"#);
 }
 
 #[test]
@@ -772,6 +817,34 @@ fn http_submit_record_action_posts_and_parses_receipt() {
 }
 
 #[test]
+fn http_request_cancellation_posts_reason_and_parses_receipt() {
+    let rec = Rec::posting(
+        200,
+        r#"{"data":{"id":"customer-portal-action-1","bindingId":"binding-1","orderId":"order-1","action":"request_cancellation","status":"recorded","createdAt":42}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.submit_record_action(
+        "binding-1",
+        3,
+        "request_cancellation",
+        "  Changed plans  ",
+        &[],
+        "portal-key-0001",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.action, "request_cancellation");
+    assert_eq!(receipt.status, "recorded");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST");
+    assert_eq!(calls[0].1, "http://127.0.0.1:4100/api/customer-portal/acme");
+    assert_eq!(header(&calls[0].2, "idempotency-key"), Some("portal-key-0001"));
+    assert!(calls[0].3.contains(r#""action":"request_cancellation""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""note":"Changed plans""#), "{}", calls[0].3);
+    assert!(calls[0].3.contains(r#""attachmentSetIds":[]"#), "{}", calls[0].3);
+}
+
+#[test]
 fn http_submit_record_action_rejects_bad_inputs_without_call() {
     let rec = Rec::posting(200, "{}");
     let port = http(rec.clone());
@@ -782,6 +855,8 @@ fn http_submit_record_action_rejects_bad_inputs_without_call() {
         run(port.submit_record_action("binding-1", 3, "acknowledge_delivery", "", &[], "short")),
         run(port.submit_record_action("binding-1", 3, "request_support", &long_note, &[], "portal-key-0001")),
         run(port.submit_record_action("binding-1", 3, "request_support", "", &["set-1".to_owned(), "set-1".to_owned()], "portal-key-0001")),
+        run(port.submit_record_action("binding-1", 3, "request_cancellation", "", &[], "portal-key-0001")),
+        run(port.submit_record_action("binding-1", 3, "request_cancellation", "   ", &[], "portal-key-0001")),
     ] {
         assert!(matches!(result, Err(PortalError::Invalid(_))), "{result:?}");
     }
