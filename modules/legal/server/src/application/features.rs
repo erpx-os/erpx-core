@@ -105,6 +105,13 @@ pub trait LegalFeaturePorts {
         actor: &'a LegalAuxiliaryActor,
         id: &'a str,
     ) -> FeaturesFuture<'a, Option<FeatureItemRow>>;
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        user_id: &'a str,
+    ) -> FeaturesFuture<'a, bool> {
+        Box::pin(async move { Ok(actor.user_id.as_str() == user_id) })
+    }
     fn enabled<'a>(&'a mut self, actor: &'a LegalAuxiliaryActor) -> FeaturesFuture<'a, bool>;
     fn editor<'a>(
         &'a mut self,
@@ -351,10 +358,6 @@ fn validate_merged_feature(
     validate_feature_data(category, data, now)
 }
 
-fn same_person(actor: &LegalAuxiliaryActor, user_id: &str) -> bool {
-    actor.user_id.as_str() == user_id
-}
-
 const EDITABLE_STATES: [&str; 11] = [
     "draft",
     "planned",
@@ -499,9 +502,10 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
     let owner_response = row.is_some()
         && command.action != FeatureAction::Create
         && ["intake", "policy_ack"].contains(&command.category.as_str())
-        && row
-            .as_ref()
-            .is_some_and(|r| same_person(actor, &r.owner_id));
+        && match row.as_ref() {
+            Some(r) => ports.same_person(actor, &r.owner_id).await?,
+            None => false,
+        };
     if !owner_response {
         if !actor.can("legal.edit") {
             return Err(forbidden(
@@ -673,7 +677,9 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
             {
                 return Err(legal_invalid("A response is required.").into());
             }
-            if command.category == "policy_ack" && !same_person(actor, &row.owner_id) {
+            if command.category == "policy_ack"
+                && !ports.same_person(actor, &row.owner_id).await?
+            {
                 return Err(legal_invalid(
                     "Only the assigned recipient can acknowledge this policy.",
                 )
@@ -687,7 +693,9 @@ pub async fn execute_feature_command<P: LegalFeaturePorts>(
                     )
                     .into());
                 }
-                if same_person(actor, &row.created_by) || same_person(actor, &row.updated_by) {
+                if ports.same_person(actor, &row.created_by).await?
+                    || ports.same_person(actor, &row.updated_by).await?
+                {
                     return Err(forbidden(
                         "LEGAL_INDEPENDENT_REVIEW",
                         "An independent reviewer must decide.",
@@ -869,6 +877,7 @@ mod tests {
         document: bool,
         conflict: bool,
         fees: i64,
+        same_person_alt: Option<String>,
         created: bool,
         committed: Option<Value>,
         replay_actor: Option<LegalAuxiliaryActor>,
@@ -905,6 +914,15 @@ mod tests {
             _i: &'a str,
         ) -> FeaturesFuture<'a, Option<FeatureItemRow>> {
             ok!(self.item.clone())
+        }
+        fn same_person<'a>(
+            &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
+            user_id: &'a str,
+        ) -> FeaturesFuture<'a, bool> {
+            let same = actor.user_id.as_str() == user_id
+                || self.same_person_alt.as_deref() == Some(user_id);
+            Box::pin(async move { Ok(same) })
         }
         fn enabled<'a>(&'a mut self, _a: &'a LegalAuxiliaryActor) -> FeaturesFuture<'a, bool> {
             ok!(self.enabled)
@@ -1223,6 +1241,65 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn independent_review_rejects_same_person_under_an_alternate_user_id() {
+        let mut fake = intake_fake();
+        fake.item = Some(FeatureItemRow {
+            kind: "matter".into(),
+            ..fake.item.clone().unwrap()
+        });
+        fake.row = Some(FeatureRow {
+            id: "feature-one".into(),
+            title: "Court filing".into(),
+            owner_id: "owner-one".into(),
+            due_date: None,
+            state: "review".into(),
+            version: 2,
+            data: [
+                ("eventType".to_owned(), "filing".to_owned()),
+                ("authority".to_owned(), "Court".to_owned()),
+                ("details".to_owned(), "File".to_owned()),
+                ("evidence".to_owned(), "receipt".to_owned()),
+            ]
+            .into(),
+            created_by: "user-alt".into(),
+            updated_by: "user-alt".into(),
+        });
+        fake.same_person_alt = Some("user-alt".into());
+        let raw = json!({
+            "action":"feature.transition","id":"item-one","expectedVersion":2,
+            "category":"case_event","featureId":"feature-one","featureVersion":2,
+            "state":"approved"
+        });
+        let err = run(
+            &mut fake,
+            &actor(&["legal.read", "legal.edit", "legal.approve"]),
+            raw,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "LEGAL_INDEPENDENT_REVIEW");
+        assert!(fake.committed.is_none());
+    }
+
+    #[test]
+    fn owner_response_accepts_assigned_recipient_under_an_alternate_user_id() {
+        let mut fake = intake_fake();
+        fake.row = Some(FeatureRow {
+            owner_id: "user-alt".into(),
+            ..intake_row()
+        });
+        let raw = json!({
+            "action":"feature.update","id":"item-one","expectedVersion":2,
+            "category":"intake","featureId":"feature-one","featureVersion":1,
+            "data":{"response":"Answer"}
+        });
+        let err = run(&mut fake, &actor(&["legal.read"]), raw.clone()).unwrap_err();
+        assert_eq!(err.code, "PERMISSION_REQUIRED");
+        fake.same_person_alt = Some("user-alt".into());
+        assert!(run(&mut fake, &actor(&["legal.read"]), raw).is_ok());
+        assert!(fake.committed.is_some());
     }
 
     #[test]

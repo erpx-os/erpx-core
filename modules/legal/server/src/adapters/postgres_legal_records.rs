@@ -410,7 +410,7 @@ impl<'c> PgLegalRecords<'c> {
             } => {
                 let row = sqlx::query(
                     "SELECT e.state,e.imported_by,e.approved_cycle::bigint approved_cycle,e.approved_hash,e.executed_hash,\
-                            i.kind,i.state item_state,\
+                            i.kind,i.state item_state,i.created_by item_creator,\
                             d.created_by document_author,d.checksum document_checksum,\
                             p.created_by approved_author,p.checksum approved_checksum,p.locked \
                      FROM legal_executed_copies e \
@@ -437,6 +437,7 @@ impl<'c> PgLegalRecords<'c> {
                 let item_state: String = row.try_get("item_state")?;
                 let document_author: String = row.try_get("document_author")?;
                 let approved_author: String = row.try_get("approved_author")?;
+                let item_creator: String = row.try_get("item_creator")?;
                 let document_checksum: String = row.try_get("document_checksum")?;
                 let approved_checksum: String = row.try_get("approved_checksum")?;
                 let approved_hash: String = row.try_get("approved_hash")?;
@@ -490,6 +491,7 @@ impl<'c> PgLegalRecords<'c> {
                     imported_by.as_str(),
                     document_author.as_str(),
                     approved_author.as_str(),
+                    item_creator.as_str(),
                 ] {
                     if self
                         .same_person(actor.user_id.as_str(), author, &actor.company_id)
@@ -674,7 +676,7 @@ impl<'c> PgLegalRecords<'c> {
                     .into());
                 }
                 sqlx::query(
-                    "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,object_key,locked,created_by,created_at,attachment_link_id,attachment_source_id)                      VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,false,$9,$10,$11,$12)",
+                    "INSERT INTO legal_documents(id,item_id,version,name,media_type,checksum,bytes,body,object_key,locked,created_by,created_at,attachment_link_id,attachment_source_id)                      VALUES($1,$2,$3,$4,$5,$6,$7,'',$8,true,$9,$10,$11,$12)",
                 )
                 .bind(document_id)
                 .bind(&plan.item_id)
@@ -2237,6 +2239,32 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
                 .map(document)
                 .transpose()?
                 .ok_or_else(not_found)?;
+            let disposed = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM legal_disposals WHERE document_id=$1)",
+            )
+            .bind(&document.id)
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if disposed {
+                return Err(conflict(
+                    "LEGAL_DOCUMENT_DISPOSED",
+                    "Document content was destroyed under an approved retention policy. Metadata and destruction evidence remain.",
+                )
+                .into());
+            }
+            let destroying = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM legal_destructions WHERE item_id=$1 AND state='executing')",
+            )
+            .bind(&document.item_id)
+            .fetch_one(&mut *self.connection)
+            .await?;
+            if destroying {
+                return Err(conflict(
+                    "LEGAL_RETENTION_FROZEN",
+                    "Document retention is in progress. Review or resume the preserved manifest before reading content.",
+                )
+                .into());
+            }
             let requires_provider =
                 document.object_key.is_none() && matches!(format, Some("pdf") | Some("docx"));
             if !requires_provider {

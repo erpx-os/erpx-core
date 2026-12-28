@@ -197,6 +197,23 @@ impl LegalFeaturePorts for PgLegalFeatures<'_> {
         })
     }
 
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        user_id: &'a str,
+    ) -> FeaturesFuture<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            let same: bool = sqlx::query_scalar("SELECT iam_same_person($1,$2,$3)")
+                .bind(actor.user_id.as_str())
+                .bind(user_id)
+                .bind(actor.company_id.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?;
+            Ok(same)
+        })
+    }
+
     fn enabled<'a>(&'a mut self, actor: &'a LegalAuxiliaryActor) -> FeaturesFuture<'a, bool> {
         Box::pin(async move {
             self.ready().await?;

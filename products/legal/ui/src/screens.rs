@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use erpx_client::new_intent_nonce;
 
 use crate::port::{
-    ApprovalState, ApprovalStep, CONTRACT_FILTERS, CreateField, CreateValue, FeatureRow, FeatureSpec, KINDS, KnowledgeImport, LawApplicability, LawCheck, LawChunk,
+    ApprovalDecisionRow, ApprovalState, ApprovalStep, CONTRACT_FILTERS, CreateField, CreateValue, FeatureRow, FeatureSpec, KINDS, KnowledgeImport, LawApplicability, LawCheck, LawChunk,
     LawImpact, LawReceipt, LawRevision, LawRevisionImport, LawSource, LegalCitation, RecordDocument, TextReview,
     ai_apply_key, ai_queue_key, checked_ai_question, checked_estimated_cost, checked_finance_summary,
     checked_reminder_days, checked_view_name, finance_key, import_commit_key, record_section,
@@ -15,7 +15,7 @@ use crate::port::{
     feature_editable_state, feature_field_choices, feature_next_states, feature_spec,
     feature_transition_key, feature_update_key, privacy_decision_error,
     LegalCreate, LegalDetail, LegalError, LegalKnowledgeSource, LegalPort, LegalRecord,
-    RecordActivity, RecordEvent, RELATIONS, RecordPage, ReleaseEvidence, ReleaseGate, ReleaseStatus,
+    RecordActivity, RecordData, RecordEvent, RecordLink, RELATIONS, RecordPage, ReleaseEvidence, ReleaseGate, ReleaseStatus,
     ReportAccess, ReportCost, ReportInvitation, ReportJob, ReportRegister, ReportUpcoming,
     ReportWorkflowRow, RetentionPolicy, RetentionState, RuntimeHealth, THAILAND_PACK_VERSION,
     THAILAND_REVIEW_PACK, THAILAND_TEMPLATES, assign_key, assignable_state, checked_basis,
@@ -33,7 +33,8 @@ use crate::port::{
     checked_template_values, convert_key, next_states, release_review_key, release_revoke_key,
     release_submit_key, retention_assign_key, retention_assignable, retention_decide_key,
     knowledge_import_key, retention_request_key, revision_key, revisionable_kind, share_key, template_apply_key, text_review_approve_key,
-    EXECUTED_CHECK_KEYS, ExecutedCopy, checked_executed_copy_id, checked_executed_reason,
+    EXECUTED_CHECK_KEYS, ExecutedCopy, ExecutedReviewRow, checked_executed_copy_id,
+    checked_executed_reason,
     executed_checks_complete, executed_review_key, valid_executed_decision,
     approval_decide_key, approval_decision_state, approval_open_key, approval_openable_state,
     approval_reroute_key, checked_approval_people, valid_approval_decision,
@@ -1151,6 +1152,9 @@ fn transition_form(
                 div { class: "leg-done", role: "status",
                     p { class: "leg-empty-title", "State change recorded" }
                     p { class: "leg-muted", "{kind_name(&record.kind)} {done.id} is now {done.state} (version {done.version}). Reload to review the updated record." }
+                    if record.kind == "contract" && done.state == "terminated" {
+                        p { class: "leg-muted", role: "status", "Contract termination is effective at version {done.version}." }
+                    }
                     button {
                         class: "leg-btn leg-btn-ghost",
                         type: "button",
@@ -1502,6 +1506,221 @@ fn revision_form(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callba
                             "Reload record"
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AmendmentVersion {
+    pub target_id: String,
+    pub title: String,
+    pub data: Option<RecordData>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AmendmentHistory {
+    pub current: Option<RecordData>,
+    pub versions: Vec<AmendmentVersion>,
+}
+
+pub fn amendment_links(activity: &RecordActivity) -> Vec<RecordLink> {
+    let mut links = Vec::new();
+    for link in &activity.links {
+        if link.relation != "amends"
+            || link.target_id.trim().is_empty()
+            || link.target_id == activity.id
+        {
+            continue;
+        }
+        if links
+            .iter()
+            .any(|held: &RecordLink| held.target_id == link.target_id)
+        {
+            continue;
+        }
+        links.push(link.clone());
+    }
+    links
+}
+
+pub fn amendment_field(data: &RecordData, key: &str) -> String {
+    data.data
+        .iter()
+        .find(|field| field.key == key)
+        .map(|field| match &field.value {
+            CreateValue::Text(text) => text.clone(),
+            CreateValue::Number(number) => number.to_string(),
+        })
+        .unwrap_or_default()
+}
+
+pub fn amendment_line(title: &str, data: &RecordData) -> String {
+    let effective = amendment_field(data, "effectiveDate");
+    let expiry = amendment_field(data, "endDate");
+    format!(
+        "{} · {} · Effective {} · Expiry {} · v{}",
+        title,
+        data.state,
+        if effective.is_empty() {
+            "—"
+        } else {
+            &effective
+        },
+        if expiry.is_empty() {
+            "—"
+        } else {
+            &expiry
+        },
+        data.version,
+    )
+}
+
+pub fn amendment_missing_line(version: &AmendmentVersion) -> String {
+    join_bits(&[version.title.as_str(), "amends", version.target_id.as_str()])
+}
+
+pub fn amendment_version_line(version: &AmendmentVersion) -> String {
+    match &version.data {
+        Some(data) if data.id == version.target_id => {
+            amendment_line(&version.title, data)
+        }
+        _ => amendment_missing_line(version),
+    }
+}
+
+pub fn amendment_current_line(
+    title: &str,
+    history: &AmendmentHistory,
+    id: &str,
+) -> String {
+    match &history.current {
+        Some(data) if data.id == id => {
+            format!("This contract · {}", amendment_line(title, data))
+        }
+        _ => "This contract version is no longer available in your current scope."
+            .to_owned(),
+    }
+}
+
+#[component]
+fn AmendmentHistorySection(
+    port: FormPort,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+) -> Element {
+    amendment_history_section(port.0, detail, activity)
+}
+
+fn amendment_history_section(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    activity: Option<RecordActivity>,
+) -> Element {
+    let record = detail.record.clone();
+    let eligible = record.kind == "contract";
+    let links_now = activity
+        .as_ref()
+        .filter(|act| act.id == record.id)
+        .map(amendment_links)
+        .unwrap_or_default();
+    let mut want_links = use_signal(|| None::<Vec<RecordLink>>);
+    let mut live_port = use_signal(|| port.clone());
+    let history_id = record.id.clone();
+    let history = use_resource(move || {
+        let id = history_id.clone();
+        async move {
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = match want_links.read().clone() {
+                Some(links) => {
+                    async move {
+                        let current =
+                            p.record_data_kind("contract", &id).await?;
+                        let mut versions = Vec::with_capacity(links.len());
+                        for link in links {
+                            let data =
+                                p.record_data_kind("contract", &link.target_id)
+                                    .await?;
+                            versions.push(AmendmentVersion {
+                                target_id: link.target_id.clone(),
+                                title: link.title.clone(),
+                                data,
+                            });
+                        }
+                        Ok::<_, LegalError>(Some(AmendmentHistory {
+                            current,
+                            versions,
+                        }))
+                    }
+                    .await
+                }
+                None => Ok(None),
+            };
+            fresh_scope(
+                &stamp,
+                &live_port.read().clone().scope_stamp(),
+                out,
+            )
+        }
+    });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(history);
+    }
+    let got = history.read();
+    let want_now = want_links.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut h = history;
+        h.restart();
+    });
+    let review = Callback::new(move |_: ()| {
+        want_links.set(Some(links_now.clone()));
+        let mut h = history;
+        h.restart();
+    });
+    if !eligible {
+        return rsx! { div {} };
+    }
+    rsx! {
+        div { class: "leg-transition", aria_label: "Amendment history",
+            h3 { class: "leg-h3", "Amendment history" }
+            p { class: "leg-muted", "Each amendment is a copied draft linked as amends from this contract, so it copies this contract’s effective dates until it is edited. Dates, states and versions are re-read from the persisted records, and your permission is checked again on each read." }
+            if want_now.is_none() {
+                button {
+                    class: "leg-btn leg-btn-ghost",
+                    type: "button",
+                    onclick: move |_| review.call(()),
+                    "Review amendment history…"
+                }
+            }
+            if want_now.is_some() {
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(None) => rsx! {
+                        p { class: "leg-muted", role: "status", "This contract is no longer available in your current scope." }
+                    },
+                    View::Ready(Some(found)) => rsx! {
+                        p { class: "leg-muted", "{amendment_current_line(&record.title, found, &record.id)}" }
+                        if found.versions.is_empty() {
+                            p { class: "leg-muted", "No amendment drafts are linked from this contract yet." }
+                        }
+                        div { class: "leg-rows",
+                            for version in &found.versions {
+                                p { class: "leg-muted", key: "{version.target_id}", "{amendment_version_line(version)}" }
+                            }
+                        }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| review.call(()),
+                                "Refresh amendment history"
+                            }
+                        }
+                    },
                 }
             }
         }
@@ -6661,6 +6880,96 @@ pub fn executed_signing_line(metadata: &Value) -> String {
     join_bits(&[date, &pages, &names])
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutedSigner {
+    pub name: String,
+    pub party: String,
+    pub authority: Vec<String>,
+}
+
+pub fn executed_parties(metadata: &Value) -> Vec<String> {
+    metadata
+        .get("parties")
+        .and_then(Value::as_array)
+        .map(|parties| {
+            parties
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|party| party.trim().to_owned())
+                .filter(|party| !party.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn executed_signers(metadata: &Value) -> Vec<ExecutedSigner> {
+    metadata
+        .get("signers")
+        .and_then(Value::as_array)
+        .map(|signers| {
+            signers
+                .iter()
+                .filter_map(|signer| {
+                    let name = signer.get("name")?.as_str()?.to_owned();
+                    let party = signer
+                        .get("party")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let keys = signer
+                        .get("authorityDocumentIds")
+                        .or_else(|| signer.get("authority"));
+                    let authority = keys
+                        .and_then(Value::as_array)
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(ExecutedSigner {
+                        name,
+                        party,
+                        authority,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn executed_notes(metadata: &Value) -> String {
+    metadata
+        .get("notes")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+pub fn executed_signer_line(signer: &ExecutedSigner) -> String {
+    join_bits(&[
+        signer.name.as_str(),
+        signer.party.as_str(),
+        &signer.authority.join(", "),
+    ])
+}
+
+pub fn executed_current_cycle(list: &[ExecutedCopy]) -> i64 {
+    list.iter().map(|copy| copy.approved_cycle).max().unwrap_or(0)
+}
+
+pub fn executed_copy_superseded(copy: &ExecutedCopy, current_cycle: i64) -> bool {
+    copy.approved_cycle < current_cycle
+}
+
+pub fn executed_review_line(review: &ExecutedReviewRow) -> String {
+    format!(
+        "{} by {} \u{00b7} record v{}: {}",
+        review.decision, review.reviewer_id, review.item_version, review.reason
+    )
+}
+
 pub fn approved_policies(state: &RetentionState) -> Vec<RetentionPolicy> {
     state
         .policies
@@ -9722,6 +10031,69 @@ fn detail_block(detail: &LegalDetail) -> Element {
             div { class: "leg-field", dt { "Comments" } dd { "{detail.comment_count}" } }
             div { class: "leg-field", dt { "Description" } dd { "{record.description}" } }
         }
+    }
+}
+
+pub fn terminable_contract(detail: &LegalDetail) -> bool {
+    detail.record.kind == "contract"
+        && next_states(&detail.record.kind, &detail.record.state).contains(&"terminated")
+}
+
+pub fn termination_event(activity: &RecordActivity) -> Option<RecordEvent> {
+    activity
+        .events
+        .iter()
+        .find(|event| event.action == "transition")
+        .cloned()
+}
+
+pub fn termination_status_line(
+    detail: &LegalDetail,
+    activity: Option<&RecordActivity>,
+) -> Option<String> {
+    if detail.record.kind != "contract" {
+        return None;
+    }
+    match detail.record.state.as_str() {
+        "terminated" => {
+            let event = activity
+                .filter(|act| {
+                    act.id == detail.record.id && act.state == detail.record.state
+                })
+                .and_then(termination_event);
+            Some(match event {
+                Some(event) => format!(
+                    "Terminated · by {} · record version {} · {}",
+                    event.actor_id, event.version, event.note
+                ),
+                None => "Terminated".to_owned(),
+            })
+        }
+        "active" if terminable_contract(detail) => {
+            Some("Active · not terminated".to_owned())
+        }
+        _ => None,
+    }
+}
+
+fn contract_termination_block(
+    detail: &LegalDetail,
+    activity: Option<&RecordActivity>,
+) -> Element {
+    match termination_status_line(detail, activity) {
+        None => rsx! {},
+        Some(line) => rsx! {
+            div { class: "leg-transition", aria_label: "Contract termination",
+                h3 { class: "leg-h3", "Contract termination" }
+                p { class: "leg-muted", role: "status", "{line}" }
+                if detail.record.state == "terminated" {
+                    p { class: "leg-muted", "Termination is effective for this contract. Change state offers only archiving from here." }
+                }
+                if detail.record.state == "active" {
+                    p { class: "leg-muted", "To terminate this contract, choose terminated in Change state and record a reason. Your permission is checked again when it is recorded." }
+                }
+            }
+        },
     }
 }
 
@@ -12793,6 +13165,7 @@ fn executed_section(
         .and_then(|list| executed_copies_current(list, &record.id));
     let copies_mismatch = copies_now.is_some() && copies_current.is_none();
     let copies_list = copies_current.clone().unwrap_or_default();
+    let current_cycle = executed_current_cycle(&copies_list);
     let picked_copy = selected_now
         .as_ref()
         .and_then(|id| copies_list.iter().find(|copy| &copy.id == id).cloned());
@@ -12902,6 +13275,24 @@ fn executed_section(
                                     dd { "{executed_signing_line(&copy.metadata)}" }
                                 }
                             }
+                            if !executed_parties(&copy.metadata).is_empty() {
+                                div { class: "leg-field",
+                                    dt { "Parties" }
+                                    dd { "{executed_parties(&copy.metadata).join(\" / \")}" }
+                                }
+                            }
+                            if !executed_notes(&copy.metadata).is_empty() {
+                                div { class: "leg-field",
+                                    dt { "Notes" }
+                                    dd { "{executed_notes(&copy.metadata)}" }
+                                }
+                            }
+                        }
+                        for signer in executed_signers(&copy.metadata) {
+                            p { class: "leg-muted", "{executed_signer_line(&signer)}" }
+                        }
+                        if executed_copy_reviewable(&copy) && executed_copy_superseded(&copy, current_cycle) {
+                            p { class: "leg-muted", role: "status", "The approved version changed. Import against the current approval." }
                         }
                         if let Some(href) = executed_document_href(&holding_slug, &copy.approved_document_id) {
                             p { class: "leg-muted",
@@ -12914,7 +13305,7 @@ fn executed_section(
                             }
                         }
                         for review in &copy.reviews {
-                            p { class: "leg-muted", "{review.decision} by {review.reviewer_id}: {review.reason}" }
+                            p { class: "leg-muted", "{executed_review_line(review)}" }
                             if !executed_check_labels(&review.checks).is_empty() {
                                 p { class: "leg-muted", "{executed_check_labels(&review.checks).join(\" · \")}" }
                             }
@@ -12927,7 +13318,7 @@ fn executed_section(
                                 p { class: "leg-muted", "Confirmed executed copy" }
                             }
                         }
-                        if executed_copy_reviewable(&copy) {
+                        if executed_copy_reviewable(&copy) && !executed_copy_superseded(&copy, current_cycle) {
                             div { class: "leg-form-actions",
                                 button {
                                     class: "leg-btn leg-btn-ghost",
@@ -12959,7 +13350,7 @@ fn executed_section(
                 }
                 if receipt.is_none() {
                     if let Some(copy) = &picked_copy {
-                        if executed_copy_reviewable(copy) {
+                        if executed_copy_reviewable(copy) && !executed_copy_superseded(copy, current_cycle) {
                             h4 { class: "leg-h3", "Independent review — {copy.document_name}" }
                             if let Some(error) = &facts_error {
                                 {fail_block(error, retry_facts)}
@@ -13294,6 +13685,152 @@ pub fn approval_step_line(step: &ApprovalStep, current_step: i64) -> String {
     }
 }
 
+pub fn contract_field_lines(data: &RecordData) -> Vec<(String, String)> {
+    create_fields("contract")
+        .iter()
+        .map(|spec| {
+            let value = data
+                .data
+                .iter()
+                .find(|field| field.key == spec.key)
+                .map(|field| match &field.value {
+                    CreateValue::Text(text) => text.clone(),
+                    CreateValue::Number(number) => number.to_string(),
+                })
+                .unwrap_or_else(|| "\u{2014}".to_owned());
+            (spec.label.to_owned(), value)
+        })
+        .collect()
+}
+
+pub fn contract_context_line(data: &RecordData) -> String {
+    join_bits(&[&data.country, &data.language, &data.currency, &data.timezone])
+}
+
+#[component]
+fn ContractTermsSection(port: FormPort, detail: LegalDetail) -> Element {
+    contract_terms_section(port.0, detail)
+}
+
+fn contract_terms_section(port: Arc<dyn LegalPort>, detail: LegalDetail) -> Element {
+    let record = detail.record.clone();
+    let mut want = use_signal(|| false);
+    let mut live_port = use_signal(|| port.clone());
+    let terms_kind = record.kind.clone();
+    let terms_id = record.id.clone();
+    let terms = use_resource(move || {
+        let kind = terms_kind.clone();
+        let id = terms_id.clone();
+        async move {
+            let p = live_port.read().clone();
+            let stamp = p.scope_stamp();
+            let out = async move {
+                if !want.read().clone() {
+                    return Ok(None);
+                }
+                p.record_data_kind(&kind, &id).await
+            }
+            .await;
+            fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+        }
+    });
+    if port_stale(&live_port, &port) {
+        live_port.set(port.clone());
+        clear(terms);
+    }
+    let got = terms.read();
+    let want_now = want.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = terms;
+        r.restart();
+    });
+    if record.kind != "contract" {
+        return rsx! { div {} };
+    }
+    let current_id = record.id.clone();
+    let current_state = record.state.clone();
+    rsx! {
+        div { class: "leg-transition", aria_label: "Contract terms and renewal",
+            h3 { class: "leg-h3", "Contract terms and renewal" }
+            p { class: "leg-muted", "Review the persisted effective date, expiry date and renewal or termination terms before opening or deciding an approval route. Your permission is checked again when these terms are loaded." }
+            if !want_now {
+                div { class: "leg-form-actions",
+                    button {
+                        class: "leg-btn leg-btn-ghost",
+                        type: "button",
+                        onclick: move |_| {
+                            want.set(true);
+                            let mut r = terms;
+                            r.restart();
+                        },
+                        "Review contract terms…"
+                    }
+                }
+            }
+            if want_now {
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "leg-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(None) => rsx! { p { class: "leg-muted", "This contract is no longer available in your current scope." } },
+                    View::Ready(Some(found)) if found.id == current_id && found.state == current_state => rsx! {
+                        dl { class: "leg-fields",
+                            for (label, value) in contract_field_lines(found) {
+                                div { class: "leg-field", key: "{label}",
+                                    dt { "{label}" }
+                                    dd { "{value}" }
+                                }
+                            }
+                        }
+                        p { class: "leg-muted", "{contract_context_line(found)} · v{found.version}" }
+                        div { class: "leg-form-actions",
+                            button {
+                                class: "leg-btn leg-btn-ghost",
+                                type: "button",
+                                onclick: move |_| {
+                                    let mut r = terms;
+                                    r.restart();
+                                },
+                                "Refresh contract terms"
+                            }
+                        }
+                    },
+                    View::Ready(Some(_)) => rsx! {
+                        div {
+                            p { class: "leg-muted", role: "status", "These terms no longer match the contract you loaded. Review the contract terms again." }
+                            div { class: "leg-form-actions",
+                                button {
+                                    class: "leg-btn leg-btn-ghost",
+                                    type: "button",
+                                    onclick: move |_| {
+                                        let mut r = terms;
+                                        r.restart();
+                                    },
+                                    "Review contract terms again"
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+pub fn approval_history_line(entry: &ApprovalDecisionRow) -> String {
+    let mut line = format!("{} by {}", entry.action, entry.actor_id);
+    if !entry.approver_id.is_empty() {
+        line.push_str(&format!(" · reviewer {}", entry.approver_id));
+    }
+    if !entry.previous_approver_id.is_empty() {
+        line.push_str(&format!(" · replaced {}", entry.previous_approver_id));
+    }
+    line.push_str(&format!(
+        " · record v{}: {}",
+        entry.reviewed_version, entry.reason
+    ));
+    line
+}
+
 #[derive(Clone)]
 struct ApprovalOpenRequest {
     kind: String,
@@ -13347,9 +13884,13 @@ fn approval_section(
 ) -> Element {
     let record = detail.record.clone();
     let eligible = record.kind == "contract";
-    let mut live_route = use_signal(|| (port.clone(), record.kind.clone(), record.id.clone()));
+    let route_version = activity
+        .as_ref()
+        .filter(|act| act.id == record.id)
+        .map(|act| act.version);
+    let mut live_route = use_signal(|| (port.clone(), record.kind.clone(), record.id.clone(), route_version));
     let state_read = use_resource(move || async move {
-        let (p, kind, id) = live_route.read().clone();
+        let (p, kind, id, _version) = live_route.read().clone();
         if kind != "contract" {
             return Ok(None);
         }
@@ -13357,10 +13898,10 @@ fn approval_section(
     });
     let route_stale_now = {
         let cur = live_route.peek();
-        !Arc::ptr_eq(&cur.0, &port) || cur.1 != record.kind || cur.2 != record.id
+        !Arc::ptr_eq(&cur.0, &port) || cur.1 != record.kind || cur.2 != record.id || cur.3 != route_version
     };
     if route_stale_now {
-        live_route.set((port.clone(), record.kind.clone(), record.id.clone()));
+        live_route.set((port.clone(), record.kind.clone(), record.id.clone(), route_version));
         clear(state_read);
     }
     let got = state_read.read();
@@ -13397,8 +13938,11 @@ fn approval_section(
                         for step in &state.steps {
                             p { class: "leg-muted", "{approval_step_line(step, state.current_step)}" }
                         }
+                    }
+                    if !state.history.is_empty() {
+                        p { class: "leg-muted", "Decision history" }
                         for entry in &state.history {
-                            p { class: "leg-muted", "{entry.action} by {entry.actor_id}: {entry.reason}" }
+                            p { class: "leg-muted", "{approval_history_line(entry)}" }
                         }
                     }
                 }
@@ -13457,6 +14001,7 @@ fn approval_open_form(
     let mut intent = use_signal(|| None::<ApprovalOpenRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
     let mut live_port = use_signal(|| port.clone());
+    let mut live_item = use_signal(|| record.id.clone());
     let facts = use_resource(move || async move {
         let p = live_port.read().clone();
         let stamp = p.scope_stamp();
@@ -13488,10 +14033,32 @@ fn approval_open_form(
         };
         fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    let signers_read = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let item = live_item.read().clone();
+        let out = p.people_kind("signer", &item).await.map(Some);
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+    });
+    let approvers_read = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let item = live_item.read().clone();
+        let out = p.people_kind("reviewer", &item).await.map(Some);
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+    });
     if port_stale(&live_port, &port) {
         live_port.set(port.clone());
+        live_item.set(record.id.clone());
         clear(facts);
         clear(submit);
+        clear(signers_read);
+        clear(approvers_read);
+    }
+    if (*live_item.peek()).clone() != record.id {
+        live_item.set(record.id.clone());
+        clear(signers_read);
+        clear(approvers_read);
     }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -13500,6 +14067,30 @@ fn approval_open_form(
         View::Fail(error) => (None, Some(error.clone()), true),
         View::Wait => (None, None, true),
     };
+    let got_signers = signers_read.read();
+    let (eligible_signers, signers_error, signers_waiting) = match view((*got_signers).as_ref()) {
+        View::Ready(Some(people)) => (Some(people.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let got_approvers = approvers_read.read();
+    let (eligible_approvers, approvers_error, approvers_waiting) = match view((*got_approvers).as_ref()) {
+        View::Ready(Some(people)) => (Some(people.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let signers_ready = eligible_signers.is_some();
+    let approvers_ready = eligible_approvers.is_some();
+    let retry_signers = Callback::new(move |_: ()| {
+        let mut sr = signers_read;
+        sr.restart();
+    });
+    let retry_approvers = Callback::new(move |_: ()| {
+        let mut ar = approvers_read;
+        ar.restart();
+    });
     let got_submit = submit.read();
     let intent_now = intent.read().clone();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
@@ -13561,6 +14152,10 @@ fn approval_open_form(
         want_facts.set(None);
         let mut s = submit;
         s.restart();
+        let mut sr = signers_read;
+        sr.restart();
+        let mut ar = approvers_read;
+        ar.restart();
         on_saved.call(());
     });
     let open_now = open.read().clone();
@@ -13669,6 +14264,68 @@ fn approval_open_form(
                     if stale_document {
                         p { class: "leg-error", role: "alert", "The document you selected is no longer available. Choose a document again." }
                     }
+                    if let Some(error) = &signers_error {
+                        {fail_block(error, retry_signers)}
+                    }
+                    if let Some(error) = &approvers_error {
+                        {fail_block(error, retry_approvers)}
+                    }
+                    if signers_error.is_none() && signers_waiting {
+                        p { class: "leg-muted", "Loading eligible signers…" }
+                    }
+                    if approvers_error.is_none() && approvers_waiting {
+                        p { class: "leg-muted", "Loading eligible approvers…" }
+                    }
+                    label { class: "leg-form-label",
+                        "Eligible signers for this contract"
+                        select {
+                            class: "leg-input",
+                            disabled: locked || !signers_ready,
+                            onchange: move |event| {
+                                let picked = event.value();
+                                if !picked.is_empty() {
+                                    let mut current = signers.read().clone();
+                                    let present = current.split(|ch: char| matches!(ch, ',' | '\n' | '\r' | '\t')).map(|part| part.trim()).any(|part| part == picked);
+                                    if !present {
+                                        if !current.trim().is_empty() {
+                                            current.push(',');
+                                        }
+                                        current.push_str(&picked);
+                                        signers.set(current);
+                                    }
+                                }
+                            },
+                            option { value: "", "Choose a signer to add" }
+                            for person in eligible_signers.clone().unwrap_or_default() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
+                        }
+                    }
+                    label { class: "leg-form-label",
+                        "Eligible approvers in decision order for this contract"
+                        select {
+                            class: "leg-input",
+                            disabled: locked || !approvers_ready,
+                            onchange: move |event| {
+                                let picked = event.value();
+                                if !picked.is_empty() {
+                                    let mut current = approvers.read().clone();
+                                    let present = current.split(|ch: char| matches!(ch, ',' | '\n' | '\r' | '\t')).map(|part| part.trim()).any(|part| part == picked);
+                                    if !present {
+                                        if !current.trim().is_empty() {
+                                            current.push(',');
+                                        }
+                                        current.push_str(&picked);
+                                        approvers.set(current);
+                                    }
+                                }
+                            },
+                            option { value: "", "Choose an approver to add" }
+                            for person in eligible_approvers.clone().unwrap_or_default() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
+                        }
+                    }
                     label { class: "leg-form-label",
                         "Signer user IDs, separated by commas"
                         textarea {
@@ -13706,7 +14363,7 @@ fn approval_open_form(
                         button {
                             class: "leg-btn",
                             type: "button",
-                            disabled: locked,
+                            disabled: locked || !signers_ready || !approvers_ready,
                             onclick: move |_| {
                                 let picked_document = document.read().clone();
                                 let document_text =
@@ -13754,6 +14411,10 @@ fn approval_open_form(
                                                                 } else if held_same {
                                                                     validation.set(Some(
                                                                         "Check this record before trying again.".to_owned(),
+                                                                    ));
+                                                                } else if !signers_ready || !approvers_ready {
+                                                                    validation.set(Some(
+                                                                        "Loading eligible people. Choose signers and approvers from the current list, then try again.".to_owned(),
                                                                     ));
                                                                 } else {
                                                                     match new_intent_nonce().and_then(|nonce| {
@@ -14198,6 +14859,7 @@ fn approval_reroute_form(
     let mut intent = use_signal(|| None::<ApprovalRerouteRequest>);
     let mut want_facts = use_signal(|| None::<(String, String)>);
     let mut live_port = use_signal(|| port.clone());
+    let mut live_item = use_signal(|| record.id.clone());
     let facts = use_resource(move || async move {
         let p = live_port.read().clone();
         let stamp = p.scope_stamp();
@@ -14227,10 +14889,23 @@ fn approval_reroute_form(
         };
         fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
     });
+    let reviewers_read = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let stamp = p.scope_stamp();
+        let item = live_item.read().clone();
+        let out = p.people_kind("reviewer", &item).await.map(Some);
+        fresh_scope(&stamp, &live_port.read().clone().scope_stamp(), out)
+    });
     if port_stale(&live_port, &port) {
         live_port.set(port.clone());
+        live_item.set(record.id.clone());
         clear(facts);
         clear(submit);
+        clear(reviewers_read);
+    }
+    if (*live_item.peek()).clone() != record.id {
+        live_item.set(record.id.clone());
+        clear(reviewers_read);
     }
     let got_facts = facts.read();
     let (facts_now, facts_error, facts_waiting) = match view((*got_facts).as_ref()) {
@@ -14239,6 +14914,19 @@ fn approval_reroute_form(
         View::Fail(error) => (None, Some(error.clone()), true),
         View::Wait => (None, None, true),
     };
+    let got_reviewers = reviewers_read.read();
+    let (eligible_reviewers, reviewers_error, reviewers_waiting) = match view((*got_reviewers).as_ref()) {
+        View::Ready(Some(people)) => (Some(people.clone()), None, false),
+        View::Ready(None) => (None, None, false),
+        View::Fail(error) => (None, Some(error.clone()), true),
+        View::Wait => (None, None, true),
+    };
+    let reviewers_ready = eligible_reviewers.is_some();
+    let retry_reviewers = Callback::new(move |_: ()| {
+        let mut rr = reviewers_read;
+        rr.restart();
+    });
+    let held_reviewers = eligible_reviewers.clone();
     let got_submit = submit.read();
     let intent_now = intent.read().clone();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent_now.as_ref()) {
@@ -14295,6 +14983,8 @@ fn approval_reroute_form(
         want_facts.set(None);
         let mut s = submit;
         s.restart();
+        let mut rr = reviewers_read;
+        rr.restart();
         on_saved.call(());
     });
     let open_now = open.read().clone();
@@ -14376,13 +15066,23 @@ fn approval_reroute_form(
                             }
                         }
                     }
+                    if let Some(error) = &reviewers_error {
+                        {fail_block(error, retry_reviewers)}
+                    }
+                    if reviewers_error.is_none() && reviewers_waiting {
+                        p { class: "leg-muted", "Loading eligible reviewers…" }
+                    }
                     label { class: "leg-form-label",
-                        "Replacement reviewer user ID"
-                        input {
+                        "Replacement reviewer"
+                        select {
                             class: "leg-input",
                             value: "{approver_now}",
-                            disabled: locked,
-                            oninput: move |event| approver.set(event.value()),
+                            disabled: locked || !reviewers_ready,
+                            onchange: move |event| approver.set(event.value()),
+                            option { value: "", "Choose a replacement reviewer" }
+                            for person in eligible_reviewers.clone().unwrap_or_default() {
+                                option { key: "{person.id}", value: "{person.id}", "{person.name}" }
+                            }
                         }
                     }
                     label { class: "leg-form-label",
@@ -14402,7 +15102,7 @@ fn approval_reroute_form(
                         button {
                             class: "leg-btn",
                             type: "button",
-                            disabled: locked,
+                            disabled: locked || !reviewers_ready,
                             onclick: move |_| {
                                 let approver_text = approver.read().clone();
                                 let reason_text = reason.read().clone();
@@ -14434,6 +15134,14 @@ fn approval_reroute_form(
                                                         } else if held_same {
                                                             validation.set(Some(
                                                                 "Check this record before trying again.".to_owned(),
+                                                            ));
+                                                        } else if held_reviewers.as_ref().is_some_and(|people| !people.iter().any(|person| person.id == clean_approver)) {
+                                                            validation.set(Some(
+                                                                "Choose a replacement reviewer from the current eligible list.".to_owned(),
+                                                            ));
+                                                        } else if !reviewers_ready {
+                                                            validation.set(Some(
+                                                                "Loading eligible reviewers. Choose a replacement reviewer from the current list, then try again.".to_owned(),
                                                             ));
                                                         } else {
                                                             match new_intent_nonce().and_then(|nonce| {
@@ -14546,16 +15254,30 @@ fn record_actions_in(
     section: Option<&'static str>,
 ) -> Element {
     rsx! {
+        if section_allows(section, "overview") || section_allows(section, "workflow") {
+            ContractTermsSection {
+                port: FormPort(port.clone()),
+                detail: detail.clone(),
+            }
+        }
         if section_allows(section, "activity") {
             if let Some(act) = &activity {
                 {activity_block(act)}
             }
         }
         if section_allows(section, "workflow") {
+            if detail.record.kind == "contract" {
+                {contract_termination_block(&detail, activity.as_ref())}
+            }
             TransitionForm {
                 port: FormPort(port.clone()),
                 detail: detail.clone(),
                 on_saved,
+            }
+            AmendmentHistorySection {
+                port: FormPort(port.clone()),
+                detail: detail.clone(),
+                activity: activity.clone(),
             }
             RevisionForm {
                 port: FormPort(port.clone()),
@@ -22521,6 +23243,169 @@ mod tests {
         }
     }
 
+    #[test]
+    fn termination_status_keeps_persisted_actor_reason_and_version() {
+        let mut record = sample_record();
+        record.kind = "contract".to_owned();
+        record.state = "terminated".to_owned();
+        let detail = LegalDetail {
+            record: record.clone(),
+            doc_count: 0,
+            event_count: 0,
+            comment_count: 0,
+        };
+        let mut activity = sample_activity();
+        activity.state = "terminated".to_owned();
+        activity.version = 6;
+        activity.events = vec![RecordEvent {
+            id: "e9".to_owned(),
+            action: "transition".to_owned(),
+            actor_id: "u7".to_owned(),
+            note: "Counterparty breached clause 9".to_owned(),
+            version: 6,
+            created_at: 9,
+        }];
+        assert_eq!(
+            termination_status_line(&detail, Some(&activity)).as_deref(),
+            Some("Terminated · by u7 · record version 6 · Counterparty breached clause 9")
+        );
+        assert_eq!(
+            termination_status_line(&detail, None).as_deref(),
+            Some("Terminated")
+        );
+        let mut stale = activity.clone();
+        stale.id = "other".to_owned();
+        assert_eq!(
+            termination_status_line(&detail, Some(&stale)).as_deref(),
+            Some("Terminated")
+        );
+        assert!(!terminable_contract(&detail));
+        record.state = "active".to_owned();
+        let active = LegalDetail {
+            record,
+            doc_count: 0,
+            event_count: 0,
+            comment_count: 0,
+        };
+        assert!(terminable_contract(&active));
+        assert_eq!(
+            termination_status_line(&active, None).as_deref(),
+            Some("Active · not terminated")
+        );
+        let mut matter = active.record.clone();
+        matter.kind = "matter".to_owned();
+        let matter_detail = LegalDetail {
+            record: matter,
+            doc_count: 0,
+            event_count: 0,
+            comment_count: 0,
+        };
+        assert!(!terminable_contract(&matter_detail));
+        assert_eq!(termination_status_line(&matter_detail, None), None);
+    }
+
+    #[test]
+    fn amendment_history_keeps_persisted_effective_versions() {
+        let mut activity = sample_activity();
+        activity.id = "c1".to_owned();
+        activity.links = vec![
+            RecordLink {
+                target_id: "c2".to_owned(),
+                relation: "amends".to_owned(),
+                title: "MSA amendment".to_owned(),
+            },
+            RecordLink {
+                target_id: "m1".to_owned(),
+                relation: "related".to_owned(),
+                title: "Linked matter".to_owned(),
+            },
+            RecordLink {
+                target_id: "c3".to_owned(),
+                relation: "amends".to_owned(),
+                title: "MSA renewal".to_owned(),
+            },
+            RecordLink {
+                target_id: "c2".to_owned(),
+                relation: "amends".to_owned(),
+                title: "MSA amendment".to_owned(),
+            },
+            RecordLink {
+                target_id: "c1".to_owned(),
+                relation: "amends".to_owned(),
+                title: "Self link".to_owned(),
+            },
+        ];
+        let links = amendment_links(&activity);
+        assert_eq!(links.len(), 2);
+        assert_eq!(links[0].target_id, "c2");
+        assert_eq!(links[1].target_id, "c3");
+        let data = RecordData {
+            id: "c2".to_owned(),
+            version: 3,
+            state: "draft".to_owned(),
+            can_edit: true,
+            country: "TH".to_owned(),
+            language: "th".to_owned(),
+            currency: "THB".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            data: vec![
+                CreateField {
+                    key: "effectiveDate".to_owned(),
+                    value: CreateValue::Text("2027-01-01".to_owned()),
+                },
+                CreateField {
+                    key: "endDate".to_owned(),
+                    value: CreateValue::Text("2028-01-01".to_owned()),
+                },
+                CreateField {
+                    key: "value".to_owned(),
+                    value: CreateValue::Number(1250),
+                },
+            ],
+        };
+        assert_eq!(amendment_field(&data, "effectiveDate"), "2027-01-01");
+        assert_eq!(amendment_field(&data, "endDate"), "2028-01-01");
+        assert_eq!(amendment_field(&data, "value"), "1250");
+        assert_eq!(amendment_field(&data, "missing"), "");
+        assert_eq!(
+            amendment_line("MSA amendment", &data),
+            "MSA amendment · draft · Effective 2027-01-01 · Expiry 2028-01-01 · v3"
+        );
+        let unset = RecordData {
+            id: "c3".to_owned(),
+            state: "review".to_owned(),
+            version: 1,
+            data: Vec::new(),
+            ..data.clone()
+        };
+        assert_eq!(
+            amendment_line("MSA renewal", &unset),
+            "MSA renewal · review · Effective — · Expiry — · v1"
+        );
+        let loaded = AmendmentVersion {
+            target_id: "c2".to_owned(),
+            title: "MSA amendment".to_owned(),
+            data: Some(data),
+        };
+        assert_eq!(
+            amendment_version_line(&loaded),
+            "MSA amendment · draft · Effective 2027-01-01 · Expiry 2028-01-01 · v3"
+        );
+        let missing = AmendmentVersion {
+            target_id: "c9".to_owned(),
+            title: "Outside amendment".to_owned(),
+            data: None,
+        };
+        assert_eq!(
+            amendment_missing_line(&missing),
+            "Outside amendment · amends · c9"
+        );
+        assert_eq!(
+            amendment_version_line(&missing),
+            "Outside amendment · amends · c9"
+        );
+    }
+
     #[derive(Clone)]
     struct Fake {
         activity: Result<Option<RecordActivity>, LegalError>,
@@ -25415,7 +26300,9 @@ mod tests {
             metadata: serde_json::json!({
                 "signedDate": "2026-01-20",
                 "declaredPageCount": 12,
-                "signers": [{ "name": "Ann", "party": "Acme" }]
+                "parties": ["Acme", "Customer"],
+                "signers": [{ "name": "Ann", "party": "Acme", "authorityDocumentIds": ["doc3"] }],
+                "notes": "Counterpart signed in Bangkok."
             }),
             state: "pending_review".to_owned(),
             imported_by: "u9".to_owned(),
@@ -25550,6 +26437,31 @@ mod tests {
             executed_signing_line(&copy.metadata),
             "2026-01-20 · 12 pages · Ann"
         );
+        assert_eq!(
+            executed_parties(&copy.metadata),
+            vec!["Acme".to_owned(), "Customer".to_owned()]
+        );
+        assert_eq!(
+            executed_signers(&copy.metadata),
+            vec![ExecutedSigner {
+                name: "Ann".to_owned(),
+                party: "Acme".to_owned(),
+                authority: vec!["doc3".to_owned()],
+            }]
+        );
+        assert_eq!(
+            executed_signer_line(&executed_signers(&copy.metadata)[0]),
+            "Ann \u{00b7} Acme \u{00b7} doc3"
+        );
+        assert_eq!(executed_notes(&copy.metadata), "Counterpart signed in Bangkok.");
+        assert_eq!(
+            executed_review_line(&copy.reviews[0]),
+            "changes_required by u5 \u{00b7} record v4: Missing annex pages in the scan."
+        );
+        assert_eq!(executed_current_cycle(&[copy.clone()]), 2);
+        assert!(!executed_copy_superseded(&copy, 2));
+        assert!(executed_copy_superseded(&copy, 3));
+        assert_eq!(executed_current_cycle(&[]), 0);
     }
 
     #[test]
@@ -25865,6 +26777,44 @@ mod tests {
     }
 
     #[test]
+    fn superseded_copy_keeps_evidence_without_review_entry() {
+        let mut old = sample_executed_copy();
+        old.approved_cycle = 1;
+        let mut new = sample_executed_copy();
+        new.id = "copy2".to_owned();
+        new.document_id = "doc10".to_owned();
+        let mut confirmed_old = old.clone();
+        confirmed_old.id = "copy0".to_owned();
+        confirmed_old.document_id = "doc0".to_owned();
+        confirmed_old.state = "confirmed".to_owned();
+        let texts = render_executed(ExecutedFake {
+            state: "active".to_owned(),
+            copies: vec![confirmed_old, old, new],
+        });
+        assert_has(&texts, "Executed copies");
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| {
+                    text.as_str()
+                        == "The approved version changed. Import against the current approval."
+                })
+                .count(),
+            1
+        );
+        assert_has(&texts, "Acme / Customer");
+        assert_has(&texts, "Ann \u{00b7} Acme \u{00b7} doc3");
+        assert_has(&texts, "Counterpart signed in Bangkok.");
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Review this signed original\u{2026}")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn signing_labels_cover_all_actions() {
         assert_eq!(SIGNING_ACTIONS.len(), 4);
         assert_eq!(signing_action_label("signing.send"), "Send signing envelope");
@@ -26106,6 +27056,61 @@ mod tests {
     }
 
     #[test]
+    fn contract_field_lines_keep_persisted_renewal_terms_in_spec_order() {
+        let data = RecordData {
+            id: "c1".to_owned(),
+            version: 3,
+            state: "approval".to_owned(),
+            can_edit: false,
+            country: "TH".to_owned(),
+            language: "th".to_owned(),
+            currency: "THB".to_owned(),
+            timezone: "Asia/Bangkok".to_owned(),
+            data: vec![
+                CreateField {
+                    key: "renewalTerms".to_owned(),
+                    value: CreateValue::Text(
+                        "Renews for 12 months unless notice is given.".to_owned(),
+                    ),
+                },
+                CreateField {
+                    key: "endDate".to_owned(),
+                    value: CreateValue::Text("2027-01-31".to_owned()),
+                },
+                CreateField {
+                    key: "value".to_owned(),
+                    value: CreateValue::Number(1250000),
+                },
+                CreateField {
+                    key: "contractType".to_owned(),
+                    value: CreateValue::Text("MSA".to_owned()),
+                },
+            ],
+        };
+        assert_eq!(
+            contract_field_lines(&data),
+            vec![
+                ("Contract type".to_owned(), "MSA".to_owned()),
+                (
+                    "Parties and signatory authority".to_owned(),
+                    "\u{2014}".to_owned()
+                ),
+                (
+                    "Value (minor currency units)".to_owned(),
+                    "1250000".to_owned()
+                ),
+                ("Effective date".to_owned(), "\u{2014}".to_owned()),
+                ("Expiry date".to_owned(), "2027-01-31".to_owned()),
+                (
+                    "Renewal / termination terms".to_owned(),
+                    "Renews for 12 months unless notice is given.".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(contract_context_line(&data), "TH · th · THB · Asia/Bangkok");
+    }
+
+    #[test]
     fn approval_document_pick_never_substitutes_stale_selection() {
         let doc = |id: &str| RecordDocument {
             id: id.to_owned(),
@@ -26221,6 +27226,34 @@ mod tests {
         assert_has(&texts, "Current reviewer: u9 · pending");
         assert_has(&texts, "Record approval decision…");
         assert_has(&texts, "Replace current reviewer…");
+    }
+
+    #[test]
+    fn approval_history_line_keeps_every_persisted_decision_field() {
+        let reroute = ApprovalDecisionRow {
+            action: "reroute".to_owned(),
+            actor_id: "actor-1".to_owned(),
+            approver_id: "reviewer-2".to_owned(),
+            previous_approver_id: "reviewer-1".to_owned(),
+            reason: "Replace the current reviewer.".to_owned(),
+            reviewed_version: 7,
+        };
+        assert_eq!(
+            approval_history_line(&reroute),
+            "reroute by actor-1 · reviewer reviewer-2 · replaced reviewer-1 · record v7: Replace the current reviewer."
+        );
+        let decide = ApprovalDecisionRow {
+            action: "approve".to_owned(),
+            actor_id: "reviewer-1".to_owned(),
+            approver_id: String::new(),
+            previous_approver_id: String::new(),
+            reason: "Current reviewer approves this locked version.".to_owned(),
+            reviewed_version: 3,
+        };
+        assert_eq!(
+            approval_history_line(&decide),
+            "approve by reviewer-1 · record v3: Current reviewer approves this locked version."
+        );
     }
 
     #[test]

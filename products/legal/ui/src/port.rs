@@ -744,6 +744,13 @@ pub struct ApprovalReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LegalPerson {
+    pub id: String,
+    pub name: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CreateReceipt {
     pub id: String,
     pub version: i64,
@@ -2383,6 +2390,10 @@ pub fn checked_approval_people(people: &[String], max: usize) -> Option<Vec<Stri
         checked.push(person);
     }
     Some(checked)
+}
+
+pub fn valid_people_purpose(purpose: &str) -> bool {
+    matches!(purpose, "owner" | "reviewer" | "member" | "signer")
 }
 
 pub fn valid_approval_decision(decision: &str) -> bool {
@@ -5447,6 +5458,13 @@ pub trait LegalPort: Send + Sync {
     ) -> Fut<'a, ExecutedReviewReceipt> {
         let _ = (expected_version, expected_state, key);
         self.executed_review_kind(kind, id, copy_id, decision, checks, reason)
+    }
+
+    fn people_kind<'a>(&'a self, purpose: &'a str, item_id: &'a str) -> Fut<'a, Vec<LegalPerson>> {
+        let _ = (purpose, item_id);
+        Box::pin(async move {
+            Err(LegalError::Invalid("legal people are unavailable".into()))
+        })
     }
 
     fn approval_kind<'a>(
@@ -10662,6 +10680,33 @@ impl<T: Transport> HttpLegalPort<T> {
             })
     }
 
+    fn fetch_people(&self, purpose: &str, item_id: &str) -> Result<Vec<LegalPerson>, LegalError> {
+        if !valid_people_purpose(purpose) {
+            return Err(LegalError::Invalid(
+                "choose a current Legal people purpose".into(),
+            ));
+        }
+        let item_id = checked_document(item_id).ok_or_else(|| {
+            LegalError::Invalid("choose a current Legal record".into())
+        })?;
+        let suffix = format!("/people?purpose={}&itemId={}", escape(purpose), escape(&item_id));
+        let reply = self.get(&suffix)?;
+        let data = auxiliary_of(&reply.body)?;
+        let rows = data
+            .as_array()
+            .ok_or_else(|| LegalError::Unavailable("malformed people in Legal response".into()))?;
+        let mut people = Vec::with_capacity(rows.len());
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let person = person_of(row)
+                .ok_or_else(|| LegalError::Unavailable("malformed people in Legal response".into()))?;
+            if seen.insert(person.id.clone()) {
+                people.push(person);
+            }
+        }
+        Ok(people)
+    }
+
     fn approval_open_inputs(
         &self,
         kind: &str,
@@ -14683,6 +14728,14 @@ fn executed_review_of(row: &Value) -> Option<ExecutedReviewRow> {
     })
 }
 
+fn person_of(row: &Value) -> Option<LegalPerson> {
+    Some(LegalPerson {
+        id: nonempty_text(row, "id")?,
+        name: nonempty_text(row, "name")?,
+        role: text_of(row, "role")?,
+    })
+}
+
 fn approval_state_of(data: &Value, id: &str) -> Option<ApprovalState> {
     let instance = data.get("instance")?;
     let steps_raw = data.get("steps")?.as_array()?;
@@ -17064,6 +17117,10 @@ impl<T: Transport + Send + Sync> LegalPort for HttpLegalPort<T> {
                 key,
             )
         })
+    }
+
+    fn people_kind<'a>(&'a self, purpose: &'a str, item_id: &'a str) -> Fut<'a, Vec<LegalPerson>> {
+        Box::pin(async move { self.fetch_people(purpose, item_id) })
     }
 
     fn approval_kind<'a>(
@@ -25780,6 +25837,17 @@ mod tests {
     fn approval_body() -> String {
         r#"{"data":{"instance":{"id":"ap1","record_type":"legal","record_id":"c1","state":"pending","current_step":0},"steps":[{"ordinal":0,"approver_user_id":"u9","state":"pending"},{"ordinal":1,"approver_user_id":"u8","state":"waiting"}],"history":[{"action":"reroute","actor_user_id":"u1","approver_user_id":"u9","previous_approver_user_id":"u7","reason":"Reviewer unavailable","reviewed_version":3}]}}"#
             .to_owned()
+    }
+
+    #[test]
+    fn people_purposes_mirror_server_picker_bounds() {
+        assert!(valid_people_purpose("owner"));
+        assert!(valid_people_purpose("reviewer"));
+        assert!(valid_people_purpose("member"));
+        assert!(valid_people_purpose("signer"));
+        assert!(!valid_people_purpose("boss"));
+        assert!(!valid_people_purpose(""));
+        assert!(!valid_people_purpose("Reviewer"));
     }
 
     #[test]

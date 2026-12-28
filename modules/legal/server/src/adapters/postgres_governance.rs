@@ -156,6 +156,23 @@ impl LegalGovernancePorts for PgLegalGovernance<'_> {
         })
     }
 
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        user_id: &'a str,
+    ) -> GovernanceFuture<'a, bool> {
+        Box::pin(async move {
+            self.ready().await?;
+            let same: bool = sqlx::query_scalar("SELECT iam_same_person($1,$2,$3)")
+                .bind(actor.user_id.as_str())
+                .bind(user_id)
+                .bind(actor.company_id.as_str())
+                .fetch_one(&mut *self.connection)
+                .await?;
+            Ok(same)
+        })
+    }
+
     fn company_lock<'a>(&'a mut self, actor: &'a LegalAuxiliaryActor) -> GovernanceFuture<'a, ()> {
         Box::pin(async move {
             self.ready().await?;

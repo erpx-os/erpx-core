@@ -151,6 +151,13 @@ pub trait LegalGovernancePorts {
         actor: &'a LegalAuxiliaryActor,
         id: &'a str,
     ) -> GovernanceFuture<'a, Option<GovernanceItemRow>>;
+    fn same_person<'a>(
+        &'a mut self,
+        actor: &'a LegalAuxiliaryActor,
+        user_id: &'a str,
+    ) -> GovernanceFuture<'a, bool> {
+        Box::pin(async move { Ok(actor.user_id.as_str() == user_id) })
+    }
     fn company_lock<'a>(&'a mut self, actor: &'a LegalAuxiliaryActor) -> GovernanceFuture<'a, ()>;
     /// Retained item guards: advisory locks, settings-enabled, no completed
     /// destruction, and the visible item still at the expected version
@@ -464,10 +471,6 @@ pub fn parse_governance_command(raw: &Value) -> Result<GovernanceCommand, Busine
     Ok(command)
 }
 
-fn same_person(actor: &LegalAuxiliaryActor, user_id: &str) -> bool {
-    actor.user_id.as_str() == user_id
-}
-
 fn valid_number_answer(answer: &str) -> bool {
     let mut parts = answer.splitn(2, '.');
     let int_part = parts.next().unwrap_or_default();
@@ -580,7 +583,7 @@ pub async fn execute_governance_command<P: LegalGovernancePorts>(
             if row.state != "draft" || row.version != form_version {
                 return Err(legal_invalid("Form changed.").into());
             }
-            if same_person(actor, &row.created_by) {
+            if ports.same_person(actor, &row.created_by).await? {
                 return Err(legal_invalid("An independent manager must approve this form.").into());
             }
             ports.approve_form(actor, form_id, form_version).await?;
@@ -684,7 +687,12 @@ pub async fn execute_governance_command<P: LegalGovernancePorts>(
                 return Err(legal_invalid("Authority changed.").into());
             }
             let approve = command.action == GovernanceAction::AuthorityApprove;
-            if approve && (row.state != "proposed" || same_person(actor, &row.created_by)) {
+            let same_person = if approve && row.state == "proposed" {
+                ports.same_person(actor, &row.created_by).await?
+            } else {
+                false
+            };
+            if approve && (row.state != "proposed" || same_person) {
                 return Err(legal_invalid(
                     "An independent reviewer must approve the proposed authority.",
                 )
@@ -772,6 +780,7 @@ mod tests {
         form: Option<GovernanceFormRow>,
         approved: Option<GovernanceApprovedForm>,
         authority: Option<GovernanceAuthorityRow>,
+        same_person_alt: Option<String>,
         member: bool,
         document: bool,
         signer: bool,
@@ -822,6 +831,15 @@ mod tests {
             _i: &'a str,
         ) -> GovernanceFuture<'a, Option<GovernanceItemRow>> {
             ok!(self.item.clone())
+        }
+        fn same_person<'a>(
+            &'a mut self,
+            actor: &'a LegalAuxiliaryActor,
+            user_id: &'a str,
+        ) -> GovernanceFuture<'a, bool> {
+            let same = actor.user_id.as_str() == user_id
+                || self.same_person_alt.as_deref() == Some(user_id);
+            Box::pin(async move { Ok(same) })
         }
         fn company_lock<'a>(&'a mut self, _a: &'a LegalAuxiliaryActor) -> GovernanceFuture<'a, ()> {
             ok!(())
@@ -1059,6 +1077,51 @@ mod tests {
             "formId":"form-one","formVersion":1
         });
         assert!(run(&mut fake, &actor(&["legal.manage", "legal.read"]), raw).is_ok());
+    }
+
+    #[test]
+    fn form_approve_rejects_same_person_under_an_alternate_user_id() {
+        let mut fake = Fake {
+            form: Some(GovernanceFormRow {
+                created_by: "user-alt".into(),
+                state: "draft".into(),
+                version: 1,
+            }),
+            same_person_alt: Some("user-alt".into()),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"form.approve","reason":"Review complete",
+            "formId":"form-one","formVersion":1
+        });
+        let err = run(&mut fake, &actor(&["legal.manage", "legal.read"]), raw).unwrap_err();
+        assert_eq!(err.code, "LEGAL_INVALID");
+        assert!(fake.committed.is_none());
+    }
+
+    #[test]
+    fn authority_approve_rejects_same_person_under_an_alternate_user_id() {
+        let mut fake = Fake {
+            item: Some(GovernanceItemRow {
+                kind: "contract".into(),
+                state: "approval".into(),
+                version: 2,
+            }),
+            authority: Some(GovernanceAuthorityRow {
+                created_by: "user-alt".into(),
+                state: "proposed".into(),
+                version: 1,
+            }),
+            same_person_alt: Some("user-alt".into()),
+            ..Fake::default()
+        };
+        let raw = json!({
+            "action":"authority.approve","id":"item-one","expectedVersion":2,
+            "reason":"Review complete","authorityId":"authority-one","authorityVersion":1
+        });
+        let err = run(&mut fake, &actor(&["legal.approve", "legal.read"]), raw).unwrap_err();
+        assert_eq!(err.code, "LEGAL_INVALID");
+        assert!(fake.committed.is_none());
     }
 
     #[test]
