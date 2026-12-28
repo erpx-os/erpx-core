@@ -2682,6 +2682,12 @@ pub(crate) fn qualify_creation_readback_matches(
         && current.account_customer_id.as_deref() == Some(qualify.customer_id.trim())
         && current.expected_minor == expected_minor_of(qualify.expected_value.trim())
         && current.close_date == qualify.close_date.trim()
+        && current.quote_id.is_none()
+        && current.quote_version.is_none()
+        && current.sales_id.is_none()
+        && current.sales_version.is_none()
+        && current.reservation_id.is_none()
+        && current.property_id.is_none()
 }
 
 pub fn reassign_key(lead_id: &str, reassign: &LeadReassign) -> String {
@@ -6785,6 +6791,24 @@ mod tests {
             row("qualified", "discovery", Some("customer-1"), 100_000, "2026-12-31", 1);
         assert!(!qualify_creation_readback_matches(
             &receipt, "lead-1", &qualify, &other_close
+        ));
+        let mut quoted = created.clone();
+        quoted.quote_id = Some("quote-1".to_owned());
+        quoted.quote_version = Some(1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &quoted
+        ));
+        let mut sold = created.clone();
+        sold.sales_id = Some("sales-1".to_owned());
+        sold.sales_version = Some(1);
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &sold
+        ));
+        let mut reserved = created.clone();
+        reserved.reservation_id = Some("reservation-1".to_owned());
+        reserved.property_id = Some("property-1".to_owned());
+        assert!(!qualify_creation_readback_matches(
+            &receipt, "lead-1", &qualify, &reserved
         ));
     }
 

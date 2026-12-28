@@ -1977,6 +1977,18 @@ fn http_qualify_lead_mismatched_creation_readback_is_unavailable_and_retryable()
         ),
         created.replace("\"expected_minor\":1250000", "\"expected_minor\":1250001"),
         created.replace("\"close_date\":\"2026-12-31\"", "\"close_date\":\"2027-01-31\""),
+        created.replace(
+            "\"close_date\":\"2026-12-31\"",
+            "\"close_date\":\"2026-12-31\",\"quote_id\":\"quote-1\",\"quote_version\":1",
+        ),
+        created.replace(
+            "\"close_date\":\"2026-12-31\"",
+            "\"close_date\":\"2026-12-31\",\"sales_id\":\"sales-1\",\"sales_version\":1",
+        ),
+        created.replace(
+            "\"close_date\":\"2026-12-31\"",
+            "\"close_date\":\"2026-12-31\",\"reservation_id\":\"reservation-1\",\"property_id\":\"property-1\"",
+        ),
     ] {
         let rec = PostRec::new_with_get(200, &body, 200, &readback);
         let port = http_post(rec.clone());

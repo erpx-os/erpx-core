@@ -2971,6 +2971,34 @@ fn bound_order_status(
     Ok(command)
 }
 
+fn cancel_event_ok(
+    items: &[OrderEvent],
+    done: &OrderCommand,
+    reason: &str,
+    key: &str,
+    user: Option<&str>,
+) -> bool {
+    let mut found = items
+        .iter()
+        .filter(|event| event.version == done.version && event.action == "cancel");
+    let Some(event) = found.next() else {
+        return false;
+    };
+    if found.next().is_some() {
+        return false;
+    }
+    let actor_ok = match user {
+        None => true,
+        Some(user) => event.actor_id == user,
+    };
+    event.id == format!("mfg-event-{key}")
+        && event.order_id == done.id
+        && event.status == "cancelled"
+        && event.reason == reason.trim()
+        && !event.actor_id.trim().is_empty()
+        && actor_ok
+}
+
 fn bound_production_status(
     body: &str,
     id: &str,
@@ -5403,7 +5431,26 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             });
             let suffix = format!("/manufacturing/orders/{}/cancel", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            bound_order_status(&reply.body, id, expected_version, "cancelled")
+            let done = bound_order_status(&reply.body, id, expected_version, "cancelled")?;
+            let events_suffix = format!("/production/orders/{}/events", escape(id));
+            let stored = self.get(&events_suffix)?;
+            let data = data_of(&stored.body)?;
+            let rows = data.as_array().ok_or_else(|| {
+                ManufacturingError::Unavailable("missing events list".to_owned())
+            })?;
+            let items = order_events_of(rows)?;
+            let mismatch = || {
+                ManufacturingError::Unavailable(
+                    "work order command result does not match the submitted change".to_owned(),
+                )
+            };
+            if items.iter().any(|event| event.order_id != id) {
+                return Err(mismatch());
+            }
+            if !cancel_event_ok(&items, &done, reason, key, self.context_user.as_deref()) {
+                return Err(mismatch());
+            }
+            Ok(done)
         })
     }
 
@@ -7355,6 +7402,127 @@ mod tests {
         let done = run(port(jr_body).scrap_order("ord1", 3, "qc failed batch", "key-oscrap-2002"))
             .expect("scrap with journal");
         assert_eq!(done.journal_id.as_deref(), Some("jr9"));
+    }
+
+    fn stored_cancel_body(key: &str, actor: &str, reason: &str) -> String {
+        format!(
+            r#"{{"data":[{{"id":"mfg-event-{key}","order_id":"ord1","version":3,"action":"cancel","actor_id":"{actor}","reason":"{reason}","status":"cancelled","created_at":10}}],"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn cancel_order_posts_then_rereads_persisted_event() {
+        let ack = |body: String| {
+            Ok(TransportResponse {
+                status: 200,
+                body,
+            })
+        };
+        let receipt = r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#.to_owned();
+        let stored = stored_cancel_body("key-cancel-3001", "user1", "plan changed");
+        let cancel_port = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![ack(receipt), ack(stored)]),
+        )
+        .with_context_user("user1");
+        let done = run(cancel_port.cancel_order("ord1", 2, "  plan changed  ", "key-cancel-3001"))
+            .expect("persisted cancel");
+        assert_eq!(done.id, "ord1");
+        assert_eq!(done.status, "cancelled");
+        assert_eq!(done.version, 3);
+        assert_eq!(done.journal_id, None);
+        let calls = cancel_port.transport.calls();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[1].0.contains("/production/orders/ord1/events"));
+    }
+
+    #[test]
+    fn cancel_order_unverified_when_stored_actor_differs() {
+        let ack = |body: String| {
+            Ok(TransportResponse {
+                status: 200,
+                body,
+            })
+        };
+        let receipt = r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":"jr3"},"context":{}}"#.to_owned();
+        let stored = stored_cancel_body("key-cancel-3002", "user2", "plan changed");
+        let cancel_port = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![ack(receipt), ack(stored)]),
+        )
+        .with_context_user("user1");
+        let err = run(cancel_port.cancel_order("ord1", 2, "plan changed", "key-cancel-3002"))
+            .expect_err("foreign stored actor must fail");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
+        assert_eq!(cancel_port.transport.calls().len(), 2);
+    }
+
+    #[test]
+    fn cancel_order_unverified_when_persisted_event_missing() {
+        let ack = |body: String| {
+            Ok(TransportResponse {
+                status: 200,
+                body,
+            })
+        };
+        let receipt = r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#.to_owned();
+        let stored = r#"{"data":[{"id":"evt-2","order_id":"ord1","version":2,"action":"reserve","actor_id":"user1","reason":"reserve materials","status":"reserved","created_at":9}],"context":{}}"#.to_owned();
+        let cancel_port = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![ack(receipt), ack(stored)]),
+        );
+        let err = run(cancel_port.cancel_order("ord1", 2, "plan changed", "key-cancel-3003"))
+            .expect_err("missing persisted cancel event must fail");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
+        assert_eq!(cancel_port.transport.calls().len(), 2);
+    }
+
+    #[test]
+    fn cancel_order_rejects_wrong_receipt_without_readback() {
+        let wrong = r#"{"data":{"id":"ord1","status":"in_progress","version":3,"journalId":null},"context":{}}"#;
+        let cancel_port = port(wrong);
+        let err = run(cancel_port.cancel_order("ord1", 2, "plan changed", "key-cancel-3004"))
+            .expect_err("wrong cancel receipt must fail");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
+        let scripted = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            Scripted::new(vec![Ok(TransportResponse {
+                status: 200,
+                body: wrong.to_owned(),
+            })]),
+        );
+        let err = run(scripted.cancel_order("ord1", 2, "plan changed", "key-cancel-3004"))
+            .expect_err("wrong cancel receipt must fail before readback");
+        assert_eq!(
+            err,
+            ManufacturingError::Unavailable(
+                "work order command result does not match the submitted change".to_owned()
+            )
+        );
+        assert_eq!(scripted.transport.calls().len(), 1);
     }
 
     #[test]

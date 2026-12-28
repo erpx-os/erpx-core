@@ -3865,6 +3865,89 @@ fn down_port() -> (HttpManufacturingPort<Rec>, Rec) {
     (port, rec)
 }
 
+#[derive(Clone)]
+struct SeqRec {
+    log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    replies: Arc<Mutex<Vec<(u16, String)>>>,
+}
+
+impl SeqRec {
+    fn new(replies: Vec<(u16, &str)>) -> Self {
+        Self {
+            log: Arc::new(Mutex::new(Vec::new())),
+            replies: Arc::new(Mutex::new(
+                replies
+                    .into_iter()
+                    .map(|(status, body)| (status, body.to_owned()))
+                    .collect(),
+            )),
+        }
+    }
+
+    fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
+        self.log.lock().expect("log lock").clone()
+    }
+
+    fn next_reply(&self) -> Result<TransportResponse, String> {
+        let mut replies = self.replies.lock().expect("replies lock");
+        if replies.is_empty() {
+            return Err("no scripted reply".to_owned());
+        }
+        let (status, body) = replies.remove(0);
+        Ok(TransportResponse { status, body })
+    }
+
+    fn log_call(&self, tag: String, url: &str, headers: &[(String, String)]) {
+        self.log
+            .lock()
+            .expect("log lock")
+            .push((tag, url.to_owned(), headers.to_vec()));
+    }
+}
+
+impl Transport for SeqRec {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log_call("GET".to_owned(), url, headers);
+        self.next_reply()
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log_call(format!("POST {body}"), url, headers);
+        self.next_reply()
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log_call(format!("PATCH {body}"), url, headers);
+        self.next_reply()
+    }
+}
+
+fn seq_http(transport: SeqRec) -> HttpManufacturingPort<SeqRec> {
+    HttpManufacturingPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![
+            ("host".to_owned(), "acme.jesadakorn.com".to_owned()),
+            (
+                "x-erpx-context-company".to_owned(),
+                "stale".to_owned(),
+            ),
+        ],
+        transport,
+    )
+    .with_context(ctx())
+}
+
 fn spec_draft() -> CreateSpec {
     CreateSpec {
         name: "Widget A".to_owned(),
@@ -4289,9 +4372,17 @@ fn http_review_recommendation_denies_foreign_scoped_reply() {
 
 #[test]
 fn http_cancel_order_write_paths() {
-    let (port, rec) = ok_port(
-        r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#,
-    );
+    let rec = SeqRec::new(vec![
+        (
+            200,
+            r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"data":[{"id":"mfg-event-key-ocancel-1001","order_id":"ord1","version":3,"action":"cancel","actor_id":"planner1","reason":"plan changed","status":"cancelled","created_at":10}],"context":{}}"#,
+        ),
+    ]);
+    let port = seq_http(rec.clone());
     let done = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-1001"))
         .expect("cancel order");
     assert_eq!(done.id, "ord1");
@@ -4299,7 +4390,7 @@ fn http_cancel_order_write_paths() {
     assert_eq!(done.version, 3);
     assert_eq!(done.journal_id, None);
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
     assert!(calls[0].0.starts_with("POST "));
     assert!(calls[0].0.contains(r#""expectedVersion":2"#));
     assert!(calls[0].0.contains(r#""reason":"plan changed""#));
@@ -4308,6 +4399,11 @@ fn http_cancel_order_write_paths() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/manufacturing/orders/ord1/cancel"
     );
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some("key-ocancel-1001"));
+    assert_eq!(calls[1].0, "GET");
+    assert_eq!(
+        calls[1].1,
+        "http://127.0.0.1:4100/api/v1/holdings/acme/production/orders/ord1/events"
+    );
     let (port, rec) = err_port(422, "VALIDATION", "order already started");
     let err = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-1002"))
         .expect_err("422 must fail");
@@ -4341,16 +4437,49 @@ fn http_cancel_order_write_paths() {
         ManufacturingError::Invalid("work order id is required".to_owned())
     );
     assert!(rec.calls().is_empty());
-    let (port, rec) = ok_port(
-        r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":"jr7"},"context":{}}"#,
-    );
+    let rec = SeqRec::new(vec![
+        (
+            200,
+            r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":"jr7"},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"data":[{"id":"mfg-event-key-ocancel-1006","order_id":"ord1","version":4,"action":"cancel","actor_id":"planner1","reason":"released run abandoned","status":"cancelled","created_at":11}],"context":{}}"#,
+        ),
+    ]);
+    let port = seq_http(rec.clone());
     let done = run(port.cancel_order("ord1", 3, "released run abandoned", "key-ocancel-1006"))
         .expect("released cancel order");
     assert_eq!(done.id, "ord1");
     assert_eq!(done.status, "cancelled");
     assert_eq!(done.version, 4);
     assert_eq!(done.journal_id.as_deref(), Some("jr7"));
-    assert_eq!(rec.calls().len(), 1);
+    assert_eq!(rec.calls().len(), 2);
+}
+
+#[test]
+fn http_cancel_order_unverified_when_stored_reason_differs() {
+    let rec = SeqRec::new(vec![
+        (
+            200,
+            r#"{"data":{"id":"ord1","status":"cancelled","version":3,"journalId":null},"context":{}}"#,
+        ),
+        (
+            200,
+            r#"{"data":[{"id":"mfg-event-key-ocancel-2001","order_id":"ord1","version":3,"action":"cancel","actor_id":"planner1","reason":"other reason","status":"cancelled","created_at":10}],"context":{}}"#,
+        ),
+    ]);
+    let port = seq_http(rec.clone());
+    let err = run(port.cancel_order("ord1", 2, "plan changed", "key-ocancel-2001"))
+        .expect_err("stored reason mismatch must fail");
+    assert_eq!(
+        err,
+        ManufacturingError::Unavailable(
+            "work order command result does not match the submitted change".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(rec.calls().len(), 2);
 }
 
 #[test]
