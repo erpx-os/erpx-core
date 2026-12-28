@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
 use crate::screens::{
-    View, error_line, fail_block, mint_key, org_changed, retryable, scoped_stamp, view,
+    View, error_line, fail_block, mint_key, org_changed, refreshable, retryable, scoped_stamp,
+    view,
 };
 use crate::tickets::format_day;
 
@@ -121,6 +122,10 @@ fn bad_view() -> CustomerError {
 
 fn bad_result() -> CustomerError {
     CustomerError::Unavailable("invalid contact note result".into())
+}
+
+fn stale_change_error() -> CustomerError {
+    CustomerError::Conflict("Refresh the contact note before changing it.".into())
 }
 
 fn valid_id(value: &str) -> bool {
@@ -485,10 +490,18 @@ pub fn note_create_view_for(
     result: Option<&Result<Option<NoteResult>, CustomerError>>,
 ) -> NoteCreateView {
     if let Some(intent) = intent {
-        let _ = intent;
         return match result {
             None => NoteCreateView::Sending,
-            Some(Ok(Some(outcome))) => NoteCreateView::Recorded(outcome.clone()),
+            Some(Ok(Some(outcome))) => {
+                if outcome.id == format!("contact-{}", intent.key)
+                    && outcome.version == 1
+                    && outcome.status == "active"
+                {
+                    NoteCreateView::Recorded(outcome.clone())
+                } else {
+                    NoteCreateView::Failed(bad_result())
+                }
+            }
             Some(Ok(None)) => NoteCreateView::Sending,
             Some(Err(error)) => NoteCreateView::Failed(error.clone()),
         };
@@ -522,18 +535,31 @@ pub fn note_change_view_for(
     result: Option<&Result<Option<NoteResult>, CustomerError>>,
 ) -> NoteChangeView {
     if let Some(intent) = intent {
-        if intent.input.id == note.id && intent.input.expected_version == note.version {
-            return match result {
-                None => NoteChangeView::Sending,
-                Some(Ok(Some(outcome))) => {
-                    if outcome.id == note.id {
-                        NoteChangeView::Recorded(outcome.clone())
-                    } else {
-                        NoteChangeView::Failed(bad_result())
+        if intent.input.id == note.id {
+            if intent.input.expected_version == note.version {
+                return match result {
+                    None => NoteChangeView::Sending,
+                    Some(Ok(Some(outcome))) => {
+                        if outcome.id == note.id {
+                            NoteChangeView::Recorded(outcome.clone())
+                        } else {
+                            NoteChangeView::Failed(bad_result())
+                        }
                     }
+                    Some(Ok(None)) => NoteChangeView::Sending,
+                    Some(Err(error)) => NoteChangeView::Failed(error.clone()),
+                };
+            }
+            return match result {
+                Some(Ok(Some(outcome)))
+                    if outcome.id == note.id
+                        && outcome.version == intent.input.expected_version + 1 =>
+                {
+                    NoteChangeView::Recorded(outcome.clone())
                 }
-                Some(Ok(None)) => NoteChangeView::Sending,
+                Some(Ok(Some(_))) => NoteChangeView::Failed(bad_result()),
                 Some(Err(error)) => NoteChangeView::Failed(error.clone()),
+                _ => NoteChangeView::Failed(stale_change_error()),
             };
         }
         return NoteChangeView::Hidden;
@@ -543,6 +569,13 @@ pub fn note_change_view_for(
     } else {
         NoteChangeView::Hidden
     }
+}
+
+pub fn notes_revoked(create: &NoteCreateView, changes: &[NoteChangeView]) -> bool {
+    matches!(create, NoteCreateView::Failed(CustomerError::Unauthorized))
+        || changes
+            .iter()
+            .any(|change| matches!(change, NoteChangeView::Failed(CustomerError::Unauthorized)))
 }
 
 pub fn note_create_key() -> Option<String> {
@@ -682,7 +715,7 @@ fn create_section(
                                 "Try again"
                             }
                         }
-                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                        if refreshable(error) {
                             button {
                                 class: "cus-btn cus-btn-ghost",
                                 type: "button",
@@ -821,7 +854,7 @@ fn change_section(
                                 "Try again"
                             }
                         }
-                        if matches!(error, CustomerError::Conflict(_) | CustomerError::Invalid(_)) {
+                        if refreshable(error) {
                             button {
                                 class: "cus-btn cus-btn-ghost",
                                 type: "button",
@@ -1063,6 +1096,15 @@ pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Elemen
                     (note.clone(), state, hist_open)
                 })
                 .collect();
+            let change_states: Vec<NoteChangeView> =
+                rows.iter().map(|row| row.1.clone()).collect();
+            if notes_revoked(&create_state, &change_states) {
+                return rsx! {
+                    div { class: "cus-notes",
+                        {fail_block(&CustomerError::Unauthorized, refresh)}
+                    }
+                };
+            }
             let chan_now = chan.read().clone();
             let when_now = when.read().clone();
             let draft_now = draft.read().clone();
@@ -1691,7 +1733,7 @@ mod tests {
             NoteCreateView::Sending
         );
         let recorded = NoteResult {
-            id: "contact-2".to_owned(),
+            id: format!("contact-{KEY}"),
             version: 1,
             status: "active".to_owned(),
         };
@@ -1701,7 +1743,32 @@ mod tests {
                 Some(&create_intent),
                 Some(&Ok(Some(recorded.clone())))
             ),
-            NoteCreateView::Recorded(recorded)
+            NoteCreateView::Recorded(recorded.clone())
+        );
+        let failed = NoteCreateView::Failed(CustomerError::Unavailable(
+            "invalid contact note result".to_owned(),
+        ));
+        let mut wrong_id = recorded.clone();
+        wrong_id.id = "contact-2".to_owned();
+        assert_eq!(
+            note_create_view_for(true, Some(&create_intent), Some(&Ok(Some(wrong_id)))),
+            failed
+        );
+        let mut wrong_version = recorded.clone();
+        wrong_version.version = 2;
+        assert_eq!(
+            note_create_view_for(
+                true,
+                Some(&create_intent),
+                Some(&Ok(Some(wrong_version)))
+            ),
+            failed
+        );
+        let mut wrong_status = recorded;
+        wrong_status.status = "archived".to_owned();
+        assert_eq!(
+            note_create_view_for(true, Some(&create_intent), Some(&Ok(Some(wrong_status)))),
+            failed
         );
         let mut note = sample_view().notes[0].clone();
         assert_eq!(
@@ -1741,8 +1808,166 @@ mod tests {
         stale.input.expected_version = 99;
         assert_eq!(
             note_change_view_for(&note, true, Some(&stale), None),
+            NoteChangeView::Failed(CustomerError::Conflict(
+                "Refresh the contact note before changing it.".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn archive_stale_attempt_refused_and_other_note_intent_hidden() {
+        let intent = NoteChangeIntent {
+            input: change_input(),
+            key: KEY.to_owned(),
+        };
+        assert_eq!(intent.input.action, "archive");
+        let mut moved = sample_view().notes[0].clone();
+        moved.version = 3;
+        moved.status = "archived".to_owned();
+        moved.can_change = false;
+        let stale = NoteChangeView::Failed(CustomerError::Conflict(
+            "Refresh the contact note before changing it.".to_owned(),
+        ));
+        assert_eq!(
+            note_change_view_for(&moved, true, Some(&intent), None),
+            stale
+        );
+        assert_eq!(
+            note_change_view_for(&moved, false, Some(&intent), None),
+            stale
+        );
+        assert!(!crate::screens::retryable(&CustomerError::Conflict(
+            "Refresh the contact note before changing it.".to_owned()
+        )));
+        assert!(crate::screens::refreshable(&CustomerError::Conflict(
+            "Refresh the contact note before changing it.".to_owned()
+        )));
+        assert_eq!(
+            note_change_view_for(
+                &moved,
+                true,
+                Some(&intent),
+                Some(&Err(CustomerError::Conflict(
+                    "Refresh the Customer 360 record before recording a note.".to_owned()
+                )))
+            ),
+            NoteChangeView::Failed(CustomerError::Conflict(
+                "Refresh the Customer 360 record before recording a note.".to_owned()
+            ))
+        );
+        assert_eq!(
+            note_change_view_for(
+                &moved,
+                true,
+                Some(&intent),
+                Some(&Err(CustomerError::Unauthorized))
+            ),
+            NoteChangeView::Failed(CustomerError::Unauthorized)
+        );
+        let ours = NoteResult {
+            id: "contact-1".to_owned(),
+            version: 3,
+            status: "archived".to_owned(),
+        };
+        assert_eq!(
+            note_change_view_for(&moved, true, Some(&intent), Some(&Ok(Some(ours.clone())))),
+            NoteChangeView::Recorded(ours)
+        );
+        let mut other = intent.clone();
+        other.input.id = "contact-9".to_owned();
+        assert_eq!(
+            note_change_view_for(&moved, true, Some(&other), None),
             NoteChangeView::Hidden
         );
+        assert_eq!(
+            note_change_view_for(&moved, true, None, None),
+            NoteChangeView::Hidden
+        );
+    }
+
+    #[test]
+    fn http_change_archive_stale_conflict_maps_to_conflict() {
+        let rec = Rec::default();
+        rec.push(
+            409,
+            &err_body("Refresh the Customer 360 record before recording a note."),
+        );
+        let error = run(port(rec.clone()).change_note(&change_input(), KEY))
+            .expect_err("stale archive");
+        assert_eq!(
+            error,
+            CustomerError::Conflict(
+                "Refresh the Customer 360 record before recording a note.".to_owned()
+            )
+        );
+        assert!(!crate::screens::retryable(&error));
+        assert!(crate::screens::refreshable(&error));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["action"], "archive");
+        assert_eq!(sent["expectedVersion"], 2);
+    }
+
+    #[test]
+    fn notes_revoked_only_on_unauthorized_write_rejection() {
+        let ready = NoteCreateView::Ready;
+        let hidden = vec![NoteChangeView::Hidden];
+        assert!(!notes_revoked(&ready, &hidden));
+        assert!(!notes_revoked(
+            &NoteCreateView::Failed(CustomerError::Unavailable("down".to_owned())),
+            &hidden
+        ));
+        assert!(notes_revoked(
+            &NoteCreateView::Failed(CustomerError::Unauthorized),
+            &hidden
+        ));
+        assert!(notes_revoked(
+            &ready,
+            &[NoteChangeView::Failed(CustomerError::Unauthorized)]
+        ));
+        assert!(!notes_revoked(
+            &ready,
+            &[NoteChangeView::Failed(CustomerError::Unavailable(
+                "down".to_owned()
+            ))]
+        ));
+    }
+
+    #[test]
+    fn stale_intent_unauthorized_through_local_change_view_revokes_notes() {
+        let intent = NoteChangeIntent {
+            input: change_input(),
+            key: KEY.to_owned(),
+        };
+        let mut moved = sample_view().notes[0].clone();
+        moved.version = 3;
+        let denied = Err(CustomerError::Unauthorized);
+        let view = local_change_view(&moved, true, Some(&intent), None, Some(&denied));
+        assert_eq!(view, NoteChangeView::Failed(CustomerError::Unauthorized));
+        assert!(notes_revoked(&NoteCreateView::Ready, &[view]));
+        let invalid = CustomerError::Invalid("draft".to_owned());
+        let masked = local_change_view(
+            &moved,
+            true,
+            Some(&intent),
+            Some(&invalid),
+            Some(&denied),
+        );
+        assert_eq!(
+            masked,
+            NoteChangeView::Failed(CustomerError::Invalid("draft".to_owned()))
+        );
+        assert!(!notes_revoked(&NoteCreateView::Ready, &[masked]));
+        let closed = local_change_view(
+            &moved,
+            false,
+            Some(&intent),
+            Some(&invalid),
+            Some(&denied),
+        );
+        assert_eq!(closed, NoteChangeView::Failed(CustomerError::Unauthorized));
+        assert!(notes_revoked(&NoteCreateView::Ready, &[closed]));
     }
 
     #[test]

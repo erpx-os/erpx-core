@@ -108,6 +108,7 @@ webpki-roots.workspace = true
 
 [dev-dependencies]
 erpx-client = { path = "../client" }
+erpx-customer-product-ui = { path = "../../products/customer/ui" }
 erpx-forms-product-ui = { path = "../../products/forms/ui" }
 tracing.workspace = true
 bytes.workspace = true

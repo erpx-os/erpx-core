@@ -90,6 +90,19 @@ fn revoked_epoch(revoked: bool) -> &'static str {
     if revoked { "revoked" } else { "live" }
 }
 
+fn timeline_revoked(load: &TimelineLoad) -> bool {
+    access_revoked(load.more_error.as_ref())
+}
+
+fn sticky_revoked(sticky: bool, record: Option<&Result<TimelineLoad, CustomerError>>) -> bool {
+    match record {
+        Some(Err(CustomerError::Unauthorized)) => true,
+        Some(Ok(load)) if timeline_revoked(load) => true,
+        Some(Ok(_)) => false,
+        _ => sticky,
+    }
+}
+
 fn join_bits(parts: &[&str]) -> String {
     parts
         .iter()
@@ -821,6 +834,9 @@ fn timeline_section(
     retry: Callback<()>,
     load_more: Callback<()>,
 ) -> Element {
+    if timeline_revoked(load) {
+        return fail_block(load.more_error.as_ref().expect("revoked load"), retry);
+    }
     match &load.detail {
         Some(detail) => rsx! {
             {timeline_detail(detail, source, on_source)}
@@ -2611,6 +2627,7 @@ pub fn CustomerRecord(
     let want = id.clone();
     let mut tl_pages = use_signal(|| 1u32);
     let mut tl_source = use_signal(|| None::<String>);
+    let mut record_revoked = use_signal(|| false);
     let record = use_resource(move || {
         let want = want.clone();
         async move {
@@ -2698,6 +2715,8 @@ pub fn CustomerRecord(
             next_tl_pages.set(1);
             let mut next_tl_source = tl_source;
             next_tl_source.set(None);
+            let mut next_revoked = record_revoked;
+            next_revoked.set(false);
         }
     }
     let fresh_record = match (*got).as_ref() {
@@ -2729,10 +2748,12 @@ pub fn CustomerRecord(
         r.restart();
     });
     let stamp = scoped_stamp(&port);
-    let epoch = revoked_epoch(matches!(
-        fresh_record,
-        Some(Err(CustomerError::Unauthorized))
-    ));
+    let seen_revoked = sticky_revoked(*record_revoked.read(), fresh_record);
+    if seen_revoked != *record_revoked.read() {
+        let mut next_revoked = record_revoked;
+        next_revoked.set(seen_revoked);
+    }
+    let epoch = revoked_epoch(seen_revoked);
     rsx! {
         div { class: "cus-root",
             style { "{CSS}" }
@@ -6092,6 +6113,50 @@ mod tests {
         assert_eq!(revoked_epoch(true), "revoked");
         assert_eq!(revoked_epoch(false), "live");
         assert_ne!(revoked_epoch(true), revoked_epoch(false));
+    }
+
+    #[test]
+    fn sticky_revoked_survives_mid_pagination_reload() {
+        let revoked = TimelineLoad {
+            detail: None,
+            more_error: Some(CustomerError::Unauthorized),
+        };
+        assert!(timeline_revoked(&revoked));
+        assert!(!timeline_revoked(&TimelineLoad {
+            detail: None,
+            more_error: Some(CustomerError::Unavailable("down".to_owned())),
+        }));
+        assert!(!timeline_revoked(&TimelineLoad {
+            detail: None,
+            more_error: None,
+        }));
+        assert!(sticky_revoked(false, Some(&Ok(revoked.clone()))));
+        assert!(sticky_revoked(true, None));
+        assert!(sticky_revoked(
+            true,
+            Some(&Err(CustomerError::Unavailable("down".to_owned())))
+        ));
+        assert!(!sticky_revoked(
+            true,
+            Some(&Ok(TimelineLoad {
+                detail: None,
+                more_error: None,
+            }))
+        ));
+        assert!(!sticky_revoked(
+            true,
+            Some(&Ok(TimelineLoad {
+                detail: None,
+                more_error: Some(CustomerError::Unavailable("down".to_owned())),
+            }))
+        ));
+        assert!(sticky_revoked(
+            false,
+            Some(&Err(CustomerError::Unauthorized))
+        ));
+        assert!(!sticky_revoked(false, None));
+        assert_eq!(revoked_epoch(sticky_revoked(true, None)), "revoked");
+        assert_eq!(revoked_epoch(sticky_revoked(false, None)), "live");
     }
 
     #[derive(Clone, PartialEq, Props)]

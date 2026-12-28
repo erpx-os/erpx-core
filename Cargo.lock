@@ -3112,6 +3112,7 @@ dependencies = [
  "erpx-crm-server",
  "erpx-customer-360-server",
  "erpx-customer-authority-server",
+ "erpx-customer-product-ui",
  "erpx-ecommerce-server",
  "erpx-field-service-server",
  "erpx-files-server",
