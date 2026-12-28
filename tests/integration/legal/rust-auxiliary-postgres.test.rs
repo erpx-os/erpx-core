@@ -5,6 +5,7 @@
 mod fixture;
 
 use erpx_legal_server::public::auxiliary::*;
+use erpx_legal_server::public::legal_signing_http::execute_signing;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderName, HeaderValue, StatusCode, body::to_bytes, header,
 };
@@ -2224,6 +2225,134 @@ async fn catchall_reads_keep_permissions_scope_and_audits() {
         )
         .await
         .unwrap_err();
+        assert_eq!(code(hidden), "NOT_FOUND");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn signing_decline_is_terminal_then_replacement_envelope_executes() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        seed(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO legal_approvals(item_id,cycle,document_id,document_hash,signers,reviewer_id,decision,created_at) \
+             VALUES('matter-open',1,'doc-review','approvedhash','[]'::jsonb,'user-two','approved',1000); \
+             INSERT INTO legal_executed_copies(id,item_id,document_id,approved_cycle,approved_document_id,approved_hash,executed_hash,metadata,state,imported_by,imported_at,version) \
+             VALUES('copy-one','matter-open','doc-archive',1,'doc-review','approvedhash','executedhash','{\"signed\":true}','pending_review','user-two',1000,1); \
+             INSERT INTO legal_executed_reviews(id,executed_copy_id,item_version,decision,checks,reason,reviewer_id,created_at) \
+             VALUES('copy-review-one','copy-one',1,'changes_required','{\"contentMatches\":true}','Check pages','user-one',1001); \
+             INSERT INTO legal_envelopes(id,item_id,document_id,document_hash,approved_version,state,consent,expires_at,created_by,created_at) \
+             VALUES('envelope-one','matter-open','doc-review','approvedhash',1,'sent','recorded',2000,'user-one',1000); \
+             INSERT INTO legal_signers(envelope_id,user_id,ordinal,state) VALUES('envelope-one','user-two',1,'pending'),('envelope-one','user-three',2,'pending');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let signer = || actor("user-two", "legal_manager", &["legal.read"]);
+        let checksum_before: String = sqlx::query_scalar("SELECT checksum FROM legal_documents WHERE id='doc-review'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(checksum_before.len(), 64);
+        let decline_one = json!({
+            "action": "signing.decline",
+            "id": "matter-open",
+            "expectedVersion": 1,
+            "envelopeId": "envelope-one",
+            "reason": "Terms do not match the approved draft"
+        });
+        let foreign = execute_signing(&pool, &manager(), &key("decline-foreign"), "decline-foreign-request", &decline_one, 1_500).await.unwrap_err();
+        assert_eq!(code(foreign), "LEGAL_SIGNER");
+        let declined = execute_signing(&pool, &signer(), &key("decline-one"), "decline-one-request", &decline_one, 1_500).await.unwrap();
+        assert_eq!(declined["id"], "matter-open");
+        assert_eq!(declined["version"], 2);
+        let replayed = execute_signing(&pool, &signer(), &key("decline-one"), "decline-one-request", &decline_one, 1_500).await.unwrap();
+        assert_eq!(replayed, declined);
+        let envelope_state: String = sqlx::query_scalar("SELECT state FROM legal_envelopes WHERE id='envelope-one'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(envelope_state, "declined");
+        let signer_state: String = sqlx::query_scalar("SELECT state FROM legal_signers WHERE envelope_id='envelope-one' AND user_id='user-two'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(signer_state, "declined");
+        let remaining_state: String = sqlx::query_scalar("SELECT state FROM legal_signers WHERE envelope_id='envelope-one' AND user_id='user-three'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(remaining_state, "pending");
+        let item_state: String = sqlx::query_scalar("SELECT state FROM legal_items WHERE id='matter-open'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(item_state, "open");
+        let version: i64 = sqlx::query_scalar("SELECT version::bigint FROM legal_items WHERE id='matter-open'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(version, 2);
+        let note: String = sqlx::query_scalar("SELECT note FROM legal_events WHERE item_id='matter-open' AND action='signing.decline'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(note, "Terms do not match the approved draft");
+        let other = actor("user-three", "legal_manager", &["legal.read"]);
+        let decline_other = json!({
+            "action": "signing.decline",
+            "id": "matter-open",
+            "expectedVersion": 2,
+            "envelopeId": "envelope-one",
+            "reason": "Remaining signer rejects the same terms"
+        });
+        let terminal = execute_signing(&pool, &other, &key("decline-other"), "decline-other-request", &decline_other, 1_550).await.unwrap_err();
+        assert_eq!(code(terminal), "LEGAL_ENVELOPE_STATE");
+        let decline_repeat = json!({
+            "action": "signing.decline",
+            "id": "matter-open",
+            "expectedVersion": 2,
+            "envelopeId": "envelope-one",
+            "reason": "Terms do not match the approved draft"
+        });
+        let repeat = execute_signing(&pool, &signer(), &key("decline-repeat"), "decline-repeat-request", &decline_repeat, 1_550).await.unwrap_err();
+        assert_eq!(code(repeat), "LEGAL_ENVELOPE_STATE");
+        let events: i64 = sqlx::query_scalar("SELECT count(*) FROM legal_events WHERE item_id='matter-open' AND action='signing.decline'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(events, 1);
+        let receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE operation='legal.signing.decline'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(receipts, 1);
+        sqlx::raw_sql(
+            "INSERT INTO legal_envelopes(id,item_id,document_id,document_hash,approved_version,state,consent,expires_at,created_by,created_at) \
+             VALUES('envelope-two','matter-open','doc-review','approvedhash',1,'sent','recorded',2000,'user-one',1600); \
+             INSERT INTO legal_signers(envelope_id,user_id,ordinal,state) VALUES('envelope-two','user-two',1,'pending');",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let decline_two = json!({
+            "action": "signing.decline",
+            "id": "matter-open",
+            "expectedVersion": 2,
+            "envelopeId": "envelope-two",
+            "reason": "Replacement terms superseded the draft"
+        });
+        let replaced = execute_signing(&pool, &signer(), &key("decline-two"), "decline-two-request", &decline_two, 1_700).await.unwrap();
+        assert_eq!(replaced["version"], 3);
+        let replacement_state: String = sqlx::query_scalar("SELECT state FROM legal_envelopes WHERE id='envelope-two'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(replacement_state, "declined");
+        let replacement_signer: String = sqlx::query_scalar("SELECT state FROM legal_signers WHERE envelope_id='envelope-two' AND user_id='user-two'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(replacement_signer, "declined");
+        let late_sign = json!({
+            "action": "signing.sign",
+            "id": "matter-open",
+            "expectedVersion": 3,
+            "envelopeId": "envelope-two"
+        });
+        let late = execute_signing(&pool, &signer(), &key("sign-late"), "sign-late-request", &late_sign, 1_750).await.unwrap_err();
+        assert_eq!(code(late), "LEGAL_ENVELOPE_STATE");
+        let document_hash: String = sqlx::query_scalar("SELECT document_hash FROM legal_envelopes WHERE id='envelope-two'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(document_hash, "approvedhash");
+        let first_hash: String = sqlx::query_scalar("SELECT document_hash FROM legal_envelopes WHERE id='envelope-one'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(first_hash, "approvedhash");
+        let checksum: String = sqlx::query_scalar("SELECT checksum FROM legal_documents WHERE id='doc-review'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(checksum, checksum_before);
+        let final_version: i64 = sqlx::query_scalar("SELECT version::bigint FROM legal_items WHERE id='matter-open'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(final_version, 3);
+        let final_events: i64 = sqlx::query_scalar("SELECT count(*) FROM legal_events WHERE item_id='matter-open' AND action='signing.decline'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(final_events, 2);
+        let final_receipts: i64 = sqlx::query_scalar("SELECT count(*) FROM command_receipts WHERE operation='legal.signing.decline'").fetch_one(pool.raw()).await.unwrap();
+        assert_eq!(final_receipts, 2);
+        let copies = read(&pool, manager(), LegalAuxiliaryRead::ExecutedCopies { item_id: "matter-open".into() }).await.unwrap();
+        assert_eq!(copies.as_array().unwrap().len(), 1);
+        assert_eq!(copies[0]["approved_document_id"], "doc-review");
+        assert_eq!(copies[0]["document_id"], "doc-archive");
+        assert_eq!(copies[0]["approved_hash"], "approvedhash");
+        assert_eq!(copies[0]["executed_hash"], "executedhash");
+        assert_eq!(copies[0]["metadata"]["signed"], true);
+        assert_eq!(copies[0]["reviews"][0]["decision"], "changes_required");
+        let none = read(&pool, manager(), LegalAuxiliaryRead::ExecutedCopies { item_id: "matter-archive".into() }).await.unwrap();
+        assert_eq!(none.as_array().unwrap().len(), 0);
+        let hidden = read(&pool, signer(), LegalAuxiliaryRead::ExecutedCopies { item_id: "contract-secret".into() }).await.unwrap_err();
         assert_eq!(code(hidden), "NOT_FOUND");
     })
     .await;

@@ -20792,34 +20792,40 @@ async fn assemble_checked(
                         .cloned();
                     #[cfg(not(feature = "files-scan-worker"))]
                     let legal_local_store = None;
-                    if let Ok(Some(original)) =
-                        crate::files_object_store::HoldingOriginalStore::from_runtime(
-                            &holding.registration.holding_id,
-                            &attachment_storage_environment,
-                            legal_local_store,
-                            config.profile != Profile::Test,
-                        )
-                    {
-                        legal_download_targets.push(
-                            erpx_legal_server::public::legal_downloads::LegalDownloadHttpTarget {
-                                host: holding.host.clone(),
-                                holding_slug: holding.registration.slug.clone(),
-                                origin: format!("https://{}", holding.host),
-                                backend: Arc::new(crate::legal::LegalDownloadsBackend::new(
-                                    config.policy.clone(),
-                                    Arc::new(FinanceJournalReadScopeHeaders),
-                                    authorizer.clone(),
-                                    crate::legal::LegalConfiguration::new(
-                                        holding.registration.holding_id.clone(),
-                                        holding.registration.slug.clone(),
-                                        company.clone(),
-                                    ),
-                                    Arc::new(SharedClock(clock.clone())),
-                                    Arc::new(crate::legal::FilesLegalByteStore::new(original)),
-                                )),
-                            },
-                        );
-                    }
+                    let legal_byte_store: Arc<
+                        dyn erpx_legal_server::public::legal_downloads::LegalByteStore,
+                    > = match crate::files_object_store::HoldingOriginalStore::from_runtime(
+                        &holding.registration.holding_id,
+                        &attachment_storage_environment,
+                        legal_local_store,
+                        config.profile != Profile::Test,
+                    ) {
+                        Ok(Some(original)) => {
+                            Arc::new(crate::legal::FilesLegalByteStore::new(original))
+                        }
+                        _ => Arc::new(
+                            erpx_legal_server::public::legal_downloads::UnavailableLegalByteStore,
+                        ),
+                    };
+                    legal_download_targets.push(
+                        erpx_legal_server::public::legal_downloads::LegalDownloadHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(crate::legal::LegalDownloadsBackend::new(
+                                config.policy.clone(),
+                                Arc::new(FinanceJournalReadScopeHeaders),
+                                authorizer.clone(),
+                                crate::legal::LegalConfiguration::new(
+                                    holding.registration.holding_id.clone(),
+                                    holding.registration.slug.clone(),
+                                    company.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                                legal_byte_store,
+                            )),
+                        },
+                    );
                 }
                 let legal_portal_product = config.policy.products.iter().find(|product| {
                     product.holding_id == holding.registration.holding_id

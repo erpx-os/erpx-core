@@ -497,11 +497,26 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
     ) -> SigningFuture<'a, ()> {
         Box::pin(async move {
             self.ready().await?;
-            sqlx::query(
-                "UPDATE legal_signers SET state='declined' WHERE envelope_id=$1 AND user_id=$2",
+            let declined = sqlx::query(
+                "UPDATE legal_signers SET state='declined' \
+                 WHERE envelope_id=$1 AND user_id=$2 AND state='pending'",
             )
             .bind(envelope_id)
             .bind(user_id)
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected();
+            if declined != 1 {
+                return Err(conflict(
+                    "LEGAL_ENVELOPE_STATE",
+                    "This envelope is no longer actionable.",
+                )
+                .into());
+            }
+            sqlx::query(
+                "UPDATE legal_envelopes SET state='declined' WHERE id=$1 AND state='sent'",
+            )
+            .bind(envelope_id)
             .execute(&mut *self.connection)
             .await?;
             Ok(())
@@ -809,6 +824,19 @@ mod tests {
         assert!(holding_manager(&actor(None, &["legal.manage"])));
         assert!(!holding_manager(&actor(Some("branch-one"), &["legal.manage"])));
         assert!(!holding_manager(&actor(None, &["legal.read"])));
+    }
+
+    #[test]
+    fn signer_decline_guards_pending_and_declines_the_envelope() {
+        let source = include_str!("postgres_signing.rs");
+        let start = source.find("fn signer_decline<'a>(").expect("decline impl");
+        let rest = &source[start..];
+        let end = rest.find("fn signer_sign<'a>(").expect("sign impl");
+        let decline = &rest[..end];
+        assert!(decline.contains("AND state='pending'"));
+        assert!(decline.contains("rows_affected()"));
+        assert!(decline.contains("UPDATE legal_envelopes SET state='declined'"));
+        assert!(decline.contains("AND state='sent'"));
     }
 
     #[test]

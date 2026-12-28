@@ -12644,11 +12644,21 @@ struct ExecutedReviewRequest {
 }
 
 #[component]
-fn ExecutedSection(port: FormPort, detail: LegalDetail, on_saved: Callback<()>) -> Element {
-    executed_section(port.0, detail, on_saved)
+fn ExecutedSection(
+    port: FormPort,
+    detail: LegalDetail,
+    holding_slug: String,
+    on_saved: Callback<()>,
+) -> Element {
+    executed_section(port.0, detail, holding_slug, on_saved)
 }
 
-fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Callback<()>) -> Element {
+fn executed_section(
+    port: Arc<dyn LegalPort>,
+    detail: LegalDetail,
+    holding_slug: String,
+    on_saved: Callback<()>,
+) -> Element {
     let record = detail.record.clone();
     let eligible = executed_reviewable(&record);
     let mut selected = use_signal(|| None::<String>);
@@ -12891,6 +12901,16 @@ fn executed_section(port: Arc<dyn LegalPort>, detail: LegalDetail, on_saved: Cal
                                     dt { "Signing details" }
                                     dd { "{executed_signing_line(&copy.metadata)}" }
                                 }
+                            }
+                        }
+                        if let Some(href) = executed_document_href(&holding_slug, &copy.approved_document_id) {
+                            p { class: "leg-muted",
+                                a { class: "leg-btn leg-btn-ghost", href: "{href}", "Approved version" }
+                            }
+                        }
+                        if let Some(href) = executed_document_href(&holding_slug, &copy.document_id) {
+                            p { class: "leg-muted",
+                                a { class: "leg-btn leg-btn-ghost", href: "{href}", "Signed original" }
                             }
                         }
                         for review in &copy.reviews {
@@ -14512,8 +14532,9 @@ fn record_actions(
     detail: LegalDetail,
     activity: Option<RecordActivity>,
     on_saved: Callback<()>,
+    holding_slug: String,
 ) -> Element {
-    record_actions_in(port, detail, activity, on_saved, None)
+    record_actions_in(port, detail, activity, on_saved, holding_slug, None)
 }
 
 fn record_actions_in(
@@ -14521,6 +14542,7 @@ fn record_actions_in(
     detail: LegalDetail,
     activity: Option<RecordActivity>,
     on_saved: Callback<()>,
+    holding_slug: String,
     section: Option<&'static str>,
 ) -> Element {
     rsx! {
@@ -14688,6 +14710,7 @@ fn record_actions_in(
             ExecutedSection {
                 port: FormPort(port.clone()),
                 detail: detail.clone(),
+                holding_slug: holding_slug.clone(),
                 on_saved,
             }
         }
@@ -15026,6 +15049,15 @@ pub fn record_full_href(
     }
 }
 
+pub fn executed_document_href(holding_slug: &str, document_id: &str) -> Option<String> {
+    if !path_segment(holding_slug) || !path_segment(document_id) {
+        return None;
+    }
+    Some(format!(
+        "/api/v1/holdings/{holding_slug}/legal/documents/{document_id}"
+    ))
+}
+
 pub fn knowledge_citation_href(
     holding_slug: &str,
     source: &LegalKnowledgeSource,
@@ -15140,7 +15172,7 @@ fn record_detail_in(
         View::Fail(error) => fail_block(error, retry),
         View::Ready(Some(detail)) if detail.record.id == id && detail.record.kind == kind => rsx! {
             {detail_block(detail)}
-            {record_actions_in(port.clone(), detail.clone(), activity_now.clone(), refresh_record, active)}
+            {record_actions_in(port.clone(), detail.clone(), activity_now.clone(), refresh_record, holding_slug.clone(), active)}
         },
         View::Ready(Some(_)) => rsx! {
             p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
@@ -16053,7 +16085,7 @@ fn record_list(
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) if detail.record.id == *id && detail.record.kind == kind => rsx! {
                             {detail_block(detail)}
-                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
+                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all, holding_slug.clone())}
                         },
                         View::Ready(Some(_)) => rsx! {
                             p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
@@ -16351,7 +16383,7 @@ pub fn DeadlineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) if detail.record.id == detail_id && detail.record.kind == detail_kind => rsx! {
                             {detail_block(detail)}
-                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
+                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all, holding_slug.clone())}
                         },
                         View::Ready(Some(_)) => rsx! {
                             p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
@@ -16586,7 +16618,7 @@ pub fn MineList(port: Arc<dyn LegalPort>, holding_slug: String) -> Element {
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(detail)) if detail.record.id == detail_id && detail.record.kind == detail_kind => rsx! {
                             {detail_block(detail)}
-                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all)}
+                            {record_actions(port.clone(), detail.clone(), activity_now.clone(), refresh_all, holding_slug.clone())}
                         },
                         View::Ready(Some(_)) => rsx! {
                             p { class: "leg-muted", role: "status", "This record is no longer available in your current scope." }
@@ -24207,6 +24239,24 @@ mod tests {
     }
 
     #[test]
+    fn executed_document_links_use_typed_holding_paths() {
+        assert_eq!(
+            executed_document_href("acme", "doc9").as_deref(),
+            Some("/api/v1/holdings/acme/legal/documents/doc9")
+        );
+        assert_eq!(
+            executed_document_href("acme", "doc7").as_deref(),
+            Some("/api/v1/holdings/acme/legal/documents/doc7")
+        );
+        assert_eq!(executed_document_href("", "doc9"), None);
+        assert_eq!(executed_document_href("a/b", "doc9"), None);
+        assert_eq!(executed_document_href("a b", "doc9"), None);
+        assert_eq!(executed_document_href("acme", ""), None);
+        assert_eq!(executed_document_href("acme", "doc/9"), None);
+        assert_eq!(executed_document_href("acme", "doc 9"), None);
+    }
+
+    #[test]
     fn license_record_valid_path_shows_back_link() {
         let texts = render_license(
             license_root,
@@ -25769,6 +25819,8 @@ mod tests {
         assert_has(&texts, "Missing annex pages in the scan.");
         assert_has(&texts, "Content matches the approved version");
         assert_has(&texts, "Review this signed original…");
+        assert_has(&texts, "Approved version");
+        assert_has(&texts, "Signed original");
         assert_has(&texts, "aaa111");
         assert_has(&texts, "bbb222");
     }
@@ -25781,6 +25833,8 @@ mod tests {
         });
         assert_lacks(&texts, "Executed copies");
         assert_lacks(&texts, "Review this signed original…");
+        assert_lacks(&texts, "Approved version");
+        assert_lacks(&texts, "Signed original");
         let texts = render(Fake {
             activity: Ok(Some(sample_activity())),
         });

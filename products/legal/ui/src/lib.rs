@@ -69,7 +69,8 @@ pub use screens::{
     EXECUTED_CHECK_LABELS, SIGNING_ACTIONS, deadline_page_ok, deadline_rows, due_rows, executed_check_labels,
     approval_decidable, approval_document_choices, approval_openable, approval_pending,
     approval_people, approval_step_line,
-    executed_copy_reviewable, executed_reviewable, executed_signer_names, executed_signing_line,
+    executed_copy_reviewable, executed_document_href, executed_reviewable,
+    executed_signer_names, executed_signing_line,
     feature_map, feature_values, kind_name, kind_title, signing_action_label, signing_submit_label,
     template_choices,
 };
