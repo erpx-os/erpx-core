@@ -4,21 +4,12 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./public/native-assets": "./src/public/native-assets.ts",
-    "./adapters/server/native-assets": "./src/adapters/server/native-assets.ts",
-    "./adapters/server/native-assets-page": "./src/adapters/server/native-assets-page.ts",
-    "./adapters/server/native-maintenance": "./src/adapters/server/native-maintenance.ts",
-    "./adapters/server/native-maintenance-owned": "./src/adapters/server/native-maintenance-owned.ts",
     "./components/asset-accounting": "./src/components/asset-accounting.tsx",
     "./components/asset-editor": "./src/components/asset-editor.tsx",
     "./components/use-asset-command": "./src/components/use-asset-command.ts",
     "./lib/accounting-command": "./src/lib/accounting-command.ts",
-    "./lib/asset-view": "./src/lib/asset-view.ts",
     "./lib/command": "./src/lib/command.ts",
-    "./lib/maintenance-view": "./src/lib/maintenance-view.ts",
-    "./lib/native-assets": "./src/lib/native-assets.ts",
-    "./lib/native-financial-assets": "./src/lib/native-financial-assets.ts",
-    "./adapters/server/native-maintenance-page": "./src/adapters/server/native-maintenance-page.ts"
+    "./lib/maintenance-view": "./src/lib/maintenance-view.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit --project tsconfig.json",
