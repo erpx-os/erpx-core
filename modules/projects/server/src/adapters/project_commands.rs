@@ -695,6 +695,17 @@ impl<'a> PgProjectMilestoneCommands<'a> {
             }
         }
         if !plan.depends_on_milestone_ids.is_empty() {
+            if plan
+                .depends_on_milestone_ids
+                .iter()
+                .any(|id| id == &plan.milestone_id)
+            {
+                return Err(BusinessError::invalid(
+                    "PROJECT_DEPENDENCY_CYCLE",
+                    "A milestone cannot depend on itself.",
+                )
+                .into());
+            }
             let facts = dependency_facts(
                 &mut *self.connection,
                 &plan.company_id,
@@ -702,10 +713,19 @@ impl<'a> PgProjectMilestoneCommands<'a> {
                 &plan.depends_on_milestone_ids,
             )
             .await?;
-            if facts.len() != plan.depends_on_milestone_ids.len()
-                || facts.iter().any(|row| row.state == "cancelled")
-            {
-                return Err(dependency_changed().into());
+            if facts.len() != plan.depends_on_milestone_ids.len() {
+                return Err(BusinessError::invalid(
+                    "PROJECT_DEPENDENCY_SCOPE_INVALID",
+                    "Prerequisites must be milestones in this project.",
+                )
+                .into());
+            }
+            if facts.iter().any(|row| row.state == "cancelled") {
+                return Err(BusinessError::invalid(
+                    "PROJECT_DEPENDENCY_CANCELLED",
+                    "A cancelled milestone cannot be a prerequisite.",
+                )
+                .into());
             }
         }
         if plan.current.is_some() {

@@ -5,9 +5,9 @@ use dioxus::prelude::*;
 use crate::port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
     BindAttachment, CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource,
-    CostSourcePage, CreateAttachmentSet, CreateCost, CreateMilestone, CreateProjectTask,
-    CreateProjectTaskReceipt, DecideCost, DecideHandoff, DecideReceipt, DecideWorkLog,
-    DelegateProjectTask,
+    CostSourcePage, CreateAttachmentSet, CreateCost, CreateCostReceipt, CreateMilestone,
+    CreateProjectTask, CreateProjectTaskReceipt, CreateReceipt, DecideCost, DecideHandoff,
+    DecideReceipt, DecideWorkLog, DelegateProjectTask,
     GraphActual, GraphPackage,
     GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
     MilestonePlacement, PlacementPreview, PrepareHandoff, PrepareWorker, Project, ProjectAccess,
@@ -16,7 +16,7 @@ use crate::port::{
     ProjectTaskPage, ProjectTaskReceipt, ProjectsError,
     TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
     TaskCreationPersonOption, TaskCreationWorkspace,
-    ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
+    ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask, ReviseReceipt,
     RevokeProjectTaskDelegation, SaveProject, SaveReceipt, SaveWorkLog, StructureReceipt,
     TransitionMilestone,
     TransitionProjectTask, UnassignTask, UpdateProjectTask, UploadStatus, Wbs, WorkLog,
@@ -936,6 +936,18 @@ pub fn root_entry_href(
     projects_root_href(slug)
 }
 
+pub fn worker_prepare_href(
+    slug: &str,
+    value: Option<&Result<WorkerStartupView, ProjectsError>>,
+) -> Option<String> {
+    match value {
+        Some(Ok(view)) if view.available && view.can_prepare => {
+            projects_root_href(slug).map(|root| format!("{root}/settings/workers"))
+        }
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootGate<'a> {
     Fail(&'a ProjectsError),
@@ -1515,6 +1527,127 @@ pub fn revise_cost_draft(
         expected_id: Some(alloc.id.clone()),
         key: key.to_owned(),
     })
+}
+
+pub fn cost_commit_readback_line(
+    project_id: &str,
+    before: Option<&CostAllocation>,
+    source_before: Option<&CostSource>,
+    draft: &CreateCost,
+    receipt: &CreateCostReceipt,
+    alloc: &CostAllocation,
+    source_after: Option<&CostSource>,
+) -> Option<String> {
+    let minor_of = |text: &str| -> Option<i64> {
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            None
+        } else {
+            text.parse().ok()
+        }
+    };
+    let amount = amount_minor_of(&alloc.amount).filter(|minor| *minor > 0)?;
+    if project_id.is_empty()
+        || !scope_ok(project_id, &draft.project_id)
+        || amount_minor_of(&draft.amount) != Some(amount)
+        || receipt.id.is_empty()
+        || receipt.id != alloc.id
+        || receipt.version != alloc.version
+        || receipt.version < 1
+        || receipt.state != "draft"
+        || alloc.state != "draft"
+        || !scope_ok(project_id, &alloc.project_id)
+        || alloc.journal_line_id != draft.source_line_id
+        || alloc.journal_status != "posted"
+        || alloc.currency.is_empty()
+        || alloc.journal_number.is_empty()
+    {
+        return None;
+    }
+    let shape_ok = match (before, source_before, &draft.expected_id, draft.expected_version) {
+        (None, Some(source), None, None) => {
+            receipt.version == 1
+                && receipt.id == format!("project-cost-{}", draft.key)
+                && source.source_line_id == draft.source_line_id
+                && alloc.currency == source.currency
+        }
+        (Some(prior), None, Some(want_id), Some(want_version)) => {
+            cost_revisable(prior)
+                && scope_ok(project_id, &prior.project_id)
+                && prior.id == *want_id
+                && prior.version == want_version
+                && prior.journal_line_id == draft.source_line_id
+                && alloc.currency == prior.currency
+                && !alloc.created_by.is_empty()
+                && alloc.created_by == prior.created_by
+                && receipt.version == want_version.checked_add(1).unwrap_or(-1)
+        }
+        _ => false,
+    };
+    if !shape_ok {
+        return None;
+    }
+    match source_after {
+        Some(source) => {
+            if source.source_line_id != draft.source_line_id
+                || source.currency != alloc.currency
+                || source.journal_number != alloc.journal_number
+            {
+                return None;
+            }
+            let debit = minor_of(&source.debit_minor).filter(|minor| *minor > 0)?;
+            let remaining = source_remaining_minor(source)?;
+            if remaining > debit
+                || amount_minor_of(&source.debit) != Some(debit)
+                || amount_minor_of(&source.remaining) != Some(remaining)
+                || debit - remaining < amount
+            {
+                return None;
+            }
+            if let Some(prior_source) = source_before {
+                if prior_source.debit_minor != source.debit_minor
+                    || prior_source.currency != source.currency
+                    || prior_source.journal_id != source.journal_id
+                    || source_remaining_minor(prior_source) != remaining.checked_add(amount)
+                {
+                    return None;
+                }
+            }
+            Some(format!(
+                "Allocation {} is draft (version {}). {} {} committed against {} debit {} {}; remaining {} {}.",
+                alloc.id,
+                alloc.version,
+                alloc.amount,
+                alloc.currency,
+                source.journal_number,
+                source.debit,
+                source.currency,
+                source.remaining,
+                source.currency
+            ))
+        }
+        None => {
+            let source = source_before?;
+            let debit = minor_of(&source.debit_minor).filter(|minor| *minor > 0)?;
+            if alloc.currency != source.currency
+                || alloc.journal_number != source.journal_number
+                || amount_minor_of(&source.debit) != Some(debit)
+                || source_remaining_minor(source) != Some(amount)
+            {
+                return None;
+            }
+            Some(format!(
+                "Allocation {} is draft (version {}). {} {} committed against {} debit {} {}; remaining 0 {}.",
+                alloc.id,
+                alloc.version,
+                alloc.amount,
+                alloc.currency,
+                source.journal_number,
+                source.debit,
+                source.currency,
+                source.currency
+            ))
+        }
+    }
 }
 
 pub fn handoff_row(handoff: &HandoffView) -> Row {
@@ -3746,6 +3879,52 @@ pub fn save_receipt_matches(held: &SaveProject, done: &SaveReceipt) -> bool {
     }
 }
 
+pub fn member_roster_readback_line(
+    receipt: &SaveReceipt,
+    held: &SaveProject,
+    page: &MemberPage,
+) -> Option<String> {
+    if !save_receipt_matches(held, receipt) {
+        return None;
+    }
+    let mut expected: Vec<String> = Vec::new();
+    for user_id in &held.member_user_ids {
+        let len = user_id.chars().count();
+        if !(1..=160).contains(&len) || user_id.chars().any(char::is_control) {
+            return None;
+        }
+        if !expected.iter().any(|seen| seen == user_id) {
+            expected.push(user_id.clone());
+        }
+    }
+    if expected.len() > 200 || page.items.len() > 200 {
+        return None;
+    }
+    let mut recorded: Vec<String> = Vec::new();
+    for member in &page.items {
+        let len = member.user_id.chars().count();
+        if !(1..=160).contains(&len)
+            || member.user_id.chars().any(char::is_control)
+            || recorded.iter().any(|seen| seen == &member.user_id)
+        {
+            return None;
+        }
+        recorded.push(member.user_id.clone());
+    }
+    if recorded.len() != expected.len()
+        || recorded
+            .iter()
+            .any(|found| !expected.iter().any(|want| want == found))
+    {
+        return None;
+    }
+    Some(format!(
+        "Recorded members for project {}: {} assigned.",
+        receipt.id,
+        recorded.len()
+    ))
+}
+
 pub fn save_pending(held: bool, has_receipt: bool, has_error: bool) -> bool {
     held && !has_receipt && !has_error
 }
@@ -3770,6 +3949,89 @@ pub fn milestone_actions_for(milestone: &Milestone) -> Vec<&'static str> {
             milestone.blocked_by.is_empty() || !matches!(*action, "start" | "complete")
         })
         .collect()
+}
+
+fn dependency_titles(milestones: &[Milestone], ids: &[String]) -> Option<Vec<String>> {
+    let mut titles = Vec::with_capacity(ids.len());
+    for id in ids {
+        titles.push(milestones.iter().find(|seen| &seen.id == id)?.title.clone());
+    }
+    Some(titles)
+}
+
+pub fn milestone_placed_readback_line(
+    project_id: &str,
+    receipt_id: &str,
+    receipt_version: i64,
+    expected_receipt_version: i64,
+    expected_state: &str,
+    title: &str,
+    description: &str,
+    owner_user_id: &str,
+    due_at: &str,
+    depends_on_titles: &[String],
+    page: &MilestonePage,
+) -> Option<String> {
+    if project_id.is_empty()
+        || receipt_id.is_empty()
+        || expected_receipt_version < 1
+        || receipt_version != expected_receipt_version
+        || !matches!(expected_state, "planned" | "in_progress")
+    {
+        return None;
+    }
+    let mut hits = page.items.iter().filter(|seen| seen.id == receipt_id);
+    let found = hits.next()?;
+    if hits.next().is_some()
+        || found.project_id != project_id
+        || found.version != receipt_version
+        || found.state != expected_state
+    {
+        return None;
+    }
+    if found.title.as_str() != js_trim(title)
+        || found.description.as_str() != js_trim(description)
+        || found.owner_user_id != owner_user_id
+    {
+        return None;
+    }
+    let wanted_due = match due_at.strip_suffix('Z') {
+        Some(head) if !due_at.contains('.') => format!("{head}.000Z"),
+        _ => due_at.to_owned(),
+    };
+    if due_iso_at(found.due_at).as_deref() != Some(wanted_due.as_str()) {
+        return None;
+    }
+    let mut saved = found.depends_on.clone();
+    let mut expected = depends_on_titles.to_vec();
+    saved.sort();
+    expected.sort();
+    if saved != expected {
+        return None;
+    }
+    let mut blocked = found.blocked_by.clone();
+    blocked.sort();
+    for blocked_title in blocked {
+        if let Some(at) = saved.iter().position(|seen| seen == &blocked_title) {
+            saved.remove(at);
+        } else {
+            return None;
+        }
+    }
+    if found.depends_on.is_empty() {
+        Some(format!(
+            "Milestone {} is now {} (version {}). No prerequisites are recorded.",
+            found.id, found.state, found.version
+        ))
+    } else {
+        Some(format!(
+            "Milestone {} is now {} (version {}). Prerequisites: {}.",
+            found.id,
+            found.state,
+            found.version,
+            found.depends_on.join(", ")
+        ))
+    }
 }
 
 pub fn action_label(action: &str) -> &'static str {
@@ -4850,7 +5112,16 @@ fn ProjectEditor(
         async move {
             match intent.read().clone() {
                 Some(draft) if !stale => {
-                    let outcome = p.save_project(&draft).await.map(Some);
+                    let outcome = match p.save_project(&draft).await {
+                        Ok(done) => {
+                            let line = match p.list_members(&done.id).await {
+                                Ok(page) => member_roster_readback_line(&done, &draft, &page),
+                                Err(_) => None,
+                            };
+                            Ok(Some((done, line)))
+                        }
+                        Err(error) => Err(error),
+                    };
                     stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
                 }
                 _ => Ok(None),
@@ -4858,14 +5129,17 @@ fn ProjectEditor(
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
-            (Some(done.clone()), None)
-        }
-        (Some(Ok(Some(_))), Some(_)) => (None, Some(receipt_mismatch_error())),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (receipt, saved_members_line, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some((done, latest)))), Some(held))
+                if save_receipt_matches(&held, done) =>
+            {
+                (Some(done.clone()), latest.clone(), None)
+            }
+            (Some(Ok(Some(_))), Some(_)) => (None, None, Some(receipt_mismatch_error())),
+            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+            _ => (None, None, None),
+        };
     let submitting = intent.read().is_some() && receipt.is_none() && submit_error.is_none();
     let title_now = title.read().clone();
     let description_now = description.read().clone();
@@ -4905,6 +5179,9 @@ fn ProjectEditor(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Project saved" }
                     p { class: "proj-muted", "Project {done.id} is now version {done.version}. Reload to review the updated record." }
+                    if let Some(line) = &saved_members_line {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -5021,7 +5298,16 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         async move {
             match intent.read().clone() {
                 Some(draft) if !stale => {
-                    let outcome = p.save_project(&draft).await.map(Some);
+                    let outcome = match p.save_project(&draft).await {
+                        Ok(done) => {
+                            let line = match p.list_members(&done.id).await {
+                                Ok(page) => member_roster_readback_line(&done, &draft, &page),
+                                Err(_) => None,
+                            };
+                            Ok(Some((done, line)))
+                        }
+                        Err(error) => Err(error),
+                    };
                     stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
                 }
                 _ => Ok(None),
@@ -5029,14 +5315,17 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
-            (Some(done.clone()), None)
-        }
-        (Some(Ok(Some(_))), Some(_)) => (None, Some(receipt_mismatch_error())),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (receipt, saved_members_line, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some((done, latest)))), Some(held))
+                if save_receipt_matches(&held, done) =>
+            {
+                (Some(done.clone()), latest.clone(), None)
+            }
+            (Some(Ok(Some(_))), Some(_)) => (None, None, Some(receipt_mismatch_error())),
+            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+            _ => (None, None, None),
+        };
     let submitting = save_pending(
         intent.read().is_some(),
         receipt.is_some(),
@@ -5080,6 +5369,9 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Project created" }
                     p { class: "proj-muted", "Project {done.id} is now version {done.version}. Reload to review projects." }
+                    if let Some(line) = &saved_members_line {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -5384,25 +5676,53 @@ fn MilestoneCreate(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<(CreateMilestone, MilestonePlacement)>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_milestones = milestones.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(CreateReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_milestones.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p
-                    .create_milestone_placed(&draft.0, &draft.1)
-                    .await
-                    .map(Some),
+                Some(draft) => {
+                    let receipt = p.create_milestone_placed(&draft.0, &draft.1).await?;
+                    let readback = match p.list_milestones(&draft.0.project_id).await {
+                        Ok(page) => match dependency_titles(
+                            &prior,
+                            draft.1.depends_on_milestone_ids.as_deref().unwrap_or_default(),
+                        ) {
+                            Some(titles) => milestone_placed_readback_line(
+                                &draft.0.project_id,
+                                &receipt.id,
+                                receipt.version,
+                                1,
+                                "planned",
+                                &draft.0.title,
+                                &draft.0.description,
+                                &draft.0.owner_user_id,
+                                &draft.0.due_at,
+                                &titles,
+                                &page,
+                            ),
+                            None => None,
+                        },
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (receipt, readback_line, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some((done, latest)))), Some(_)) => {
+                (Some(done.clone()), latest.clone(), None)
+            }
+            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+            _ => (None, None, None),
+        };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
     let title_now = title.read().clone();
@@ -5447,6 +5767,9 @@ fn MilestoneCreate(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Milestone added" }
                     p { class: "proj-muted", "Milestone {done.id} was created (version {done.version}). Reload to review milestones." }
+                    if let Some(line) = &readback_line {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -5678,25 +6001,58 @@ fn MilestoneRevise(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<(ReviseMilestone, MilestonePlacement)>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_milestones = milestones.clone();
+    let prior_milestone = milestone.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(ReviseReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_milestones.clone();
+        let held = prior_milestone.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p
-                    .revise_milestone_placed(&draft.0, &draft.1)
-                    .await
-                    .map(Some),
+                Some(draft) => {
+                    let receipt = p.revise_milestone_placed(&draft.0, &draft.1).await?;
+                    let readback = match p.list_milestones(&draft.0.project_id).await {
+                        Ok(page) => {
+                            let titles = match &draft.1.depends_on_milestone_ids {
+                                Some(ids) => dependency_titles(&prior, ids),
+                                None => Some(held.depends_on.clone()),
+                            };
+                            match titles {
+                                Some(titles) => milestone_placed_readback_line(
+                                    &draft.0.project_id,
+                                    &receipt.id,
+                                    receipt.version,
+                                    draft.0.expected_version.checked_add(1).unwrap_or(-1),
+                                    &held.state,
+                                    &draft.0.title,
+                                    &draft.0.description,
+                                    &draft.0.owner_user_id,
+                                    &draft.0.due_at,
+                                    &titles,
+                                    &page,
+                                ),
+                                None => None,
+                            }
+                        }
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (receipt, readback_line, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some((done, latest)))), Some(_)) => {
+                (Some(done.clone()), latest.clone(), None)
+            }
+            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+            _ => (None, None, None),
+        };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
     let title_now = title.read().clone();
@@ -5753,6 +6109,9 @@ fn MilestoneRevise(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Milestone updated" }
                     p { class: "proj-muted", "Milestone {done.id} is now version {done.version}. Reload to review the updated milestone." }
+                    if let Some(line) = &readback_line {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -6464,21 +6823,46 @@ fn CostCreate(
     let mut amount = use_signal(|| source.remaining.clone());
     let mut intent = use_signal(|| None::<CreateCost>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_source = source.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(CreateCostReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_source.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.create_cost_allocation(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.create_cost_allocation(&draft).await?;
+                    let readback = match (
+                        p.list_cost_allocations(&draft.project_id).await,
+                        p.list_cost_sources(&draft.project_id).await,
+                    ) {
+                        (Ok(allocs), Ok(sources)) => {
+                            find_cost(&allocs, &receipt.id).and_then(|found| {
+                                cost_commit_readback_line(
+                                    &draft.project_id,
+                                    None,
+                                    Some(&prior),
+                                    &draft,
+                                    &receipt,
+                                    found,
+                                    find_cost_source(&sources, &draft.source_line_id),
+                                )
+                            })
+                        }
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -6517,6 +6901,9 @@ fn CostCreate(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Cost allocated" }
                     p { class: "proj-muted", "Allocation {done.id} is {done.state} (version {done.version}). Reload to review cost allocations." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -6609,21 +6996,46 @@ fn CostRevise(
     let mut amount = use_signal(|| alloc.amount.clone());
     let mut intent = use_signal(|| None::<CreateCost>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_alloc = alloc.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(CreateCostReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_alloc.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.create_cost_allocation(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.create_cost_allocation(&draft).await?;
+                    let readback = match (
+                        p.list_cost_allocations(&draft.project_id).await,
+                        p.list_cost_sources(&draft.project_id).await,
+                    ) {
+                        (Ok(allocs), Ok(sources)) => {
+                            find_cost(&allocs, &receipt.id).and_then(|found| {
+                                cost_commit_readback_line(
+                                    &draft.project_id,
+                                    Some(&prior),
+                                    None,
+                                    &draft,
+                                    &receipt,
+                                    found,
+                                    find_cost_source(&sources, &draft.source_line_id),
+                                )
+                            })
+                        }
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -6658,6 +7070,9 @@ fn CostRevise(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Cost allocation revised" }
                     p { class: "proj-muted", "Allocation {done.id} is {done.state} (version {done.version}). Reload to review cost allocations." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -11476,6 +11891,14 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
             stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
+    let worker_startup = use_resource(move || {
+        let p = bound.read().clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.get_worker_startup(&WorkerSelection::default()).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
+    });
     let mut tab = use_signal(|| "details".to_owned());
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
@@ -11605,6 +12028,8 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         let mut ms = milestones;
         ms.restart();
     });
+    let got_worker_startup = worker_startup.read();
+    let prepare_href = worker_prepare_href(&holding_slug, (*got_worker_startup).as_ref());
     let root_ok = root_entry_href(&holding_slug, (*got).as_ref()).is_some();
     match root_gate(&holding_slug, (*got).as_ref()) {
         RootGate::Fail(error) => {
@@ -11716,6 +12141,12 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                     on_saved: reload_project,
                 }
             }
+            }
+            if let Some(href) = &prepare_href {
+                p { class: "proj-muted",
+                    "Your Company account needs an active worker profile before it can create or join Project work. "
+                    a { href: "{href}", "Prepare a Project worker" }
+                }
             }
             if let Some(id) = &want {
                 section { class: "proj-card", aria_label: "Project record",
@@ -14525,6 +14956,68 @@ mod tests {
     }
 
     #[test]
+    fn member_roster_readback_line_confirms_only_the_saved_roster() {
+        let held = SaveProject {
+            id: Some("project-1".to_owned()),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            member_user_ids: vec![
+                "user-2".to_owned(),
+                "user-1".to_owned(),
+                "user-2".to_owned(),
+            ],
+            expected_version: 3,
+        };
+        let receipt = SaveReceipt {
+            id: "project-1".to_owned(),
+            version: 4,
+        };
+        let page = member_page();
+        assert_eq!(
+            member_roster_readback_line(&receipt, &held, &page).as_deref(),
+            Some("Recorded members for project project-1: 2 assigned.")
+        );
+        let short = MemberPage {
+            items: vec![ProjectMember {
+                user_id: "user-1".to_owned(),
+            }],
+        };
+        assert!(member_roster_readback_line(&receipt, &held, &short).is_none());
+        let foreign = MemberPage {
+            items: vec![
+                ProjectMember {
+                    user_id: "user-1".to_owned(),
+                },
+                ProjectMember {
+                    user_id: "user-9".to_owned(),
+                },
+            ],
+        };
+        assert!(member_roster_readback_line(&receipt, &held, &foreign).is_none());
+        let stale = SaveReceipt {
+            id: "project-1".to_owned(),
+            version: 3,
+        };
+        assert!(member_roster_readback_line(&stale, &held, &page).is_none());
+        let mut over = held.clone();
+        over.member_user_ids = (0..201).map(|index| format!("user-{index}")).collect();
+        assert!(member_roster_readback_line(&receipt, &over, &page).is_none());
+        let empty_held = SaveProject {
+            id: Some("project-1".to_owned()),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            member_user_ids: Vec::new(),
+            expected_version: 3,
+        };
+        let empty_page = MemberPage { items: Vec::new() };
+        assert_eq!(
+            member_roster_readback_line(&receipt, &empty_held, &empty_page).as_deref(),
+            Some("Recorded members for project project-1: 0 assigned.")
+        );
+        assert!(member_roster_readback_line(&receipt, &empty_held, &page).is_none());
+    }
+
+    #[test]
     fn tile_stays_loading_while_derived_source_pending() {
         let empty = MilestonePage { items: Vec::new() };
         let pending = tile(View::Ready(&empty), true, |page: &MilestonePage| {
@@ -15536,6 +16029,31 @@ mod tests {
         assert_eq!(root_entry_href("a/b", Some(&ok)), None);
         assert_eq!(root_entry_href("a\u{1f}b", Some(&ok)), None);
         assert_eq!(root_entry_href("a/b", Some(&expired)), None);
+    }
+
+    #[test]
+    fn worker_prepare_href_only_for_available_preparable_view() {
+        let ready: Result<WorkerStartupView, ProjectsError> = Ok(worker_view());
+        assert_eq!(
+            worker_prepare_href("acme", Some(&ready)).as_deref(),
+            Some("/holdings/acme/projects-routines/projects/settings/workers")
+        );
+        let mut cannot_prepare = worker_view();
+        cannot_prepare.can_prepare = false;
+        let cannot_prepare: Result<WorkerStartupView, ProjectsError> = Ok(cannot_prepare);
+        assert_eq!(worker_prepare_href("acme", Some(&cannot_prepare)), None);
+        let mut unavailable = worker_view();
+        unavailable.available = false;
+        let unavailable: Result<WorkerStartupView, ProjectsError> = Ok(unavailable);
+        assert_eq!(worker_prepare_href("acme", Some(&unavailable)), None);
+        let denied: Result<WorkerStartupView, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(worker_prepare_href("acme", Some(&denied)), None);
+        assert_eq!(worker_prepare_href("acme", None), None);
+        assert_eq!(worker_prepare_href("", Some(&ready)), None);
+        assert_eq!(worker_prepare_href("..", Some(&ready)), None);
+        assert_eq!(worker_prepare_href("a/b", Some(&ready)), None);
+        assert_eq!(worker_prepare_href("a\u{1f}b", Some(&ready)), None);
     }
 
     #[test]
@@ -17675,6 +18193,195 @@ mod tests {
         );
     }
 
+    #[test]
+    fn milestone_placed_readback_line_confirms_only_the_saved_placement() {
+        let mut prior = mile("planned", 1);
+        prior.id = "milestone-0".to_owned();
+        prior.title = "Site prep".to_owned();
+        let mut done = mile("planned", 1);
+        done.title = "Pour slab".to_owned();
+        done.description = "Ground floor".to_owned();
+        done.due_at = 1_772_323_200_000;
+        done.owner_user_id = "user-2".to_owned();
+        done.depends_on = vec!["Site prep".to_owned()];
+        let page = MilestonePage {
+            items: vec![prior.clone(), done.clone()],
+        };
+        let titles = vec!["Site prep".to_owned()];
+        assert_eq!(
+            dependency_titles(&page.items, &["milestone-0".to_owned()]),
+            Some(vec!["Site prep".to_owned()])
+        );
+        assert_eq!(dependency_titles(&page.items, &["ghost".to_owned()]), None);
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", " Pour slab ",
+                " Ground floor ", "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now planned (version 1). Prerequisites: Site prep.")
+        );
+        let mut blocked = done.clone();
+        blocked.blocked_by = vec!["Site prep".to_owned()];
+        let blocked_page = MilestonePage {
+            items: vec![blocked],
+        };
+        assert!(milestone_placed_readback_line(
+            "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+            "user-2", "2026-03-01T00:00:00Z", &titles, &blocked_page,
+        )
+        .is_some());
+        let mut revised = done.clone();
+        revised.state = "in_progress".to_owned();
+        revised.version = 3;
+        let revised_page = MilestonePage {
+            items: vec![revised],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 3, 3, "in_progress", "Pour slab",
+                "Ground floor", "user-2", "2026-03-01T00:00:00Z", &titles, &revised_page,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now in_progress (version 3). Prerequisites: Site prep.")
+        );
+        let mut bare = done.clone();
+        bare.depends_on = Vec::new();
+        let bare_page = MilestonePage {
+            items: vec![bare],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &[], &bare_page,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now planned (version 1). No prerequisites are recorded.")
+        );
+        let mut frac = done.clone();
+        frac.due_at = 1_772_323_200_500;
+        let frac_page = MilestonePage {
+            items: vec![frac],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00.500Z", &titles, &frac_page,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now planned (version 1). Prerequisites: Site prep.")
+        );
+        let mut stale = done.clone();
+        stale.version = 2;
+        let stale_page = MilestonePage {
+            items: vec![stale],
+        };
+        let mut foreign = done.clone();
+        foreign.project_id = "project-2".to_owned();
+        let foreign_page = MilestonePage {
+            items: vec![foreign],
+        };
+        let duplicate_page = MilestonePage {
+            items: vec![done.clone(), done.clone()],
+        };
+        let mut ghost_blocked = done.clone();
+        ghost_blocked.blocked_by = vec!["Ghost".to_owned()];
+        let ghost_page = MilestonePage {
+            items: vec![ghost_blocked],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 3, 2, "in_progress", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &revised_page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 2, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &stale_page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &revised_page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &foreign_page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &duplicate_page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &ghost_page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour walls", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-9", "2026-03-01T00:00:00Z", &titles, &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-02T00:00:00Z", &titles, &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &[], &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor", "user-2",
+                "2026-03-01T00:00:00Z", &titles, &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "completed", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+            ),
+            None
+        );
+    }
+
     fn log(state: &str, version: i64, is_actor: bool, can_review: bool) -> WorkLog {
         WorkLog {
             id: "log-1".to_owned(),
@@ -18069,6 +18776,167 @@ mod tests {
         assert_eq!(
             revise_cost_draft("", &own, "1", &key).expect_err("missing project"),
             "Reload the cost allocation and try again."
+        );
+    }
+
+    #[test]
+    fn cost_commit_readback_line_confirms_only_the_saved_commitment() {
+        let key = create_cost_key("0123456789abcdef0123456789abcdef");
+        let before_source = source("9000", "90");
+        let draft = create_cost_draft("project-1", &before_source, "60", &key).expect("draft");
+        let receipt = CreateCostReceipt {
+            id: format!("project-cost-{key}"),
+            version: 1,
+            state: "draft".to_owned(),
+        };
+        let mut saved = alloc("60");
+        saved.id = receipt.id.clone();
+        let after_source = source("3000", "30");
+        let want = format!(
+            "Allocation {} is draft (version 1). 60 THB committed against JV-7 debit 150 THB; remaining 30 THB.",
+            receipt.id
+        );
+        assert_eq!(
+            cost_commit_readback_line(
+                "project-1",
+                None,
+                Some(&before_source),
+                &draft,
+                &receipt,
+                &saved,
+                Some(&after_source)
+            )
+            .as_deref(),
+            Some(want.as_str())
+        );
+        let full_draft =
+            create_cost_draft("project-1", &before_source, "90", &key).expect("full draft");
+        let mut full_saved = alloc("90");
+        full_saved.id = receipt.id.clone();
+        let want_full = format!(
+            "Allocation {} is draft (version 1). 90 THB committed against JV-7 debit 150 THB; remaining 0 THB.",
+            receipt.id
+        );
+        assert_eq!(
+            cost_commit_readback_line(
+                "project-1",
+                None,
+                Some(&before_source),
+                &full_draft,
+                &receipt,
+                &full_saved,
+                None
+            )
+            .as_deref(),
+            Some(want_full.as_str())
+        );
+        let revise_key = revise_cost_key("0123456789abcdef0123456789abcdef", 2);
+        let mut own = alloc("150.00");
+        own.state = "rejected".to_owned();
+        own.is_creator = true;
+        own.version = 2;
+        let revise_draft =
+            revise_cost_draft("project-1", &own, "45.50", &revise_key).expect("revise draft");
+        let revise_receipt = CreateCostReceipt {
+            id: "alloc-1".to_owned(),
+            version: 3,
+            state: "draft".to_owned(),
+        };
+        let mut revised = alloc("45.50");
+        revised.version = 3;
+        assert_eq!(
+            cost_commit_readback_line(
+                "project-1",
+                Some(&own),
+                None,
+                &revise_draft,
+                &revise_receipt,
+                &revised,
+                Some(&before_source)
+            )
+            .as_deref(),
+            Some(
+                "Allocation alloc-1 is draft (version 3). 45.50 THB committed against JV-7 debit 150 THB; remaining 90 THB."
+            )
+        );
+        let mut stale = saved.clone();
+        stale.version = 2;
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &stale, Some(&after_source)),
+            None
+        );
+        let mut moved = saved.clone();
+        moved.state = "approved".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &moved, Some(&after_source)),
+            None
+        );
+        let mut foreign = saved.clone();
+        foreign.project_id = "project-2".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &foreign, Some(&after_source)),
+            None
+        );
+        let mut changed = saved.clone();
+        changed.amount = "61".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &changed, Some(&after_source)),
+            None
+        );
+        let mut changed_currency = saved.clone();
+        changed_currency.currency = "EUR".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &changed_currency, Some(&after_source)),
+            None
+        );
+        let mut unposted = saved.clone();
+        unposted.journal_status = "reversed".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &unposted, Some(&after_source)),
+            None
+        );
+        let wrong_remaining = source("4000", "40");
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &saved, Some(&wrong_remaining)),
+            None
+        );
+        let mut changed_debit = source("3000", "30");
+        changed_debit.debit_minor = "16000".to_owned();
+        changed_debit.debit = "160".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &saved, Some(&changed_debit)),
+            None
+        );
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &receipt, &saved, None),
+            None
+        );
+        assert_eq!(
+            cost_commit_readback_line("project-1", Some(&own), None, &revise_draft, &revise_receipt, &revised, None),
+            None
+        );
+        let low_source = source("12000", "120");
+        assert_eq!(
+            cost_commit_readback_line("project-1", Some(&own), None, &revise_draft, &revise_receipt, &revised, Some(&low_source)),
+            None
+        );
+        let mut draft_before = own.clone();
+        draft_before.state = "draft".to_owned();
+        assert_eq!(
+            cost_commit_readback_line("project-1", Some(&draft_before), None, &revise_draft, &revise_receipt, &revised, Some(&before_source)),
+            None
+        );
+        let mut wrong_receipt = receipt.clone();
+        wrong_receipt.id = "project-cost-other".to_owned();
+        let mut wrong_saved = saved.clone();
+        wrong_saved.id = wrong_receipt.id.clone();
+        assert_eq!(
+            cost_commit_readback_line("project-1", None, Some(&before_source), &draft, &wrong_receipt, &wrong_saved, Some(&after_source)),
+            None
+        );
+        assert_eq!(
+            cost_commit_readback_line("", None, Some(&before_source), &draft, &receipt, &saved, Some(&after_source)),
+            None
         );
     }
 

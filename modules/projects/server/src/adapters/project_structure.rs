@@ -14,7 +14,8 @@ use crate::application::project_wbs::ProjectWbsReadRepository;
 use crate::domain::project_commands::ProjectCommandProject;
 use crate::domain::project_graph::{GraphActual, GraphTask};
 use crate::domain::project_structure::{
-    ApprovedCost, ApprovedTime, ProjectHandoffFact, ProjectPackageFact, ProjectStructureReceipt,
+    ActualSourceKind, ApprovedCost, ApprovedTime, ProjectHandoffFact, ProjectPackageFact,
+    ProjectStructureReceipt,
     ProjectStructureTask, ProjectTaskBinding, StoredStructureReceipt, StructurePlan,
     StructurePlanAction, cost_source_changed, handoff_changed, handoff_decided,
     handoff_incomplete, idempotency_conflict, missing_handoff, missing_project, package_changed,
@@ -774,6 +775,38 @@ impl ProjectStructureCommandRepository for PgProjectStructureCommands<'_> {
                     .ok_or_else(package_changed)?;
                     if package.version != *milestone_version {
                         return Err(package_changed().into());
+                    }
+                    match source_kind {
+                        ActualSourceKind::WorkLog => {
+                            let source = approved_time(
+                                &mut *self.connection,
+                                &plan.company_id,
+                                &plan.project_id,
+                                source_id,
+                                *source_version,
+                            )
+                            .await?
+                            .ok_or_else(time_source_changed)?;
+                            if *minutes != Some(source.minutes) {
+                                return Err(time_source_changed().into());
+                            }
+                        }
+                        ActualSourceKind::CostAllocation => {
+                            let source = approved_cost(
+                                &mut *self.connection,
+                                &plan.company_id,
+                                &plan.project_id,
+                                source_id,
+                                *source_version,
+                            )
+                            .await?
+                            .ok_or_else(cost_source_changed)?;
+                            if *amount_minor != Some(source.amount_minor)
+                                || currency.as_deref() != Some(source.currency.as_str())
+                            {
+                                return Err(cost_source_changed().into());
+                            }
+                        }
                     }
                     sqlx::query(
                         "INSERT INTO staff_project_package_actuals(id,company_id,project_id,\

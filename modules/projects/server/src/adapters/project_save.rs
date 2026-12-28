@@ -8,9 +8,11 @@
 use crate::application::project_save::{ProjectSaveFuture, SaveProjectRepository};
 use crate::domain::project_commands::ProjectCommandProject;
 use crate::domain::project_save::{
-    SaveProjectPlan, SaveProjectReceipt, StoredProjectReceipt, idempotency_conflict,
-    missing_project, source_changed, structure_frozen, version_conflict,
+    MEMBER_LIMIT, SaveProjectPlan, SaveProjectReceipt, StoredProjectReceipt,
+    idempotency_conflict, missing_project, owner_required, source_changed, staff_link_required,
+    structure_frozen, version_conflict,
 };
+use erpx_people_payroll_server::public::staff_facts as people_staff_facts;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind};
 use sqlx::{Connection, PgConnection};
@@ -219,6 +221,25 @@ impl<'a> PgProjectSaveCommands<'a> {
         )
         .execute(&mut *self.connection)
         .await?;
+        if plan.member_user_ids.len() > MEMBER_LIMIT {
+            return Err(BusinessError::invalid(
+                "PROJECT_INVALID",
+                "Review the project title, brief, members and version.",
+            )
+            .into());
+        }
+        for user in &plan.member_user_ids {
+            if people_staff_facts::active_staff(
+                &mut *self.connection,
+                plan.company_id.as_str(),
+                user,
+            )
+            .await?
+            .is_none()
+            {
+                return Err(staff_link_required().into());
+            }
+        }
         let current = read_project(
             &mut *self.connection,
             &plan.company_id,
@@ -248,11 +269,14 @@ impl<'a> PgProjectSaveCommands<'a> {
             .map_err(sql_error)?;
         } else {
             let current = current.ok_or_else(missing_project)?;
-            if current.version != plan.project_version
-                || current.lifecycle_status != "active"
-                || !current.is_owner
-            {
-                return Err(source_changed().into());
+            if !current.is_owner {
+                return Err(owner_required().into());
+            }
+            if current.lifecycle_status != "active" {
+                return Err(structure_frozen().into());
+            }
+            if current.version != plan.project_version {
+                return Err(version_conflict().into());
             }
             let updated = sqlx::query(
                 "UPDATE staff_projects SET title=$1,description=$2,version=version+1,updated_at=$3 \
