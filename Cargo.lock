@@ -2793,6 +2793,7 @@ dependencies = [
  "erpx-legal-portal-product-ui",
  "erpx-legal-product-ui",
  "erpx-manufacturing-product-ui",
+ "erpx-marketing-product-ui",
  "erpx-people-product-ui",
  "erpx-pms-product-ui",
  "erpx-portal-product-ui",
@@ -3311,6 +3312,7 @@ dependencies = [
  "erpx-client",
  "serde",
  "serde_json",
+ "web-sys",
 ]
 
 [[package]]
