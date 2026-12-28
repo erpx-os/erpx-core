@@ -4,7 +4,7 @@
 //! every registered Holding to its own database pool and merges the routers
 //! into the private API. No owner business logic lives here.
 
-use crate::private_development_api::DevelopmentApiConfiguration;
+use crate::private_development_api::{DevelopmentApiConfiguration, local_web_bundle_serve};
 use axum::Router;
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
@@ -350,6 +350,7 @@ struct LearnerPageState {
         (String, String),
         Arc<dyn erpx_people_payroll_server::public::native_r3_learning_worker_startup::LearningWorkerStartupAuthority>,
     >,
+    dir: std::path::PathBuf,
 }
 
 fn learner_page_valid_slug(slug: &str) -> bool {
@@ -378,34 +379,6 @@ fn learner_page_not_found() -> Response {
     response
 }
 
-fn learner_page_host(raw: &str) -> Option<String> {
-    if raw.is_empty()
-        || raw.len() > 253
-        || raw
-            .chars()
-            .any(|character| character.is_whitespace() || character.is_control())
-    {
-        return None;
-    }
-    if raw.contains(['/', '\\', '@', ',', ';']) {
-        return None;
-    }
-    let lowered = raw.to_ascii_lowercase();
-    let host = match lowered.rsplit_once(':') {
-        Some((name, port)) => {
-            if port != "443" || name.contains(':') {
-                return None;
-            }
-            name.to_owned()
-        }
-        None => lowered,
-    };
-    if host.is_empty() || host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return None;
-    }
-    Some(host)
-}
-
 fn learner_page_authority(
     state: &LearnerPageState,
     headers: &HeaderMap,
@@ -420,15 +393,8 @@ fn learner_page_authority(
         return None;
     }
     let presented = host.to_str().ok()?;
-    if let Some(authority) = state
-        .targets
-        .get(&(presented.to_owned(), slug.to_owned()))
-    {
-        return Some((presented.to_owned(), authority.clone()));
-    }
-    let host = learner_page_host(presented)?;
-    let authority = state.targets.get(&(host.clone(), slug.to_owned()))?;
-    Some((host, authority.clone()))
+    let authority = state.targets.get(&(presented.to_owned(), slug.to_owned()))?;
+    Some((presented.to_owned(), authority.clone()))
 }
 
 fn learner_page_headers(response: &mut Response) {
@@ -470,20 +436,6 @@ async fn learner_page_authorized(
     lws::require_company_hr(&actor).map_err(learner_page_error)
 }
 
-fn learner_page_descriptor(slug: &str, screen: &str, person_id: Option<&str>) -> Response {
-    let mut response = (
-        StatusCode::OK,
-        Json(serde_json::json!({
-            "holding_slug": slug,
-            "screen": screen,
-            "person_id": person_id,
-        })),
-    )
-        .into_response();
-    learner_page_headers(&mut response);
-    response
-}
-
 async fn learning_learner_list(
     State(state): State<Arc<LearnerPageState>>,
     Path(slug): Path<String>,
@@ -493,7 +445,7 @@ async fn learning_learner_list(
         return learner_page_not_found();
     };
     match learner_page_authorized(&authority, host, &slug, headers).await {
-        Ok(()) => learner_page_descriptor(&slug, "LearnerSettings", None),
+        Ok(()) => local_web_bundle_serve(&state.dir, "").await,
         Err(response) => response,
     }
 }
@@ -510,13 +462,14 @@ async fn learning_learner_detail(
         return learner_page_not_found();
     }
     match learner_page_authorized(&authority, host, &slug, headers).await {
-        Ok(()) => learner_page_descriptor(&slug, "LearnerRecord", Some(person_id.as_str())),
+        Ok(()) => local_web_bundle_serve(&state.dir, "").await,
         Err(response) => response,
     }
 }
 
 fn learning_learner_pages_router(
     targets: Vec<LearnerPageTarget>,
+    dir: std::path::PathBuf,
 ) -> Result<Router, &'static str> {
     let mut configured = BTreeMap::new();
     for target in targets {
@@ -547,6 +500,7 @@ fn learning_learner_pages_router(
         )
         .with_state(Arc::new(LearnerPageState {
             targets: configured,
+            dir,
         })))
 }
 
@@ -3298,10 +3252,63 @@ pub fn mount(
             });
         }
         if !learner_page_targets.is_empty() {
-            router = router.merge(learning_learner_pages_router(learner_page_targets)?);
+            if let Some(bundle_root) = config.web_bundle_dir() {
+                router = router.merge(learning_learner_pages_router(
+                    learner_page_targets,
+                    bundle_root.join("dom"),
+                )?);
+            }
         }
     }
 
+    #[cfg(feature = "existing-business")]
+    {
+        let mut legal_page_targets = Vec::new();
+        for (i, holding) in config.holdings.iter().enumerate() {
+            let Some(company) = config.holding_company(&holding.registration.holding_id) else {
+                continue;
+            };
+            let company = CompanyId::new(&company)
+                .map_err(|_| "PRIVATE_API_LEGAL_PAGES_INVALID")?;
+            let authorizer = Arc::new(
+                HoldingWorkAuthorizer::new(
+                    pools[0].clone(),
+                    pools[i + 1].clone(),
+                    holding.registration.holding_id.clone(),
+                    (*config.account_policy()).clone(),
+                    Arc::new(SystemAccountClock),
+                    config.configured_holdings(),
+                )
+                .map_err(|_| "PRIVATE_API_LEGAL_PAGES_INVALID")?,
+            );
+            let backend: Arc<
+                dyn erpx_legal_server::public::legal_signing_http::LegalSigningHttpBackend,
+            > = Arc::new(crate::legal::LegalFamilyBackend::new(
+                config.account_policy(),
+                Arc::new(crate::finance_journal_detail_http::FinanceJournalReadScopeHeaders),
+                authorizer,
+                crate::legal::LegalConfiguration::new(
+                    holding.registration.holding_id.clone(),
+                    holding.registration.slug.clone(),
+                    company,
+                ),
+                Arc::new(SystemAccountClock),
+            ));
+            legal_page_targets.push(crate::legal_page::LegalRecordPageTarget {
+                host: holding.host.clone(),
+                holding_slug: holding.registration.slug.clone(),
+                backend,
+            });
+        }
+        if !legal_page_targets.is_empty() {
+            if let Some(bundle_root) = config.web_bundle_dir() {
+                router = router.merge(crate::legal_page::legal_record_pages_router(
+                    legal_page_targets,
+                    bundle_root.join("dom"),
+                )?);
+            }
+        }
+    }
     // Benefits lane 32: released payroll inputs.
     router = router.merge(
         erpx_benefits_server::public::native_lane_32::router_for_holdings(
@@ -7947,7 +7954,21 @@ mod tests {
     }
 
     fn page_router_with(result: PageAuthorityResult) -> Router {
-        learning_learner_pages_router(vec![page_target_with(result)]).expect("router")
+        learning_learner_pages_router(vec![page_target_with(result)], page_bundle_dir())
+            .expect("router")
+    }
+
+    fn page_bundle_dir() -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "erpx-learner-page-test-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dom")).unwrap();
+        std::fs::write(root.join("dom").join("index.html"), "dom index").unwrap();
+        root.join("dom")
     }
 
     async fn get_page(
@@ -7974,38 +7995,61 @@ mod tests {
         )
     }
 
+    async fn get_page_text(router: Router, uri: &str, host: &str) -> (StatusCode, String) {
+        let response = router
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(uri)
+                    .header("host", host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     #[test]
     fn learning_learner_pages_rejects_empty_duplicate_and_invalid_targets() {
         assert_eq!(
-            learning_learner_pages_router(vec![]).map(|_| ()).unwrap_err(),
+            learning_learner_pages_router(vec![], page_bundle_dir()).map(|_| ()).unwrap_err(),
             "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
         );
         assert_eq!(
-            learning_learner_pages_router(vec![page_target(), page_target()])
+            learning_learner_pages_router(vec![page_target(), page_target()], page_bundle_dir())
                 .map(|_| ())
                 .unwrap_err(),
             "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
         );
         assert_eq!(
-            learning_learner_pages_router(vec![LearnerPageTarget {
-                host: "acme.example.test".into(),
-                holding_slug: "ACME".into(),
-                authority: std::sync::Arc::new(PageAuthority {
-                    result: PageAuthorityResult::Authorized,
-                }),
-            }])
+            learning_learner_pages_router(
+                vec![LearnerPageTarget {
+                    host: "acme.example.test".into(),
+                    holding_slug: "ACME".into(),
+                    authority: std::sync::Arc::new(PageAuthority {
+                        result: PageAuthorityResult::Authorized,
+                    }),
+                }],
+                page_bundle_dir(),
+            )
             .map(|_| ())
             .unwrap_err(),
             "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
         );
         assert_eq!(
-            learning_learner_pages_router(vec![LearnerPageTarget {
-                host: String::new(),
-                holding_slug: "acme".into(),
-                authority: std::sync::Arc::new(PageAuthority {
-                    result: PageAuthorityResult::Authorized,
-                }),
-            }])
+            learning_learner_pages_router(
+                vec![LearnerPageTarget {
+                    host: String::new(),
+                    holding_slug: "acme".into(),
+                    authority: std::sync::Arc::new(PageAuthority {
+                        result: PageAuthorityResult::Authorized,
+                    }),
+                }],
+                page_bundle_dir(),
+            )
             .map(|_| ())
             .unwrap_err(),
             "PRIVATE_API_LEARNING_LEARNER_PAGES_INVALID"
@@ -8013,30 +8057,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn learning_learner_list_page_resolves_to_learner_settings() {
-        let (status, body) = get_page(
+    async fn learning_learner_list_page_serves_dom_shell() {
+        let (status, body) = get_page_text(
             page_router(),
             "/holdings/acme/knowledge/learning/settings/learners",
             "acme.example.test",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["holding_slug"], "acme");
-        assert_eq!(body["screen"], "LearnerSettings");
-        assert_eq!(body["person_id"], serde_json::Value::Null);
+        assert!(body.contains("dom index"), "{body}");
     }
 
     #[tokio::test]
-    async fn learning_settings_alias_resolves_to_learner_settings() {
-        let (status, body) = get_page(
+    async fn learning_settings_alias_serves_dom_shell() {
+        let (status, body) = get_page_text(
             page_router(),
             "/holdings/acme/knowledge/learning/settings",
             "acme.example.test",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["screen"], "LearnerSettings");
-        assert_eq!(body["person_id"], serde_json::Value::Null);
+        assert!(body.contains("dom index"), "{body}");
     }
 
     #[tokio::test]
@@ -8135,28 +8176,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn learning_learner_pages_accept_edge_normalized_host() {
+    async fn learning_learner_pages_serve_shell_only_on_exact_registered_host() {
+        let (status, body) = get_page_text(
+            page_router(),
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "acme.example.test",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
         for host in [
             "ACME.EXAMPLE.TEST",
             "acme.example.test:443",
             "ACME.EXAMPLE.TEST:443",
+            "acme.example.test:8443",
+            "acme.example.test:443:443",
         ] {
-            let (status, _) = get_page(
-                page_router(),
-                "/holdings/acme/knowledge/learning/settings/learners",
-                host,
-            )
-            .await;
-            assert_eq!(status, StatusCode::OK);
-        }
-        for host in ["acme.example.test:8443", "acme.example.test:443:443"] {
             let (status, body) = get_page(
                 page_router(),
                 "/holdings/acme/knowledge/learning/settings/learners",
                 host,
             )
             .await;
-            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(status, StatusCode::NOT_FOUND, "{host}");
             assert_eq!(body["error"]["code"], "NOT_FOUND");
         }
     }
@@ -8213,14 +8255,15 @@ mod tests {
                     seen: seen.clone(),
                 }),
             };
-            let (status, body) = get_page(
-                learning_learner_pages_router(vec![target]).expect("router"),
+            let (status, body) = get_page_text(
+                learning_learner_pages_router(vec![target], page_bundle_dir())
+                    .expect("router"),
                 "/holdings/acme/knowledge/learning/settings/learners",
                 configured_host,
             )
             .await;
             assert_eq!(status, StatusCode::OK);
-            assert_eq!(body["screen"], "LearnerSettings");
+            assert!(body.contains("dom index"), "{body}");
             assert_eq!(
                 seen.lock().unwrap().clone(),
                 Some(configured_host.to_owned())
@@ -8228,23 +8271,25 @@ mod tests {
         }
 
         let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let port_router = learning_learner_pages_router(vec![LearnerPageTarget {
-            host: "acme.erpxbrowser.test:3102".into(),
-            holding_slug: "acme".into(),
-            authority: std::sync::Arc::new(CapturingPageAuthority {
-                seen: seen.clone(),
-            }),
-        }])
+        let port_router = learning_learner_pages_router(
+            vec![LearnerPageTarget {
+                host: "acme.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                authority: std::sync::Arc::new(CapturingPageAuthority {
+                    seen: seen.clone(),
+                }),
+            }],
+            page_bundle_dir(),
+        )
         .expect("router");
-        let (status, body) = get_page(
+        let (status, body) = get_page_text(
             port_router.clone(),
             "/holdings/acme/knowledge/learning/settings/learners/person-1",
             "acme.erpxbrowser.test:3102",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["screen"], "LearnerRecord");
-        assert_eq!(body["person_id"], "person-1");
+        assert!(body.contains("dom index"), "{body}");
         assert_eq!(
             seen.lock().unwrap().clone(),
             Some("acme.erpxbrowser.test:3102".to_owned())
@@ -8266,13 +8311,16 @@ mod tests {
         }
         assert_eq!(seen.lock().unwrap().clone(), None);
 
-        let denied_router = learning_learner_pages_router(vec![LearnerPageTarget {
-            host: "acme.erpxbrowser.test:3102".into(),
-            holding_slug: "acme".into(),
-            authority: std::sync::Arc::new(PageAuthority {
-                result: PageAuthorityResult::Unauthenticated,
-            }),
-        }])
+        let denied_router = learning_learner_pages_router(
+            vec![LearnerPageTarget {
+                host: "acme.erpxbrowser.test:3102".into(),
+                holding_slug: "acme".into(),
+                authority: std::sync::Arc::new(PageAuthority {
+                    result: PageAuthorityResult::Unauthenticated,
+                }),
+            }],
+            page_bundle_dir(),
+        )
         .expect("router");
         let (status, body) = get_page(
             denied_router,
@@ -8308,29 +8356,27 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn learning_learner_detail_page_extracts_person_id() {
-        let (status, body) = get_page(
+    async fn learning_learner_detail_page_serves_dom_shell() {
+        let (status, body) = get_page_text(
             page_router(),
             "/holdings/acme/knowledge/learning/settings/learners/person-1",
             "acme.example.test",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["screen"], "LearnerRecord");
-        assert_eq!(body["person_id"], "person-1");
+        assert!(body.contains("dom index"), "{body}");
     }
 
     #[tokio::test]
-    async fn learning_learner_detail_unknown_person_still_resolves() {
-        let (status, body) = get_page(
+    async fn learning_learner_detail_unknown_person_still_serves_dom_shell() {
+        let (status, body) = get_page_text(
             page_router(),
             "/holdings/acme/knowledge/learning/settings/learners/no-such-person",
             "acme.example.test",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["screen"], "LearnerRecord");
-        assert_eq!(body["person_id"], "no-such-person");
+        assert!(body.contains("dom index"), "{body}");
     }
 
     #[tokio::test]

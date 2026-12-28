@@ -1428,6 +1428,286 @@ fn learn_page_shape(holding: &Holding, path: &str) -> bool {
     }
 }
 
+fn sales_page_slug(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && segment.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+fn sales_page_id(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment.chars().count() <= 200
+        && !segment.contains('%')
+        && !segment.contains('\\')
+        && !segment
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
+fn sales_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.first() != Some(&"") || segments.get(1) != Some(&"holdings") {
+        return false;
+    }
+    let Some(slug) = segments.get(2) else {
+        return false;
+    };
+    if *slug != holding.slug || !sales_page_slug(slug) {
+        return false;
+    }
+    let mut index = 3;
+    if segments.get(index) == Some(&"branches") {
+        match segments.get(index + 1) {
+            Some(branch) if sales_page_slug(branch) => index += 2,
+            _ => return false,
+        }
+        if segments.get(index) == Some(&"departments") {
+            match segments.get(index + 1) {
+                Some(department) if sales_page_slug(department) => index += 2,
+                _ => return false,
+            }
+        }
+    } else if segments.get(index) == Some(&"departments") {
+        match segments.get(index + 1) {
+            Some(department) if sales_page_slug(department) => index += 2,
+            _ => return false,
+        }
+    }
+    if segments.get(index) == Some(&"@record") {
+        index += 1;
+    }
+    match &segments[index..] {
+        ["customers-sales", "sales", "documents", "sales", id] => sales_page_id(id),
+        ["customers-sales", "sales", "documents", "sales", id, "overview"] => {
+            sales_page_id(id)
+        }
+        _ => false,
+    }
+}
+
+fn assets_page_id(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && segment.chars().count() <= 180
+        && segment.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+fn assets_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "holdings", slug, "services", "assets", "register", asset_id]
+            if *slug == holding.slug && assets_page_id(asset_id) =>
+        {
+            true
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "services",
+            "assets",
+            "register",
+            asset_id,
+            "overview",
+        ] if *slug == holding.slug && assets_page_id(asset_id) => true,
+        ["", "holdings", slug, "@record", "services", "assets", "register", asset_id]
+            if *slug == holding.slug && assets_page_id(asset_id) =>
+        {
+            true
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "@record",
+            "services",
+            "assets",
+            "register",
+            asset_id,
+            "overview",
+        ] if *slug == holding.slug && assets_page_id(asset_id) => true,
+        _ => false,
+    }
+}
+
+fn legal_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    let kind_ok = |raw: &str| {
+        matches!(
+            raw,
+            "request"
+                | "matter"
+                | "contract"
+                | "obligation"
+                | "compliance"
+                | "license"
+                | "corporate"
+                | "ip"
+                | "privacy"
+                | "counsel"
+                | "template"
+                | "rule"
+        )
+    };
+    let section_ok = |raw: &str| matches!(raw, "documents" | "activity");
+    let id_ok = |raw: &str| {
+        decoded(raw).is_some_and(|id| {
+            !id.is_empty()
+                && id.chars().count() <= 200
+                && id.trim() == id
+                && id != "."
+                && id != ".."
+                && !id.chars().any(|character| {
+                    character.is_whitespace()
+                        || character.is_control()
+                        || character == '/'
+                        || character == '\\'
+                })
+        })
+    };
+    let scope_ok = |raw: &str| {
+        !raw.is_empty()
+            && raw.chars().count() <= 200
+            && !raw.contains('%')
+            && raw != "."
+            && raw != ".."
+            && raw.trim() == raw
+            && !raw.chars().any(|character| character.is_whitespace() || character.is_control())
+    };
+    match segments.as_slice() {
+        ["", "legal", slug, kind, id, section]
+            if *slug == holding.slug && kind_ok(kind) && id_ok(id) && section_ok(section) =>
+        {
+            true
+        }
+        ["", "holdings", slug, rest @ ..] if *slug == holding.slug => {
+            let Some(services_at) = (0..rest.len().saturating_sub(1))
+                .find(|&index| rest[index] == "services" && rest[index + 1] == "legal")
+            else {
+                return false;
+            };
+            let scope = &rest[..services_at];
+            let scope_core: &[&str] = match scope.last() {
+                Some(&"@record") => &scope[..scope.len() - 1],
+                _ => scope,
+            };
+            let scope_valid = match scope_core {
+                [] => true,
+                ["branches", branch] => scope_ok(branch),
+                ["departments", department] => scope_ok(department),
+                ["branches", branch, "departments", department] => {
+                    scope_ok(branch) && scope_ok(department)
+                }
+                _ => false,
+            };
+            let tail = &rest[services_at + 2..];
+            scope_valid
+                && matches!(tail, [kind, id, section] if kind_ok(kind) && id_ok(id) && section_ok(section))
+        }
+        _ => false,
+    }
+}
+
+fn customer_portal_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "customer-portal", slug]
+            if *slug == holding.slug && *slug != "tickets" && *slug != "enroll" =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn apps_page_id(segment: &str) -> bool {
+    decoded(segment).is_some_and(|id| {
+        !id.is_empty()
+            && id != "new"
+            && id.trim() == id
+            && id != "."
+            && id != ".."
+            && id.chars().count() <= 180
+            && !id.contains('/')
+            && !id.contains('\\')
+            && !id.contains('%')
+            && !id.chars().any(|character| character.is_control() || character.is_whitespace())
+    })
+}
+
+fn apps_staff_task_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "holdings", slug, "staff-tasks"] if *slug == holding.slug => true,
+        ["", "holdings", slug, "staff-tasks", ""] if *slug == holding.slug => true,
+        ["", "holdings", slug, "projects-routines", "tasks", id]
+            if *slug == holding.slug && apps_page_id(id) =>
+        {
+            true
+        }
+        ["", "holdings", slug, "projects-routines", "tasks", id, "overview"]
+            if *slug == holding.slug && apps_page_id(id) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NativePageFamily {
+    Learn,
+    Sales,
+    Assets,
+    Legal,
+    CustomerPortal,
+    AppsStaffTask,
+}
+
+fn native_page_family(holding: &Holding, path: &str) -> Option<NativePageFamily> {
+    if learn_page_shape(holding, path) {
+        return Some(NativePageFamily::Learn);
+    }
+    if sales_page_shape(holding, path) {
+        return Some(NativePageFamily::Sales);
+    }
+    if assets_page_shape(holding, path) {
+        return Some(NativePageFamily::Assets);
+    }
+    if legal_page_shape(holding, path) {
+        return Some(NativePageFamily::Legal);
+    }
+    if customer_portal_page_shape(holding, path) {
+        return Some(NativePageFamily::CustomerPortal);
+    }
+    if apps_staff_task_page_shape(holding, path) {
+        return Some(NativePageFamily::AppsStaffTask);
+    }
+    None
+}
+
 pub fn select_route(host: &str, path_and_query: &str, headers: &HeaderMap) -> Route {
     select_route_with_identity(host, &Method::GET, path_and_query, headers, false)
 }
@@ -1473,7 +1753,7 @@ pub fn select_route_with_identity(
             Route::Fallback
         };
     }
-    if learn_page_shape(holding, path) {
+    if native_page_family(holding, path).is_some() {
         return if has_product_cookie(headers) {
             Route::Native
         } else {
@@ -3562,6 +3842,62 @@ mod tests {
     }
 
     #[test]
+    fn native_page_family_selects_each_active_family_on_its_holding() {
+        let holding = &HOLDINGS[0];
+        for (path, family) in [
+            (
+                "/holdings/acme/knowledge/learning/settings/learners",
+                NativePageFamily::Learn,
+            ),
+            (
+                "/holdings/acme/customers-sales/sales/documents/sales/o1",
+                NativePageFamily::Sales,
+            ),
+            (
+                "/holdings/acme/services/assets/register/ast-1",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/services/legal/contract/c1/documents",
+                NativePageFamily::Legal,
+            ),
+            ("/customer-portal/acme", NativePageFamily::CustomerPortal),
+            (
+                "/holdings/acme/staff-tasks",
+                NativePageFamily::AppsStaffTask,
+            ),
+            (
+                "/holdings/acme/staff-tasks/",
+                NativePageFamily::AppsStaffTask,
+            ),
+            (
+                "/holdings/acme/projects-routines/tasks/t1",
+                NativePageFamily::AppsStaffTask,
+            ),
+            (
+                "/holdings/acme/projects-routines/tasks/t1/overview",
+                NativePageFamily::AppsStaffTask,
+            ),
+        ] {
+            assert_eq!(native_page_family(holding, path), Some(family), "{path}");
+        }
+        for path in [
+            "/holdings/acme/customers-sales/sales/documents/sales",
+            "/holdings/acme/services/assets/register",
+            "/holdings/acme/services/legal/contract/c1/overview",
+            "/customer-portal/northstar",
+            "/holdings/acme/knowledge/learning/settings/learners/person-1/extra",
+            "/holdings/northstar/knowledge/learning/settings/learners",
+            "/holdings/acme/staff-tasks/t1",
+            "/holdings/acme/projects-routines/tasks/new",
+            "/holdings/acme/projects-routines/tasks/t1/history",
+            "/holdings/northstar/staff-tasks",
+        ] {
+            assert_eq!(native_page_family(holding, path), None, "{path}");
+        }
+    }
+
+    #[test]
     fn cutover_selects_native_for_learn_pages_with_product_cookie() {
         let holding = &HOLDINGS[0];
         let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
@@ -4282,6 +4618,562 @@ mod tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(native_calls.load(Ordering::SeqCst), 2);
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn cutover_selects_native_for_sales_order_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/holdings/acme/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1?recordSection=overview",
+            "/holdings/acme/@record/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/bkk/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/departments/sales/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/departments/sales/@record/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/bkk/departments/sales/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/bkk/departments/sales/@record/customers-sales/sales/documents/sales/o1/overview",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/customers-sales/sales/documents/sales/o1",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        let record = "/holdings/acme/customers-sales/sales/documents/sales/o1";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, record, &headers), Route::Fallback);
+        }
+        let overlong = format!(
+            "/holdings/acme/customers-sales/sales/documents/sales/{}",
+            "a".repeat(201)
+        );
+        for (host, path) in [
+            (ACCOUNT_HOST, record),
+            (RETIRED_CONSOLE_HOST, record),
+            ("unknown.test", record),
+            (
+                holding.host,
+                "/holdings/northstar/customers-sales/sales/documents/sales/o1",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/customers-sales/sales/documents/sales/o1",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/customers-sales/sales/documents/sales/o1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/customers-sales/sales/documents/sales/o1/notes",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/customers-sales/sales/documents/quote/o1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/customers-sales/sales/documents/sales/o1/overview/extra",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/customers-sales/sales/documents/sales/o1/",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/customers-sales/sales/documents/sales/%2e%2e",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/customers-sales/sales/documents/sales/o%31",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/BKK/customers-sales/sales/documents/sales/o1",
+            ),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+        assert_eq!(
+            select_route(holding.host, &overlong, &authed),
+            Route::Fallback
+        );
+    }
+
+    #[test]
+    fn cutover_selects_native_for_assets_register_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/holdings/acme/services/assets/register/ast-1",
+            "/holdings/acme/services/assets/register/ast-1/overview",
+            "/holdings/acme/services/assets/register/ast-1?tab=pay",
+            "/holdings/acme/@record/services/assets/register/ast-1",
+            "/holdings/acme/@record/services/assets/register/ast-1/overview",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/services/assets/register/ast-1",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        let record = "/holdings/acme/services/assets/register/ast-1";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, record, &headers), Route::Fallback);
+        }
+        let overlong = format!(
+            "/holdings/acme/services/assets/register/{}",
+            "a".repeat(181)
+        );
+        for (host, path) in [
+            (ACCOUNT_HOST, record),
+            (RETIRED_CONSOLE_HOST, record),
+            ("unknown.test", record),
+            (
+                holding.host,
+                "/holdings/northstar/services/assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/services/assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/services/assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/register/ast-1/overview/extra",
+            ),
+            (holding.host, "/holdings/acme/services/assets/register/ast-1/"),
+            (holding.host, "/holdings/acme/services/assets/register"),
+            (holding.host, "/holdings/acme/services/assets/register/"),
+            (holding.host, "/holdings/acme/services/assets/register/.."),
+            (holding.host, "/holdings/acme/services/assets/register/%2e%2e"),
+            (holding.host, "/holdings/acme/services/assets/register/ast%201"),
+            (
+                holding.host,
+                "/holdings/acme/services\\assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings//services/assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/services/assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/departments/ops/services/assets/register/ast-1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/register/ast-1/history",
+            ),
+            (holding.host, "/holdings/acme/services/assets"),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/maintenance/w1",
+            ),
+            (holding.host, "/holdings/acme/services/assets/plans/p1"),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/accounting/f1",
+            ),
+            (holding.host, "/holdings/acme/services/assets/bogus/a1"),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+        assert_eq!(
+            select_route(holding.host, &overlong, &authed),
+            Route::Fallback
+        );
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_sales_order_pages_to_native_with_product_cookie() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let record = "/holdings/acme/customers-sales/sales/documents/sales/o1";
+        let scoped = "/holdings/acme/branches/bkk/@record/customers-sales/sales/documents/sales/o1/overview";
+        for path in [record, scoped] {
+            let (status, body) = call_cutover(
+                router.clone(),
+                Method::GET,
+                holding.host,
+                path,
+                Some("__Host-erpx-product=tok-1"),
+            )
+            .await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
+        }
+        let (status, body) =
+            call_cutover(router.clone(), Method::GET, holding.host, record, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_assets_register_pages_to_native_with_product_cookie() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let record = "/holdings/acme/services/assets/register/ast-1";
+        for path in [record, "/holdings/acme/services/assets/register/ast-1/overview"] {
+            let (status, body) = call_cutover(
+                router.clone(),
+                Method::GET,
+                holding.host,
+                path,
+                Some("__Host-erpx-product=tok-1"),
+            )
+            .await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
+        }
+        let (status, body) =
+            call_cutover(router.clone(), Method::GET, holding.host, record, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+
+    #[tokio::test]
+    async fn cutover_dispatches_apps_staff_task_pages_to_native_with_product_cookie() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let list = "/holdings/acme/staff-tasks";
+        let record = "/holdings/acme/projects-routines/tasks/t1/overview";
+        for path in [list, record] {
+            let (status, body) = call_cutover(
+                router.clone(),
+                Method::GET,
+                holding.host,
+                path,
+                Some("__Host-erpx-product=tok-1"),
+            )
+            .await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
+        }
+        let (status, body) =
+            call_cutover(router.clone(), Method::GET, holding.host, list, None).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cutover_selects_native_for_legal_record_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/holdings/acme/services/legal/contract/c1/documents",
+            "/holdings/acme/services/legal/contract/c1/activity",
+            "/holdings/acme/services/legal/request/r1/documents?section=documents",
+            "/legal/acme/contract/c1/documents",
+            "/legal/acme/matter/m1/activity?recordSection=activity",
+            "/holdings/acme/@record/services/legal/template/t1/documents",
+            "/holdings/acme/branches/main/services/legal/rule/r1/activity",
+            "/holdings/acme/departments/ops/services/legal/license/l1/documents",
+            "/holdings/acme/branches/main/departments/ops/@record/services/legal/compliance/k1/documents",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        let page = "/holdings/acme/services/legal/contract/c1/documents";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, page, &headers), Route::Fallback);
+        }
+        for (host, path) in [
+            (ACCOUNT_HOST, page),
+            (RETIRED_CONSOLE_HOST, page),
+            ("unknown.test", page),
+            (
+                holding.host,
+                "/holdings/northstar/services/legal/contract/c1/documents",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/services/legal/contract/c1/documents",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/services/legal/contract/c1/documents",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/contract/c1/overview",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/contract/c1/holds",
+            ),
+            (holding.host, "/holdings/acme/services/legal/contract/c1"),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/citations/c9/documents",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/bogus/c1/documents",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/contract/c1/documents/extra",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/contract/c1/documents/",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/legal/contract/has%20space/documents",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/bogus/services/legal/contract/c1/documents",
+            ),
+            (holding.host, "/legal/acme/contract/c1/overview"),
+            (holding.host, "/legal/acme/contract/c1"),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn cutover_selects_native_for_customer_portal_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/customer-portal/acme",
+            "/customer-portal/acme?order=binding-1",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/customer-portal/acme",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        let page = "/customer-portal/acme";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, page, &headers), Route::Fallback);
+        }
+        for (host, path) in [
+            (ACCOUNT_HOST, page),
+            (RETIRED_CONSOLE_HOST, page),
+            ("unknown.test", page),
+            (holding.host, "/customer-portal/northstar"),
+            (holding.host, "/customer-portal/tickets"),
+            (holding.host, "/customer-portal/enroll"),
+            (holding.host, "/customer-portal/ACME"),
+            (holding.host, "/customer-portal/%61cme"),
+            (holding.host, "/customer-portal/acme/tickets"),
+            (holding.host, "/customer-portal/acme/"),
+            (holding.host, "/customer-portal/acme/.."),
+            (holding.host, "/customer-portal/acme/%2e%2e"),
+            (holding.host, "/customer-portal\\acme"),
+            (holding.host, "//customer-portal/acme"),
+            (holding.host, "/customer-portal"),
+            (holding.host, "/customer-portal/"),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+        for slug in ["tickets", "enroll"] {
+            let reserved = Holding {
+                slug,
+                ..*holding
+            };
+            assert!(!customer_portal_page_shape(
+                &reserved,
+                &format!("/customer-portal/{slug}")
+            ));
+        }
+    }
+
+    #[test]
+    fn cutover_selects_native_for_apps_staff_task_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/holdings/acme/staff-tasks",
+            "/holdings/acme/staff-tasks/",
+            "/holdings/acme/staff-tasks?queue=todo",
+            "/holdings/acme/staff-tasks?queue=waiting&q=Dock+check&new=task",
+            "/holdings/acme/staff-tasks?queue=completed&q=%44ock",
+            "/holdings/acme/staff-tasks?new=",
+            "/holdings/acme/staff-tasks?recordSection=overview",
+            "/holdings/acme/staff-tasks?section=record",
+            "/holdings/acme/projects-routines/tasks/t1",
+            "/holdings/acme/projects-routines/tasks/t1/overview",
+            "/holdings/acme/projects-routines/tasks/t1?recordSection=overview",
+            "/holdings/acme/projects-routines/tasks/t1?section=record",
+            "/holdings/acme/projects-routines/tasks/t1/overview?section=overview",
+            "/holdings/acme/projects-routines/tasks/a%3Fb",
+            "/holdings/acme/projects-routines/tasks/caf%C3%A9",
+            "/holdings/acme/projects-routines/tasks/t%401",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/staff-tasks",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        let page = "/holdings/acme/projects-routines/tasks/t1";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, page, &headers), Route::Fallback);
+        }
+        let overlong = format!(
+            "/holdings/acme/projects-routines/tasks/{}",
+            "x".repeat(181)
+        );
+        for (host, path) in [
+            (ACCOUNT_HOST, page),
+            (RETIRED_CONSOLE_HOST, page),
+            ("unknown.test", page),
+            (holding.host, "/holdings/northstar/staff-tasks"),
+            (holding.host, "/holdings/ACME/staff-tasks"),
+            (holding.host, "/holdings/%61cme/staff-tasks"),
+            (holding.host, "/holdings/acme/staff-tasks/t1"),
+            (holding.host, "/holdings/acme/staff-tasks//"),
+            (holding.host, "/holdings/acme/staff-tasks/extra"),
+            (holding.host, "/holdings/acme/projects-routines/tasks"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/new"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/%6eew"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/t1/"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/t1/history"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/t1/Overview"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/t1/overview/extra"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/a%2Fb"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/a%20b"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/a%25b"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/%zz"),
+            (holding.host, "/holdings/acme/projects-routines/tasks/%2e%2e"),
+            (holding.host, "/holdings/acme/@record/staff-tasks"),
+            (holding.host, "/holdings/acme/branches/bkk/staff-tasks"),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/projects-routines/tasks/t1",
+            ),
+            (holding.host, overlong.as_str()),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
     }
 
     #[tokio::test]

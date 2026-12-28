@@ -5011,14 +5011,19 @@ fn check_local_web_bundle_dir(path: &Path) -> Result<(), &'static str> {
             Err(_) => return Err("LOCAL_WEB_BUNDLE_UNAVAILABLE"),
         }
     }
+    let index = fs::symlink_metadata(path.join("dom").join("index.html"))
+        .map_err(|_| "LOCAL_WEB_BUNDLE_UNAVAILABLE")?;
+    if !index.is_file() || index.file_type().is_symlink() {
+        return Err("LOCAL_WEB_BUNDLE_UNAVAILABLE");
+    }
     Ok(())
 }
 
 const LOCAL_WEB_BUNDLE_PREFIXES: [&str; 2] = ["blitz", "dom"];
 
-struct LocalWebBundleFormsState {
-    dir: std::path::PathBuf,
-    hosts: Vec<(String, String)>,
+pub(crate) struct LocalWebBundleFormsState {
+    pub(crate) dir: std::path::PathBuf,
+    pub(crate) hosts: Vec<(String, String)>,
 }
 
 fn local_web_bundle_router(
@@ -5096,6 +5101,14 @@ fn local_web_bundle_router(
             hosts: forms_hosts.to_vec(),
         }));
     router = router.merge(pms);
+    router = router.merge(crate::sales_order_page::sales_order_page_router(
+        root.join("dom"),
+        forms_hosts.to_vec(),
+    ));
+    router = router.merge(crate::assets_page::assets_register_page_router(
+        root.join("dom"),
+        forms_hosts.to_vec(),
+    ));
     Ok(router)
 }
 
@@ -5234,7 +5247,7 @@ fn local_web_bundle_pms_entry(
         && local_web_bundle_pms_segment(id)
 }
 
-fn local_web_bundle_registered_host_entry(
+pub(crate) fn local_web_bundle_registered_host_entry(
     hosts: &[(String, String)],
     headers: &axum::http::HeaderMap,
     holding: &str,
@@ -5255,6 +5268,34 @@ fn local_web_bundle_registered_host_entry(
         return false;
     };
     slug == holding && slugs.all(|other| other == slug)
+}
+
+pub(crate) fn local_web_bundle_page_slug(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+pub(crate) async fn local_web_bundle_page_serve(
+    state: &LocalWebBundleFormsState,
+    headers: &axum::http::HeaderMap,
+    slug: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+    id_valid: bool,
+) -> Response {
+    if id_valid
+        && local_web_bundle_page_slug(slug)
+        && branch.is_none_or(local_web_bundle_page_slug)
+        && department.is_none_or(local_web_bundle_page_slug)
+        && local_web_bundle_registered_host_entry(&state.hosts, headers, slug)
+    {
+        local_web_bundle_serve(&state.dir, "").await
+    } else {
+        (StatusCode::NOT_FOUND, "Not Found").into_response()
+    }
 }
 
 fn local_web_bundle_pms_segment(segment: &str) -> bool {
@@ -5356,7 +5397,7 @@ fn local_web_bundle_dom_ticket_entry(dir: &Path, trimmed: &str) -> bool {
         })
 }
 
-async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
+pub(crate) async fn local_web_bundle_serve(dir: &Path, raw_path: &str) -> Response {
     let not_found = || (StatusCode::NOT_FOUND, "Not Found").into_response();
     if raw_path.contains('\\') || raw_path.chars().any(char::is_control) {
         return not_found();
@@ -8121,6 +8162,9 @@ pub async fn assemble_development_api(
     secrets: Arc<dyn AuthenticationSecrets>,
 ) -> Result<DevelopmentApiRuntime, &'static str> {
     crate::module_assembly::validate_build()?;
+    if let Some(dir) = config.web_bundle_dir() {
+        check_local_web_bundle_dir(dir)?;
+    }
     #[cfg(feature = "private-field-api")]
     if config.profile != Profile::Test && crate::files_object_store::minio_required() {
         match config.holdings.first() {
@@ -15322,6 +15366,8 @@ async fn assemble_checked(
     };
     let mut staff_work_targets = Vec::new();
     #[cfg(feature = "existing-business")]
+    let mut apps_staff_task_page_targets = Vec::new();
+    #[cfg(feature = "existing-business")]
     let mut pms_record_bind_targets = Vec::new();
     for (index, holding) in config.holdings.iter().enumerate() {
         let holding_id = &holding.registration.holding_id;
@@ -15501,16 +15547,27 @@ async fn assemble_checked(
             crate::operations::StaffWorkConfiguration::new(holding_id.clone(), company.clone()),
             Arc::new(SharedClock(clock.clone())),
         );
+        let staff_work_backend: Arc<
+            dyn erpx_operations_server::public::staff_work_http::StaffWorkHttpBackend,
+        > = Arc::new(crate::operations::StaffWorkBackend::new(
+            config.policy.clone(),
+            Arc::new(FinanceJournalReadScopeHeaders),
+            Arc::new(service),
+        ));
+        #[cfg(feature = "existing-business")]
+        apps_staff_task_page_targets.push(crate::apps_page::AppsStaffTaskPageTarget {
+            host: holding.host.clone(),
+            holding_slug: holding.registration.slug.clone(),
+            authority: Arc::new(crate::apps_page::StaffTaskPageAuthority(
+                staff_work_backend.clone(),
+            )),
+        });
         staff_work_targets.push(
             erpx_operations_server::public::staff_work_http::StaffWorkHttpTarget {
                 host: holding.host.clone(),
                 holding_slug: holding.registration.slug.clone(),
                 origin: format!("https://{}", holding.host),
-                backend: Arc::new(crate::operations::StaffWorkBackend::new(
-                    config.policy.clone(),
-                    Arc::new(FinanceJournalReadScopeHeaders),
-                    Arc::new(service),
-                )),
+                backend: staff_work_backend,
             },
         );
     }
@@ -15530,6 +15587,15 @@ async fn assemble_checked(
             erpx_operations_server::public::staff_work_http::staff_work_router(staff_work_targets)
                 .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
         );
+    }
+    #[cfg(feature = "existing-business")]
+    if !apps_staff_task_page_targets.is_empty() {
+        if let Some(bundle_root) = config.web_bundle_dir() {
+            router = router.merge(crate::apps_page::apps_staff_task_pages_router(
+                apps_staff_task_page_targets,
+                bundle_root.join("dom"),
+            )?);
+        }
     }
     #[cfg(feature = "existing-business")]
     {
@@ -16232,6 +16298,8 @@ async fn assemble_checked(
         let mut customer_360_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut customer_portal_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut customer_portal_page_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut customer_portal_quick_access_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -20123,6 +20191,17 @@ async fn assemble_checked(
                                 backend: customer_portal_backend.clone(),
                             },
                         );
+                        customer_portal_page_targets.push(
+                            crate::customer_portal_page::CustomerPortalPageTarget {
+                                host: holding.host.clone(),
+                                holding_slug: holding.registration.slug.clone(),
+                                authority: Arc::new(
+                                    crate::customer_portal_page::PortalPageAuthority(
+                                        customer_portal_backend.clone(),
+                                    ),
+                                ),
+                            },
+                        );
                         let mut control_conn = pools[0]
                             .raw()
                             .acquire()
@@ -20162,6 +20241,17 @@ async fn assemble_checked(
                                 context_key.clone(),
                                 customer_portal_backend.clone(),
                             ));
+                            customer_portal_page_targets.push(
+                                crate::customer_portal_page::CustomerPortalPageTarget {
+                                    host: portal.host.clone(),
+                                    holding_slug: holding.registration.slug.clone(),
+                                    authority: Arc::new(
+                                        crate::customer_portal_page::PortalPageAuthority(
+                                            customer_portal_backend.clone(),
+                                        ),
+                                    ),
+                                },
+                            );
                             customer_portal_targets.push(
                                 erpx_customer_360_server::public::customer_portal_http::CustomerPortalHttpTarget {
                                     host: portal.host.clone(),
@@ -26157,6 +26247,18 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?,
             );
+        }
+        #[cfg(feature = "existing-business")]
+        if !customer_portal_page_targets.is_empty() {
+            if let Some(bundle_root) = config.web_bundle_dir() {
+                router = router.merge(
+                    crate::customer_portal_page::customer_portal_page_router(
+                        customer_portal_page_targets,
+                        bundle_root.join("dom"),
+                    )
+                    .map_err(|_| "PRIVATE_API_CUSTOMER_PORTAL_CONFIGURATION_INVALID")?,
+                );
+            }
         }
         #[cfg(feature = "existing-business")]
         if !customer_portal_quick_access_targets.is_empty() {
@@ -47522,6 +47624,17 @@ mod local_web_bundle_tests {
             Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
         );
         let _ = fs::remove_dir_all(&root);
+        let incomplete = bundle_root();
+        fs::remove_file(incomplete.join("dom/index.html")).unwrap();
+        assert_eq!(
+            check_local_web_bundle_dir(&incomplete),
+            Err("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        assert_eq!(
+            local_web_bundle_router(incomplete.clone(), &[]).err(),
+            Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        let _ = fs::remove_dir_all(&incomplete);
     }
 
     #[cfg(unix)]
@@ -47544,10 +47657,14 @@ mod local_web_bundle_tests {
         fs::remove_file(linked.join("dom/index.html")).unwrap();
         std::os::unix::fs::symlink(outside.join("secret.txt"), linked.join("dom/index.html"))
             .unwrap();
-        let router = local_web_bundle_router(linked.clone(), &[]).unwrap();
-        let (status, _, body) = get(&router, "/dom/").await;
-        assert_eq!(status, StatusCode::NOT_FOUND);
-        assert!(!body.contains("secret"), "{body}");
+        assert_eq!(
+            check_local_web_bundle_dir(&linked),
+            Err("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
+        assert_eq!(
+            local_web_bundle_router(linked.clone(), &[]).err(),
+            Some("LOCAL_WEB_BUNDLE_UNAVAILABLE")
+        );
         let _ = fs::remove_dir_all(&linked);
         let _ = fs::remove_dir_all(&outside);
     }

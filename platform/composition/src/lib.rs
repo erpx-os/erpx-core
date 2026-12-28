@@ -112,6 +112,8 @@ pub mod http_scope;
 #[cfg(feature = "private-field-api")]
 pub mod native_lane_mounts;
 #[cfg(feature = "private-field-api")]
+pub mod assets_page;
+#[cfg(feature = "private-field-api")]
 pub mod leave_r3;
 #[cfg(feature = "private-field-api")]
 pub mod expenses_r3;
@@ -121,6 +123,8 @@ pub mod overtime_r3;
 pub mod platform_layouts_r3;
 #[cfg(feature = "private-field-api")]
 pub mod private_development_api;
+#[cfg(feature = "private-field-api")]
+pub mod sales_order_page;
 #[cfg(feature = "private-field-api")]
 pub mod jobs;
 #[cfg(all(feature = "private-field-api", feature = "existing-business"))]
@@ -277,6 +281,8 @@ pub mod customer_360;
 pub mod customer_360_notes;
 #[cfg(feature = "existing-business")]
 pub mod customer_portal;
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+pub mod customer_portal_page;
 #[cfg(feature = "existing-business")]
 pub mod customer_portal_locks;
 #[cfg(feature = "existing-business")]
@@ -337,6 +343,8 @@ pub mod private_file_denial;
 pub mod learning;
 #[cfg(feature = "existing-business")]
 pub mod legal;
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+pub mod legal_page;
 #[cfg(feature = "existing-business")]
 pub mod legal_portal_preferences;
 #[cfg(feature = "existing-business")]
@@ -370,6 +378,8 @@ pub mod member_profile_http;
 pub mod member_profile_view_http;
 #[cfg(feature = "existing-business")]
 pub mod operations;
+#[cfg(all(feature = "private-field-api", feature = "existing-business"))]
+pub mod apps_page;
 #[cfg(feature = "existing-business")]
 pub mod guided_intake;
 #[cfg(feature = "existing-business")]
