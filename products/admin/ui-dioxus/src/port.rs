@@ -2573,6 +2573,7 @@ pub const OPS_SLUG_LIMIT: usize = 40;
 pub const OPS_DISPLAY_LIMIT: usize = 120;
 pub const OPS_EVENT_LIMIT: usize = 181;
 pub const OPS_ERROR_LIMIT: usize = 64;
+pub const OPS_HEALTH_LIMIT: usize = 100;
 pub const MIGRATION_TRACK: &str = "holding-write";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2607,6 +2608,13 @@ pub struct PlatformDeadLetterRow {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ControlHealthRow {
+    pub service: String,
+    pub heartbeat_at: i64,
+    pub details: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlatformHoldingOp {
     pub id: String,
     pub slug: String,
@@ -2615,6 +2623,8 @@ pub struct PlatformHoldingOp {
     pub pending_events: i64,
     pub dead_letter_events: i64,
     pub claimed_events: i64,
+    pub oldest_pending_at: Option<i64>,
+    pub job_heartbeat_at: Option<i64>,
     pub error: Option<String>,
     pub dead_letters: Vec<PlatformDeadLetterRow>,
     pub migration_track: String,
@@ -2628,6 +2638,7 @@ pub struct PlatformHoldingOp {
 pub struct OperationsWorkspace {
     pub actor_role: String,
     pub generated_at: i64,
+    pub control_health: Vec<ControlHealthRow>,
     pub provision_rows: Vec<PlatformProvisionRow>,
     pub slots: Vec<PlatformSlot>,
     pub holdings: Vec<PlatformHoldingOp>,
@@ -10959,6 +10970,14 @@ fn ops_dead_letter_of(row: &Value) -> Option<PlatformDeadLetterRow> {
     })
 }
 
+fn ops_control_health_of(row: &Value) -> Option<ControlHealthRow> {
+    Some(ControlHealthRow {
+        service: req_text(row, "service", 120)?,
+        heartbeat_at: req_int(row, "heartbeatAt", 0)?,
+        details: req_text(row, "details", 2000)?,
+    })
+}
+
 fn ops_holding_of(row: &Value) -> Option<PlatformHoldingOp> {
     let status = req_text(row, "status", 32)?;
     if !matches!(
@@ -11000,6 +11019,8 @@ fn ops_holding_of(row: &Value) -> Option<PlatformHoldingOp> {
         pending_events: req_int(row, "pendingEvents", 0)?,
         dead_letter_events: req_int(row, "deadLetterEvents", 0)?,
         claimed_events: req_int(row, "claimedEvents", 0)?,
+        oldest_pending_at: opt_int(row, "oldestPendingAt")?,
+        job_heartbeat_at: opt_int(row, "jobHeartbeatAt")?,
         error: opt_text(row, "error", 1000)?,
         dead_letters,
         migration_track: track,
@@ -11026,9 +11047,28 @@ fn operations_workspace_of(data: &Value) -> Result<OperationsWorkspace, AdminErr
         .get("holdings")
         .and_then(Value::as_array)
         .ok_or_else(malformed)?;
+    let raw_health = operations
+        .get("controlHealth")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
     if raw_rows.len() > OPS_ROW_LIMIT
         || raw_slots.len() > OPS_SLOT_LIMIT
         || raw_holdings.len() > OPS_HOLDING_LIMIT
+        || raw_health.len() > OPS_HEALTH_LIMIT
+    {
+        return Err(malformed());
+    }
+    let mut control_health = Vec::with_capacity(raw_health.len());
+    for row in raw_health {
+        control_health.push(
+            ops_control_health_of(row)
+                .ok_or_else(|| AdminError::Unavailable("malformed control health row".into()))?,
+        );
+    }
+    let mut seen_health = std::collections::HashSet::new();
+    if !control_health
+        .iter()
+        .all(|row| seen_health.insert(row.service.as_str()))
     {
         return Err(malformed());
     }
@@ -11070,6 +11110,7 @@ fn operations_workspace_of(data: &Value) -> Result<OperationsWorkspace, AdminErr
     Ok(OperationsWorkspace {
         actor_role: req_text(operations, "actorRole", 32).ok_or_else(malformed)?,
         generated_at: req_int(operations, "generatedAt", 0).ok_or_else(malformed)?,
+        control_health,
         provision_rows,
         slots,
         holdings,
@@ -12509,7 +12550,7 @@ mod tests {
         );
     }
 
-    const OPS_BODY: &str = r#"{"data":{"provisioning":{"rows":[{"id":"prov-1","holdingId":"h004","slug":"northstar","displayName":"Northstar","writeBinding":"H004_DB","readBinding":"H004_READ_DB","filesBinding":"H004_FILES","status":"active","requestedBy":"u1","reason":"Onboard","error":null,"version":2,"requestedAt":1,"activatedAt":2,"updatedAt":3}],"availableSlots":[{"id":"h005","write":"H005_DB","read":"H005_READ_DB","files":"H005_FILES","beta":false,"internal":false}]},"operations":{"generatedAt":10,"actorRole":"platform_admin","controlHealth":[],"holdings":[{"id":"h004","slug":"northstar","displayName":"Northstar","status":"attention","pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0,"oldestPendingAt":5,"jobHeartbeatAt":null,"error":null,"deadLetters":[{"id":"evt-1","eventType":"job.retry","aggregateId":"agg-1","aggregateVersion":3,"attempts":4,"lastError":"boom","deadLetterAt":6}],"migrations":{"track":"holding-write","applied":7,"pending":["0007_x"],"latestApplied":"0006_y","error":null}}],"totals":{"holdings":1,"pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0}}}}"#;
+    const OPS_BODY: &str = r#"{"data":{"provisioning":{"rows":[{"id":"prov-1","holdingId":"h004","slug":"northstar","displayName":"Northstar","writeBinding":"H004_DB","readBinding":"H004_READ_DB","filesBinding":"H004_FILES","status":"active","requestedBy":"u1","reason":"Onboard","error":null,"version":2,"requestedAt":1,"activatedAt":2,"updatedAt":3}],"availableSlots":[{"id":"h005","write":"H005_DB","read":"H005_READ_DB","files":"H005_FILES","beta":false,"internal":false}]},"operations":{"generatedAt":10,"actorRole":"platform_admin","controlHealth":[{"service":"jobs","heartbeatAt":9,"details":"workers running"}],"holdings":[{"id":"h004","slug":"northstar","displayName":"Northstar","status":"attention","pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0,"oldestPendingAt":5,"jobHeartbeatAt":null,"error":null,"deadLetters":[{"id":"evt-1","eventType":"job.retry","aggregateId":"agg-1","aggregateVersion":3,"attempts":4,"lastError":"boom","deadLetterAt":6}],"migrations":{"track":"holding-write","applied":7,"pending":["0007_x"],"latestApplied":"0006_y","error":null}}],"totals":{"holdings":1,"pendingEvents":2,"deadLetterEvents":1,"claimedEvents":0}}}}"#;
 
     fn ops_provision_draft() -> ProvisionHoldingDraft {
         ProvisionHoldingDraft {
@@ -12537,6 +12578,12 @@ mod tests {
         assert_eq!(got.holdings[0].dead_letters[0].id, "evt-1");
         assert_eq!(got.holdings[0].dead_letters[0].attempts, 4);
         assert_eq!(got.holdings[0].migration_applied, 7);
+        assert_eq!(got.holdings[0].oldest_pending_at, Some(5));
+        assert_eq!(got.holdings[0].job_heartbeat_at, None);
+        assert_eq!(got.control_health.len(), 1);
+        assert_eq!(got.control_health[0].service, "jobs");
+        assert_eq!(got.control_health[0].heartbeat_at, 9);
+        assert_eq!(got.control_health[0].details, "workers running");
         assert_eq!(got.total_pending, 2);
         let calls = rec.calls();
         assert_eq!(calls.len(), 1);
@@ -12554,6 +12601,18 @@ mod tests {
         );
         let port = http_get(wrong);
         assert!(run(port.get_operations_workspace()).is_err());
+        for body in [
+            OPS_BODY.replace(
+                r#""controlHealth":[{"service":"jobs","heartbeatAt":9,"details":"workers running"}]"#,
+                r#""controlHealth":[{"service":"jobs","heartbeatAt":9,"details":"workers running"},{"service":"jobs","heartbeatAt":8,"details":"duplicate"}]"#,
+            ),
+            OPS_BODY.replace(r#""heartbeatAt":9"#, r#""heartbeatAt":-1"#),
+            OPS_BODY.replace(r#""oldestPendingAt":5"#, r#""oldestPendingAt":-1"#),
+            OPS_BODY.replace(r#""jobHeartbeatAt":null"#, r#""jobHeartbeatAt":"soon""#),
+        ] {
+            let port = http_get(GetRec::new(200, &body));
+            assert!(run(port.get_operations_workspace()).is_err(), "{body}");
+        }
         let denied = GetRec::new(
             403,
             r#"{"error":{"code":"PLATFORM_OPERATIONS_FORBIDDEN","message":"A current Platform assignment is required."}}"#,

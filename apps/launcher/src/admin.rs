@@ -616,6 +616,16 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
     }
     if parts.len() >= 5
         && parts[1] == "holdings"
+        && parts[2] == "erpx"
+        && parts[3] == "erpx-management"
+        && parts[4] == "operations"
+        && slug == "erpx"
+        && (parts.len() == 5 || (parts.len() == 6 && parts[5].is_empty()))
+    {
+        return Entry::ManageErpx;
+    }
+    if parts.len() >= 5
+        && parts[1] == "holdings"
         && parts[3] == "admin"
         && parts[4] == "workflows"
     {
@@ -3036,6 +3046,32 @@ mod tests {
             ),
             super::Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn holding_erpx_operations_opens_manage_erpx_only_in_erpx_holding() {
+        for raw in [
+            "/holdings/erpx/erpx-management/operations",
+            "/holdings/erpx/erpx-management/operations/",
+            "/holdings/erpx/erpx-management/operations?product=manage_erpx",
+        ] {
+            assert_eq!(
+                super::entry_for("erpx", Some(raw.to_owned())),
+                super::Entry::ManageErpx,
+                "{raw}"
+            );
+        }
+        for (slug, raw) in [
+            ("", "/holdings/erpx/erpx-management/operations"),
+            ("ERPX", "/holdings/erpx/erpx-management/operations"),
+            ("erpx", "/holdings/ERPX/erpx-management/operations"),
+        ] {
+            assert_eq!(
+                super::entry_for(slug, Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{slug} {raw}"
+            );
+        }
     }
 
     #[test]

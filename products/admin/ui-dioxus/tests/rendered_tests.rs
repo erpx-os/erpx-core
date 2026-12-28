@@ -17,8 +17,8 @@ use erpx_admin_product_ui::port::{
     GovernanceWorkspace, HttpAdminPort, IamAssignment, IamChange, IamGroup, IamRole, IamWorkspace,
     Invocation,
     InvitationReceipt,
-    OperationsWorkspace,
-    PlatformDeadLetterRow, PlatformHoldingOp, PlatformProvisionRow, PlatformSlot, Pool,
+    ControlHealthRow, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
+    PlatformProvisionRow, PlatformSlot, Pool,
     ReadinessEvidenceEntry, ReadinessEvidenceFile, ReadinessGate, ReadinessInputs,
     ReadinessRelease, ReadinessScope, ReadinessWorkspace, RecoverDeadLetterDraft,
     RecoverDeadLetterResult, RecordDetail,
@@ -357,6 +357,11 @@ fn sample_operations_workspace() -> OperationsWorkspace {
     OperationsWorkspace {
         actor_role: "platform_admin".into(),
         generated_at: 1730003000000,
+        control_health: vec![ControlHealthRow {
+            service: "jobs".into(),
+            heartbeat_at: 1730003000000,
+            details: "workers running".into(),
+        }],
         provision_rows: vec![PlatformProvisionRow {
             id: "prov-1".into(),
             holding_id: "h004".into(),
@@ -382,6 +387,8 @@ fn sample_operations_workspace() -> OperationsWorkspace {
             pending_events: 2,
             dead_letter_events: 1,
             claimed_events: 0,
+            oldest_pending_at: Some(1730001000000),
+            job_heartbeat_at: Some(1730002000000),
             error: None,
             dead_letters: vec![PlatformDeadLetterRow {
                 id: "evt-1".into(),
@@ -1928,6 +1935,7 @@ impl Fake {
             operations: Some(OperationsWorkspace {
                 actor_role: "platform_admin".into(),
                 generated_at: 1,
+                control_health: Vec::new(),
                 provision_rows: Vec::new(),
                 slots: Vec::new(),
                 holdings: Vec::new(),

@@ -729,6 +729,7 @@ fn admin_operations_route(row: &Row, slug: &str) -> bool {
         rest => rest,
     };
     matches!(scoped, ["erpx-management", "operations"])
+        || (slug == "erpx" && matches!(scoped, ["erpx-management"]))
 }
 
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
@@ -40856,6 +40857,27 @@ mod tests {
                 Some("holdings/acme/erpx-management/operations"),
                 None,
             ),
+            fin_item(
+                11,
+                "Holding management entry",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management"),
+                None,
+            ),
+            fin_item(
+                12,
+                "Customer holding management entry",
+                "admin · operations",
+                Some("/holdings/acme/erpx-management"),
+                None,
+            ),
+            fin_item(
+                13,
+                "Holding management entry query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management?from=2026-01-01#top"),
+                None,
+            ),
         ]);
         assert!(admin_operations_route(&rows[0], "acme"));
         assert!(admin_operations_route(&rows[1], "acme"));
@@ -40867,6 +40889,11 @@ mod tests {
         assert!(!admin_operations_route(&rows[7], "acme"));
         assert!(!admin_operations_route(&rows[8], "acme"));
         assert!(!admin_operations_route(&rows[9], "acme"));
+        assert!(admin_operations_route(&rows[10], "erpx"));
+        assert!(!admin_operations_route(&rows[10], "acme"));
+        assert!(!admin_operations_route(&rows[11], "acme"));
+        assert!(!admin_operations_route(&rows[11], "erpx"));
+        assert!(admin_operations_route(&rows[12], "erpx"));
         assert!(!admin_operations_route(&rows[0], ""));
         assert!(!admin_operations_route(&rows[0], "other"));
     }
@@ -40876,6 +40903,7 @@ mod tests {
         let source = include_str!("foundation.rs");
         assert!(source.contains("fn admin_operations_route(row: &Row, slug: &str) -> bool"));
         assert!(source.contains("matches!(scoped, [\"erpx-management\", \"operations\"])"));
+        assert!(source.contains("(slug == \"erpx\" && matches!(scoped, [\"erpx-management\"]))"));
         assert!(source.contains(".is_some_and(|row| admin_operations_route(row, &panel_slug))"));
         assert!(source.contains("fn AdminPanel(port: AdminShellPort, slug: String, operations: bool)"));
         assert!(source.contains("erpx_admin_product_ui::OperationsSection("));

@@ -32,7 +32,8 @@ use crate::port::{
     ReadinessRevokeDraft, ReadinessRevokeReceipt, ReadinessScope, ReadinessSubmitDraft,
     ReadinessSubmitReceipt, ReadinessWorkspace, RecordDetail, RecordKind, Session, SessionAction,
     SessionChange,
-    MIGRATION_TRACK, OperationsWorkspace, PlatformDeadLetterRow, PlatformHoldingOp,
+    ControlHealthRow, MIGRATION_TRACK, OperationsWorkspace, PlatformDeadLetterRow,
+    PlatformHoldingOp,
     PlatformProvisionRow, PlatformSlot, ProvisionHoldingDraft, ProvisionHoldingResult,
     RecoverDeadLetterDraft, RecoverDeadLetterResult, RunMigrationDraft, RunMigrationResult,
     TECH_ID_LIMIT, TECH_REASON_LIMIT, TechnologyApplication, TechnologyOperation,
@@ -3117,6 +3118,34 @@ pub fn ops_holding_rows(workspace: &OperationsWorkspace) -> Vec<Row> {
     workspace.holdings.iter().map(ops_holding_row).collect()
 }
 
+pub fn ops_control_row(row: &ControlHealthRow) -> Row {
+    Row {
+        id: row.service.clone(),
+        title: row.service.clone(),
+        sub: row.details.clone(),
+        amount: format!("heartbeat {}", row.heartbeat_at),
+    }
+}
+
+pub fn ops_control_rows(workspace: &OperationsWorkspace) -> Vec<Row> {
+    workspace.control_health.iter().map(ops_control_row).collect()
+}
+
+pub fn ops_holding_infrastructure_line(row: &PlatformHoldingOp) -> String {
+    let heartbeat = row
+        .job_heartbeat_at
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "none recorded".to_owned());
+    let oldest = row
+        .oldest_pending_at
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "none recorded".to_owned());
+    format!(
+        "{} infrastructure: jobs heartbeat {heartbeat} · oldest pending {oldest}",
+        row.display_name
+    )
+}
+
 pub fn ops_dead_rows(holding: &PlatformHoldingOp) -> Vec<Row> {
     holding.dead_letters.iter().map(ops_dead_row).collect()
 }
@@ -3135,6 +3164,15 @@ pub fn ops_recover_line(result: &RecoverDeadLetterResult) -> String {
     )
 }
 
+fn ops_pending_names(pending: &[String]) -> String {
+    let shown = pending.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+    if pending.len() > 8 {
+        format!("{shown} (+{} more)", pending.len() - 8)
+    } else {
+        shown
+    }
+}
+
 pub fn ops_migration_line(result: &RunMigrationResult) -> String {
     if result.status != "succeeded" {
         return format!(
@@ -3142,14 +3180,38 @@ pub fn ops_migration_line(result: &RunMigrationResult) -> String {
             result.run_id, result.holding_id, result.status
         );
     }
+    let pending = if result.pending.is_empty() {
+        "0 pending".to_owned()
+    } else {
+        format!(
+            "{} pending: {}",
+            result.pending.len(),
+            ops_pending_names(&result.pending)
+        )
+    };
     format!(
-        "Migration {} for {} {}: {} applied before, {} after, {} pending.",
-        result.run_id,
-        result.holding_id,
-        result.status,
-        result.applied_before,
-        result.applied_after,
-        result.pending.len()
+        "Migration {} for {} {}: {} applied before, {} after, {pending}.",
+        result.run_id, result.holding_id, result.status, result.applied_before, result.applied_after
+    )
+}
+
+pub fn ops_migration_state_line(row: &PlatformHoldingOp) -> String {
+    if let Some(error) = &row.migration_error {
+        return format!("{}: migration receipt unavailable ({error})", row.display_name);
+    }
+    let latest = row.migration_latest.as_deref().unwrap_or("none");
+    let pending = if row.migration_pending.is_empty() {
+        "0 pending".to_owned()
+    } else {
+        format!(
+            "{} pending: {}",
+            row.migration_pending.len(),
+            ops_pending_names(&row.migration_pending)
+        )
+    };
+    format!(
+        "{}: {} · {} applied · latest {latest} · {pending}",
+        row.display_name, row.migration_track, row.migration_applied
     )
 }
 
@@ -13714,6 +13776,7 @@ struct OpsMigrationAction {
 }
 
 fn ops_detail_view(workspace: &OperationsWorkspace) -> Element {
+    let control = ops_control_rows(workspace);
     let provision = ops_provision_rows(workspace);
     let slots = ops_slot_rows(workspace);
     let holdings = ops_holding_rows(workspace);
@@ -13727,6 +13790,12 @@ fn ops_detail_view(workspace: &OperationsWorkspace) -> Element {
     rsx! {
         div {
             p { class: "ad-muted", "{totals}" }
+            h2 { class: "ad-h2", "Infrastructure" }
+            if control.is_empty() {
+                p { class: "ad-muted", "No control services reported infrastructure status." }
+            } else {
+                {row_list(&control)}
+            }
             h2 { class: "ad-h2", "Provisioned holdings" }
             if provision.is_empty() {
                 p { class: "ad-muted", "No holdings have been provisioned yet." }
@@ -13744,6 +13813,12 @@ fn ops_detail_view(workspace: &OperationsWorkspace) -> Element {
                 p { class: "ad-muted", "No holdings are registered." }
             } else {
                 {row_list(&holdings)}
+                for holding in &workspace.holdings {
+                    p { class: "ad-muted", "{ops_holding_infrastructure_line(holding)}" }
+                }
+            }
+            for holding in &workspace.holdings {
+                p { class: "ad-muted", "{ops_migration_state_line(holding)}" }
             }
             for holding in &workspace.holdings {
                 if !holding.dead_letters.is_empty() {
@@ -17735,6 +17810,8 @@ mod tests {
             pending_events: 2,
             dead_letter_events: 1,
             claimed_events: 0,
+            oldest_pending_at: Some(5),
+            job_heartbeat_at: None,
             error: None,
             dead_letters: vec![PlatformDeadLetterRow {
                 id: "evt-1".into(),
@@ -17848,6 +17925,49 @@ mod tests {
             assert!(line.contains(status), "{status}: {line}");
             assert!(!line.contains("applied before"), "{status}: {line}");
         }
+    }
+
+    #[test]
+    fn ops_migration_state_binds_receipt_pending_and_latest_for_authorized_readers() {
+        let line = ops_migration_state_line(&ops_holding());
+        assert!(line.contains("Northstar"), "{line}");
+        assert!(line.contains(MIGRATION_TRACK), "{line}");
+        assert!(line.contains("7 applied"), "{line}");
+        assert!(line.contains("latest 0006_y"), "{line}");
+        assert!(line.contains("1 pending: 0007_x"), "{line}");
+        let mut down = ops_holding();
+        down.migration_error = Some("Migration receipts are unavailable for this Holding.".into());
+        let line = ops_migration_state_line(&down);
+        assert!(line.contains("migration receipt unavailable"), "{line}");
+        assert!(line.contains("Migration receipts are unavailable"), "{line}");
+        assert!(!line.contains("applied"), "{line}");
+        let receipt = ops_migration_line(&RunMigrationResult {
+            run_id: "run-1".into(),
+            holding_id: "h004".into(),
+            track: MIGRATION_TRACK.to_owned(),
+            status: "succeeded".into(),
+            applied_before: 7,
+            applied_after: 8,
+            pending: vec!["0007_x".into(), "0008_z".into()],
+            finished_at: 9,
+        });
+        assert!(receipt.contains("8 after"), "{receipt}");
+        assert!(receipt.contains("2 pending: 0007_x, 0008_z"), "{receipt}");
+        for role in ["platform_admin", "platform_auditor"] {
+            assert_eq!(ops_read_note(role), None, "{role}");
+        }
+        assert!(!ops_migration_can_run(
+            "platform_auditor",
+            &[ops_holding()],
+            "h004",
+            "Apply reviewed write migrations"
+        ));
+        assert!(ops_migration_can_run(
+            "platform_admin",
+            &[ops_holding()],
+            "h004",
+            "Apply reviewed write migrations"
+        ));
     }
 
     #[test]
@@ -18027,6 +18147,11 @@ mod tests {
         let workspace = OperationsWorkspace {
             actor_role: "platform_admin".into(),
             generated_at: 1,
+            control_health: vec![ControlHealthRow {
+                service: "jobs".into(),
+                heartbeat_at: 9,
+                details: "workers running".into(),
+            }],
             provision_rows: vec![provision],
             slots: vec![ops_slot()],
             holdings: vec![ops_holding()],
@@ -18035,6 +18160,20 @@ mod tests {
             total_dead: 1,
             total_claimed: 0,
         };
+        let control_row = ops_control_row(&workspace.control_health[0]);
+        assert_eq!(control_row.title, "jobs");
+        assert_eq!(control_row.amount, "heartbeat 9");
+        assert!(control_row.sub.contains("workers running"), "{}", control_row.sub);
+        let infra = ops_holding_infrastructure_line(&holding);
+        assert!(infra.contains("Northstar"), "{infra}");
+        assert!(infra.contains("oldest pending 5"), "{infra}");
+        assert!(infra.contains("none recorded"), "{infra}");
+        let mut heartbeated = holding.clone();
+        heartbeated.oldest_pending_at = None;
+        heartbeated.job_heartbeat_at = Some(11);
+        let infra = ops_holding_infrastructure_line(&heartbeated);
+        assert!(infra.contains("jobs heartbeat 11"), "{infra}");
+        assert_eq!(ops_control_rows(&workspace).len(), 1);
         assert_eq!(ops_provision_rows(&workspace).len(), 1);
         assert_eq!(ops_slot_rows(&workspace).len(), 1);
         assert_eq!(ops_holding_rows(&workspace).len(), 1);

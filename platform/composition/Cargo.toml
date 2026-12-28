@@ -107,6 +107,7 @@ tokio-rustls.workspace = true
 webpki-roots.workspace = true
 
 [dev-dependencies]
+erpx-admin-product-ui = { path = "../../products/admin/ui-dioxus" }
 erpx-client = { path = "../client" }
 erpx-customer-product-ui = { path = "../../products/customer/ui" }
 erpx-forms-product-ui = { path = "../../products/forms/ui" }
@@ -180,6 +181,11 @@ required-features = ["existing-business", "private-field-api"]
 [[test]]
 name = "organization_http_postgres"
 path = "../../tests/integration/organization/rust-organization-http-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
+name = "platform_administration_device_proof_postgres"
+path = "../../tests/integration/platform_administration/rust-platform-administration-device-proof-postgres.test.rs"
 required-features = ["existing-business"]
 
 [[test]]
