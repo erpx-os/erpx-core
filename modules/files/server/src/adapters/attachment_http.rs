@@ -926,7 +926,7 @@ pub(crate) fn customer_preview_response(
     Ok(response)
 }
 
-fn verified_link_content_response(
+pub(crate) fn verified_link_content_response(
     mut reply: AttachmentContentHttpReply,
     variant: &str,
 ) -> Result<Response, BusinessError> {

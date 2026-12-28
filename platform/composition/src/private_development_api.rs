@@ -29657,6 +29657,18 @@ if !finance_payment_export_stub_targets.is_empty() {
         // overlapping method route. The sanitized preview GET has no cust360
         // owner, so it mounts in both cases via the preview-only router.
         #[cfg(feature = "existing-business")]
+        let portal_evidence_targets = portal_attachment_targets
+            .iter()
+            .map(|target| {
+                erpx_files_server::public::portal_attachment_http::PortalAttachmentHttpTarget {
+                    host: target.host.clone(),
+                    holding_slug: target.holding_slug.clone(),
+                    origin: target.origin.clone(),
+                    backend: target.backend.clone(),
+                }
+            })
+            .collect::<Vec<_>>();
+        #[cfg(feature = "existing-business")]
         if !portal_attachment_targets.is_empty() && cust360_attachments_mounted {
             router = router.merge(
                 erpx_files_server::public::portal_attachment_http::portal_attachment_preview_http_router(
@@ -29668,6 +29680,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             router = router.merge(
                 erpx_files_server::public::portal_attachment_http::portal_attachment_http_router(
                     portal_attachment_targets,
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !portal_evidence_targets.is_empty() {
+            router = router.merge(
+                erpx_files_server::public::portal_attachment_http::portal_attachment_evidence_download_http_router(
+                    portal_evidence_targets,
                 )
                 .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
             );

@@ -38,7 +38,8 @@ use erpx_files_server::public::attachment_read::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::portal_attachment_http::{
-    PortalAttachmentHttpBackend, PortalAttachmentHttpFuture, PortalAttachmentHttpReply,
+    PortalAttachmentEvidenceDownloadRequest, PortalAttachmentHttpBackend,
+    PortalAttachmentHttpFuture, PortalAttachmentHttpReply,
     PortalAttachmentHttpWithdrawRequest, PortalAttachmentPreviewRequest,
 };
 #[cfg(feature = "existing-business")]
@@ -2477,6 +2478,238 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
                 }
             })
     }
+
+    pub async fn portal_evidence_download(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+        link_id: String,
+    ) -> Result<AttachmentContentHttpReply, Error> {
+        let portal = self
+            .portal
+            .as_ref()
+            .ok_or_else(|| PgTransactionError::Business(portal_unavailable()))?;
+        let config = self
+            .customer_ticket_preview
+            .clone()
+            .ok_or_else(|| PgTransactionError::Business(portal_unavailable()))?;
+        let token = Self::portal_cookie_token_exact(headers)?;
+        let now = self.clock.now().get();
+        let environment = portal.environment.clone();
+        let holding_id = self.configuration.holding().as_str().to_owned();
+        let holding_slug = self.configuration.holding_slug().to_owned();
+        let audience = Some(host.to_owned());
+        let request = PortalCustomerRequest {
+            token: &token,
+            audience: audience.as_deref(),
+            environment: &environment,
+            holding_id: &holding_id,
+            holding_slug: &holding_slug,
+        };
+        let mut control = portal
+            .control
+            .raw()
+            .acquire()
+            .await
+            .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
+        let mut holding = portal
+            .holding
+            .raw()
+            .acquire()
+            .await
+            .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
+        let (proof, expires_at) = {
+            let mut verifier = PortalSessionVerifierImpl {
+                connection: &mut control,
+                expires_at: 0,
+            };
+            let mut enrollment = PgPortalEnrollment::new(&mut holding);
+            let proof = resolve_portal_customer(&mut verifier, &mut enrollment, &request, now)
+                .await
+                .map_err(|error| match error {
+                    PgTransactionError::Business(error) => error,
+                    PgTransactionError::Persistence(_) => portal_unavailable(),
+                })?;
+            (proof, verifier.expires_at)
+        };
+        drop(holding);
+        drop(control);
+        if expires_at <= now || proof.holding_id.as_deref() != Some(holding_id.as_str()) {
+            return Err(PgTransactionError::Business(portal_session_required()));
+        }
+        let customer = PortalCustomer {
+            user_id: proof.user_id,
+            email: proof.email,
+            holding_id: proof.holding_id,
+        };
+        let control_pool = portal.control.clone();
+        let clock = self.clock.clone();
+        let token = token.clone();
+        let environment = environment.clone();
+        PgUnitOfWork::new(portal.holding.clone())
+            .run(TransactionOptions::default(), move |connection| {
+                let customer = customer.clone();
+                let link_id = link_id.clone();
+                let config = config.clone();
+                let control = control_pool.clone();
+                let clock = clock.clone();
+                let token = token.clone();
+                let environment = environment.clone();
+                let audience = audience.clone();
+                Box::pin(async move {
+                    if !portal_installed(&mut *connection).await? {
+                        return Err(portal_unavailable().into());
+                    }
+                    {
+                        let mut portal =
+                            PgTicketPortal::new(&mut *connection, "{}", clock.now().get());
+                        portal.lock_sources().await?;
+                    }
+                    let scope: Option<(String, String)> = sqlx::query_as(
+                        "SELECT s.target_id,s.company_id FROM attachment_links l \
+                             JOIN attachment_sets s ON s.id=l.set_id \
+                             WHERE l.id=$1 AND s.target_type='customer_access_binding' \
+                             AND s.purpose_key='customer_support_evidence' \
+                             AND s.component_kind='action'",
+                    )
+                    .bind(&link_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+                    let (binding_id, _) =
+                        scope.ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let binding = {
+                        let mut portal =
+                            PgTicketPortal::new(&mut *connection, "{}", clock.now().get());
+                        portal.customer_binding(&customer, &binding_id).await?
+                    };
+                    let company = CompanyId::new(binding.company_id.clone())?;
+                    let link_record = RecordId::new(link_id.clone())?;
+                    let before_image = binding_image(connection, std::slice::from_ref(&binding_id)).await?;
+                    let witness = read_private_attachment_source(connection, &company, &link_record)
+                        .await?
+                        .filter(|witness| {
+                            witness.target_type == "customer_access_binding"
+                                && witness.target_id == binding_id
+                                && witness.purpose_key == "customer_support_evidence"
+                                && witness.component_kind == "action"
+                        })
+                        .ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let source = crate::supplier_bill_attachment_content::read_link(
+                        connection,
+                        &company,
+                        &link_id,
+                        "customer_access_binding",
+                    )
+                    .await?
+                    .filter(|source| {
+                        crate::supplier_bill_attachment_content::customer_evidence_original_eligible(
+                            source,
+                            &customer.user_id,
+                        )
+                    })
+                    .ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let reply = crate::supplier_bill_attachment_content::read_bytes(
+                        config.store.as_deref(),
+                        &source,
+                        ContentVariant::Original,
+                    )
+                    .await?;
+                    let attachment_id = source
+                        .attachment_id
+                        .clone()
+                        .ok_or_else(|| PgTransactionError::Business(portal_missing()))?;
+                    let event_id = format!("support-portal-file-{}", uuid::Uuid::new_v4());
+                    sqlx::query(
+                        "INSERT INTO attachment_access_events(id,company_id,attachment_id,link_id,actor_id,variant,outcome,created_at) VALUES($1,$2,$3,$4,$5,'original','allowed',$6)",
+                    )
+                    .bind(&event_id)
+                    .bind(company.as_str())
+                    .bind(&attachment_id)
+                    .bind(&link_id)
+                    .bind(&customer.user_id)
+                    .bind(clock.now().get())
+                    .execute(&mut *connection)
+                    .await?;
+                    let event_image: Option<String> = sqlx::query_scalar(
+                        "SELECT to_jsonb(event)::text FROM attachment_access_events event WHERE id=$1",
+                    )
+                    .bind(&event_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+                    {
+                        let mut portal =
+                            PgTicketPortal::new(&mut *connection, "{}", clock.now().get());
+                        portal.customer_binding(&customer, &binding_id).await?;
+                    }
+                    if binding_image(connection, &[binding_id.clone()]).await? != before_image {
+                        return Err(portal_changed().into());
+                    }
+                    let witness_after =
+                        read_private_attachment_source(connection, &company, &link_record).await?;
+                    let source_after = crate::supplier_bill_attachment_content::read_link(
+                        connection,
+                        &company,
+                        &link_id,
+                        "customer_access_binding",
+                    )
+                    .await?;
+                    let source_still = matches!(
+                        &source_after,
+                        Some(after)
+                            if crate::supplier_bill_attachment_content::customer_evidence_original_eligible(
+                                after,
+                                &customer.user_id,
+                            )
+                                && after.attachment_id.as_deref()
+                                    == Some(attachment_id.as_str())
+                    );
+                    if witness_after.as_ref() != Some(&witness) || !source_still {
+                        return Err(portal_changed().into());
+                    }
+                    let event_after: Option<String> = sqlx::query_scalar(
+                        "SELECT to_jsonb(event)::text FROM attachment_access_events event WHERE id=$1",
+                    )
+                    .bind(&event_id)
+                    .fetch_optional(&mut *connection)
+                    .await?;
+                    if event_image.is_none() || event_after != event_image {
+                        return Err(portal_changed().into());
+                    }
+                    sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+                        .execute(&mut *connection)
+                        .await?;
+                    let checked_at = clock.now().get();
+                    let mut control = control
+                        .raw()
+                        .acquire()
+                        .await
+                        .map_err(|_| PgTransactionError::Business(portal_unavailable()))?;
+                    let proof = verify_portal_token(
+                        &mut control,
+                        &token,
+                        audience.as_deref(),
+                        &environment,
+                        checked_at,
+                    )
+                    .await?;
+                    let current = proof.ok_or_else(portal_session_revoked)?;
+                    if current.expires_at <= checked_at
+                        || !current.email_verified
+                        || current.user_id != customer.user_id
+                    {
+                        return Err(portal_session_revoked().into());
+                    }
+                    Ok(reply)
+                })
+            })
+            .await
+            .map_err(|error| match error {
+                PgTransactionError::Business(error) => PgTransactionError::Business(error),
+                PgTransactionError::Persistence(_) => {
+                    PgTransactionError::Business(portal_unavailable())
+                }
+            })
+    }
 }
 
 /// Native Account sessions store the SHA-256 digest of the opaque cookie token;
@@ -4483,6 +4716,22 @@ impl<C: Clock + Send + Sync + 'static> PortalAttachmentHttpBackend for FilesBack
                     request.host,
                     request.headers,
                     request.binding_id.to_owned(),
+                    request.link_id.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn evidence_download<'a>(
+        &'a self,
+        request: PortalAttachmentEvidenceDownloadRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, AttachmentContentHttpReply> {
+        Box::pin(async move {
+            self.service
+                .portal_evidence_download(
+                    request.host,
+                    request.headers,
                     request.link_id.to_owned(),
                 )
                 .await

@@ -282,6 +282,15 @@ pub(crate) fn customer_preview_eligible(source: &LinkSource) -> bool {
         && source.preview.key.is_some()
 }
 
+pub(crate) fn customer_evidence_original_eligible(source: &LinkSource, user_id: &str) -> bool {
+    !matches!(source.link_state.as_str(), "withdrawn" | "expired")
+        && (source.link_state != "draft" || source.creator == user_id)
+        && source.source_state.as_deref() == Some("available")
+        && source.revoked_at.is_none()
+        && source.destroyed_at.is_none()
+        && source.original.key.is_some()
+}
+
 /// Verified preview-variant bytes for an already-eligible link source. The
 /// wire filename is internal only (the customer preview frame emits a bare
 /// `inline` disposition), so a missing stored original name falls back to

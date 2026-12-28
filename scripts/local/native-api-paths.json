@@ -480,6 +480,14 @@
       "path": "customer-identity"
     },
     {
+      "method": "GET",
+      "path": "customer-portal"
+    },
+    {
+      "method": "POST",
+      "path": "customer-portal"
+    },
+    {
       "method": "POST",
       "path": "stories/{id}/archive"
     },

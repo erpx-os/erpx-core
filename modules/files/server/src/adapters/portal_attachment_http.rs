@@ -7,6 +7,7 @@
 //! [`PortalAttachmentHttpBackend`]. No Account context header is accepted.
 use crate::adapters::attachment_http::{
     AttachmentContentHttpReply, customer_preview_response, ensure_empty_body,
+    verified_link_content_response,
 };
 use crate::domain::attachment_command::valid_command_key;
 use crate::domain::attachment_read::MAX_IDENTIFIER_BYTES;
@@ -57,6 +58,13 @@ pub struct PortalAttachmentPreviewRequest<'a> {
     pub link_id: &'a str,
 }
 
+pub struct PortalAttachmentEvidenceDownloadRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub link_id: &'a str,
+}
+
 pub trait PortalAttachmentHttpBackend: Send + Sync {
     fn withdraw<'a>(
         &'a self,
@@ -75,6 +83,19 @@ pub trait PortalAttachmentHttpBackend: Send + Sync {
                 FailureKind::Unavailable,
                 "FILE_UNAVAILABLE",
                 "The shared preview is temporarily unavailable.",
+            ))
+        })
+    }
+
+    fn evidence_download<'a>(
+        &'a self,
+        _: PortalAttachmentEvidenceDownloadRequest<'a>,
+    ) -> PortalAttachmentHttpFuture<'a, AttachmentContentHttpReply> {
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "FILE_UNAVAILABLE",
+                "The evidence file is temporarily unavailable.",
             ))
         })
     }
@@ -111,6 +132,13 @@ fn preview_binding_not_found() -> BusinessError {
         FailureKind::NotFound,
         "SUPPORT_PORTAL_NOT_FOUND",
         "This verified customer ticket is unavailable.",
+    )
+}
+fn evidence_file_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "SUPPORT_PORTAL_FILE_NOT_FOUND",
+        "This evidence file is unavailable.",
     )
 }
 fn configuration_invalid() -> BusinessError {
@@ -264,6 +292,17 @@ pub fn portal_attachment_preview_http_router(
         .with_state(portal_attachment_state(targets)?))
 }
 
+pub fn portal_attachment_evidence_download_http_router(
+    targets: Vec<PortalAttachmentHttpTarget>,
+) -> Result<Router, BusinessError> {
+    Ok(Router::new()
+        .route(
+            "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/content",
+            get(evidence_file_download),
+        )
+        .with_state(portal_attachment_state(targets)?))
+}
+
 fn portal_attachment_state(
     targets: Vec<PortalAttachmentHttpTarget>,
 ) -> Result<Arc<PortalAttachmentHttpState>, BusinessError> {
@@ -324,6 +363,51 @@ async fn ticket_file_preview(
     }
     .await;
     match result.and_then(customer_preview_response) {
+        Ok(response) => response,
+        Err(error) => {
+            let mut response = error_response(error);
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-store"),
+            );
+            response
+        }
+    }
+}
+
+async fn evidence_file_download(
+    State(state): State<Arc<PortalAttachmentHttpState>>,
+    Path((slug, link_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let result = async move {
+        let target = target(&state, &headers, &slug)?;
+        if query.as_deref() != Some("variant=original")
+            || headers.contains_key(header::RANGE)
+        {
+            return Err(BusinessError::invalid(
+                "VALIDATION_FAILED",
+                "Use the approved evidence download without selectors or ranges.",
+            ));
+        }
+        if !valid_link_id(&link_id) {
+            return Err(evidence_file_not_found());
+        }
+        ensure_empty_body(request).await?;
+        target
+            .backend
+            .evidence_download(PortalAttachmentEvidenceDownloadRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                link_id: &link_id,
+            })
+            .await
+    }
+    .await;
+    match result.and_then(|reply| verified_link_content_response(reply, "original")) {
         Ok(response) => response,
         Err(error) => {
             let mut response = error_response(error);
