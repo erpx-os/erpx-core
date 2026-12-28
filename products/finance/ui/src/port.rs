@@ -1510,6 +1510,16 @@ pub struct AllocatedPayment {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReversedPayment {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub reversal_journal_id: String,
+    pub fx_reversal_journal_id: Option<String>,
+    pub restored_allocations: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCreateInput {
     pub party_id: Option<String>,
     pub kind: String,
@@ -1568,6 +1578,10 @@ pub struct ExpenseRow {
     pub tax_minor: i64,
     pub currency: Option<String>,
     pub status: String,
+    pub current_approver_id: Option<String>,
+    pub current_approver_name: Option<String>,
+    pub approval_blocked_reason: Option<String>,
+    pub can_decide: bool,
 }
 
 impl ExpenseRow {
@@ -5283,6 +5297,22 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn reverse_payment<'a>(
+        &'a self,
+        id: &'a str,
+        period_id: &'a str,
+        entry_date: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, ReversedPayment> {
+        let _ = (id, period_id, entry_date, reason, expected_version, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment reversal is not available on this connection".into(),
+            ))
+        })
+    }
     fn create_payment<'a>(
         &'a self,
         input: &'a PaymentCreateInput,
@@ -7965,6 +7995,33 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Unavailable("Payment allocation amount changed.".into()));
         }
         Ok(allocated)
+    }
+
+    fn payment_reversal_record(
+        &self,
+        id: &str,
+        period_id: &str,
+        entry_date: &str,
+        reason: &str,
+        expected_version: i64,
+        key: &str,
+    ) -> Result<ReversedPayment, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("payment id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = payment_reverse_body(period_id, entry_date, reason, expected_version)
+            .map_err(FinanceError::Invalid)?;
+        let suffix = format!("/payments/{}/reverse", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        reversed_payment_of(&data_of(&reply.body)?, id, expected_version, key)
     }
 
     fn create_payment_record(
@@ -11913,6 +11970,110 @@ fn allocated_payment_of(
         payment_id: found_payment,
         invoice_id: found_invoice,
         allocated_minor,
+    })
+}
+
+pub fn validate_payment_reverse(
+    period_id: &str,
+    entry_date: &str,
+    reason: &str,
+    expected_version: i64,
+) -> Result<(), String> {
+    let period_id = period_id.trim();
+    if period_id.is_empty() || period_id.encode_utf16().count() > 200 {
+        return Err("Choose an open period for the reversal entry date.".into());
+    }
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the payment, then reverse it again.".into());
+    }
+    if !valid_date(entry_date.trim()) {
+        return Err("Choose a valid reversal entry date.".into());
+    }
+    if !(3..=500).contains(&reason.trim().chars().count()) {
+        return Err(
+            "Give a reversal reason of at least three characters, up to 500 characters.".into(),
+        );
+    }
+    Ok(())
+}
+
+pub fn payment_reverse_body(
+    period_id: &str,
+    entry_date: &str,
+    reason: &str,
+    expected_version: i64,
+) -> Result<String, String> {
+    validate_payment_reverse(period_id, entry_date, reason, expected_version)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "periodId": period_id.trim(),
+        "entryDate": entry_date.trim(),
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn payment_reverse_command_key(
+    scope: &str,
+    id: &str,
+    period_id: &str,
+    entry_date: &str,
+    reason: &str,
+    expected_version: i64,
+) -> Option<String> {
+    let body = payment_reverse_body(period_id, entry_date, reason, expected_version).ok()?;
+    let suffix = format!("/payments/{}/reverse", escape(id.trim()));
+    Some(wire_command_key("finance-payment-reverse", &[scope, &suffix, &body]))
+}
+
+fn reversed_payment_of(
+    data: &Value,
+    payment_id: &str,
+    expected_version: i64,
+    key: &str,
+) -> Result<ReversedPayment, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed reversed payment".into());
+    let id = req_text(data, "id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let status = req_text(data, "status").ok_or_else(malformed)?;
+    let version = data["version"].as_i64().ok_or_else(malformed)?;
+    let reversal_journal_id = req_text(data, "reversalJournalId")
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(malformed)?;
+    if id != payment_id
+        || status != "voided"
+        || version != expected_version.checked_add(1).unwrap_or(i64::MIN)
+        || reversal_journal_id != format!("payment-reversal-{key}")
+    {
+        return Err(malformed());
+    }
+    let fx_reversal_journal_id = match data.get("fxReversalJournalId") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(
+            req_text(data, "fxReversalJournalId")
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(malformed)?,
+        ),
+    };
+    if fx_reversal_journal_id
+        .as_deref()
+        .is_some_and(|value| value != format!("payment-fx-reversal-{key}"))
+    {
+        return Err(malformed());
+    }
+    let restored_allocations = data
+        .get("restoredAllocations")
+        .and_then(Value::as_i64)
+        .filter(|n| *n >= 1)
+        .ok_or_else(malformed)?;
+    Ok(ReversedPayment {
+        id,
+        status,
+        version,
+        reversal_journal_id,
+        fx_reversal_journal_id,
+        restored_allocations,
     })
 }
 
@@ -22138,6 +22299,15 @@ fn expense_row_of(row: &Value) -> Option<ExpenseRow> {
     if expense_date.as_deref().is_some_and(|value| !valid_date(value)) {
         return None;
     }
+    let can_decide = match row.get("can_decide") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(value)) => *value,
+        Some(value) => match value.as_i64() {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return None,
+        },
+    };
     let amount_minor = match row.get("amount_minor") {
         None | Some(Value::Null) => None,
         Some(_) => Some(
@@ -22155,6 +22325,10 @@ fn expense_row_of(row: &Value) -> Option<ExpenseRow> {
         tax_minor: req_minor(row, "tax_minor").filter(|value| *value >= 0)?,
         currency: opt_text(row, "currency")?,
         status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        current_approver_id: opt_text(row, "current_approver_id")?,
+        current_approver_name: opt_text(row, "current_approver_name")?,
+        approval_blocked_reason: opt_text(row, "approval_blocked_reason")?,
+        can_decide,
     })
 }
 
@@ -22889,6 +23063,20 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
     ) -> Fut<'a, AllocatedPayment> {
         Box::pin(async move {
             self.payment_allocation_record(id, invoice_id, amount, expected_version, key)
+        })
+    }
+
+    fn reverse_payment<'a>(
+        &'a self,
+        id: &'a str,
+        period_id: &'a str,
+        entry_date: &'a str,
+        reason: &'a str,
+        expected_version: i64,
+        key: &'a str,
+    ) -> Fut<'a, ReversedPayment> {
+        Box::pin(async move {
+            self.payment_reversal_record(id, period_id, entry_date, reason, expected_version, key)
         })
     }
 
@@ -24904,6 +25092,126 @@ mod detail_tests {
     }
 
     #[test]
+    fn reverse_payment_posts_exact_shape_with_key() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let key = payment_reverse_command_key(
+            "company-a",
+            "pay-1",
+            "period-1",
+            "2026-02-04",
+            "Bank confirmed wrong allocation",
+            3,
+        )
+        .expect("key");
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: format!(
+                    r#"{{"data":{{"id":"pay-1","status":"voided","version":4,"reversalJournalId":"payment-reversal-{key}","fxReversalJournalId":null,"restoredAllocations":1}},"context":{{}}}}"#
+                ),
+                seen: seen.clone(),
+            },
+        );
+        assert_eq!(
+            key,
+            payment_reverse_command_key(
+                "company-a",
+                "pay-1",
+                "period-1",
+                "2026-02-04",
+                "Bank confirmed wrong allocation",
+                3,
+            )
+            .expect("key")
+        );
+        let reversed = run(port.reverse_payment(
+            "pay-1",
+            "period-1",
+            "2026-02-04",
+            "Bank confirmed wrong allocation",
+            3,
+            &key,
+        ))
+        .expect("reversed");
+        assert_eq!(reversed.id, "pay-1");
+        assert_eq!(reversed.status, "voided");
+        assert_eq!(reversed.version, 4);
+        assert_eq!(
+            reversed.reversal_journal_id,
+            format!("payment-reversal-{key}")
+        );
+        assert_eq!(reversed.fx_reversal_journal_id, None);
+        assert_eq!(reversed.restored_allocations, 1);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/payments/pay-1/reverse"));
+        assert_eq!(
+            calls[0].1,
+            r#"{"entryDate":"2026-02-04","expectedVersion":3,"periodId":"period-1","reason":"Bank confirmed wrong allocation"}"#
+        );
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn reverse_payment_rejects_unconfirmed_receipt() {
+        let key = payment_reverse_command_key(
+            "company-a",
+            "pay-1",
+            "period-1",
+            "2026-02-04",
+            "Bank confirmed wrong allocation",
+            3,
+        )
+        .expect("key");
+        let rev = format!("payment-reversal-{key}");
+        for body in [
+            format!(
+                r#"{{"data":{{"id":"pay-1","status":"settled","version":4,"reversalJournalId":"{rev}","fxReversalJournalId":null,"restoredAllocations":1}},"context":{{}}}}"#
+            ),
+            format!(
+                r#"{{"data":{{"id":"pay-1","status":"voided","version":3,"reversalJournalId":"{rev}","fxReversalJournalId":null,"restoredAllocations":1}},"context":{{}}}}"#
+            ),
+            format!(
+                r#"{{"data":{{"id":"pay-1","status":"voided","version":4,"reversalJournalId":" ","fxReversalJournalId":null,"restoredAllocations":1}},"context":{{}}}}"#
+            ),
+            format!(
+                r#"{{"data":{{"id":"other","status":"voided","version":4,"reversalJournalId":"{rev}","fxReversalJournalId":null,"restoredAllocations":1}},"context":{{}}}}"#
+            ),
+            format!(
+                r#"{{"data":{{"id":"pay-1","status":"voided","version":4,"reversalJournalId":"payment-reversal-other","fxReversalJournalId":null,"restoredAllocations":1}},"context":{{}}}}"#
+            ),
+            format!(
+                r#"{{"data":{{"id":"pay-1","status":"voided","version":4,"reversalJournalId":"{rev}","fxReversalJournalId":null}},"context":{{}}}}"#
+            ),
+        ] {
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 200,
+                    body,
+                    seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                },
+            );
+            assert!(matches!(
+                run(port.reverse_payment(
+                    "pay-1",
+                    "period-1",
+                    "2026-02-04",
+                    "Bank confirmed wrong allocation",
+                    3,
+                    &key,
+                )),
+                Err(FinanceError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
     fn create_payment_posts_exact_shape_with_key() {
         let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let port = HttpFinancePort::new(
@@ -24952,6 +25260,71 @@ mod detail_tests {
         let err = run(port.create_payment(&input, &key)).expect_err("zero amount");
         assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
         assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn expense_row_parses_current_approval_step() {
+        let row = expense_row_of(&serde_json::json!({
+            "id": "exp-1",
+            "legal_name": "Ada",
+            "expense_date": "2026-01-02",
+            "amount_minor": 1000,
+            "tax_minor": 70,
+            "status": "in_review",
+            "current_approver_id": "user-2",
+            "current_approver_name": "Manager One",
+            "can_decide": 1
+        }))
+        .expect("row with approval step");
+        assert_eq!(row.current_approver_id.as_deref(), Some("user-2"));
+        assert_eq!(row.current_approver_name.as_deref(), Some("Manager One"));
+        assert_eq!(row.approval_blocked_reason, None);
+        assert!(row.can_decide);
+        let plain = expense_row_of(&serde_json::json!({
+            "id": "exp-1",
+            "legal_name": "Ada",
+            "tax_minor": 70,
+            "status": "draft"
+        }))
+        .expect("row without approval fields");
+        assert_eq!(plain.current_approver_id, None);
+        assert_eq!(plain.current_approver_name, None);
+        assert_eq!(plain.approval_blocked_reason, None);
+        assert!(!plain.can_decide);
+        let blocked = expense_row_of(&serde_json::json!({
+            "id": "exp-1",
+            "legal_name": "Ada",
+            "tax_minor": 70,
+            "status": "in_review",
+            "approval_blocked_reason": "No eligible reviewer",
+            "can_decide": true
+        }))
+        .expect("row with blocked reason");
+        assert_eq!(
+            blocked.approval_blocked_reason.as_deref(),
+            Some("No eligible reviewer")
+        );
+        assert!(blocked.can_decide);
+        assert_eq!(
+            expense_row_of(&serde_json::json!({
+                "id": "exp-1",
+                "legal_name": "Ada",
+                "tax_minor": 70,
+                "status": "in_review",
+                "can_decide": 2
+            })),
+            None
+        );
+        assert_eq!(
+            expense_row_of(&serde_json::json!({
+                "id": "exp-1",
+                "legal_name": "Ada",
+                "tax_minor": 70,
+                "status": "in_review",
+                "current_approver_name": 7
+            })),
+            None
+        );
     }
 
     fn expense_create_input() -> ExpenseCreateInput {

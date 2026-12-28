@@ -978,6 +978,9 @@ pub mod finance_service_receipt_confirm;
 pub mod finance_payment_allocate;
 
 #[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
+pub mod finance_payment_reverse;
+
+#[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
 pub mod finance_field_files_intake_command;
 #[cfg(any(feature = "existing-business", feature = "finance-field-write"))]
 pub mod finance_field_journal_files;

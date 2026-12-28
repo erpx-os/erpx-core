@@ -1858,6 +1858,10 @@ impl Fake {
                 tax_minor: 70,
                 currency: Some("THB".to_owned()),
                 status: "submitted".to_owned(),
+                current_approver_id: Some("approver-1".to_owned()),
+                current_approver_name: Some("ManagerZara".to_owned()),
+                approval_blocked_reason: None,
+                can_decide: false,
             }],
             expense_calls: Arc::new(std::sync::Mutex::new(0)),
             group_editions: vec![GroupEdition {
@@ -4533,6 +4537,7 @@ fn expense_record_section_denied_missing_and_bad_section_hide_expense() {
         section_props(fake, "exp-1", Some("overview")),
     );
     assert_has(&rendered, "TaxiCo");
+    assert_has(&rendered, "ManagerZara");
     assert_has(&rendered, "ClaimantZara");
     assert_has(&rendered, "RCPT-902");
     assert_has(&rendered, "Site visit purpose");
@@ -4561,6 +4566,7 @@ fn expense_record_section_denied_missing_and_bad_section_hide_expense() {
         assert_has(&rendered, "Your role cannot view this expense.");
         assert_lacks(&rendered, "Expense not found");
         assert_lacks(&rendered, "TaxiCo");
+        assert_lacks(&rendered, "ManagerZara");
         assert_lacks(&rendered, "ClaimantZara");
         assert_lacks(&rendered, "RCPT-902");
         assert_lacks(&rendered, "Site visit purpose");

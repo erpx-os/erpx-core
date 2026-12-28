@@ -67,7 +67,7 @@ use crate::port::{
     PreparedYearClosing,
     Reconciled, Refund, RefundAccountRef, RefundConfirmContext, RefundDetail, RefundExport,
     RefundExportItem, RefundInstruction, RefundInstructionInput, RefundPage,
-    RefundPayoutContext, ReversedAssetPolicyRun, ReversedBookAdjustment, ReversedJournal,
+    RefundPayoutContext, ReversedAssetPolicyRun, ReversedBookAdjustment, ReversedJournal, ReversedPayment,
     ScheduledDueDraft, Voided,
     YearClosing, YearClosingAccount, YearClosingPrepareInput, YearClosingWorkspace,
     accrual_create_key, accrual_decision_key, accrual_post_key, accrual_prepare_key,
@@ -77,7 +77,7 @@ use crate::port::{
     book_decision_key, book_prepare_key, calc_action, calc_decision_key, command_key, create_key,
     dimension_key, draft_totals,
     due_decision_key, due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor,
-    payment_create_amount_minor, payment_create_key, payment_decision_key, payment_allocate_key,
+    payment_create_amount_minor, payment_create_key, payment_decision_key, payment_allocate_key, payment_reverse_command_key,
     period_action,
     period_create_key, period_decision_key, profile_action, starter_create_key,
     profile_decision_key, profile_prepare_key,
@@ -88,7 +88,7 @@ use crate::port::{
     validate_calc_decision,
     group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
-    validate_expense_create, validate_payment_allocate, validate_payment_create,
+    validate_expense_create, validate_payment_allocate, validate_payment_create, validate_payment_reverse,
     validate_starter_create,
     collection_decision_key,
     collection_prepare_key, collection_revise_key,
@@ -14728,6 +14728,142 @@ pub fn payment_allocate_notice(
     ))
 }
 
+pub fn pay_reverse_basis(detail: &PaymentDetail) -> Option<i64> {
+    if !detail.access.read
+        || detail.payment.status != "settled"
+        || detail.payment.id.trim().is_empty()
+        || detail
+            .journal_id
+            .as_deref()
+            .is_none_or(|id| id.trim().is_empty())
+        || detail.allocations.is_empty()
+        || !(1..=9_007_199_254_740_990).contains(&detail.version)
+    {
+        return None;
+    }
+    Some(detail.version)
+}
+
+fn pay_reverse_same_creator(detail: &PaymentDetail) -> bool {
+    detail.current_user_id.as_deref().is_some_and(|actor| {
+        !actor.trim().is_empty()
+            && !detail.created_by.trim().is_empty()
+            && actor == detail.created_by
+    })
+}
+
+pub fn can_reverse_payment(detail: &PaymentDetail) -> bool {
+    pay_reverse_basis(detail).is_some()
+        && detail.access.can_write()
+        && detail.access.can_approve()
+        && !pay_reverse_same_creator(detail)
+}
+
+pub fn pay_reverse_note(detail: &PaymentDetail) -> Option<String> {
+    if can_reverse_payment(detail) {
+        return None;
+    }
+    if pay_reverse_basis(detail).is_none() {
+        return None;
+    }
+    if pay_reverse_same_creator(detail) {
+        return Some(
+            "You prepared this payment, so an independent finance approver must reverse it."
+                .to_owned(),
+        );
+    }
+    Some(
+        "Your role can view this payment but cannot reverse it. Reversing needs the finance.write and finance.approve permissions."
+            .to_owned(),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedPaymentReverse {
+    pub payment_id: String,
+    pub number: String,
+    pub period_id: String,
+    pub entry_date: String,
+    pub reason: String,
+    pub expected_version: i64,
+}
+
+pub fn build_payment_reverse(
+    detail: &PaymentDetail,
+    period_id: &str,
+    entry_date: &str,
+    reason: &str,
+) -> Result<PreparedPaymentReverse, String> {
+    if !can_reverse_payment(detail) {
+        return Err(pay_reverse_note(detail)
+            .unwrap_or_else(|| "Refresh the payment, then reverse it again.".to_owned()));
+    }
+    let version = pay_reverse_basis(detail)
+        .ok_or_else(|| "Refresh the payment, then reverse it again.".to_owned())?;
+    validate_payment_reverse(period_id, entry_date, reason, version)?;
+    Ok(PreparedPaymentReverse {
+        payment_id: detail.payment.id.clone(),
+        number: detail.payment.number.clone(),
+        period_id: period_id.trim().to_owned(),
+        entry_date: entry_date.trim().to_owned(),
+        reason: reason.trim().to_owned(),
+        expected_version: version,
+    })
+}
+
+pub fn confirm_payment_reverse(
+    reversed: &ReversedPayment,
+    before: &PaymentDetail,
+    after: &PaymentDetail,
+) -> Result<(), String> {
+    if reversed.id != before.payment.id || after.payment.id != before.payment.id {
+        return Err(
+            "Confirmation mismatch: the reversal belongs to a different payment.".to_owned(),
+        );
+    }
+    if reversed.status != "voided" || after.payment.status != "voided" {
+        return Err("Confirmation mismatch: the payment record is not voided.".to_owned());
+    }
+    let wanted = before.version.checked_add(1).unwrap_or(i64::MIN);
+    if reversed.version != wanted || after.version != wanted {
+        return Err(
+            "Confirmation mismatch: the payment version did not advance by one.".to_owned(),
+        );
+    }
+    if reversed.reversal_journal_id.trim().is_empty()
+        || before.journal_id.as_deref() == Some(reversed.reversal_journal_id.as_str())
+    {
+        return Err("Confirmation mismatch: the reversal journal is missing.".to_owned());
+    }
+    if before.payment.currency != after.payment.currency
+        || before.payment.kind != after.payment.kind
+        || before.payment.amount_minor != after.payment.amount_minor
+        || before.party_id != after.party_id
+        || before.journal_id != after.journal_id
+        || before.created_by != after.created_by
+    {
+        return Err("The refreshed payment does not match this reversal.".to_owned());
+    }
+    Ok(())
+}
+
+pub fn payment_reverse_notice(
+    reversed: &ReversedPayment,
+    before: &PaymentDetail,
+    after: &PaymentDetail,
+) -> Result<String, String> {
+    confirm_payment_reverse(reversed, before, after)?;
+    let restored = if reversed.restored_allocations > 0 {
+        format!(" {} allocated invoice(s) restored.", reversed.restored_allocations)
+    } else {
+        String::new()
+    };
+    Ok(format!(
+        "Payment {} reversed \u{2014} server confirms status {} (version {}), reversal journal {}.{}",
+        before.payment.number, reversed.status, reversed.version, reversed.reversal_journal_id, restored
+    ))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PaymentAllocateAttempt {
     key: String,
@@ -15136,6 +15272,241 @@ fn PaymentAllocateForm(
                         },
                     }
                 }
+            }
+        }
+    }
+}
+
+#[component]
+fn PaymentReverseView(
+    port: PayPort,
+    detail: PaymentDetail,
+    scope: String,
+    done: Callback<()>,
+) -> Element {
+    if can_reverse_payment(&detail) {
+        rsx! { PaymentReverseForm { port, detail, scope, done } }
+    } else if let Some(note) = pay_reverse_note(&detail) {
+        rsx! {
+            div { class: "fin-void",
+                p { class: "fin-muted", "{note}" }
+            }
+        }
+    } else {
+        rsx! {}
+    }
+}
+
+#[component]
+fn PaymentReverseForm(
+    port: PayPort,
+    detail: PaymentDetail,
+    scope: String,
+    done: Callback<()>,
+) -> Element {
+    let mut period = use_signal(String::new);
+    let mut date = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<FinanceError>);
+    let mut receipt = use_signal(|| None::<ReversedPayment>);
+    let mut verified_notice = use_signal(|| None::<String>);
+    let mut verify_error = use_signal(|| None::<String>);
+    let reader = port.0.clone();
+    let mut periods = use_resource(move || {
+        let reader = reader.clone();
+        async move { reader.list_periods().await }
+    });
+    let ready = periods.read().clone();
+    let Some(ready) = ready else {
+        return rsx! {p { class: "fin-muted", "Loading open periods\u{2026}" }};
+    };
+    let entries = match ready {
+        Ok(entries) => entries,
+        Err(e) => return fail_block(&e, Callback::new(move |_: ()| periods.restart())),
+    };
+    let selected = period.read().clone();
+    let entry = date.read().clone();
+    let reason_now = reason.read().clone();
+    let held_receipt = receipt.read().clone();
+    let blocked = *busy.read()
+        || held_receipt.is_some()
+        || !entries
+            .iter()
+            .any(|p| p.id == selected && p.state == "open")
+        || !valid_date(&entry)
+        || period_date_block(&entries, &selected, &entry).is_some()
+        || !(3..=500).contains(&reason_now.trim().chars().count());
+    let locked = *busy.read()
+        || held_receipt.is_some()
+        || matches!(error.read().as_ref(), Some(FinanceError::Unavailable(_)));
+    let reviewed = detail.clone();
+    let submit = Callback::new(move |_: ()| {
+        if blocked || *busy.peek() || receipt.peek().is_some() {
+            return;
+        }
+        let prepared = match build_payment_reverse(&reviewed, &selected, &entry, &reason_now) {
+            Ok(prepared) => prepared,
+            Err(message) => {
+                error.set(Some(FinanceError::Invalid(message)));
+                return;
+            }
+        };
+        let Some(key) = payment_reverse_command_key(
+            &scope,
+            &prepared.payment_id,
+            &prepared.period_id,
+            &prepared.entry_date,
+            &prepared.reason,
+            prepared.expected_version,
+        ) else {
+            error.set(Some(FinanceError::Unavailable(
+                "A secure reference is unavailable \u{2014} reload the page, then try again.".into(),
+            )));
+            return;
+        };
+        let writer = port.0.clone();
+        let payment_id = prepared.payment_id.clone();
+        let expected_scope = scope.clone();
+        let before = reviewed.clone();
+        busy.set(true);
+        error.set(None);
+        verify_error.set(None);
+        verified_notice.set(None);
+        spawn(async move {
+            match writer
+                .reverse_payment(
+                    &payment_id,
+                    &prepared.period_id,
+                    &prepared.entry_date,
+                    &prepared.reason,
+                    prepared.expected_version,
+                    &key,
+                )
+                .await
+            {
+                Ok(reversed) => {
+                    match scoped_payment_workspace(writer.as_ref(), &payment_id).await {
+                        Ok(Some((found, found_scope)))
+                            if found_scope.as_deref() == Some(expected_scope.as_str()) =>
+                        {
+                            match payment_reverse_notice(&reversed, &before, &found.detail) {
+                                Ok(notice) => {
+                                    verified_notice.set(Some(notice));
+                                    receipt.set(Some(reversed));
+                                }
+                                Err(message) => {
+                                    verify_error.set(Some(message));
+                                    receipt.set(Some(reversed));
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            verify_error.set(Some(
+                                "The selected company or role changed. Reload this payment to confirm the reversal."
+                                    .to_owned(),
+                            ));
+                            receipt.set(Some(reversed));
+                        }
+                        Err(problem) => {
+                            verify_error.set(Some(format!(
+                                "Reversed, but the refreshed payment could not be confirmed: {problem}. Reload this payment to check it."
+                            )));
+                            receipt.set(Some(reversed));
+                        }
+                    }
+                }
+                Err(problem) => error.set(Some(problem)),
+            }
+            busy.set(false);
+        });
+    });
+    let number = detail.payment.number.clone();
+    let allocations_count = detail.allocations.len();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Correct posted payment" }
+            p { class: "fin-muted",
+                "Reverse this settled payment {number} and its {allocations_count} allocation(s). Reversing restores every allocated invoice, posts a balanced reversal journal with the original lines swapped, unmatches any matched bank row and voids the payment. It requires finance.write and finance.approve from an independent approver who is not the payment creator \u{2014} the server re-checks the payment version, posted journal and open period, and refuses if anything changed since this payment was loaded."
+            }
+            label { class: "fin-label", r#for: "fin-payment-reverse-period", "Open period"
+                select {
+                    id: "fin-payment-reverse-period",
+                    value: "{period}",
+                    disabled: locked,
+                    onchange: move |event| period.set(event.value()),
+                    option { value: "", "Choose a period" }
+                    for p in entries.iter().filter(|p| p.state == "open") {
+                        option { key: "{p.id}", value: "{p.id}", "{p.name} \u{00b7} {p.start_date} \u{2013} {p.end_date}" }
+                    }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-payment-reverse-date", "Entry date"
+                input {
+                    id: "fin-payment-reverse-date",
+                    r#type: "date",
+                    value: "{date}",
+                    disabled: locked,
+                    oninput: move |event| date.set(event.value()),
+                }
+            }
+            label { class: "fin-label", r#for: "fin-payment-reverse-reason", "Reason"
+                input {
+                    id: "fin-payment-reverse-reason",
+                    class: "fin-input",
+                    value: "{reason}",
+                    disabled: locked,
+                    oninput: move |event| reason.set(event.value()),
+                }
+            }
+            if let Some(block) = period_date_block(&entries, &period.read(), &date.read()) {
+                p { class: "fin-error", role: "alert", "{block}" }
+            }
+            if let Some(problem) = error.read().as_ref() {
+                p { class: "fin-error", role: "alert", "{problem}" }
+                div { class: "fin-void-actions",
+                    if matches!(problem, FinanceError::Unavailable(_)) {
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: *busy.read(),
+                            onclick: move |_| submit.call(()),
+                            "Retry unchanged reversal"
+                        }
+                    }
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        disabled: *busy.read(),
+                        onclick: move |_| done.call(()),
+                        "Reload payment"
+                    }
+                }
+            }
+            if held_receipt.is_some() {
+                if let Some(notice) = verified_notice.read().as_ref() {
+                    p { class: "fin-balance-ok", role: "status", "{notice}" }
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        onclick: move |_| done.call(()),
+                        "Refresh payment"
+                    }
+                }
+                if let Some(problem) = verify_error.read().as_ref() {
+                    p { class: "fin-error", role: "alert", "{problem}" }
+                    button {
+                        class: "fin-btn fin-btn-ghost",
+                        onclick: move |_| done.call(()),
+                        "Reload payment"
+                    }
+                }
+                if verified_notice.read().is_none() && verify_error.read().is_none() {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the payment record\u{2026}" }
+                }
+            }
+            button {
+                class: "fin-btn",
+                disabled: blocked || locked,
+                onclick: move |_| submit.call(()),
+                if *busy.read() { "Reversing\u{2026}" } else { "Reverse payment and allocations" }
             }
         }
     }
@@ -15677,6 +16048,58 @@ mod sales_receipt_issue_tests {
         after.allocations[0].id = "allocation-1".into();
         after.payment.currency = "USD".into();
         assert!(receipt.notice(&after).is_err());
+    }
+
+    #[test]
+    fn payment_reverse_gating_and_confirmation() {
+        let mut found = detail("receipt", "settled", Some("journal-1"), true);
+        found.access.approve = true;
+        found.allocations = vec![PaymentAllocation {
+            id: "allocation-1".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+            invoice_number: "INV-1".to_owned(),
+            status: "settled".to_owned(),
+            amount_minor: 5000,
+            created_at: 0,
+        }];
+        assert!(can_reverse_payment(&found));
+        let built = build_payment_reverse(
+            &found,
+            "period-1",
+            "2026-01-20",
+            "Bank confirmed wrong allocation",
+        )
+        .expect("build");
+        assert_eq!(built.expected_version, 3);
+        assert_eq!(built.period_id, "period-1");
+        assert!(build_payment_reverse(&found, "period-1", "2026-01-20", "no").is_err());
+        let mut denied = found.clone();
+        denied.access.approve = false;
+        assert!(!can_reverse_payment(&denied));
+        assert!(pay_reverse_note(&denied)
+            .unwrap()
+            .contains("finance.approve"));
+        let mut creator = found.clone();
+        creator.current_user_id = Some("creator-1".to_owned());
+        assert!(!can_reverse_payment(&creator));
+        let mut unallocated = found.clone();
+        unallocated.allocations.clear();
+        assert!(!can_reverse_payment(&unallocated));
+        let reversed = ReversedPayment {
+            id: "pay-1".to_owned(),
+            status: "voided".to_owned(),
+            version: 4,
+            reversal_journal_id: "payment-reversal-k1".to_owned(),
+            fx_reversal_journal_id: None,
+            restored_allocations: 1,
+        };
+        let mut after = found.clone();
+        after.version = 4;
+        after.payment.status = "voided".to_owned();
+        assert!(payment_reverse_notice(&reversed, &found, &after)
+            .expect("notice")
+            .contains("payment-reversal-k1"));
+        assert!(confirm_payment_reverse(&reversed, &found, &found).is_err());
     }
 
     #[test]
@@ -20210,6 +20633,15 @@ fn payment_panel(
                     done: refreshed
                 }
             }
+            if let Some(stamp) = scope {
+                PaymentReverseView {
+                    key: "reverse-{stamp}-{detail.payment.id}-{detail.version}",
+                    port: PayPort(port.clone()),
+                    detail: detail.clone(),
+                    scope: stamp.clone(),
+                    done: refreshed
+                }
+            }
             if let Some(input) = &workspace.settlement {
                 PaymentSettlementView { key: "{detail.payment.id}-{detail.version}", port: PayPort(port.clone()), settlement: input.clone(), done: refreshed, confirmed: move |value| receipt.set(value) }
             }
@@ -20487,6 +20919,15 @@ pub fn expense_row_of<'a>(page: &'a ExpensePage, id: &str) -> Option<&'a Expense
     page.items.iter().find(|row| row.id == id)
 }
 
+pub fn expense_current_step_text(row: &ExpenseRow) -> String {
+    row.current_approver_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| "\u{2014}".to_owned())
+}
+
 pub fn expense_total_text(row: &ExpenseRow) -> String {
     row.total_minor()
         .map(minor_text)
@@ -20504,6 +20945,7 @@ fn expense_detail(row: &ExpenseRow) -> Element {
         Some(minor) => format!("{} {currency}", minor_text(minor)),
         None => "—".to_owned(),
     };
+    let current_step = expense_current_step_text(row);
     let total = match row.total_minor() {
         Some(minor) if currency.is_empty() => minor_text(minor),
         Some(minor) => format!("{} {currency}", minor_text(minor)),
@@ -20515,12 +20957,16 @@ fn expense_detail(row: &ExpenseRow) -> Element {
                 div { class: "fin-field", dt { "Merchant" } dd { "{merchant}" } }
                 div { class: "fin-field", dt { "Claimant" } dd { "{row.claimant_name}" } }
                 div { class: "fin-field", dt { "Status" } dd { "{row.status}" } }
+                div { class: "fin-field", dt { "Current approval step" } dd { "{current_step}" } }
                 div { class: "fin-field", dt { "Expense date" } dd { "{date}" } }
                 div { class: "fin-field", dt { "Receipt reference" } dd { "{reference}" } }
                 div { class: "fin-field", dt { "Business purpose" } dd { "{row.business_purpose}" } }
                 div { class: "fin-field", dt { "Net amount" } dd { "{net}" } }
                 div { class: "fin-field", dt { "Recoverable tax" } dd { "{minor_text(row.tax_minor)} {currency}" } }
                 div { class: "fin-field", dt { "Claim total" } dd { "{total}" } }
+                if let Some(reason) = &row.approval_blocked_reason {
+                    div { class: "fin-field", dt { "Approval blocked reason" } dd { "{reason}" } }
+                }
             }
         }
     }
@@ -65149,6 +65595,10 @@ mod expense_new_tests {
             tax_minor: 70,
             currency: Some("THB".to_owned()),
             status: "submitted".to_owned(),
+            current_approver_id: None,
+            current_approver_name: None,
+            approval_blocked_reason: None,
+            can_decide: false,
         };
         let page = ExpensePage {
             items: vec![row.clone()],
@@ -65159,6 +65609,12 @@ mod expense_new_tests {
         assert_eq!(expense_row_of(&page, ""), None);
         assert_eq!(expense_row_of(&page, "missing"), None);
         assert_eq!(expense_total_text(&row), "10.70");
+        assert_eq!(expense_current_step_text(&row), "\u{2014}");
+        let mut stepped = row.clone();
+        stepped.current_approver_name = Some("Manager One".to_owned());
+        assert_eq!(expense_current_step_text(&stepped), "Manager One");
+        stepped.current_approver_name = Some("  ".to_owned());
+        assert_eq!(expense_current_step_text(&stepped), "\u{2014}");
         let bare = ExpenseRow {
             amount_minor: None,
             ..row.clone()
@@ -67452,6 +67908,10 @@ mod expense_record_section_tests {
             tax_minor: 70,
             currency: Some("THB".to_owned()),
             status: "submitted".to_owned(),
+            current_approver_id: None,
+            current_approver_name: None,
+            approval_blocked_reason: None,
+            can_decide: false,
         }
     }
 

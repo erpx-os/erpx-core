@@ -6,6 +6,7 @@ use crate::{
         execute_service_receipt_confirm, normalize_service_receipt_confirm,
     },
     finance_payment_allocate::{execute_payment_allocate, normalize_payment_allocate},
+    finance_payment_reverse::{execute_payment_reverse, normalize_payment_reverse},
     finance_service_receipt_create::{
         execute_service_receipt_create, normalize_service_receipt_create,
     },
@@ -124,7 +125,7 @@ fn missing() -> BusinessError {
 fn command_shape(id: &Option<String>, action: Option<&str>) -> bool {
     match (id.as_deref(), action) {
         (None, None) | (None, Some("bank-import")) => true,
-        (Some(id), Some("approve" | "release" | "confirm" | "allocate")) => {
+        (Some(id), Some("approve" | "release" | "confirm" | "allocate" | "reverse")) => {
             !(id.is_empty() || id.len() > BODY_LIMIT || id.chars().any(char::is_control))
         }
         _ => false,
@@ -376,7 +377,7 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
     let result = async {
         let approve = match action.as_deref() {
             Some("approve") => true,
-            Some("release" | "bank-import" | "confirm" | "allocate") | None => false,
+            Some("release" | "bank-import" | "confirm" | "allocate" | "reverse") | None => false,
             _ => return Err(missing().into()),
         };
         if !command_shape(&id, action.as_deref()) {
@@ -529,6 +530,34 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
             .await;
         }
 
+        if action.as_deref() == Some("reverse") {
+            return execute_payment_reverse(
+                &target.authorizer,
+                &host,
+                proof,
+                move || {
+                    scope?;
+                    captured.resolve()
+                },
+                target.configuration.clone(),
+                target.clock.clone(),
+                move || {
+                    let bytes = body.as_ref().map_err(Clone::clone)?;
+                    let wire = normalize_payment_reverse(bytes)?;
+                    let key = unique_request_header(&keys, "idempotency-key")?
+                        .filter(|v| !v.is_empty())
+                        .ok_or_else(|| {
+                            BusinessError::invalid(
+                                "IDEMPOTENCY_KEY_REQUIRED",
+                                "Idempotency-Key is required.",
+                            )
+                        })?;
+                    Ok((CommandKey::new(key)?.as_str().to_owned(), id.clone(), wire))
+                },
+            )
+            .await;
+        }
+
         execute_service_receipt_review(
             &target.authorizer,
             &host,
@@ -588,7 +617,7 @@ async fn receipt_command<C: Clock + Send + Sync + 'static>(
 }
 #[cfg(test)]
 mod tests {
-    use super::{command_shape, normalize_payment_allocate};
+    use super::{command_shape, normalize_payment_allocate, normalize_payment_reverse};
 
     #[test]
     fn payment_allocation_binds_one_invoice_and_exact_version() {
@@ -610,6 +639,25 @@ mod tests {
     }
 
     #[test]
+    fn payment_reversal_binds_period_date_and_reason() {
+        let valid = normalize_payment_reverse(
+            br#"{"expectedVersion":3,"periodId":"period-1","entryDate":"2026-02-28","reason":"Bank confirmed wrong allocation"}"#,
+        ).unwrap();
+        assert_eq!(valid.input().period_id, "period-1");
+        assert_eq!(valid.input().entry_date, "2026-02-28");
+        assert_eq!(valid.input().expected_version, 3);
+        for body in [
+            r#"{"expectedVersion":3,"periodId":"period-1","entryDate":"2026-02-30","reason":"Bank confirmed wrong allocation"}"#,
+            r#"{"expectedVersion":0,"periodId":"period-1","entryDate":"2026-02-28","reason":"Bank confirmed wrong allocation"}"#,
+            r#"{"expectedVersion":3,"periodId":" ","entryDate":"2026-02-28","reason":"Bank confirmed wrong allocation"}"#,
+            r#"{"expectedVersion":3,"periodId":"period-1","entryDate":"2026-02-28","reason":"no"}"#,
+            r#"{"expectedVersion":3,"periodId":"period-1","entryDate":"2026-02-28","reason":"Bank confirmed wrong allocation","extra":1}"#,
+        ] {
+            assert!(normalize_payment_reverse(body.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
     fn command_shape_accepts_only_registered_routes() {
         assert!(command_shape(&None, None));
         assert!(command_shape(&None, Some("bank-import")));
@@ -617,6 +665,7 @@ mod tests {
         assert!(command_shape(&Some("pay-1".into()), Some("release")));
         assert!(command_shape(&Some("pay-1".into()), Some("confirm")));
         assert!(command_shape(&Some("pay-1".into()), Some("allocate")));
+        assert!(command_shape(&Some("pay-1".into()), Some("reverse")));
     }
     #[test]
     fn command_shape_rejects_wrong_action_for_route_and_bad_ids() {
@@ -625,6 +674,7 @@ mod tests {
         assert!(!command_shape(&None, Some("approve")));
         assert!(!command_shape(&None, Some("confirm")));
         assert!(!command_shape(&None, Some("allocate")));
+        assert!(!command_shape(&None, Some("reverse")));
         assert!(!command_shape(&Some(String::new()), Some("approve")));
         assert!(!command_shape(&Some("pay\u{0}1".into()), Some("approve")));
     }

@@ -1030,3 +1030,213 @@ async fn payment_allocation_http_requires_active_assignment_and_replays_once() {
  assert_eq!(balances,(600,2,600,2,1,400));
  }).await;
 }
+
+#[tokio::test]
+async fn payment_reversal_http_independent_retry_restores_once_and_denies_without_writes() {
+    use erpx_files_server::public::payment_proof_binding::PaymentProofBindingFeatures;
+    use erpx_platform_composition::finance_journal_create::FinanceJournalCreateConfiguration;
+    use erpx_platform_composition::finance_service_receipt_http::{
+        FinanceServiceReceiptTarget, finance_service_receipt_router,
+    };
+    account::with_system(|system| async move {
+        let p = setup(system).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
+        let app = finance_service_receipt_router(
+            Arc::new(account::fixture::account::policy()),
+            account::fixture::account::holding_registry(),
+            Arc::new(FinanceJournalReadScopeHeaders),
+            vec![FinanceServiceReceiptTarget {
+                host: "acme.example.test".into(),
+                holding_slug: "acme".into(),
+                authorizer: p.authorizer.clone(),
+                configuration: FinanceJournalCreateConfiguration::new(
+                    FinanceJournalEnvironment::Development,
+                    HoldingId::new("h001").unwrap(),
+                    CompanyId::new("company").unwrap(),
+                    Arc::new(current_package_catalogue().unwrap()),
+                )
+                .unwrap(),
+                clock: p.system.scenario.clock.clone(),
+                file_features: PaymentProofBindingFeatures {
+                    enabled: false,
+                    read_only: true,
+                    uploads_frozen: true,
+                },
+            }],
+        )
+        .unwrap();
+        let send = |token: &erpx_identity_access_server::public::OpaqueSecret,
+                    assignment: &str,
+                    key: &str,
+                    version: i64| {
+            app.clone().oneshot(supplier_batch_request(
+                "POST",
+                "/api/v1/holdings/acme/finance/payments/pay-settled/reverse",
+                token,
+                assignment,
+                Some(key),
+                Some(serde_json::json!({
+                    "expectedVersion": version,
+                    "periodId": "period",
+                    "entryDate": "2026-01-15",
+                    "reason": "Independent correction after bank review"
+                })),
+            ))
+        };
+        let denied = send(
+            &p.maker_token,
+            "finance-fixture-a",
+            "reversal-denied-0001",
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+        let denied_body = to_bytes(denied.into_body(), 128 * 1024).await.unwrap();
+        let denied_value: serde_json::Value = serde_json::from_slice(&denied_body).unwrap();
+        assert_eq!(denied_value["error"]["code"], "INDEPENDENT_CORRECTION_REQUIRED");
+        let denied_payment: (String, i64, i64) = sqlx::query_as(
+            "SELECT status,version,outstanding_minor FROM finance_payments WHERE id='pay-settled'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_payment, ("settled".into(), 1, 0));
+        let denied_invoice: (i64, String, i64) = sqlx::query_as(
+            "SELECT outstanding_minor,status,version FROM finance_invoices WHERE id='bill-settled'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_invoice, (0, "paid".into(), 1));
+        let denied_writes: (i64, i64, i64, String, String) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM finance_payment_reversals WHERE payment_id='pay-settled'),\
+             (SELECT count(*) FROM finance_journals WHERE id='payment-reversal-reversal-denied-0001'),\
+             (SELECT count(*) FROM finance_allocations WHERE payment_id='pay-settled'),\
+             (SELECT status FROM finance_journals WHERE id='journal-pay'),\
+             (SELECT match_status FROM finance_bank_transactions WHERE id='bankrow-pay')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(denied_writes, (0, 0, 1, "posted".into(), "matched".into()));
+        let first = send(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "reversal-http-0001",
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        let first_body = to_bytes(first.into_body(), 128 * 1024).await.unwrap();
+        let first_value: serde_json::Value = serde_json::from_slice(&first_body).unwrap();
+        assert_eq!(first_value["data"]["id"], "pay-settled");
+        assert_eq!(first_value["data"]["status"], "voided");
+        assert_eq!(first_value["data"]["version"], 2);
+        assert_eq!(
+            first_value["data"]["reversalJournalId"],
+            "payment-reversal-reversal-http-0001"
+        );
+        assert_eq!(first_value["data"]["restoredAllocations"], 1);
+        let retry = send(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "reversal-http-0001",
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(retry.status(), StatusCode::OK);
+        let retry_body = to_bytes(retry.into_body(), 128 * 1024).await.unwrap();
+        let retry_value: serde_json::Value = serde_json::from_slice(&retry_body).unwrap();
+        assert_eq!(retry_value["data"], first_value["data"]);
+        let stale = send(
+            &p.reviewer_token,
+            "finance-fixture-b",
+            "reversal-stale-0001",
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        let payment: (String, i64) = sqlx::query_as(
+            "SELECT status,version FROM finance_payments WHERE id='pay-settled'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(payment, ("voided".into(), 2));
+        let invoice: (i64, String, i64) = sqlx::query_as(
+            "SELECT outstanding_minor,status,version FROM finance_invoices WHERE id='bill-settled'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(invoice, (1000, "posted".into(), 2));
+        let journal: (String, String, String, String, String) = sqlx::query_as(
+            "SELECT status,period_id,entry_date,source_type,source_id FROM finance_journals \
+             WHERE id='payment-reversal-reversal-http-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(
+            journal,
+            (
+                "posted".into(),
+                "period".into(),
+                "2026-01-15".into(),
+                "payment_reversal".into(),
+                "pay-settled".into()
+            )
+        );
+        let lines: Vec<(i64, i64)> = sqlx::query_as(
+            "SELECT debit_minor,credit_minor FROM finance_journal_lines \
+             WHERE journal_id='payment-reversal-reversal-http-0001' ORDER BY ordinal",
+        )
+        .fetch_all(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(lines, vec![(0, 1000), (1000, 0)]);
+        let totals: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(debit_minor),0)::bigint,COALESCE(SUM(credit_minor),0)::bigint \
+             FROM finance_journal_lines WHERE journal_id='payment-reversal-reversal-http-0001'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(totals, (1000, 1000));
+        let once: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM finance_payment_reversals WHERE payment_id='pay-settled'),\
+             (SELECT count(*) FROM finance_journals WHERE id='payment-reversal-reversal-http-0001'),\
+             (SELECT count(*) FROM finance_journal_lines WHERE journal_id='payment-reversal-reversal-http-0001')",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(once, (1, 1, 2));
+        let original: String =
+            sqlx::query_scalar("SELECT status FROM finance_journals WHERE id='journal-pay'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(original, "reversed");
+        let bank: String = sqlx::query_scalar(
+            "SELECT match_status FROM finance_bank_transactions WHERE id='bankrow-pay'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(bank, "unmatched");
+        let correction: String = sqlx::query_scalar(
+            "SELECT reversal_journal_id FROM finance_payment_reversals WHERE payment_id='pay-settled'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(correction, "payment-reversal-reversal-http-0001");
+    })
+    .await;
+}
