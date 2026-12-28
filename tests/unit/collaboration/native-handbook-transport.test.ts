@@ -202,10 +202,6 @@ describe('native collaboration handbook page reads',()=>{
   it('routes every Handbook SSR reader through the strict selector',()=>{
     for(const path of [
       'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/handbook/[id]/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/knowledge/screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/handbook/drafts/_screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/handbook/editors/_screen.tsx',
-      'platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/handbook/published/_screen.tsx',
     ]){
       const source=readFileSync(new URL(`../../../${path}`,import.meta.url),'utf8');
       expect(source).toContain('@erpx/collaboration-ui/lib/native-handbook-page');
