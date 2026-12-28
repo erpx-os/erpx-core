@@ -281,8 +281,7 @@ impl CommerceMastersTx for PgCommerceMastersTx {
                     if !actor.stock {
                         return Err(permission_required().into());
                     }
-                    snapshot_product(&snapshot, &mut *connection, &actor, &probe, now).await?;
-                    save_product_master(
+                    let result = save_product_master(
                         &mut *connection,
                         &actor.company_id,
                         &actor.user_id,
@@ -291,7 +290,9 @@ impl CommerceMastersTx for PgCommerceMastersTx {
                         &key,
                         now,
                     )
-                    .await
+                    .await?;
+                    snapshot_product(&snapshot, &mut *connection, &actor, &probe, now).await?;
+                    Ok(result)
                 })
             })
             .await
@@ -342,8 +343,7 @@ impl CommerceMastersTx for PgCommerceMastersTx {
                     if !allowed {
                         return Err(permission_required().into());
                     }
-                    snapshot_party(&snapshot, &mut *connection, &actor, &probe, now).await?;
-                    save_party_master(
+                    let result = save_party_master(
                         &mut *connection,
                         SavePartyMaster {
                             company_id: &actor.company_id,
@@ -355,7 +355,9 @@ impl CommerceMastersTx for PgCommerceMastersTx {
                             now,
                         },
                     )
-                    .await
+                    .await?;
+                    snapshot_party(&snapshot, &mut *connection, &actor, &probe, now).await?;
+                    Ok(result)
                 })
             })
             .await
