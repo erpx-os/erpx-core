@@ -113,6 +113,14 @@
     },
     {
       "method": "GET",
+      "path": "marketing/leads/{candidate_id}/engagement-timeline"
+    },
+    {
+      "method": "POST",
+      "path": "marketing/leads/{candidate_id}/engagements"
+    },
+    {
+      "method": "GET",
       "path": "stock-transit"
     },
     {
