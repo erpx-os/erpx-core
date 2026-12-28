@@ -36253,7 +36253,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 .contains(&(host.to_owned(), (*slug).to_owned()))
         }
         (
-            &axum::http::Method::POST,
+            &axum::http::Method::GET | &axum::http::Method::POST,
             ["", "api", "v1", "holdings", slug, "learning", "courses", id],
         ) if !id.is_empty() => state
             .organization_targets
@@ -36305,6 +36305,34 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
                 "learning",
                 "benefits",
                 "consumption",
+            ],
+        ) => state
+            .organization_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "learning",
+                "evidence-detail",
+            ],
+        ) => state
+            .organization_targets
+            .contains(&(host.to_owned(), (*slug).to_owned())),
+        (
+            &axum::http::Method::POST,
+            [
+                "",
+                "api",
+                "v1",
+                "holdings",
+                slug,
+                "learning",
+                "evidence-search",
             ],
         ) => state
             .organization_targets

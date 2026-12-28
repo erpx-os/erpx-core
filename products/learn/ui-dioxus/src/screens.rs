@@ -5294,8 +5294,6 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     };
     let (shown_purchases, purchases_ready) =
         purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
-    let gate_pending = matches!(scoped_view((*got_access).as_ref(), &scope_now), View::Wait)
-        || matches!(scoped_view((*got_purchases).as_ref(), &scope_now), View::Wait);
     let denied = matches!(
         access_error,
         Some(LearnError::Unauthorized | LearnError::Forbidden)
@@ -5316,8 +5314,8 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         let mut p = purchases;
         p.restart();
     });
-    let rows = if denied || gate_pending { Vec::new() } else { rows };
-    let want = if denied || gate_pending { None } else { want };
+    let rows = if denied { Vec::new() } else { rows };
+    let want = if denied { None } else { want };
     let shown_course = match scoped_view((*got_record).as_ref(), &scope_now) {
         View::Ready(Some(course)) => Some(course.clone()),
         _ => None,
@@ -5674,7 +5672,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             {head("Courses", &holding_slug)}
             section { class: "lrn-card", aria_label: "Courses",
                 h2 { class: "lrn-h2", "Courses" }
-                if (waiting || gate_pending) && !denied && list_error.is_none() {
+                if waiting && !denied && list_error.is_none() {
                     p { class: "lrn-muted", "Loading…" }
                 }
                 if !denied {
@@ -5682,7 +5680,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         {fail_block(error, retry_list)}
                     }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !items.is_empty() {
                     div { class: "lrn-filter",
                         label { class: "lrn-label", r#for: "lrn-course-search", "Search courses" }
                         input {
@@ -5696,13 +5694,13 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         }
                     }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && items.is_empty() {
+                if !waiting && list_error.is_none() && !denied && items.is_empty() {
                     div { class: "lrn-empty",
                         p { class: "lrn-empty-title", "No courses yet" }
                         p { class: "lrn-muted", "New courses will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() {
+                if !waiting && list_error.is_none() && !denied && !items.is_empty() && rows.is_empty() {
                     p { class: "lrn-muted", "No courses match your search." }
                 }
                 div { class: "lrn-rows",
@@ -11154,6 +11152,11 @@ pub fn LearnerRecordPaneSection(
     person_id: String,
     section: Option<String>,
 ) -> Element {
+    let mut identity = use_signal(|| person_id.clone());
+    let identity_now = identity.read().clone();
+    if identity_now != person_id {
+        identity.set(person_id.clone());
+    }
     if record_section(section.as_deref()).is_none() {
         rsx! {
             div { class: "lrn-root",
@@ -11164,8 +11167,18 @@ pub fn LearnerRecordPaneSection(
                 }
             }
         }
+    } else if identity_now == person_id {
+        rsx! {
+            div {
+                {LearnerRecordPane(port, holding_slug, person_id)}
+            }
+        }
     } else {
-        LearnerRecordPane(port, holding_slug, person_id)
+        rsx! {
+            section {
+                {LearnerRecordPane(port, holding_slug, person_id)}
+            }
+        }
     }
 }
 

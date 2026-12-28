@@ -4057,10 +4057,13 @@ fn data_of(body: &str) -> Result<Value, LearnError> {
 
 fn saved_but(error: LearnError, message: &'static str) -> LearnError {
     if matches!(error, LearnError::Unauthorized | LearnError::Forbidden) {
-        error
-    } else {
-        LearnError::Unavailable(message.into())
+        return error;
     }
+    if matches!(&error, LearnError::Unavailable(text) if text.as_str() == "assignment id mismatch" || text.as_str() == "course id mismatch")
+    {
+        return error;
+    }
+    LearnError::Unavailable(message.into())
 }
 
 fn work_role_option_of(row: &Value, company_id: &str) -> Option<WorkRoleOption> {
