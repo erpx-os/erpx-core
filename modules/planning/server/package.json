@@ -20,10 +20,8 @@
     "./public/attachments-operational-facts": "./src/public/attachments-operational-facts.ts",
     "./public/capacity": "./src/public/capacity.ts",
     "./public/scenarios": "./src/public/scenarios.ts",
-    "./application/resources": "./src/application/resources.ts",
     "./application/capacity": "./src/application/capacity.ts",
     "./application/scenarios": "./src/application/scenarios.ts",
-    "./domain/resources": "./src/domain/resources.ts",
     "./domain/capacity": "./src/domain/capacity.ts",
     "./domain/scenarios": "./src/domain/scenarios.ts",
     "./adapters/native-planning-read": "./src/adapters/native-planning-read.ts"
