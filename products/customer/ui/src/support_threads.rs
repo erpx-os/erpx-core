@@ -737,6 +737,8 @@ mod tests {
             shared_files: 1,
             binding_version: 2,
             order_id: "o1".into(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: vec!["request_support".into()],
         }
     }

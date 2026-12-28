@@ -49,6 +49,7 @@ async fn fence(c: &mut PgConnection) -> Result<(), Error> {
 pub enum PortalNotificationAction {
     RequestSupport,
     AcknowledgeDelivery,
+    RequestCancellation,
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PortalNotificationFacts {
@@ -94,6 +95,9 @@ pub async fn notify_customer_portal_staff<S: PortalNotificationSource>(
         }
         PortalNotificationAction::AcknowledgeDelivery => {
             "Customer acknowledged delivery; review the order and fulfillment record."
+        }
+        PortalNotificationAction::RequestCancellation => {
+            "Customer requested cancellation of an order; review the order and contact the customer."
         }
     };
     for recipient in recipients {

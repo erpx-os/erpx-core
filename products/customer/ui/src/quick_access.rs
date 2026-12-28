@@ -315,6 +315,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: "o1".to_owned(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         }
     }

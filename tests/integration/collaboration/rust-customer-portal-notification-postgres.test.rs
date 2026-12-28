@@ -46,7 +46,7 @@ struct TestSource(PortalNotificationFacts);
 impl PortalNotificationSource for TestSource {
  fn facts(&self)->&PortalNotificationFacts {&self.0}
  async fn require_current(&self,c:&mut PgConnection)->Result<(),PgTransactionError<BusinessError>> {
-  let f=&self.0;let action=match f.action {PortalNotificationAction::RequestSupport=>"request_support",PortalNotificationAction::AcknowledgeDelivery=>"acknowledge_delivery"};
+  let f=&self.0;let action=match f.action {PortalNotificationAction::RequestSupport=>"request_support",PortalNotificationAction::AcknowledgeDelivery=>"acknowledge_delivery",PortalNotificationAction::RequestCancellation=>"request_cancellation"};
   let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM customer_portal_actions a JOIN commerce_orders o ON o.id=a.order_id AND o.company_id=a.company_id WHERE a.id=$1 AND a.company_id=$2 AND a.order_id=$3 AND a.action=$4 AND o.version=$5 AND o.branch_id IS NOT DISTINCT FROM $6 AND o.department_id IS NOT DISTINCT FROM $7)").bind(&f.action_id).bind(&f.company_id).bind(&f.order_id).bind(action).bind(f.order_version).bind(&f.branch_id).bind(&f.department_id).fetch_one(c).await?;
   if !ok {return Err(BusinessError::new(FailureKind::Conflict,"TEST_SOURCE_CHANGED","Source changed.").into());}Ok(())
  }

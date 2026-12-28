@@ -63,6 +63,23 @@ pub struct TimelineItem {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fulfillment {
+    pub number: String,
+    pub created_at: i64,
+    pub recorded: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingRefund {
+    pub number: String,
+    pub amount_minor: i64,
+    pub outstanding_minor: i64,
+    pub currency: String,
+    pub status: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Doc {
     pub id: String,
     pub number: String,
@@ -73,6 +90,8 @@ pub struct Doc {
     pub shared_files: usize,
     pub binding_version: i64,
     pub order_id: String,
+    pub fulfillments: Vec<Fulfillment>,
+    pub pending_refunds: Vec<PendingRefund>,
     pub actions: Vec<String>,
 }
 
@@ -205,6 +224,19 @@ pub trait CustomerPort: Send + Sync {
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Support requests are not available for this document.".into(),
+            ))
+        })
+    }
+    fn request_cancellation<'a>(
+        &'a self,
+        doc: &'a Doc,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PortalOutcome> {
+        let _ = (doc, reason, key);
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Cancellation requests are not available for this document.".into(),
             ))
         })
     }
@@ -1117,6 +1149,51 @@ impl<T: Transport> HttpCustomerPort<T> {
         let data = data_of(&reply.body)?;
         portal_outcome_of(&data, &doc.id, &doc.order_id, "request_support")
     }
+
+    fn cancellation_with(
+        &self,
+        doc: &Doc,
+        reason: &str,
+        key: &str,
+    ) -> Result<PortalOutcome, CustomerError> {
+        self.check(&doc.id, "portal document id is required")?;
+        if doc.binding_version < 1 {
+            return Err(CustomerError::Invalid(
+                "Document access version is missing. Refresh the document, then try again."
+                    .into(),
+            ));
+        }
+        if !valid_command_key(key) {
+            return Err(CustomerError::Invalid(
+                "Use a valid Idempotency-Key for this action.".into(),
+            ));
+        }
+        self.check_doc_scope(doc)?;
+        let reason = reason.trim();
+        if reason.is_empty() {
+            return Err(CustomerError::Invalid(
+                "Record the reason you are requesting cancellation.".into(),
+            ));
+        }
+        if reason.chars().count() > 500 || reason.chars().any(char::is_control) {
+            return Err(CustomerError::Invalid(
+                "Record a note of at most 500 characters.".into(),
+            ));
+        }
+        let body = serde_json::json!({
+            "bindingId": doc.id,
+            "expectedBindingVersion": doc.binding_version,
+            "action": "request_cancellation",
+            "note": reason,
+            "attachmentSetIds": []
+        })
+        .to_string();
+        let stamp = self.capture_stamp();
+        let reply = self.post_command("/customer-portal", key, &body)?;
+        self.check_stamp(&stamp)?;
+        let data = data_of(&reply.body)?;
+        portal_outcome_of(&data, &doc.id, &doc.order_id, "request_cancellation")
+    }
 }
 
 pub fn stale_org_error() -> CustomerError {
@@ -1443,6 +1520,80 @@ fn actions_of(row: &Value) -> Option<Vec<String>> {
     }
 }
 
+fn fulfillments_of(row: &Value) -> Option<Vec<Fulfillment>> {
+    match row.get("fulfillments") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(entries)) => {
+            if entries.len() > 100 {
+                return None;
+            }
+            let mut fulfillments = Vec::new();
+            for entry in entries {
+                let number = req_text(entry, &["number"])?;
+                let created_at = req_int(entry, &["created_at", "createdAt"])?;
+                let recorded = entry.get("recorded")?.as_bool()?;
+                let fulfillment = Fulfillment {
+                    number,
+                    created_at,
+                    recorded,
+                };
+                if !bounded_text(&fulfillment.number, 1, 300)
+                    || !(0..=MAX_SAFE).contains(&fulfillment.created_at)
+                    || fulfillments
+                        .iter()
+                        .any(|seen: &Fulfillment| seen.number == fulfillment.number)
+                {
+                    return None;
+                }
+                fulfillments.push(fulfillment);
+            }
+            Some(fulfillments)
+        }
+        Some(_) => None,
+    }
+}
+
+fn refunds_of(row: &Value) -> Option<Vec<PendingRefund>> {
+    match row.get("pending_refunds").or_else(|| row.get("pendingRefunds")) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(entries)) => {
+            if entries.len() > 100 {
+                return None;
+            }
+            let mut refunds = Vec::new();
+            for entry in entries {
+                let refund = PendingRefund {
+                    number: req_text(entry, &["number"])?,
+                    amount_minor: req_int(entry, &["amount_minor", "amountMinor"])?,
+                    outstanding_minor: req_int(
+                        entry,
+                        &["outstanding_minor", "outstandingMinor"],
+                    )?,
+                    currency: req_text(entry, &["currency"])?,
+                    status: req_text(entry, &["status"])?,
+                    created_at: req_int(entry, &["created_at", "createdAt"])?,
+                };
+                if !bounded_text(&refund.number, 1, 300)
+                    || !(1..=MAX_SAFE).contains(&refund.amount_minor)
+                    || !(1..=MAX_SAFE).contains(&refund.outstanding_minor)
+                    || refund.outstanding_minor > refund.amount_minor
+                    || !bounded_text(&refund.currency, 1, 8)
+                    || !matches!(refund.status.as_str(), "pending" | "approved")
+                    || !(0..=MAX_SAFE).contains(&refund.created_at)
+                    || refunds
+                        .iter()
+                        .any(|seen: &PendingRefund| seen.number == refund.number)
+                {
+                    return None;
+                }
+                refunds.push(refund);
+            }
+            Some(refunds)
+        }
+        Some(_) => None,
+    }
+}
+
 fn doc_of(row: &Value) -> Option<Doc> {
     let id = req_text(row, &["binding_id", "bindingId", "id"])?;
     if !valid_id(&id) {
@@ -1473,6 +1624,8 @@ fn doc_of(row: &Value) -> Option<Doc> {
         shared_files,
         binding_version: req_int(row, &["binding_version", "bindingVersion"])?,
         order_id,
+        fulfillments: fulfillments_of(row)?,
+        pending_refunds: refunds_of(row)?,
         actions: actions_of(row)?,
     };
     (bounded_text(&doc.number, 1, 200)
@@ -1792,6 +1945,15 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
         key: &'a str,
     ) -> Fut<'a, PortalOutcome> {
         Box::pin(async move { self.request_support_with(doc, note, &[], key) })
+    }
+
+    fn request_cancellation<'a>(
+        &'a self,
+        doc: &'a Doc,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PortalOutcome> {
+        Box::pin(async move { self.cancellation_with(doc, reason, key) })
     }
 
     fn request_support_evidence<'a>(
@@ -3714,8 +3876,170 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         }
+    }
+
+    fn doc_with_fulfillments(fulfillments: serde_json::Value) -> Option<Doc> {
+        doc_of(&serde_json::json!({
+            "bindingId": "bind-1",
+            "number": "DOC-1",
+            "kind": "invoice",
+            "state": "fulfilled",
+            "dueDate": "2026-01-01",
+            "currency": "THB",
+            "bindingVersion": 1,
+            "orderId": "ord-1",
+            "fulfillments": fulfillments,
+            "actions": []
+        }))
+    }
+
+    #[test]
+    fn doc_parses_scoped_fulfillments_and_defaults_missing_to_empty() {
+        use serde_json::json;
+        let doc = doc_with_fulfillments(json!([
+            {"number": "FUL-1", "createdAt": 1709251200000i64, "recorded": true}
+        ]))
+        .expect("doc");
+        assert_eq!(
+            doc.fulfillments,
+            vec![Fulfillment {
+                number: "FUL-1".to_owned(),
+                created_at: 1709251200000,
+                recorded: true,
+            }]
+        );
+        let bare = doc_of(&json!({
+            "bindingId": "bind-1",
+            "number": "DOC-1",
+            "kind": "invoice",
+            "state": "fulfilled",
+            "dueDate": "2026-01-01",
+            "currency": "THB",
+            "bindingVersion": 1,
+            "orderId": "ord-1",
+            "actions": []
+        }))
+        .expect("bare doc");
+        assert!(bare.fulfillments.is_empty());
+    }
+
+    #[test]
+    fn doc_rejects_malformed_fulfillments() {
+        use serde_json::json;
+        for bad in [
+            json!([{"number": "FUL-1", "createdAt": -1, "recorded": true}]),
+            json!([{"number": "FUL-1", "createdAt": 1, "recorded": "yes"}]),
+            json!([{"number": "FUL-1", "createdAt": 1}]),
+            json!([{"number": "", "createdAt": 1, "recorded": true}]),
+            json!([
+                {"number": "FUL-1", "createdAt": 1, "recorded": true},
+                {"number": "FUL-1", "createdAt": 2, "recorded": true}
+            ]),
+            json!({"number": "FUL-1", "createdAt": 1, "recorded": true}),
+            json!(["FUL-1"]),
+        ] {
+            assert_eq!(doc_with_fulfillments(bad), None);
+        }
+        let many = (0..101)
+            .map(|index| {
+                serde_json::json!({
+                    "number": format!("FUL-{index}"),
+                    "createdAt": 1,
+                    "recorded": true
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(doc_with_fulfillments(json!(many)), None);
+    }
+
+    fn doc_with_refunds(refunds: serde_json::Value) -> Option<Doc> {
+        doc_of(&serde_json::json!({
+            "bindingId": "bind-1",
+            "number": "DOC-1",
+            "kind": "sales",
+            "state": "confirmed",
+            "dueDate": "2026-01-01",
+            "currency": "THB",
+            "bindingVersion": 1,
+            "orderId": "ord-1",
+            "pendingRefunds": refunds,
+            "actions": []
+        }))
+    }
+
+    #[test]
+    fn doc_parses_scoped_pending_refunds_and_defaults_missing_to_empty() {
+        use serde_json::json;
+        let doc = doc_with_refunds(json!([
+            {"number": "RET-1", "amountMinor": 10000, "outstandingMinor": 4000, "currency": "THB", "status": "pending", "createdAt": 1709251200000i64}
+        ]))
+        .expect("doc");
+        assert_eq!(
+            doc.pending_refunds,
+            vec![PendingRefund {
+                number: "RET-1".to_owned(),
+                amount_minor: 10000,
+                outstanding_minor: 4000,
+                currency: "THB".to_owned(),
+                status: "pending".to_owned(),
+                created_at: 1709251200000,
+            }]
+        );
+        let bare = doc_of(&json!({
+            "bindingId": "bind-1",
+            "number": "DOC-1",
+            "kind": "sales",
+            "state": "confirmed",
+            "dueDate": "2026-01-01",
+            "currency": "THB",
+            "bindingVersion": 1,
+            "orderId": "ord-1",
+            "actions": []
+        }))
+        .expect("bare doc");
+        assert!(bare.pending_refunds.is_empty());
+    }
+
+    #[test]
+    fn doc_rejects_malformed_pending_refunds() {
+        use serde_json::json;
+        let good = |amount: i64, outstanding: i64| {
+            json!([{"number": "RET-1", "amountMinor": amount, "outstandingMinor": outstanding, "currency": "THB", "status": "pending", "createdAt": 1}])
+        };
+        for bad in [
+            good(0, 0),
+            good(100, 0),
+            good(100, 101),
+            json!([{"number": "RET-1", "amountMinor": 100, "outstandingMinor": 50, "currency": "THB", "status": "settled", "createdAt": 1}]),
+            json!([{"number": "RET-1", "amountMinor": 100, "outstandingMinor": 50, "currency": "", "status": "pending", "createdAt": 1}]),
+            json!([{"number": "RET-1", "amountMinor": 100, "outstandingMinor": 50, "currency": "THB", "status": "pending", "createdAt": -1}]),
+            json!([{"number": "", "amountMinor": 100, "outstandingMinor": 50, "currency": "THB", "status": "pending", "createdAt": 1}]),
+            json!([
+                {"number": "RET-1", "amountMinor": 100, "outstandingMinor": 50, "currency": "THB", "status": "pending", "createdAt": 1},
+                {"number": "RET-1", "amountMinor": 200, "outstandingMinor": 50, "currency": "THB", "status": "approved", "createdAt": 2}
+            ]),
+            json!({"number": "RET-1", "amountMinor": 100, "outstandingMinor": 50, "currency": "THB", "status": "pending", "createdAt": 1}),
+            json!(["RET-1"]),
+        ] {
+            assert_eq!(doc_with_refunds(bad), None);
+        }
+        let many = (0..101)
+            .map(|index| {
+                serde_json::json!({
+                    "number": format!("RET-{index}"),
+                    "amountMinor": 100,
+                    "outstandingMinor": 50,
+                    "currency": "THB",
+                    "status": "pending",
+                    "createdAt": 1
+                })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(doc_with_refunds(json!(many)), None);
     }
 
     struct ReplySwap {

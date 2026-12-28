@@ -1370,6 +1370,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         }
     }

@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use crate::access::{CustomerAccess, CustomerAccessFor};
 use crate::activity::CustomerActivity;
 use crate::attachments::EvidenceUploadForm;
-use crate::booking::{BookingPanel, BookingPaymentRecord, BookingPort};
+use crate::booking::{BookingPanel, BookingPaymentRecord, BookingPort, money_text};
 use crate::forms::{PublicCustomerForm, PublicFormConfig, PublicFormPort};
 use crate::duplicates::{CustomerDuplicates, CustomerDuplicatesFor};
 use crate::identity::{CustomerIdentity, CustomerIdentityFor};
@@ -20,12 +20,13 @@ use crate::quick_access::{
     toggle_pin,
 };
 use crate::port::{
-    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, OrgChoice,
-    OrgList, OrgSwitch, SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
+    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fulfillment,
+    OrgChoice, OrgList, OrgSwitch, PendingRefund, SupportEvidenceSet, TimelineDetail,
+    TimelineItem, TimelinePage,
     stale_org_error,
 };
 use crate::support_threads::{SupportThreads, thread_visible};
-use crate::tickets::{TicketCreate, TicketList, TicketPort, TicketRecord};
+use crate::tickets::{TicketCreate, TicketList, TicketPort, TicketRecord, format_day};
 
 const CSS: &str = include_str!("customer.css");
 const SIGN_IN_TEXT: &str =
@@ -225,6 +226,23 @@ pub fn safe_href(href: &str) -> Option<&str> {
     None
 }
 
+pub fn order_tracking_href(doc: &Doc) -> Option<String> {
+    if doc.order_id.is_empty() {
+        return None;
+    }
+    let href = format!("/commerce/orders/{}", doc.order_id);
+    safe_href(&href).map(str::to_owned)
+}
+
+pub fn fulfillment_line(fulfillment: &Fulfillment) -> String {
+    let day = format_day(fulfillment.created_at);
+    if fulfillment.recorded {
+        format!("recorded {day}")
+    } else {
+        day
+    }
+}
+
 pub const ACK_ACTION: &str = "acknowledge_delivery";
 
 pub(crate) const ACK_STATES: [&str; 4] = ["confirmed", "converted", "partially_fulfilled", "fulfilled"];
@@ -395,6 +413,93 @@ pub fn support_note_error(note: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+pub const CANCEL_ACTION: &str = "request_cancellation";
+
+pub fn cancellable(doc: &Doc) -> bool {
+    !doc.id.is_empty()
+        && doc.binding_version >= 1
+        && doc.state == "confirmed"
+        && !doc.actions.iter().any(|action| action == CANCEL_ACTION)
+}
+
+pub fn cancel_reason_error(reason: &str) -> Option<String> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        Some("Record the reason you are requesting cancellation.".to_owned())
+    } else if reason.chars().count() > 500 || reason.chars().any(char::is_control) {
+        Some("Record a note of at most 500 characters.".to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn refund_line(refund: &PendingRefund) -> String {
+    format!(
+        "{} outstanding of {} \u{00b7} {} \u{00b7} {}",
+        money_text(&refund.currency, refund.outstanding_minor),
+        money_text(&refund.currency, refund.amount_minor),
+        refund.status,
+        format_day(refund.created_at)
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CancelIntent {
+    pub doc: Doc,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CancelView {
+    Hidden,
+    Ready,
+    Sending,
+    Recorded(AckOutcome),
+    AlreadyRecorded,
+    Failed(CustomerError),
+}
+
+pub fn cancel_view_for(
+    doc: &Doc,
+    intent: Option<&CancelIntent>,
+    result: Option<&Result<Option<AckOutcome>, CustomerError>>,
+) -> CancelView {
+    if let Some(intent) = intent {
+        if intent.doc.id != doc.id {
+            return CancelView::Hidden;
+        }
+        if same_doc(&intent.doc, doc) {
+            return match result {
+                None => CancelView::Sending,
+                Some(Ok(Some(outcome))) => {
+                    if outcome.action == CANCEL_ACTION && outcome.binding_id == doc.id {
+                        CancelView::Recorded(outcome.clone())
+                    } else {
+                        CancelView::Failed(CustomerError::Unavailable(
+                            "invalid cancellation request".to_owned(),
+                        ))
+                    }
+                }
+                Some(Ok(None)) => CancelView::Sending,
+                Some(Err(error)) => CancelView::Failed(error.clone()),
+            };
+        }
+    }
+    if doc.actions.iter().any(|action| action == CANCEL_ACTION) {
+        return CancelView::AlreadyRecorded;
+    }
+    if cancellable(doc) {
+        CancelView::Ready
+    } else {
+        CancelView::Hidden
+    }
+}
+
+pub fn cancel_key() -> Option<String> {
+    mint_key("cancel")
 }
 
 pub fn support_key() -> Option<String> {
@@ -1137,6 +1242,202 @@ fn support_section(
     }
 }
 
+
+fn CancellationRequest(port: Arc<dyn CustomerPort>, doc: Doc) -> Element {
+    let scope = use_signal(|| (port.clone(), port.scope_stamp(), doc.clone()));
+    let mut intent = use_signal(|| None::<CancelIntent>);
+    let mut local = use_signal(|| None::<CustomerError>);
+    let mut reason = use_signal(String::new);
+    let stamp_now = port.scope_stamp();
+    {
+        let cur = scope.read().clone();
+        if !Arc::ptr_eq(&cur.0, &port)
+            || cur.1 != stamp_now
+            || cur.2.id != doc.id
+            || cur.2.binding_version != doc.binding_version
+        {
+            let mut next = scope;
+            next.set((port.clone(), stamp_now.clone(), doc.clone()));
+            let mut cur_intent = intent;
+            cur_intent.set(None);
+            let mut cur_local = local;
+            cur_local.set(None);
+            let mut cur_reason = reason;
+            cur_reason.set(String::new());
+        }
+    }
+    let submit = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let outcome = match intent.read().clone() {
+            Some(cur) => {
+                let raw = p.request_cancellation(&cur.doc, &cur.reason, &cur.key).await;
+                if stamp != p.scope_stamp() {
+                    Ok(None)
+                } else {
+                    raw.map(Some)
+                }
+            }
+            None => Ok(None),
+        };
+        (p, stamp, want.id.clone(), outcome)
+    });
+    let seen = scope.read().clone();
+    let fresh_scope =
+        Arc::ptr_eq(&seen.0, &port) && seen.1 == stamp_now && seen.2.id == doc.id;
+    let intent_now = if fresh_scope { intent.read().clone() } else { None };
+    let local_now = if fresh_scope { local.read().clone() } else { None };
+    let reason_now = if fresh_scope {
+        reason.read().clone()
+    } else {
+        String::new()
+    };
+    let got = submit.read();
+    let fresh_result = match (*got).as_ref() {
+        Some((seen_port, seen_stamp, seen_id, outcome))
+            if Arc::ptr_eq(seen_port, &port) && *seen_stamp == stamp_now && seen_id == &doc.id =>
+        {
+            Some(outcome)
+        }
+        _ => None,
+    };
+    let view = if intent_now.is_none() {
+        match &local_now {
+            Some(error) => CancelView::Failed(error.clone()),
+            None => cancel_view_for(&doc, None, fresh_result),
+        }
+    } else {
+        cancel_view_for(&doc, intent_now.as_ref(), fresh_result)
+    };
+    let on_reason = Callback::new(move |text: String| {
+        reason.set(text);
+        local.set(None);
+    });
+    let submit_doc = doc.clone();
+    let on_submit = Callback::new(move |_: ()| {
+        if intent.read().is_some() {
+            return;
+        }
+        let text = reason.read().clone();
+        if let Some(message) = cancel_reason_error(&text) {
+            local.set(Some(CustomerError::Invalid(message)));
+            return;
+        }
+        match cancel_key() {
+            Some(key) => {
+                local.set(None);
+                intent.set(Some(CancelIntent {
+                    doc: submit_doc.clone(),
+                    reason: text.trim().to_owned(),
+                    key,
+                }));
+                let mut s = submit;
+                s.restart();
+            }
+            None => local.set(Some(entropy_error())),
+        }
+    });
+    let on_retry = Callback::new(move |_: ()| {
+        if intent.read().is_some() {
+            let mut s = submit;
+            s.restart();
+        }
+    });
+    match view {
+        CancelView::Hidden => rsx! {
+            span {}
+        },
+        CancelView::AlreadyRecorded => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Cancellation requested" }
+                p { class: "cus-muted", "A cancellation request is already recorded for this document." }
+            }
+        },
+        CancelView::Ready => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", "Requesting cancellation sends your reason to the service team. Your permission is checked again when it is sent." }
+                label { class: "cus-support-label", r#for: "cus-cancel-reason", "Cancellation reason" }
+                textarea {
+                    id: "cus-cancel-reason",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{reason_now}",
+                    placeholder: "Tell us why you are requesting cancellation",
+                    aria_invalid: if cancel_reason_error(&reason_now).is_some() && !reason_now.trim().is_empty() { "true" } else { "false" },
+                    aria_describedby: if cancel_reason_error(&reason_now).is_some() && !reason_now.trim().is_empty() { "cus-cancel-reason-error" } else { "" },
+                    oninput: move |event| on_reason.call(event.value()),
+                }
+                if let Some(message) = cancel_reason_error(&reason_now) {
+                    if !reason_now.trim().is_empty() {
+                        p { id: "cus-cancel-reason-error", class: "cus-error", role: "alert", "{message}" }
+                    }
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: cancel_reason_error(&reason_now).is_some(),
+                        onclick: move |_| on_submit.call(()),
+                        "Request cancellation"
+                    }
+                }
+            }
+        },
+        CancelView::Sending => rsx! {
+            div { class: "cus-ack",
+                p { class: "cus-muted", role: "status", "Sending cancellation request…" }
+                label { class: "cus-support-label", r#for: "cus-cancel-reason", "Cancellation reason" }
+                textarea {
+                    id: "cus-cancel-reason",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{reason_now}",
+                    disabled: true,
+                }
+                div { class: "cus-ack-actions",
+                    button {
+                        class: "cus-btn",
+                        type: "button",
+                        disabled: true,
+                        "Sending…"
+                    }
+                }
+            }
+        },
+        CancelView::Recorded(outcome) => rsx! {
+            div { class: "cus-ack", role: "status",
+                p { class: "cus-empty-title", "Cancellation requested" }
+                p { class: "cus-muted", "Cancellation request recorded {outcome.id} ({outcome.status}). Reload the document to review the updated record." }
+            }
+        },
+        CancelView::Failed(error) => rsx! {
+            div { class: "cus-ack",
+                label { class: "cus-support-label", r#for: "cus-cancel-reason", "Cancellation reason" }
+                textarea {
+                    id: "cus-cancel-reason",
+                    class: "cus-input",
+                    rows: "3",
+                    value: "{reason_now}",
+                    disabled: !refreshable(&error),
+                    oninput: move |event| on_reason.call(event.value()),
+                }
+                div { class: "cus-load-error",
+                    p { class: "cus-error", role: "alert", "{error_line(&error)}" }
+                    div { class: "cus-ack-actions",
+                        if retryable(&error) {
+                            button {
+                                class: "cus-btn cus-btn-ghost",
+                                type: "button",
+                                onclick: move |_| on_retry.call(()),
+                                "Try again"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DocPort(pub(crate) Arc<dyn CustomerPort>);
 
@@ -1154,6 +1455,11 @@ fn DocSupportThreadsView(port: DocPort, doc: Doc) -> Element {
 #[component]
 fn DocEvidenceUploadView(port: DocPort, doc: Doc, on_evidence_added: Callback<()>) -> Element {
     EvidenceUploadForm(port.0, doc, on_evidence_added)
+}
+
+#[component]
+fn DocCancellationView(port: DocPort, doc: Doc) -> Element {
+    CancellationRequest(port.0, doc)
 }
 
 fn doc_detail(
@@ -1183,14 +1489,47 @@ fn doc_detail(
             div { class: "cus-field", dt { "Currency" } dd { "{doc.currency}" } }
             div { class: "cus-field", dt { "Shared files" } dd { "{doc.shared_files}" } }
             if !doc.order_id.is_empty() {
-                div { class: "cus-field", dt { "Order" } dd { "{doc.order_id}" } }
+                div { class: "cus-field", dt { "Order" }
+                    dd {
+                        if let Some(href) = order_tracking_href(doc) {
+                            a { class: "cus-link", href: "{href}", "{doc.order_id}" }
+                        } else {
+                            "{doc.order_id}"
+                        }
+                    }
+                }
             }
             if doc.binding_version >= 1 {
                 div { class: "cus-field", dt { "Access version" } dd { "{doc.binding_version}" } }
             }
         }
+        if !doc.fulfillments.is_empty() {
+            div { class: "cus-rows",
+                p { class: "cus-empty-title", "Deliveries" }
+                for fulfillment in &doc.fulfillments {
+                    div { key: "{fulfillment.number}", class: "cus-row cus-row-static",
+                        span { class: "cus-row-title", "{fulfillment.number}" }
+                        span { class: "cus-row-sub", "{fulfillment_line(fulfillment)}" }
+                    }
+                }
+            }
+        }
+        if !doc.pending_refunds.is_empty() {
+            div { class: "cus-rows",
+                p { class: "cus-empty-title", "Pending refunds" }
+                for refund in &doc.pending_refunds {
+                    div { key: "{refund.number}", class: "cus-row cus-row-static",
+                        span { class: "cus-row-title", "{refund.number}" }
+                        span { class: "cus-row-sub", "{refund_line(refund)}" }
+                    }
+                }
+            }
+        }
         {ack_section(doc, ack, on_ack, on_retry, on_refresh)}
         {support_section(doc, support, support_note, on_support_note, on_support, on_retry_support, on_refresh, evidence, selected_sets, on_load_evidence, on_toggle_set)}
+        if cancellable(doc) || doc.actions.iter().any(|action| action == CANCEL_ACTION) {
+            DocCancellationView { port: DocPort(port.clone()), doc: doc.clone() }
+        }
         if thread_visible(doc) {
             DocSupportThreadsView { port: DocPort(port.clone()), doc: doc.clone() }
         }
@@ -5070,6 +5409,8 @@ mod tests {
                 shared_files: 0,
                 binding_version: 0,
                 order_id: String::new(),
+                fulfillments: Vec::new(),
+                pending_refunds: Vec::new(),
                 actions: Vec::new(),
             }
         }
@@ -5256,6 +5597,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let org = OrgIntent {
@@ -5316,6 +5659,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let intent = SupportIntent {
@@ -5357,6 +5702,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let ack = AckIntent {
@@ -5436,6 +5783,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let error = if props.kind == "notfound" {
@@ -5478,6 +5827,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let intent = EvidenceIntent {
@@ -5511,6 +5862,8 @@ mod tests {
             shared_files: 0,
             binding_version: 2,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let mut stale_doc = doc.clone();
@@ -5580,6 +5933,161 @@ mod tests {
     }
 
     #[test]
+    fn order_tracking_href_links_only_well_formed_order_ids() {
+        let mut doc = DocCustomer {
+            stamp: "stamp-a",
+            doc_number: "ALPHA-DOC",
+            doc_count: 1,
+            customer_count: 0,
+        }
+        .doc(0);
+        assert_eq!(order_tracking_href(&doc), None);
+        doc.order_id = "ord-1".to_owned();
+        assert_eq!(
+            order_tracking_href(&doc).as_deref(),
+            Some("/commerce/orders/ord-1")
+        );
+        for bad in ["ord/1", "ord 1", "ord%31", "..", ".", "ord:1", "ord?x=1", ""] {
+            doc.order_id = bad.to_owned();
+            assert_eq!(order_tracking_href(&doc), None, "{bad}");
+        }
+        doc.order_id = "o".repeat(129);
+        assert_eq!(order_tracking_href(&doc), None);
+    }
+
+    #[test]
+    fn fulfillment_line_names_the_recorded_day() {
+        let done = Fulfillment {
+            number: "FUL-1".to_owned(),
+            created_at: 1709251200000,
+            recorded: true,
+        };
+        assert_eq!(fulfillment_line(&done), "recorded 2024-03-01");
+        let open = Fulfillment {
+            recorded: false,
+            ..done
+        };
+        assert_eq!(fulfillment_line(&open), "2024-03-01");
+    }
+    #[test]
+    fn cancellable_only_for_confirmed_docs_without_a_cancellation_request() {
+        let mut doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 2,
+            order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
+            actions: Vec::new(),
+        };
+        assert!(cancellable(&doc));
+        doc.state = "fulfilled".to_owned();
+        assert!(!cancellable(&doc));
+        doc.state = "converted".to_owned();
+        assert!(!cancellable(&doc));
+        doc.state = "confirmed".to_owned();
+        doc.actions = vec![CANCEL_ACTION.to_owned()];
+        assert!(!cancellable(&doc));
+        doc.actions = Vec::new();
+        doc.binding_version = 0;
+        assert!(!cancellable(&doc));
+        doc.binding_version = 1;
+        doc.id = String::new();
+        assert!(!cancellable(&doc));
+    }
+
+    #[test]
+    fn cancel_reason_requires_a_bounded_reason() {
+        let required = Some("Record the reason you are requesting cancellation.".to_owned());
+        assert_eq!(cancel_reason_error(""), required);
+        assert_eq!(cancel_reason_error("   "), required);
+        assert_eq!(
+            cancel_reason_error(&"x".repeat(501)),
+            Some("Record a note of at most 500 characters.".to_owned())
+        );
+        assert_eq!(cancel_reason_error("Changed plans"), None);
+    }
+
+    #[test]
+    fn refund_line_names_outstanding_amount_status_and_day() {
+        let refund = PendingRefund {
+            number: "RET-1".to_owned(),
+            amount_minor: 10000,
+            outstanding_minor: 4000,
+            currency: "THB".to_owned(),
+            status: "pending".to_owned(),
+            created_at: 1709251200000,
+        };
+        assert_eq!(
+            refund_line(&refund),
+            "THB 40.00 outstanding of THB 100.00 \u{00b7} pending \u{00b7} 2024-03-01"
+        );
+    }
+
+    #[test]
+    fn cancel_view_mirrors_acknowledge_view_states() {
+        let doc = Doc {
+            id: "d1".to_owned(),
+            number: "INV-1".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "confirmed".to_owned(),
+            due_date: String::new(),
+            currency: "USD".to_owned(),
+            shared_files: 0,
+            binding_version: 2,
+            order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
+            actions: Vec::new(),
+        };
+        assert_eq!(cancel_view_for(&doc, None, None), CancelView::Ready);
+        let intent = CancelIntent {
+            doc: doc.clone(),
+            reason: "Changed plans".to_owned(),
+            key: "cancel-test".to_owned(),
+        };
+        assert_eq!(
+            cancel_view_for(&doc, Some(&intent), None),
+            CancelView::Sending
+        );
+        let outcome = AckOutcome {
+            id: "ack-1".to_owned(),
+            binding_id: "d1".to_owned(),
+            order_id: String::new(),
+            action: CANCEL_ACTION.to_owned(),
+            status: "recorded".to_owned(),
+            created_at: 1,
+        };
+        assert_eq!(
+            cancel_view_for(&doc, Some(&intent), Some(&Ok(Some(outcome.clone())))),
+            CancelView::Recorded(outcome.clone())
+        );
+        let mut wrong = outcome;
+        wrong.binding_id = "d9".to_owned();
+        assert_eq!(
+            cancel_view_for(&doc, Some(&intent), Some(&Ok(Some(wrong)))),
+            CancelView::Failed(CustomerError::Unavailable(
+                "invalid cancellation request".to_owned()
+            ))
+        );
+        let mut recorded = doc.clone();
+        recorded.actions = vec![CANCEL_ACTION.to_owned()];
+        assert_eq!(
+            cancel_view_for(&recorded, None, None),
+            CancelView::AlreadyRecorded
+        );
+        let mut fulfilled = doc.clone();
+        fulfilled.state = "fulfilled".to_owned();
+        assert_eq!(cancel_view_for(&fulfilled, None, None), CancelView::Hidden);
+    }
+
+
+    #[test]
     fn revoked_epoch_marks_only_revoked_scope() {
         assert_eq!(revoked_epoch(true), "revoked");
         assert_eq!(revoked_epoch(false), "live");
@@ -5602,6 +6110,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let error = match props.kind.as_str() {
@@ -5649,6 +6159,8 @@ mod tests {
             shared_files: 0,
             binding_version: 1,
             order_id: String::new(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
             actions: Vec::new(),
         };
         let intent = SupportIntent {

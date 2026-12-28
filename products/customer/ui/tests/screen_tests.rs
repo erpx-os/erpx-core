@@ -209,6 +209,8 @@ impl Mock {
                 shared_files: 2,
                 binding_version: 1,
                 order_id: "o1".to_owned(),
+                fulfillments: Vec::new(),
+                pending_refunds: Vec::new(),
                 actions: Vec::new(),
             }],
             fail: None,
@@ -822,6 +824,8 @@ fn support_note_bound_counts_unicode_scalars() {
         shared_files: 0,
         binding_version: 1,
         order_id: "o1".to_owned(),
+        fulfillments: Vec::new(),
+        pending_refunds: Vec::new(),
         actions: Vec::new(),
     };
     let rec = Rec::new(200, "{}");
@@ -1250,6 +1254,8 @@ fn portal_doc() -> Doc {
         shared_files: 0,
         binding_version: 1,
         order_id: "o1".to_owned(),
+        fulfillments: Vec::new(),
+        pending_refunds: Vec::new(),
         actions: Vec::new(),
     }
 }
@@ -1347,6 +1353,53 @@ fn http_acknowledge_delivery_success_and_request_shape() {
             "attachmentSetIds": []
         })
     );
+}
+
+#[test]
+fn http_request_cancellation_success_trims_reason_and_posts() {
+    let rec = Rec::new(200, &ack_reply("request_cancellation"));
+    let port = http(rec.clone());
+    let outcome =
+        run(port.request_cancellation(&portal_doc(), "  Changed plans  ", ACK_KEY)).expect("cancel");
+    assert_eq!(outcome.action, "request_cancellation");
+    assert_eq!(outcome.binding_id, "b1");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        sent(&calls[0]),
+        serde_json::json!({
+            "bindingId": "b1",
+            "expectedBindingVersion": 1,
+            "action": "request_cancellation",
+            "note": "Changed plans",
+            "attachmentSetIds": []
+        })
+    );
+}
+
+#[test]
+fn http_request_cancellation_local_validation_makes_no_call() {
+    let rec = Rec::new(200, "{}");
+    let port = http(rec.clone());
+    assert_eq!(
+        run(port.request_cancellation(&portal_doc(), "   ", ACK_KEY)),
+        Err(CustomerError::Invalid(
+            "Record the reason you are requesting cancellation.".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.request_cancellation(&portal_doc(), &"x".repeat(501), ACK_KEY)),
+        Err(CustomerError::Invalid(
+            "Record a note of at most 500 characters.".to_owned()
+        ))
+    );
+    assert_eq!(
+        run(port.request_cancellation(&portal_doc(), "Changed plans", "x")),
+        Err(CustomerError::Invalid(
+            "Use a valid Idempotency-Key for this action.".to_owned()
+        ))
+    );
+    assert!(rec.calls().is_empty());
 }
 
 #[test]

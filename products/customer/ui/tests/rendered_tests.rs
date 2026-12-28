@@ -250,6 +250,8 @@ impl Fake {
                 shared_files: 2,
                 binding_version: 1,
                 order_id: "o1".to_owned(),
+                fulfillments: Vec::new(),
+                pending_refunds: Vec::new(),
                 actions: Vec::new(),
             }],
             fail: None,
@@ -2054,6 +2056,8 @@ fn flip_doc(id: &str, number: &str, due: &str, currency: &str, shared: usize, or
         shared_files: shared,
         binding_version: 1,
         order_id: order.to_owned(),
+        fulfillments: Vec::new(),
+        pending_refunds: Vec::new(),
         actions: Vec::new(),
     }
 }

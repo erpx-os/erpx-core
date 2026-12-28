@@ -2168,7 +2168,10 @@ impl<T: Transport + Send + Sync> PortalPort for HttpPortalPort<T> {
                     "Reload the document before continuing.".into(),
                 ));
             }
-            if action != "acknowledge_delivery" && action != "request_support" {
+            if action != "acknowledge_delivery"
+                && action != "request_support"
+                && action != "request_cancellation"
+            {
                 return Err(PortalError::Invalid("Choose a valid customer action.".into()));
             }
             key_ok(key)?;

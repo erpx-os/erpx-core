@@ -513,7 +513,7 @@ fn event_facts(command: &PortalCommandFacts) -> PortalEventFacts {
         actor_id: command.actor.user_id.clone(), actor_email: command.actor.email.clone(),
         binding_id: command.binding.binding_id.clone(), customer_id: command.binding.customer_id.clone(),
         order_id: command.binding.order_id.clone(), order_version: command.binding.order_version,
-        action: match command.input.action { PortalAction::RequestSupport => PortalEventAction::RequestSupport, PortalAction::AcknowledgeDelivery => PortalEventAction::AcknowledgeDelivery },
+        action: match command.input.action { PortalAction::RequestSupport => PortalEventAction::RequestSupport, PortalAction::AcknowledgeDelivery => PortalEventAction::AcknowledgeDelivery, PortalAction::RequestCancellation => PortalEventAction::RequestCancellation },
         note: command.input.note.clone(), command_now: command.now,
     }
 }
@@ -638,7 +638,7 @@ impl<C: Clock + Send + Sync> CustomerPortalEffects for Unit<'_, C> {
                     action_id: command.id.clone(), company_id: command.binding.company_id.clone(),
                     order_id: command.binding.order_id.clone(), order_version: command.binding.order_version,
                     branch_id, department_id,
-                    action: match command.input.action { PortalAction::RequestSupport => PortalNotificationAction::RequestSupport, PortalAction::AcknowledgeDelivery => PortalNotificationAction::AcknowledgeDelivery },
+                    action: match command.input.action { PortalAction::RequestSupport => PortalNotificationAction::RequestSupport, PortalAction::AcknowledgeDelivery => PortalNotificationAction::AcknowledgeDelivery, PortalAction::RequestCancellation => PortalNotificationAction::RequestCancellation },
                     command_now: command.now,
                 },
                 binding: command.binding.clone(),

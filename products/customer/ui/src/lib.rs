@@ -80,9 +80,9 @@ pub use notes::{
     NoteSource, NotesView, occurred_ms,
 };
 pub use port::{
-    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
-    HttpCustomerPort, OrgChoice, OrgList, OrgSwitch, PortalOutcome, Shared, SupportEvidenceLink,
-    SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
+    AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fulfillment,
+    Fut, HttpCustomerPort, OrgChoice, OrgList, OrgSwitch, PendingRefund, PortalOutcome, Shared,
+    SupportEvidenceLink, SupportEvidenceSet, TimelineDetail, TimelineItem, TimelinePage,
 };
 pub use portal_enroll::{
     AcceptIntent, AcceptView, HttpPortalEnrollPort, PortalAccept, PortalEnrollForm, PortalEnrollPort,

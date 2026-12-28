@@ -51,12 +51,14 @@ async fn fence(c: &mut PgConnection) -> Result<(), Error> {
 pub enum PortalEventAction {
     RequestSupport,
     AcknowledgeDelivery,
+    RequestCancellation,
 }
 impl PortalEventAction {
     fn value(&self) -> &'static str {
         match self {
             Self::RequestSupport => "request_support",
             Self::AcknowledgeDelivery => "acknowledge_delivery",
+            Self::RequestCancellation => "request_cancellation",
         }
     }
 }

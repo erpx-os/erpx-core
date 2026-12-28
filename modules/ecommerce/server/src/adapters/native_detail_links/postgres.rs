@@ -1,7 +1,9 @@
 //! Native Ecommerce checkout detail-link postgres adapter.
 //!
-//! Both retired statements are rebuilt byte-for-byte with one positional bind
-//! and executed on the owner pool. `to_jsonb(source)` keeps every selected
+//! The return statement is rebuilt byte-for-byte with positional binds;
+//! the fulfillment statement adds the current Commerce fulfillment facts
+//! for the checkout sales order beside the link snapshot columns. Both are
+//! executed on the owner pool. `to_jsonb(source)` keeps every selected
 //! column, including the Commerce alias columns on return links. No statement
 //! or relation name is accepted from the wire.
 
@@ -14,7 +16,7 @@ use erpx_platform_shared_server::public::BusinessError;
 use serde_json::Value;
 use sqlx::{QueryBuilder, Row};
 
-pub const FULFILLMENT_LINKS_SQL: &str = "SELECT l.* FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id WHERE l.checkout_id=? AND cart.company_id=?";
+pub const FULFILLMENT_LINKS_SQL: &str = "SELECT l.*,f.number fulfillment_number,f.fulfillment_date fulfillment_date,f.version fulfillment_version,f.created_at fulfillment_created_at,f.completion_kind fulfillment_completion_kind,f.completion_note fulfillment_completion_note,f.evidence_note fulfillment_evidence_note FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id LEFT JOIN commerce_fulfillments f ON f.id=l.fulfillment_id AND f.order_id=c.sales_order_id WHERE l.checkout_id=? AND cart.company_id=?";
 
 /// Closed Commerce-owned return projection, inlined byte-for-byte at the join.
 pub const COMMERCE_RETURNS_SQL: &str = "SELECT \"id\",\"company_id\",\"branch_id\",\"order_id\",\"fulfillment_id\",\"invoice_id\",\"kind\",\"number\",\"return_date\",\"reason\",\"status\",\"subtotal_minor\",\"tax_minor\",\"total_minor\",\"stock_journal_id\",\"credit_journal_id\",\"version\",\"requested_by\",\"approved_by\",\"created_at\",\"updated_at\",\"credited_minor\",\"refund_minor\",\"base_credit_minor\",\"base_credited_minor\",\"base_refund_minor\",\"fx_journal_id\",\"goods_fx_journal_id\" FROM commerce_returns";
@@ -86,7 +88,7 @@ mod tests {
     fn scoped_statements_bind_checkout_then_company_and_stay_read_only() {
         assert_eq!(
             FULFILLMENT_LINKS_SQL,
-            "SELECT l.* FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id WHERE l.checkout_id=? AND cart.company_id=?"
+            "SELECT l.*,f.number fulfillment_number,f.fulfillment_date fulfillment_date,f.version fulfillment_version,f.created_at fulfillment_created_at,f.completion_kind fulfillment_completion_kind,f.completion_note fulfillment_completion_note,f.evidence_note fulfillment_evidence_note FROM ecommerce_fulfillment_links l JOIN ecommerce_checkouts c ON c.id=l.checkout_id JOIN ecommerce_carts cart ON cart.id=c.cart_id LEFT JOIN commerce_fulfillments f ON f.id=l.fulfillment_id AND f.order_id=c.sales_order_id WHERE l.checkout_id=? AND cart.company_id=?"
         );
         assert_eq!(
             RETURN_LINKS_SQL,
