@@ -11493,18 +11493,24 @@ fn live_support_port(
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
+    let (base, slug, anchor, transport, bytes) = match live_config() {
         Ok(config) => (
             config.base.clone(),
             config.slug.clone(),
             config.anchor.clone(),
             client_transport(config.fingerprint.clone()),
+            Some(support_bytes(
+                client_transport(config.fingerprint.clone()),
+                config.base.clone(),
+                config.slug.clone(),
+            )),
         ),
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
             blocked_transport(error),
+            None,
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -11519,6 +11525,9 @@ fn live_support_port(
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_support_product_ui::HttpSupportPort::new(base, slug, headers, transport);
+    if let Some(bytes) = bytes {
+        http = http.with_upload_transport(bytes);
+    }
     if let Some(context) = context {
         http = http.with_context(context);
     }
@@ -17883,6 +17892,92 @@ impl erpx_portal_product_ui::BytesTransport for PortalBytes {
         }
         if !portal_upload_ok(&self.base, &self.slug, url) {
             return Err("support evidence upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+struct SupportBytes {
+    inner: Live,
+    base: String,
+    slug: String,
+}
+
+fn support_upload_ok(base: &str, slug: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if !erpx_client::slug(slug)
+        || url.is_empty()
+        || url.bytes().any(|byte| {
+            byte <= b' ' || byte == b'\\' || byte == b'?' || byte == b'#'
+        })
+    {
+        return false;
+    }
+    let prefix = format!("{base}/api/v1/holdings/{slug}/support-attachments/uploads/");
+    let Some(intent) = url
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    upload_segment_ok(intent)
+}
+
+fn support_bytes(
+    inner: Live,
+    base: String,
+    slug: String,
+) -> Arc<dyn erpx_support_product_ui::BytesTransport> {
+    Arc::new(SupportBytes { inner, base, slug })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_support_product_ui::BytesTransport for SupportBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !support_upload_ok(&self.base, &self.slug, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_support_product_ui::BytesTransport for SupportBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !support_upload_ok(&self.base, &self.slug, url) {
+            return Err("evidence upload URL refused".to_owned());
         }
         let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
         xhr.open_with_async("PUT", url, false)
