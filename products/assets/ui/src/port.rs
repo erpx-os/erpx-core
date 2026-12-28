@@ -5379,6 +5379,11 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .iter()
                 .map(work_event_of)
                 .collect::<Result<Vec<WorkEvent>, AssetsError>>()?;
+            if history.windows(2).any(|pair| pair[1].version <= pair[0].version) {
+                return Err(AssetsError::Unavailable(
+                    "work history version order mismatch".into(),
+                ));
+            }
             let spares = data
                 .get("spares")
                 .filter(|value| value.is_object())
@@ -7160,6 +7165,18 @@ mod downtime_tests {
                 "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance?id=w1".to_owned()
             ]
         );
+    }
+
+    #[test]
+    fn work_detail_rejects_unordered_or_duplicate_history_versions() {
+        let shuffled = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"blocked","owner_id":"u2","scheduled_at":null,"blocked_reason":"Waiting on seal","version":3,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[],"history":[{"action":"block","actor_id":"u2","reason":"Waiting on seal","status":"blocked","version":3},{"action":"start","actor_id":"u2","reason":"Started","status":"in_progress","version":2}],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let err = run(port(Fake::new(200, shuffled)).get_work_detail("w1"))
+            .expect_err("shuffled history");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
+        let duplicate = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"blocked","owner_id":"u2","scheduled_at":null,"blocked_reason":"Waiting on seal","version":3,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[],"history":[{"action":"start","actor_id":"u2","reason":"Started","status":"in_progress","version":2},{"action":"block","actor_id":"u2","reason":"Waiting on seal","status":"blocked","version":2}],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let err = run(port(Fake::new(200, duplicate)).get_work_detail("w1"))
+            .expect_err("duplicate history version");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
     }
 
     #[test]
