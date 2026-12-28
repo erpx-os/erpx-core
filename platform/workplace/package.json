@@ -194,8 +194,6 @@
     "./routes/holdings/[holdingSlug]/_presenters/expenses/new/screen": "./src/routes/holdings/[holdingSlug]/_presenters/expenses/new/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/expenses/screen": "./src/routes/holdings/[holdingSlug]/_presenters/expenses/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/expenses/[id]/screen": "./src/routes/holdings/[holdingSlug]/_presenters/expenses/[id]/screen.tsx",
-    "./routes/holdings/[holdingSlug]/_presenters/projects/screen": "./src/routes/holdings/[holdingSlug]/_presenters/projects/screen.tsx",
-    "./routes/holdings/[holdingSlug]/_presenters/projects/[id]/screen": "./src/routes/holdings/[holdingSlug]/_presenters/projects/[id]/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/staff-settings/screen": "./src/routes/holdings/[holdingSlug]/_presenters/staff-settings/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/brand/screen": "./src/routes/holdings/[holdingSlug]/_presenters/brand/screen.tsx",
     "./routes/holdings/[holdingSlug]/_presenters/crm/screen": "./src/routes/holdings/[holdingSlug]/_presenters/crm/screen.tsx",
