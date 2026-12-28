@@ -39,6 +39,9 @@ pub struct Milestone {
     pub owner: String,
     pub owner_user_id: String,
     pub overdue: bool,
+    pub parent_milestone_id: Option<String>,
+    pub ordinal_position: i64,
+    pub depends_on_ids: Vec<String>,
     pub depends_on: Vec<String>,
     pub blocked_by: Vec<String>,
 }
@@ -2648,8 +2651,28 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
         return Err(malformed("milestone"));
     }
     let owner_user_id = req_nonempty(row, "owner_user_id", "milestone")?;
+    let id = req_nonempty(row, "id", "milestone")?;
+    let parent_milestone_id = opt_some_text(row, "parent_milestone_id", "milestone")?;
+    if parent_milestone_id.as_deref() == Some(id.as_str()) {
+        return Err(malformed("milestone"));
+    }
+    let ordinal_position = req_num(row, "ordinal_position", "milestone")?;
+    if !(0..=1_000_000).contains(&ordinal_position) {
+        return Err(malformed("milestone"));
+    }
+    let depends_on_ids = req_list(row, "depends_on_ids", "milestone")?;
+    let depends_on = req_list(row, "depends_on_titles", "milestone")?;
+    if depends_on_ids.len() != depends_on.len() {
+        return Err(malformed("milestone"));
+    }
+    let mut seen_dependencies = std::collections::BTreeSet::new();
+    if depends_on_ids.iter().any(|dependency| {
+        dependency.is_empty() || dependency == &id || !seen_dependencies.insert(dependency.clone())
+    }) {
+        return Err(malformed("milestone"));
+    }
     Ok(Milestone {
-        id: req_nonempty(row, "id", "milestone")?,
+        id,
         project_id: req_nonempty(row, "project_id", "milestone")?,
         title: req_nonempty(row, "title", "milestone")?,
         description: req_text(row, "description", "milestone")?,
@@ -2659,7 +2682,10 @@ fn milestone_of(row: &Value) -> Result<Milestone, ProjectsError> {
         owner: owner_name_of(row)?,
         owner_user_id,
         overdue: req_bool(row, "is_overdue", "milestone")?,
-        depends_on: req_list(row, "depends_on_titles", "milestone")?,
+        parent_milestone_id,
+        ordinal_position,
+        depends_on_ids,
+        depends_on,
         blocked_by: req_list(row, "blocked_by_titles", "milestone")?,
     })
 }
@@ -3035,8 +3061,7 @@ pub fn validate_save(input: &SaveProject) -> Result<(), ProjectsError> {
     if input.id.is_some() && input.expected_version < 1 {
         return Err(save_invalid("Reload the project and try again."));
     }
-    if input.member_user_ids.len() > 200
-        || input.member_user_ids.iter().any(|member| {
+    if input.member_user_ids.iter().any(|member| {
             let len = member.chars().count();
             !(1..=160).contains(&len) || member.chars().any(char::is_control)
         })
@@ -8351,6 +8376,46 @@ mod tests {
         assert!(log.lock().expect("log lock").is_empty());
     }
 
+    #[test]
+    fn save_project_overcapacity_and_inactive_staff_render_server_rejection() {
+        let mut over = sample_save();
+        over.member_user_ids = (0..201).map(|index| format!("user-{index}")).collect();
+        assert!(validate_save(&over).is_ok());
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 422,
+            body: r#"{"error":{"code":"PROJECT_INVALID","message":"Review the project title, brief, members and version."}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let err = run(http(rec).save_project(&over)).expect_err("overcapacity must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Invalid(
+                "Review the project title, brief, members and version.".to_owned()
+            )
+        );
+        assert_eq!(log.lock().expect("log lock").len(), 1);
+        let mut inactive = sample_save();
+        inactive.member_user_ids = vec!["user-9".to_owned()];
+        let rec = Rec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 409,
+            body: r#"{"error":{"code":"STAFF_LINK_REQUIRED","message":"An active employee or contractor engagement and account are required in this company."}}"#
+                .to_owned(),
+        };
+        let log = rec.log.clone();
+        let err = run(http(rec).save_project(&inactive)).expect_err("inactive staff must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Conflict(
+                "An active employee or contractor engagement and account are required in this company."
+                    .to_owned()
+            )
+        );
+        assert_eq!(log.lock().expect("log lock").len(), 1);
+    }
+
     fn sample_create_save() -> SaveProject {
         SaveProject {
             id: None,
@@ -9901,7 +9966,7 @@ mod tests {
 
     fn wbs_detail_json() -> String {
         format!(
-            r#"{{"data":{{"project":{},"milestones":[{{"id":"ms-1","project_id":"project-1","title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"depends_on_titles":[],"blocked_by_titles":[]}}]}}}}"#,
+            r#"{{"data":{{"project":{},"milestones":[{{"id":"ms-1","project_id":"project-1","parent_milestone_id":null,"ordinal_position":1,"title":"Foundation","description":"Pour slab","due_at":1768435200000,"owner_user_id":"user-1","owner_name":"Ada","state":"planned","is_overdue":false,"version":1,"depends_on_ids":[],"depends_on_titles":[],"blocked_by_titles":[]}}]}}}}"#,
             project_detail_json()
         )
     }
@@ -9984,6 +10049,9 @@ mod tests {
         assert_eq!(got.project.id, "project-1");
         assert_eq!(got.milestones.len(), 1);
         assert_eq!(got.milestones[0].id, "ms-1");
+        assert_eq!(got.milestones[0].parent_milestone_id, None);
+        assert_eq!(got.milestones[0].ordinal_position, 1);
+        assert!(got.milestones[0].depends_on_ids.is_empty());
         let wrong_project =
             wbs_detail_json().replace(r#""id":"project-1""#, r#""id":"project-2""#);
         let err = run(http(mk_rec(200, &wrong_project)).get_wbs("project-1"))

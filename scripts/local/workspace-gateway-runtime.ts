@@ -18,7 +18,7 @@ import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
 import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from "./edge-sso-proxy";
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
-import { isPlatformBillingForecastPath, isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, proxyShellBundle, pmsRecordPathSlug, respondToShellBundleMethod, supportPathSlug, assetsRegisterPathSlug, legalRecordPathSlug, customerPortalPathSlug, isAssetsRegisterShellPath, isLegalRecordShellPath, isCustomerPortalShellPath } from "./native-api-proxy";
+import { isPlatformBillingForecastPath, isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, proxyShellBundle, pmsRecordPathSlug, respondToShellBundleMethod, supportPathSlug, assetsRegisterPathSlug, legalRecordPathSlug, customerPortalPathSlug, isAssetsRegisterShellPath, isLegalRecordShellPath, isCustomerPortalShellPath, projectsPagePathSlug, isProjectsPageShellPath } from "./native-api-proxy";
 import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
@@ -386,6 +386,7 @@ const server = createServer(async (req, res) => {
   const assetsBridgeEnabled = environment.ERPX_DEV_BRIDGE_ASSETS === "enabled";
   const legalBridgeEnabled = environment.ERPX_DEV_BRIDGE_LEGAL === "enabled";
   const customerPortalBridgeEnabled = environment.ERPX_DEV_BRIDGE_CUSTOMER_PORTAL === "enabled";
+  const projectsBridgeEnabled = environment.ERPX_DEV_BRIDGE_PROJECTS === "enabled";
   const requestUrl = req.url ?? "/";
   if (nativeBase && readinessPath(requestUrl)) {
     try { target(req); } catch (error) { failed(res, error); return; }
@@ -413,12 +414,17 @@ const server = createServer(async (req, res) => {
   if (customerPortalSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== customerPortalSlug)) {
     nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
   }
+  const projectsPageSlug = projectsBridgeEnabled ? projectsPagePathSlug(requestUrl) : null;
+  if (projectsPageSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== projectsPageSlug)) {
+    nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
   if (isShellBundlePath(requestUrl)
     || isPmsRecordShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)
     || isSupportShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)
     || (assetsBridgeEnabled && isAssetsRegisterShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))
     || (legalBridgeEnabled && isLegalRecordShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))
-    || (customerPortalBridgeEnabled && isCustomerPortalShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))) {
+    || (customerPortalBridgeEnabled && isCustomerPortalShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))
+    || (projectsBridgeEnabled && isProjectsPageShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug))) {
     const loopbackHost = [`127.0.0.1:${options.port}`, `localhost:${options.port}`, `[::1]:${options.port}`].includes(req.headers.host ?? "");
     const allowed = !!holdingHostForProfile(req.headers.host, profile) || !!appForHost(req.headers.host ?? "", environment, profile) || loopbackHost;
     if (!allowed) { nativeApiError(res, 404, "NOT_FOUND", "Not found."); return; }

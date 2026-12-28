@@ -187,6 +187,9 @@ fn sample_milestone(id: &str, title: &str) -> Milestone {
         owner_user_id: "user-1".to_owned(),
         version: 1,
         overdue: false,
+        parent_milestone_id: None,
+        ordinal_position: 1,
+        depends_on_ids: vec!["ms-0".to_owned()],
         depends_on: vec!["Site prep".to_owned()],
         blocked_by: Vec::new(),
     }

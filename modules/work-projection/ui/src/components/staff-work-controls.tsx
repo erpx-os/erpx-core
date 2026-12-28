@@ -849,10 +849,7 @@ export function TaskDelegationControls({ appearance = "legacy",
 }
 export function ProjectEditor({ appearance = "legacy",
   base,
-  options,
   project,
-  members = [],
-  commandOwner,
   available=true,
 }: ({
   base: string;
@@ -862,102 +859,16 @@ export function ProjectEditor({ appearance = "legacy",
   commandOwner?:{companyId:string;actorId:string};
   available?:boolean;
 }) & { appearance?: UiAppearance }) {
-  const [selected, setSelected] = useState(members),
-    [person, setPerson] = useState("");
-  const purchases=useProjectPurchases(),[formGeneration,setFormGeneration]=useState(0),[savedProject,setSavedProject]=useState<{id:string;version:number;title:string;description:string;memberUserIds:string[]}|null>(null);
-  const projectId=project?.id??savedProject?.id;
-  const [draftVersion,setDraftVersion]=useState(0),[dirty,setDirty]=useState(false),[editorOpen,setEditorOpen]=useState(false),[visited,setVisited]=useState(false);
-  const nativeRecord=project?{kind:'project' as const,id:project.id,version:project.version,lifecycleStatus:project.lifecycle_status}:null;
-  const command=useProjectEditorCommand({kind:'project',base,scope:commandOwner?{...commandOwner,available,record:nativeRecord}:null,record:nativeRecord,projects:[],options,members,purchases,draftVersion,dirty}),{busy,error,pending}=command;
-  const newWork=projectPurchased(purchases,"projects.wbs","newWork")&&(command.scope?.available??available);
-  if(!newWork&&!dirty&&!pending&&!visited)return null;
-  return (<>
-    <ProjectEditorRecovery appearance={appearance} pending={pending} busy={busy} retry={command.retry}/>
-    {command.notice&&<p data-ui-appearance={appearance} role="status">{command.notice}</p>}
-    {!editorOpen&&(pending||dirty)&&<Button appearance={appearance} variant="secondary" disabled={busy} onClick={()=>setEditorOpen(true)}>Reopen retained Project form</Button>}
-    <FormDisclosure appearance={appearance} retainFormContents={visited||dirty||pending} open={editorOpen} onToggle={event=>{setVisited(true);setEditorOpen(event.currentTarget.open);}} dismissDisabled={busy||pending} onDiscard={()=>{if(busy||pending)return;setDirty(false);setSelected(savedProject?.memberUserIds??members);setPerson("");setFormGeneration(value=>value+1);}} className={appearance === "standard" ? "ui-panel" : "card"}>
-      <ProjectEditorRecovery appearance={appearance} pending={pending} busy={busy} retry={command.retry}/>
-      {error&&<p data-ui-appearance={appearance} className="error" role="alert">{error}</p>}
-      <Button appearance={appearance} variant="secondary" disabled={busy} onClick={()=>setEditorOpen(false)}>Close and retain Project form</Button>
-      <summary data-ui-appearance={appearance}>{projectId ? "Manage project and members" : "New project"}</summary>
-      <form key={formGeneration} data-ui-appearance={appearance} data-work-dirty={dirty?"true":undefined} onChangeCapture={()=>{setDraftVersion(value=>value+1);setDirty(true);}}
-        onSubmit={(e) => {
-          e.preventDefault();
-          if(!newWork||pending||busy)return;
-          const f = new FormData(e.currentTarget);
-          const input={title:String(f.get("title")??""),description:String(f.get("description")??""),memberUserIds:[...selected],expectedVersion:Math.max(project?.version??1,savedProject?.version??1,command.scope?.record?.version??1)};
-          void command.send(
-            `projects${projectId ? `/${encodeURIComponent(projectId)}` : ""}`,
-            input,
-            e.currentTarget,{destination:"projects",identity:result=>setSavedProject({...input,id:result.id,version:result.version}),saved:()=>setDirty(false)},
-          );
-        }}
-      >
-        <Field appearance={appearance}>
-          Project title
-          <TextInput appearance={appearance}
-            name="title"
-            required
-            minLength={2}
-            maxLength={200}
-            defaultValue={savedProject?.title??project?.title ?? ""}
-          />
-        </Field>
-        <Field appearance={appearance}>
-          Description
-          <TextArea appearance={appearance}
-            name="description"
-            maxLength={10000}
-            defaultValue={savedProject?.description??project?.description ?? ""}
-          />
-        </Field>
-        <StaffPicker appearance={appearance}
-          label="Add company member"
-          required={false}
-          value={person}
-          onChange={setPerson}
-          options={options}
-          exclude={selected}
-        />
-        <Button appearance={appearance}
-          variant="secondary"
-
-          type="button"
-          disabled={!person||busy||pending||!newWork}
-          onClick={() => {
-            if(busy||pending||!newWork)return;setDraftVersion(value=>value+1);setDirty(true);
-            setSelected([...new Set([...selected, person])]);
-            setPerson("");
-          }}
-        >
-          Add member
-        </Button>
-        {selected.map((user) => (
-          <div data-ui-appearance={appearance} className={appearance === "standard" ? "ui-record-item" : "row"} key={user}>
-            <span data-ui-appearance={appearance}>
-              {options.people.find((p) => p.user_id === user)?.legal_name ?? "Unavailable staff"}
-            </span>
-            <Button appearance={appearance}
-              variant="ghost"
-
-              type="button"
-              disabled={busy||pending||!newWork}
-              onClick={() => {if(busy||pending||!newWork)return;setDraftVersion(value=>value+1);setDirty(true);setSelected(selected.filter((v) => v !== user));}}
-            >
-              Remove member
-            </Button>
-          </div>
-        ))}
-        {error && (
-          <p data-ui-appearance={appearance} className="error" role="alert">
-            {error}
-          </p>
-        )}
-        <Button appearance={appearance} clientManaged type="submit" variant="primary" disabled={busy||pending||!newWork}>
-          Save project
-        </Button>
-      </form>
-    </FormDisclosure></>
+  const purchases=useProjectPurchases();
+  if(!projectPurchased(purchases,"projects.wbs","newWork")||!available)return null;
+  return project?(
+    <UiActionLink appearance={appearance} variant="primary" href={canonicalUiHref(`${base}/projects/${encodeURIComponent(project.id)}`)}>
+      Manage project and members
+    </UiActionLink>
+  ):(
+    <UiActionLink appearance={appearance} variant="primary" href={canonicalUiHref(`${base}/projects`)}>
+      New project
+    </UiActionLink>
   );
 }
 export function RoutineScheduleControls(props:ComponentProps<typeof RoutineSchedules>){return <RoutineSchedules {...props}/>;}

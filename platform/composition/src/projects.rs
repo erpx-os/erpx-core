@@ -838,7 +838,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.command_input(input),
                 Self::command_access(),
                 ProjectsSources,
                 move |connection, current| {
@@ -933,7 +933,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectsService<C> {
             .execute_with_sources_deferred(
                 host,
                 proof,
-                self.input(input),
+                self.command_input(input),
                 Self::command_access(),
                 ProjectsSources,
                 move |connection, current| {
@@ -3303,7 +3303,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectMilestoneCommandHttpBackend for Pr
         request: ProjectMilestoneSaveHttpRequest<'a>,
     ) -> ProjectCommandHttpFuture<'a, ProjectCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .save_milestone(
                     request.host,
@@ -3326,7 +3326,7 @@ impl<C: Clock + Send + Sync + 'static> ProjectMilestoneCommandHttpBackend for Pr
         request: ProjectMilestoneTransitionHttpRequest<'a>,
     ) -> ProjectCommandHttpFuture<'a, ProjectCommandHttpResponse> {
         Box::pin(async move {
-            let (proof, selection) = self.context(request.headers)?;
+            let (proof, selection) = self.selected_context(request.headers)?;
             self.service
                 .transition_milestone(
                     request.host,

@@ -225,6 +225,9 @@ fn sample_milestone() -> Milestone {
         owner: "Ada".to_owned(),
         owner_user_id: "user-1".to_owned(),
         overdue: false,
+        parent_milestone_id: None,
+        ordinal_position: 1,
+        depends_on_ids: vec!["ms-0".to_owned()],
         depends_on: vec!["Site prep".to_owned()],
         blocked_by: Vec::new(),
     }
@@ -242,6 +245,9 @@ fn sample_prerequisite() -> Milestone {
         owner: "Ada".to_owned(),
         owner_user_id: "user-1".to_owned(),
         overdue: false,
+        parent_milestone_id: None,
+        ordinal_position: 0,
+        depends_on_ids: Vec::new(),
         depends_on: Vec::new(),
         blocked_by: Vec::new(),
     }
@@ -497,9 +503,11 @@ struct Fake {
     fail_record_first: Option<ProjectsError>,
     record_first_failed: Arc<AtomicBool>,
     record_override: Option<Project>,
+    record_version_after_first: Option<i64>,
     record_missing: bool,
     deny_record_id: Option<String>,
     record_gate: Option<Arc<Gate>>,
+    gate_first_record: bool,
     stale_after_first: bool,
     save_calls: Arc<AtomicUsize>,
     save_error: Option<ProjectsError>,
@@ -545,9 +553,11 @@ impl Fake {
             fail_record_first: None,
             record_first_failed: Arc::new(AtomicBool::new(false)),
             record_override: None,
+            record_version_after_first: None,
             record_missing: false,
             deny_record_id: None,
             record_gate: None,
+            gate_first_record: false,
             stale_after_first: false,
             save_calls: Arc::new(AtomicUsize::new(0)),
             save_error: None,
@@ -753,7 +763,7 @@ impl ProjectsPort for Fake {
 
     fn get_project<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Project>> {
         let call = self.get_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        let found = if self.record_missing || (self.stale_after_first && call > 1) {
+        let mut found = if self.record_missing || (self.stale_after_first && call > 1) {
             None
         } else {
             match &self.record_override {
@@ -761,6 +771,13 @@ impl ProjectsPort for Fake {
                 None => self.projects.iter().find(|pro| pro.id == id).cloned(),
             }
         };
+        if call > 1 {
+            if let Some(version) = self.record_version_after_first {
+                if let Some(project) = &mut found {
+                    project.version = version;
+                }
+            }
+        }
         let transient = match &self.fail_record_first {
             Some(error) if !self.record_first_failed.swap(true, Ordering::SeqCst) => {
                 Some(error.clone())
@@ -775,7 +792,7 @@ impl ProjectsPort for Fake {
                 .or_else(|| self.fail_record.clone())
                 .or_else(|| self.fail.clone()),
         };
-        let gate = if call > 1 {
+        let gate = if call > 1 || self.gate_first_record {
             self.record_gate.clone()
         } else {
             None
@@ -1064,6 +1081,29 @@ fn project_record_renders_detail() {
     assert_has(&rendered, "2026-01-15");
     assert_has(&rendered, "Edit project");
     assert_has(&rendered, "Save project");
+    assert_lacks(&rendered, "Prepare a Project worker");
+}
+
+#[test]
+fn project_record_prepare_worker_link_only_for_eligible_preparable_view() {
+    let mut fake = Fake::sample();
+    fake.worker.can_prepare = true;
+    let rendered = render(project_record_root, props(fake, "project-1"));
+    assert_has(&rendered, "Prepare a Project worker");
+    assert_has(
+        &rendered,
+        "/holdings/acme/projects-routines/projects/settings/workers",
+    );
+    let mut stale = Fake::mismatched_record();
+    stale.worker.can_prepare = true;
+    let rendered = render(project_record_root, props(stale, "project-1"));
+    assert_has(&rendered, "Project not found");
+    assert_lacks(&rendered, "Prepare a Project worker");
+    let rendered = render(
+        project_record_root,
+        props(Fake::worker_unavailable(), "project-1"),
+    );
+    assert_lacks(&rendered, "Prepare a Project worker");
 }
 
 #[test]
@@ -2062,6 +2102,14 @@ fn project_list_switch_root(props: SwitchProps) -> Element {
     }
 }
 
+fn project_record_switch_root(props: SwitchProps) -> Element {
+    if props.switched.load(Ordering::SeqCst) {
+        ProjectRecord(props.second.0, "acme".to_owned(), "project-1".to_owned())
+    } else {
+        ProjectRecord(props.first.0, "acme".to_owned(), "project-1".to_owned())
+    }
+}
+
 struct Live {
     dom: VirtualDom,
     tree: Tree,
@@ -2092,6 +2140,27 @@ impl Live {
         let mut live = Self {
             dom: VirtualDom::new_with_props(
                 project_list_switch_root,
+                SwitchProps {
+                    first: Port(Arc::new(first)),
+                    second: Port(Arc::new(second)),
+                    switched: switched.clone(),
+                },
+            ),
+            tree: Tree::new(),
+            switched: Some(switched),
+        };
+        let mutations = live.dom.rebuild_to_vec();
+        live.tree.apply(mutations);
+        live.settle();
+        live
+    }
+
+    fn start_record_switch(first: Fake, second: Fake) -> Self {
+        install_converter();
+        let switched = Arc::new(AtomicBool::new(false));
+        let mut live = Self {
+            dom: VirtualDom::new_with_props(
+                project_record_switch_root,
                 SwitchProps {
                     first: Port(Arc::new(first)),
                     second: Port(Arc::new(second)),
@@ -2418,6 +2487,94 @@ fn deferred_old_session_list_error_after_port_switch_never_presents() {
 }
 
 #[test]
+fn project_record_port_switch_after_access_removal_clears_prior_detail_until_denied() {
+    let gate = Arc::new(Gate::new());
+    let mut first = Fake::sample();
+    first.stamp = "4:acme;company-1:user-1".to_owned();
+    let mut second = Fake::denied_record();
+    second.stamp = "4:acme;company-2:user-2".to_owned();
+    second.record_gate = Some(gate.clone());
+    second.gate_first_record = true;
+    let saves = second.save_calls.clone();
+    let mut live = Live::start_record_switch(first, second);
+    assert!(live.showing("Alpha"));
+    assert!(live.showing("Site build"));
+    assert!(has_button(&live.tree, "Save project"));
+    live.flip();
+    assert!(live.showing("Loading…"));
+    assert!(!live.showing("Alpha"));
+    assert!(!live.showing("Site build"));
+    assert!(!has_button(&live.tree, "Save project"));
+    gate.release();
+    live.settle();
+    assert!(live.showing("Projects access is denied for your role"));
+    assert!(!live.showing("Alpha"));
+    assert!(!live.showing("Site build"));
+    assert!(!has_button(&live.tree, "Save project"));
+    assert_eq!(saves.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn project_record_confirmed_save_reload_mounts_editor_only_at_receipt_version() {
+    let mut fake = Fake::sample();
+    fake.record_version_after_first = Some(3);
+    let saves = fake.save_calls.clone();
+    let mut live = Live::start_with(project_record_root, props(fake, "project-1"));
+    assert!(live.showing("Alpha"));
+    assert!(has_button(&live.tree, "Save project"));
+    live.click("Save project");
+    assert!(live.showing("Project saved"));
+    assert!(live.showing("Recorded members for project project-1: 2 assigned."));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    live.click("Reload project");
+    assert!(live.showing("Version 3"));
+    assert!(has_button(&live.tree, "Save project"));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn project_record_reload_below_receipt_version_withholds_editor_and_prepare() {
+    let mut fake = Fake::sample();
+    fake.record_version_after_first = Some(2);
+    fake.worker.can_prepare = true;
+    let saves = fake.save_calls.clone();
+    let mut live = Live::start_with(project_record_root, props(fake, "project-1"));
+    assert!(has_button(&live.tree, "Save project"));
+    live.click("Save project");
+    assert!(live.showing("Project saved"));
+    assert!(!live.showing("Recorded members for project project-1: 2 assigned."));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    live.click("Reload project");
+    assert!(live.showing("Alpha"));
+    assert!(live.showing("Site build"));
+    assert!(!live.showing("Edit project"));
+    assert!(!has_button(&live.tree, "Save project"));
+    assert!(!live.showing("Prepare a Project worker"));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn project_record_reload_ahead_of_receipt_version_withholds_editor_and_prepare() {
+    let mut fake = Fake::sample();
+    fake.record_version_after_first = Some(4);
+    fake.worker.can_prepare = true;
+    let saves = fake.save_calls.clone();
+    let mut live = Live::start_with(project_record_root, props(fake, "project-1"));
+    assert!(has_button(&live.tree, "Save project"));
+    live.click("Save project");
+    assert!(live.showing("Project saved"));
+    assert!(!live.showing("Recorded members for project project-1: 2 assigned."));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+    live.click("Reload project");
+    assert!(live.showing("Alpha"));
+    assert!(live.showing("Site build"));
+    assert!(!live.showing("Edit project"));
+    assert!(!has_button(&live.tree, "Save project"));
+    assert!(!live.showing("Prepare a Project worker"));
+    assert_eq!(saves.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn deferred_old_session_list_content_after_port_switch_never_presents() {
     let gate = Arc::new(Gate::new());
     let old = Fake::gated_old_list(gate.clone(), None);
@@ -2443,6 +2600,33 @@ fn deferred_old_session_list_content_after_port_switch_never_presents() {
     assert!(!live.showing("OldScopeSecret"));
     assert!(new_gets.load(Ordering::SeqCst) >= 1);
     assert_eq!(old_gets.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn project_list_port_switch_after_pick_drops_picked_detail_until_new_pick() {
+    let mut first = Fake::sample();
+    first.stamp = "4:acme;company-1:user-1".to_owned();
+    let first_gets = first.get_calls.clone();
+    let new = Fake::new_scope();
+    let new_gets = new.get_calls.clone();
+    let mut live = Live::start_switch(first, new);
+    live.click("Alpha");
+    assert!(live.showing("Site build"));
+    assert!(has_button(&live.tree, "Save project"));
+    let first_before = first_gets.load(Ordering::SeqCst);
+    assert!(first_before >= 1);
+    live.flip();
+    assert!(live.showing("NewScopeProject"));
+    assert!(!live.showing("New scope site build"));
+    assert!(!live.showing("Site build"));
+    assert!(!has_button(&live.tree, "Save project"));
+    assert_eq!(link_href(&live.tree, "Open project record"), None);
+    assert_eq!(first_gets.load(Ordering::SeqCst), first_before);
+    live.click("NewScopeProject");
+    assert!(live.showing("New scope site build"));
+    assert!(has_button(&live.tree, "Save project"));
+    assert!(new_gets.load(Ordering::SeqCst) >= 1);
+    assert_eq!(first_gets.load(Ordering::SeqCst), first_before);
 }
 
 #[test]

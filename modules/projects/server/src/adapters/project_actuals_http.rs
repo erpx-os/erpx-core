@@ -234,6 +234,14 @@ pub fn project_actuals_router(
             get(list_finance_cost_sources),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/finance/project-cost-allocations",
+            post(create_cost_finance),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/finance/project-cost-allocations/{allocation_id}/review",
+            post(decide_cost_finance_review),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/projects/{project_id}/cost-allocations/{allocation_id}/decision",
             post(decide_cost),
         )
@@ -542,6 +550,50 @@ async fn decide_cost(
 }
 
 async fn decide_cost_by_id(
+    State(state): State<Arc<ProjectActualsHttpState>>,
+    Path((slug, allocation_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    decide_cost_request(state, slug, None, allocation_id, request).await
+}
+
+async fn create_cost_finance(
+    State(state): State<Arc<ProjectActualsHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let result = async move {
+        if request.uri().query().is_some() {
+            return Err(request_invalid());
+        }
+        let target = target(&state, request.headers(), &slug)?;
+        let key = unique_header(request.headers(), "idempotency-key")?;
+        let key = command_facts(target, request.headers(), key)?.to_owned();
+        let headers = request.headers().clone();
+        let input: CreateCostAllocationCommand = body(request).await?;
+        let input = input.normalize();
+        input.validate()?;
+        RecordId::new(input.project_id.clone()).map_err(|_| request_invalid())?;
+        target
+            .backend
+            .create_cost(ProjectCostAllocationHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                project_id: &input.project_id,
+                key: &key,
+                headers: &headers,
+                input: &input,
+            })
+            .await
+    }
+    .await;
+    match result {
+        Ok(reply) => bounded(reply.value()),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn decide_cost_finance_review(
     State(state): State<Arc<ProjectActualsHttpState>>,
     Path((slug, allocation_id)): Path<(String, String)>,
     request: Request,
@@ -1372,6 +1424,147 @@ mod tests {
         assert_eq!(
             seen.lock().unwrap().as_slice(),
             [format!("decide-work-log:project-1:work-log-1:{KEY}")]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn actuals_router_finance_cost_paths_pin_exact_bodies() {
+        let (seen, state) = fake_state();
+        const FINANCE_COSTS_URI: &str = "/api/v1/holdings/acme/finance/project-cost-allocations";
+
+        let created = create_cost_finance(
+            State(state.clone()),
+            Path("acme".into()),
+            post_request(FINANCE_COSTS_URI, &GOOD_POST, CREATE_BODY),
+        )
+        .await;
+        assert_eq!(created.status(), StatusCode::OK);
+        assert_bounded_headers(&created);
+        let (_, bytes) = call(created).await;
+        assert_eq!(
+            bytes.as_slice(),
+            br#"{"context":{"userId":"user-1"},"data":{"id":"project-cost-test","state":"draft","version":1}}"#
+                as &[u8]
+        );
+
+        let no_key: [(&str, &str); 3] = [
+            ("host", HOST),
+            ("origin", ORIGIN),
+            ("content-type", "application/json"),
+        ];
+        let rejected = create_cost_finance(
+            State(state.clone()),
+            Path("acme".into()),
+            post_request(FINANCE_COSTS_URI, &no_key, CREATE_BODY),
+        )
+        .await;
+        let (status, bytes) = call(rejected).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bytes.as_slice(), KEY_REQUIRED_BODY);
+
+        let bad_body = r#"{"sourceLineId":"line-1","amount":"12.34"}"#;
+        let rejected = create_cost_finance(
+            State(state.clone()),
+            Path("acme".into()),
+            post_request(FINANCE_COSTS_URI, &GOOD_POST, bad_body),
+        )
+        .await;
+        let (status, bytes) = call(rejected).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(bytes.as_slice(), REQUEST_INVALID_BODY);
+
+        let wrong_origin: [(&str, &str); 4] = [
+            ("host", HOST),
+            ("origin", "https://other.example.test"),
+            ("content-type", "application/json"),
+            ("idempotency-key", KEY),
+        ];
+        let decided = decide_cost_finance_review(
+            State(state.clone()),
+            Path(("acme".into(), "allocation-1".into())),
+            post_request(
+                "/api/v1/holdings/acme/finance/project-cost-allocations/allocation-1/review",
+                &GOOD_POST,
+                DECISION_BODY,
+            ),
+        )
+        .await;
+        assert_eq!(decided.status(), StatusCode::OK);
+        let (_, bytes) = call(decided).await;
+        assert_eq!(
+            bytes.as_slice(),
+            br#"{"context":{"userId":"user-1"},"data":{"id":"allocation-1","state":"approved","version":2}}"#
+                as &[u8]
+        );
+
+        let rejected = decide_cost_finance_review(
+            State(state.clone()),
+            Path(("acme".into(), "allocation-1".into())),
+            post_request(
+                "/api/v1/holdings/acme/finance/project-cost-allocations/allocation-1/review",
+                &wrong_origin,
+                DECISION_BODY,
+            ),
+        )
+        .await;
+        let (status, bytes) = call(rejected).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(bytes.as_slice(), ORIGIN_BODY);
+
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                format!("create-cost:project-1:{KEY}:12.34"),
+                format!("decide-cost:allocation-1:{KEY}"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn finance_cost_alias_routes_to_typed_handlers() {
+        use erpx_platform_runtime_server::public::http_support::serve;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let fake = Arc::new(Fake::default());
+        let seen = fake.seen.clone();
+        let router = project_actuals_router(vec![target(fake)]).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { serve(listener, router).await });
+
+        async fn post(address: std::net::SocketAddr, path: &str, body: &str) -> String {
+            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+            let request = format!(
+                "POST {path} HTTP/1.1\r\nHost: {HOST}\r\nOrigin: {ORIGIN}\r\nContent-Type: application/json\r\nIdempotency-Key: {KEY}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len(),
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let mut reply = String::new();
+            stream.read_to_string(&mut reply).await.unwrap();
+            reply
+        }
+
+        let created = post(
+            address,
+            "/api/v1/holdings/acme/finance/project-cost-allocations",
+            CREATE_BODY,
+        )
+        .await;
+        assert!(created.starts_with("HTTP/1.1 200"), "{created}");
+        let decided = post(
+            address,
+            "/api/v1/holdings/acme/finance/project-cost-allocations/allocation-1/review",
+            DECISION_BODY,
+        )
+        .await;
+        assert!(decided.starts_with("HTTP/1.1 200"), "{decided}");
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            [
+                format!("create-cost:project-1:{KEY}:12.34"),
+                format!("decide-cost:allocation-1:{KEY}"),
+            ]
         );
         server.abort();
     }

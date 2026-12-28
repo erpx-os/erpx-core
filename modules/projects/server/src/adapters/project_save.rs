@@ -182,20 +182,23 @@ impl<'a> PgProjectSaveCommands<'a> {
         key: &str,
     ) -> Result<Option<StoredProjectReceipt>, Error> {
         serializable_checked(&mut *self.connection).await?;
-        sqlx::query_as::<_, (String, String, String, Option<String>)>(
-            "SELECT operation,record_id,request_hash,result_json FROM command_receipts \
-             WHERE command_id=$1",
+        sqlx::query_as::<_, (String, String, String, Option<String>, Option<String>)>(
+            "SELECT operation,record_id,request_hash,result_json,authority_json \
+             FROM command_receipts WHERE command_id=$1",
         )
         .bind(key)
         .fetch_optional(&mut *self.connection)
         .await
         .map(|row| {
             row.map(
-                |(operation, record_id, request_fingerprint, result_json)| StoredProjectReceipt {
-                    operation,
-                    record_id,
-                    request_fingerprint,
-                    result_json,
+                |(operation, record_id, request_fingerprint, result_json, authority_json)| {
+                    StoredProjectReceipt {
+                        operation,
+                        record_id,
+                        request_fingerprint,
+                        result_json,
+                        authority_json,
+                    }
                 },
             )
         })

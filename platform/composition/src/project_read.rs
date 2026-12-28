@@ -6,7 +6,9 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
     },
@@ -147,6 +149,61 @@ pub(crate) async fn verified_project_actor(
         })
 }
 
+pub(crate) async fn rendered_project_actor(
+    policy: &AccountPolicy,
+    scopes: &dyn BusinessScopeSlugs,
+    authorizer: &HoldingWorkAuthorizer,
+    holding: &HoldingId,
+    company: &CompanyId,
+    host: &str,
+    headers: &HeaderMap,
+) -> Result<(String, String, bool), BusinessError> {
+    let inbound = parse_inbound_account_request(policy, headers)?;
+    if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+        return Err(not_found_error());
+    }
+    let (branch, department) = scopes.slugs(headers)?;
+    let input = CapturedHoldingMutation::capture(headers, branch, department)
+        .resolve_read(company.clone())?;
+    let holding_check = holding.clone();
+    let company_check = company.clone();
+    authorizer
+        .execute_with_sources_deferred(
+            host,
+            inbound.into_proof(),
+            move || Ok(input),
+            WorkAuthorizationRequest {
+                permission: "records.read".into(),
+                module: Some("projects".into()),
+                destination: "projects".into(),
+                api: true,
+            },
+            ProjectReadSources,
+            move |_connection, current| {
+                let holding_check = holding_check.clone();
+                let company_check = company_check.clone();
+                Box::pin(async move {
+                    if current.holding_id() != &holding_check
+                        || current.selection().workspace().company_id != company_check
+                    {
+                        return Err(scope_required().into());
+                    }
+                    current.require_permission("records.read")?;
+                    Ok((
+                        company_check.as_str().to_owned(),
+                        current.user_id().as_str().to_owned(),
+                        current.has_permission("records.write"),
+                    ))
+                })
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(error) => error,
+            PgTransactionError::Persistence(_) => unavailable_error(),
+        })
+}
+
 pub(crate) fn package_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -241,6 +298,24 @@ impl ProjectReadBackend {
         )
     }
 
+    pub(crate) async fn authorize_page_read(
+        &self,
+        host: &str,
+        headers: &HeaderMap,
+    ) -> Result<(), BusinessError> {
+        rendered_project_actor(
+            &self.policy,
+            &*self.scopes,
+            &self.authorizer,
+            &self.holding_id,
+            &self.company,
+            host,
+            headers,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn verified_actor(
         &self,
         request: &ProjectReadHttpRequest<'_>,
@@ -274,13 +349,14 @@ impl ProjectReadBackend {
         request: &ProjectReadHttpRequest<'_>,
         company: &str,
         user: &str,
-    ) -> Result<(), BusinessError> {
+    ) -> Result<bool, BusinessError> {
         self.require_wbs_history(company).await?;
-        let (current_company, current_user, _) = self.verified_actor(request).await?;
+        let (current_company, current_user, can_write_records) =
+            self.verified_actor(request).await?;
         if current_company != company || current_user != user {
             return Err(scope_required());
         }
-        Ok(())
+        Ok(can_write_records)
     }
 }
 
@@ -295,7 +371,7 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             let repository = PgProjectRead::new(self.pool.clone());
             let _first =
                 read_visible_projects(&company, &user, can_write_records, &repository).await?;
-            self.recheck(&request, &company, &user).await?;
+            let can_write_records = self.recheck(&request, &company, &user).await?;
             let rows =
                 read_visible_projects(&company, &user, can_write_records, &repository).await?;
             Ok(rows)
@@ -319,7 +395,13 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             read_visible_project(&scope, &repository)
                 .await?
                 .ok_or_else(not_found)?;
-            self.recheck(&request, &company, &user).await?;
+            let can_write_records = self.recheck(&request, &company, &user).await?;
+            let scope = Self::scope(
+                &company,
+                &user,
+                request.project_id.unwrap_or_default(),
+                can_write_records,
+            )?;
             read_visible_project(&scope, &repository)
                 .await?
                 .ok_or_else(not_found)
@@ -341,7 +423,13 @@ impl ProjectReadHttpBackend for ProjectReadBackend {
             )?;
             let repository = PgProjectRead::new(self.pool.clone());
             read_project_milestones(&scope, &repository, self.clock.now()).await?;
-            self.recheck(&request, &company, &user).await?;
+            let can_write_records = self.recheck(&request, &company, &user).await?;
+            let scope = Self::scope(
+                &company,
+                &user,
+                request.project_id.unwrap_or_default(),
+                can_write_records,
+            )?;
             read_project_milestones(&scope, &repository, self.clock.now()).await
         })
     }

@@ -1684,6 +1684,100 @@ fn apps_staff_task_page_shape(holding: &Holding, path: &str) -> bool {
     }
 }
 
+fn projects_page_project_id(segment: &str) -> bool {
+    decoded(segment).is_some_and(|id| {
+        id.trim() == id
+            && !id.is_empty()
+            && id != "."
+            && id != ".."
+            && id.chars().count() <= 100
+            && !id.contains('/')
+            && !id.contains('\\')
+            && !id
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+    })
+}
+
+fn projects_page_worker_id(segment: &str) -> bool {
+    decoded(segment).is_some_and(|id| {
+        !id.is_empty()
+            && id != "."
+            && id != ".."
+            && id.len() <= 180
+            && id.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+            })
+    })
+}
+
+fn projects_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.first() != Some(&"") || segments.get(1) != Some(&"holdings") {
+        return false;
+    }
+    let Some(slug) = segments.get(2) else {
+        return false;
+    };
+    if *slug != holding.slug {
+        return false;
+    }
+    let mut index = 3;
+    if segments.get(index) == Some(&"branches") {
+        match segments.get(index + 1) {
+            Some(branch) if sales_page_slug(branch) => index += 2,
+            _ => return false,
+        }
+        if segments.get(index) == Some(&"departments") {
+            match segments.get(index + 1) {
+                Some(department) if sales_page_slug(department) => index += 2,
+                _ => return false,
+            }
+        }
+    } else if segments.get(index) == Some(&"departments") {
+        match segments.get(index + 1) {
+            Some(department) if sales_page_slug(department) => index += 2,
+            _ => return false,
+        }
+    }
+    if segments.get(index) == Some(&"@record") {
+        index += 1;
+    }
+    if segments.get(index) != Some(&"projects-routines") {
+        return false;
+    }
+    let record_section = |segment: &str| {
+        matches!(
+            segment,
+            "overview" | "tasks" | "structure" | "actuals" | "handoff" | "documents"
+        )
+    };
+    let typed_section =
+        |segment: &str| matches!(segment, "wbs" | "milestones" | "members" | "graph");
+    match &segments[index + 1..] {
+        [] => true,
+        ["projects"] => true,
+        ["projects", "settings"] => true,
+        ["projects", "settings", "workers"] => true,
+        ["projects", "settings", "workers", person] => projects_page_worker_id(person),
+        ["projects", id] if *id != "settings" && projects_page_project_id(id) => true,
+        ["projects", id, section]
+            if *id != "settings"
+                && projects_page_project_id(id)
+                && (record_section(section) || typed_section(section)) =>
+        {
+            true
+        }
+        ["projects", id, "tasks", "new"] if *id != "settings" && projects_page_project_id(id) => {
+            true
+        }
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePageFamily {
     Learn,
@@ -1692,6 +1786,7 @@ pub enum NativePageFamily {
     Legal,
     CustomerPortal,
     AppsStaffTask,
+    Projects,
 }
 
 fn native_page_family(holding: &Holding, path: &str) -> Option<NativePageFamily> {
@@ -1712,6 +1807,9 @@ fn native_page_family(holding: &Holding, path: &str) -> Option<NativePageFamily>
     }
     if apps_staff_task_page_shape(holding, path) {
         return Some(NativePageFamily::AppsStaffTask);
+    }
+    if projects_page_shape(holding, path) {
+        return Some(NativePageFamily::Projects);
     }
     None
 }
@@ -3894,6 +3992,54 @@ mod tests {
                 "/holdings/acme/projects-routines/tasks/t1/overview",
                 NativePageFamily::AppsStaffTask,
             ),
+            (
+                "/holdings/acme/projects-routines",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/p1",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/p1/tasks",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/p1/wbs",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/p1/milestones",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/p1/tasks/new",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/settings/workers",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/projects-routines/projects/settings/workers/person-9",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/@record/projects-routines/projects/p1/overview",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/branches/bkk/projects-routines/projects/p1/graph",
+                NativePageFamily::Projects,
+            ),
+            (
+                "/holdings/acme/departments/ops/@record/projects-routines/projects/p1",
+                NativePageFamily::Projects,
+            ),
         ] {
             assert_eq!(native_page_family(holding, path), Some(family), "{path}");
         }
@@ -3912,6 +4058,13 @@ mod tests {
             "/holdings/acme/projects-routines/tasks/new",
             "/holdings/acme/projects-routines/tasks/t1/history",
             "/holdings/northstar/staff-tasks",
+            "/holdings/acme/projects-routines/",
+            "/holdings/acme/projects-routines/projects/p1/",
+            "/holdings/acme/projects-routines/projects/p1/history",
+            "/holdings/acme/projects-routines/projects/settings/overview",
+            "/holdings/acme/projects-routines/projects/settings/bogus",
+            "/holdings/acme/projects-routines/other",
+            "/holdings/northstar/projects-routines/projects/p1",
         ] {
             assert_eq!(native_page_family(holding, path), None, "{path}");
         }
@@ -4979,6 +5132,152 @@ mod tests {
         assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
         assert_eq!(native_calls.load(Ordering::SeqCst), 2);
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cutover_selects_native_for_projects_pages_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        for path in [
+            "/holdings/acme/projects-routines",
+            "/holdings/acme/projects-routines/projects",
+            "/holdings/acme/projects-routines/projects/p1",
+            "/holdings/acme/projects-routines/projects/p1/tasks",
+            "/holdings/acme/projects-routines/projects/p1/wbs",
+            "/holdings/acme/projects-routines/projects/p1/milestones",
+            "/holdings/acme/projects-routines/projects/p1/members",
+            "/holdings/acme/projects-routines/projects/p1/graph",
+            "/holdings/acme/projects-routines/projects/p1/tasks/new",
+            "/holdings/acme/projects-routines/projects/p1?recordSection=actuals",
+            "/holdings/acme/projects-routines/projects/settings",
+            "/holdings/acme/projects-routines/projects/settings/workers?accountId=a1",
+            "/holdings/acme/projects-routines/projects/settings/workers/person-9?personId=person-9",
+            "/holdings/acme/@record/projects-routines/projects/p1/overview",
+            "/holdings/acme/branches/bkk/projects-routines/projects/p1",
+            "/holdings/acme/departments/ops/projects-routines/projects/p1/tasks",
+            "/holdings/acme/branches/bkk/departments/ops/@record/projects-routines/projects/p1/structure",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &authed),
+                Route::Native,
+                "{path}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/projects-routines/projects/p1",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        let record = "/holdings/acme/projects-routines/projects/p1";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, record, &headers), Route::Fallback);
+        }
+        let overlong = format!(
+            "/holdings/acme/projects-routines/projects/{}",
+            "a".repeat(101)
+        );
+        for (host, path) in [
+            (ACCOUNT_HOST, record),
+            (RETIRED_CONSOLE_HOST, record),
+            ("unknown.test", record),
+            (
+                holding.host,
+                "/holdings/northstar/projects-routines/projects/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/projects-routines/projects/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/projects/p1/history",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/projects/p1/",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/projects/settings/overview",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/projects/%2e%2e",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/projects/p%201",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/projects-routines/other",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/BKK/projects-routines/projects/p1",
+            ),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+        assert_eq!(
+            select_route(holding.host, &overlong, &authed),
+            Route::Fallback
+        );
+    }
+
+    #[tokio::test]
+    async fn cutover_dispatches_projects_pages_to_native_with_product_cookie() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let index = "/holdings/acme/projects-routines";
+        let record = "/holdings/acme/projects-routines/projects/p1";
+        let typed = "/holdings/acme/projects-routines/projects/p1/wbs";
+        let worker = "/holdings/acme/projects-routines/projects/settings/workers/person-9";
+        for path in [index, record, typed, worker] {
+            let (status, body) = call_cutover(
+                router.clone(),
+                Method::GET,
+                holding.host,
+                path,
+                Some("__Host-erpx-product=tok-1"),
+            )
+            .await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
+        }
+        for path in [index, record, worker] {
+            let (status, body) =
+                call_cutover(router.clone(), Method::GET, holding.host, path, None).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 3);
     }
 
     #[test]

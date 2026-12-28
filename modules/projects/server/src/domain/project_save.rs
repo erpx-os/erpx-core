@@ -46,6 +46,7 @@ pub struct StoredProjectReceipt {
     pub record_id: String,
     pub request_fingerprint: String,
     pub result_json: Option<String>,
+    pub authority_json: Option<String>,
 }
 
 /// Current Commercial admission facts for the project command. Composition

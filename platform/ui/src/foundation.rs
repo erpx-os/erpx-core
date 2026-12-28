@@ -9461,6 +9461,7 @@ enum ProjectsLink {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ProjectsEntry {
     Nav,
+    Index,
     List,
     Link(ProjectsLink),
     Unavailable,
@@ -9681,7 +9682,10 @@ fn projects_entry(slug: &str, raw: Option<String>) -> ProjectsEntry {
     if slug.is_empty() || decoded_slug != slug {
         return ProjectsEntry::Unavailable;
     }
-    if parts.len() == 4 || parts[4] != "projects" {
+    if parts.len() == 4 {
+        return ProjectsEntry::Index;
+    }
+    if parts[4] != "projects" {
         return ProjectsEntry::Nav;
     }
     if parts.len() == 5 {
@@ -9780,6 +9784,23 @@ fn projects_entry(slug: &str, raw: Option<String>) -> ProjectsEntry {
         .or(query_section)
         .unwrap_or_else(erpx_projects_product_ui::default_record_section);
     ProjectsEntry::Link(ProjectsLink::Record(id, section))
+}
+
+fn projects_seed(entry: ProjectsEntry, initial: Option<String>) -> Option<String> {
+    match entry {
+        ProjectsEntry::Index
+        | ProjectsEntry::List
+        | ProjectsEntry::Link(ProjectsLink::Record(..))
+        | ProjectsEntry::Link(ProjectsLink::Wbs(..))
+        | ProjectsEntry::Link(ProjectsLink::Milestones(..))
+        | ProjectsEntry::Link(ProjectsLink::Members(..))
+        | ProjectsEntry::Link(ProjectsLink::Graph(..))
+        | ProjectsEntry::Link(ProjectsLink::TaskNew(..))
+        | ProjectsEntry::Link(ProjectsLink::Worker { .. }) => {
+            initial.or_else(|| Some("projects".to_owned()))
+        }
+        _ => initial,
+    }
 }
 
 fn projects_follow(prev: &ProjectsEntry, next: &ProjectsEntry) -> Option<ProjectsEntry> {
@@ -9901,7 +9922,7 @@ fn projects_entry_seeds_typed_detail_in_the_matching_workspace() {
     );
     assert_eq!(
         projects_entry("acme", Some("/holdings/acme/projects-routines".to_owned())),
-        ProjectsEntry::Nav
+        ProjectsEntry::Index
     );
     assert_eq!(
         projects_entry(
@@ -10112,6 +10133,131 @@ fn projects_entry_seeds_typed_detail_in_the_matching_workspace() {
         projects_back_href("a?b").as_deref(),
         Some("/holdings/a%3Fb/projects-routines/projects")
     );
+}
+
+#[cfg(test)]
+#[test]
+fn projects_seed_opens_typed_areas_only_for_valid_links() {
+    assert_eq!(projects_seed(ProjectsEntry::List, None), Some("projects".to_owned()));
+    assert_eq!(
+        projects_seed(ProjectsEntry::List, Some("finance".to_owned())),
+        Some("finance".to_owned())
+    );
+    assert_eq!(
+        projects_seed(
+            ProjectsEntry::Link(ProjectsLink::Record("p1".to_owned(), "overview")),
+            None
+        ),
+        Some("projects".to_owned())
+    );
+    assert_eq!(
+        projects_seed(
+            ProjectsEntry::Link(ProjectsLink::Record("p1".to_owned(), "tasks")),
+            Some("assets".to_owned())
+        ),
+        Some("assets".to_owned())
+    );
+    assert_eq!(projects_seed(ProjectsEntry::Nav, None), None);
+    assert_eq!(
+        projects_seed(ProjectsEntry::Unavailable, Some("projects".to_owned())),
+        Some("projects".to_owned())
+    );
+    for raw in [
+        "/holdings/acme/projects-routines/projects",
+        "/holdings/acme/projects-routines/projects/p1",
+        "/holdings/acme/projects-routines/projects/p1/wbs",
+        "/holdings/acme/@record/projects-routines/projects/p1/wbs",
+        "/holdings/acme/branches/main/projects-routines/projects/p1/wbs",
+        "/holdings/acme/projects-routines/projects/p1/milestones",
+        "/holdings/acme/projects-routines/projects/p1/members",
+        "/holdings/acme/projects-routines/projects/p1/graph",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new?dueDate=2026-01-15",
+    ] {
+        assert_eq!(
+            projects_seed(projects_entry("acme", Some(raw.to_owned())), None),
+            Some("projects".to_owned()),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/projects-routines/projects/p1/wbs",
+        "/holdings/acme/projects-routines/projects/p1/wbs?recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/tasks/new?recordSection=tasks",
+        "/holdings/acme/projects-routines/projects/p1/milestones?recordSection=tasks",
+        "/holdings/acme/finance/journals",
+        "/holdings/acme/projects-routines/tasks/t1",
+    ] {
+        assert_eq!(
+            projects_seed(projects_entry("acme", Some(raw.to_owned())), None),
+            None,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn projects_seed_opens_worker_and_index_areas_only_for_valid_links() {
+    assert_eq!(
+        projects_seed(
+            ProjectsEntry::Link(ProjectsLink::Worker {
+                account: Some("a1".to_owned()),
+                person: Some("person-1".to_owned()),
+            }),
+            None
+        ),
+        Some("projects".to_owned())
+    );
+    assert_eq!(
+        projects_seed(
+            ProjectsEntry::Link(ProjectsLink::Worker {
+                account: None,
+                person: None,
+            }),
+            Some("finance".to_owned())
+        ),
+        Some("finance".to_owned())
+    );
+    assert_eq!(projects_seed(ProjectsEntry::Index, None), Some("projects".to_owned()));
+    assert_eq!(
+        projects_seed(ProjectsEntry::Index, Some("assets".to_owned())),
+        Some("assets".to_owned())
+    );
+    for raw in [
+        "/holdings/acme/projects-routines",
+        "/holdings/acme/@record/projects-routines",
+        "/holdings/acme/branches/main/projects-routines",
+        "/holdings/acme/departments/ops/projects-routines",
+        "/holdings/acme/branches/main/departments/ops/@record/projects-routines",
+        "/holdings/acme/projects-routines/projects/settings/workers",
+        "/holdings/acme/projects-routines/projects/settings/workers/person-1",
+        "/holdings/acme/projects-routines/projects/settings/workers?personId=person-1",
+        "/holdings/acme/projects-routines/projects/settings/workers/person-1?accountId=a1",
+        "/holdings/acme/@record/projects-routines/projects/settings/workers/person-1",
+        "/holdings/acme/branches/main/@record/projects-routines/projects/settings/workers/person-1",
+    ] {
+        assert_eq!(
+            projects_seed(projects_entry("acme", Some(raw.to_owned())), None),
+            Some("projects".to_owned()),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/projects-routines",
+        "/holdings/other/projects-routines/projects/settings/workers/person-1",
+        "/holdings/acme/projects-routines/projects/settings/workers/has space",
+        "/holdings/acme/projects-routines/projects/settings/workers/person-1?personId=person-2",
+        "/holdings/acme/projects-routines/projects/settings/workers/person-1?accountId=has space",
+        "/holdings/acme/projects-routines/projects/settings/bogus",
+        "/holdings/acme/projects-routines/",
+    ] {
+        assert_eq!(
+            projects_seed(projects_entry("acme", Some(raw.to_owned())), None),
+            None,
+            "{raw}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -10479,6 +10625,10 @@ fn projects_entry_panel_wires_typed_entry_and_back_to_list() {
     assert!(source.contains("now == ProjectsScreen::Milestones && picked_id.is_some()"));
     assert!(source.contains("now == ProjectsScreen::Members && picked_id.is_some()"));
     assert!(source.contains("now == ProjectsScreen::Graph && picked_id.is_some()"));
+    assert!(source.contains(
+        "ProjectsEntry::Index | ProjectsEntry::Nav | ProjectsEntry::Unavailable => {"
+    ));
+    assert!(source.contains("ProjectsEntry::Index | ProjectsEntry::Nav => screen.set(ProjectsScreen::Home)"));
     let unavailable_at = source
         .find("entry == ProjectsEntry::Unavailable")
         .expect("unavailable gate");
@@ -10704,7 +10854,9 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
         ProjectsEntry::Link(ProjectsLink::Graph(_)) => ProjectsScreen::Graph,
         ProjectsEntry::Link(ProjectsLink::TaskNew(..)) => ProjectsScreen::TaskNew,
         ProjectsEntry::Link(ProjectsLink::Worker { .. }) => ProjectsScreen::Workers,
-        ProjectsEntry::Nav | ProjectsEntry::Unavailable => ProjectsScreen::Home,
+        ProjectsEntry::Index | ProjectsEntry::Nav | ProjectsEntry::Unavailable => {
+            ProjectsScreen::Home
+        }
     };
     let linked_record = match &entry {
         ProjectsEntry::Link(ProjectsLink::Record(id, section)) => Some((id.clone(), *section)),
@@ -10759,7 +10911,7 @@ fn ProjectsPanel(port: ProjectsPort, slug: String) -> Element {
             task_due.set(linked_due.clone());
         } else if let Some(next) = projects_follow(&prev, &entry) {
             match next {
-                ProjectsEntry::Nav => screen.set(ProjectsScreen::Home),
+                ProjectsEntry::Index | ProjectsEntry::Nav => screen.set(ProjectsScreen::Home),
                 ProjectsEntry::List => screen.set(ProjectsScreen::Projects),
                 ProjectsEntry::Link(ProjectsLink::Record(id, section)) => {
                     screen.set(ProjectsScreen::Record);
@@ -35305,6 +35457,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         insights_entry(&slug_now, inbox_raw_route(&slug_now))
     });
     let insights_entry_now = *insights_now.read();
+    let projects_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        projects_entry(&slug_now, projects_raw_route(&slug_now))
+    });
+    let projects_entry_now = projects_now.read().clone();
     let tasks_now = use_signal(|| {
         let slug_now = state.read().2.clone();
         tasks_entry(&slug_now, inbox_raw_route(&slug_now))
@@ -35335,7 +35492,10 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             insights_entry_now,
             inbox_seed(
                 inbox_entry_now,
-                apps_seed(apps_entry_now, initial_area.clone()),
+                apps_seed(
+                    apps_entry_now,
+                    projects_seed(projects_entry_now, initial_area.clone()),
+                ),
                 land.clone(),
             ),
         )
@@ -52049,6 +52209,9 @@ mod tests {
                 owner: "Ada".to_owned(),
                 owner_user_id: user.to_owned(),
                 overdue: false,
+                parent_milestone_id: None,
+                ordinal_position: 1,
+                depends_on_ids: Vec::new(),
                 depends_on: Vec::new(),
                 blocked_by: Vec::new(),
             }],

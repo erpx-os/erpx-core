@@ -195,6 +195,98 @@ export function isCustomerPortalShellPath(url: string, holdingSlug: string | nul
   return !!holdingSlug && customerPortalPathSlug(url) === holdingSlug;
 }
 
+const PROJECTS_RECORD_SECTIONS = new Set(["overview", "tasks", "structure", "actuals", "handoff", "documents"]);
+const PROJECTS_TYPED_SECTIONS = new Set(["wbs", "milestones", "members", "graph"]);
+const PROJECTS_WORKER_ID = /^[A-Za-z0-9\-_.:]+$/;
+function projectsPageSlug(segment: string | undefined): boolean {
+  return !!segment && segment.length <= 128 && /^[a-z0-9_-]+$/.test(segment);
+}
+function projectsProjectId(segment: string | undefined): boolean {
+  if (!segment || segment === "." || segment === "..") return false;
+  return segment.trim() === segment && [...segment].length <= 100 && !segment.includes("%") && !segment.includes("/") && !segment.includes("\\") && !/[\p{Cc}\p{White_Space}]/u.test(segment);
+}
+function projectsWorkerId(segment: string | undefined): boolean {
+  if (!segment || segment === "." || segment === "..") return false;
+  return segment.length <= 180 && PROJECTS_WORKER_ID.test(segment);
+}
+function projectsSectionQuery(query: string | null, pathSection: string | null, requireAbsent: boolean): boolean {
+  if (query === null) return true;
+  let found: string | null = null;
+  for (const pair of query.split("&")) {
+    if (pair === "") continue;
+    const separator = pair.indexOf("=");
+    const rawName = separator === -1 ? pair : pair.slice(0, separator);
+    let name: string;
+    try { name = decodeURIComponent(rawName); } catch { return false; }
+    if (name !== "recordSection") continue;
+    if (found !== null) return false;
+    let value: string;
+    try { value = decodeURIComponent(separator === -1 ? "" : pair.slice(separator + 1)); } catch { return false; }
+    if (value === "" || !PROJECTS_RECORD_SECTIONS.has(value)) return false;
+    found = value;
+  }
+  if (requireAbsent) return found === null;
+  return found === null || pathSection === null || found === pathSection;
+}
+function projectsWorkerQuery(query: string | null, pathPerson: string | null): boolean {
+  if (query === null) return true;
+  let accountSeen = false;
+  let personSeen = false;
+  let queryPerson: string | null = null;
+  for (const pair of query.split("&")) {
+    if (pair === "") continue;
+    const separator = pair.indexOf("=");
+    const rawName = separator === -1 ? pair : pair.slice(0, separator);
+    let name: string;
+    try { name = decodeURIComponent(rawName); } catch { return false; }
+    if (name !== "accountId" && name !== "personId") continue;
+    if (name === "accountId" && accountSeen) return false;
+    if (name === "personId" && personSeen) return false;
+    let value: string;
+    try { value = decodeURIComponent(separator === -1 ? "" : pair.slice(separator + 1)); } catch { return false; }
+    if (!projectsWorkerId(value)) return false;
+    if (name === "accountId") accountSeen = true; else { personSeen = true; queryPerson = value; }
+  }
+  return pathPerson === null || queryPerson === null || queryPerson === pathPerson;
+}
+export function projectsPagePathSlug(url: string): string | null {
+  const queryStart = url.indexOf("?");
+  const query = queryStart === -1 ? null : url.slice(queryStart + 1);
+  const parts = (queryStart === -1 ? url : url.slice(0, queryStart)).split("/").slice(1);
+  if (parts[0] !== "holdings" || !projectsPageSlug(parts[1])) return null;
+  let index = 2;
+  if (parts[index] === "branches") {
+    if (!projectsPageSlug(parts[index + 1])) return null;
+    index += 2;
+    if (parts[index] === "departments") {
+      if (!projectsPageSlug(parts[index + 1])) return null;
+      index += 2;
+    }
+  } else if (parts[index] === "departments") {
+    if (!projectsPageSlug(parts[index + 1])) return null;
+    index += 2;
+  }
+  if (parts[index] === "@record") index += 1;
+  if (parts[index] !== "projects-routines") return null;
+  const tail = parts.slice(index + 1);
+  const slug = parts[1]!;
+  if (tail.length === 0 || (tail.length === 1 && tail[0] === "projects")) return slug;
+  if (tail[0] !== "projects") return null;
+  const rest = tail.slice(1);
+  if (rest[0] === "settings" && rest.length === 1) return projectsWorkerQuery(query, null) ? slug : null;
+  if (rest[0] === "settings" && rest.length === 2 && rest[1] === "workers") return projectsWorkerQuery(query, null) ? slug : null;
+  if (rest[0] === "settings" && rest.length === 3 && rest[1] === "workers" && projectsWorkerId(rest[2])) return projectsWorkerQuery(query, rest[2]!) ? slug : null;
+  if (rest[0] === "settings" || !projectsProjectId(rest[0])) return null;
+  if (rest.length === 1) return projectsSectionQuery(query, null, false) ? slug : null;
+  if (rest.length === 2 && PROJECTS_RECORD_SECTIONS.has(rest[1]!)) return projectsSectionQuery(query, rest[1]!, false) ? slug : null;
+  if (rest.length === 2 && PROJECTS_TYPED_SECTIONS.has(rest[1]!)) return projectsSectionQuery(query, null, true) ? slug : null;
+  if (rest.length === 3 && rest[1] === "tasks" && rest[2] === "new") return projectsSectionQuery(query, null, true) ? slug : null;
+  return null;
+}
+export function isProjectsPageShellPath(url: string, holdingSlug: string | null | undefined): boolean {
+  return !!holdingSlug && projectsPagePathSlug(url) === holdingSlug;
+}
+
 export function respondToShellBundleMethod(res: ServerResponse, method: string | undefined): boolean {
   if (method === "GET" || method === "HEAD") return false;
   res.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "private, no-store" });

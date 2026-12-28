@@ -16804,6 +16804,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut project_save_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut projects_page_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut project_attachment_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut project_attachment_intake_targets = Vec::new();
@@ -19600,20 +19602,22 @@ async fn assemble_checked(
                         )
                         .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
                     );
+                    let project_read_page_backend =
+                        Arc::new(crate::project_read::ProjectReadBackend::new(
+                            pools[i + 1].clone(),
+                            Arc::new(SharedClock(clock.clone())),
+                            holding.registration.holding_id.clone(),
+                            catalogue.clone(),
+                            crate::projects::project_actuals_purchase_mode()
+                                .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            project_read_authorizer.clone(),
+                            company.clone(),
+                        ));
                     let project_read_backend: Arc<
                         dyn erpx_projects_server::public::project_read_http::ProjectReadHttpBackend,
-                    > = Arc::new(crate::project_read::ProjectReadBackend::new(
-                        pools[i + 1].clone(),
-                        Arc::new(SharedClock(clock.clone())),
-                        holding.registration.holding_id.clone(),
-                        catalogue.clone(),
-                        crate::projects::project_actuals_purchase_mode()
-                            .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        project_read_authorizer.clone(),
-                        company.clone(),
-                    ));
+                    > = project_read_page_backend.clone();
                     project_read_targets.push(
                         erpx_projects_server::public::project_read_http::ProjectReadHttpTarget {
                             host: holding.host.clone(),
@@ -19622,6 +19626,14 @@ async fn assemble_checked(
                             backend: project_read_backend.clone(),
                         },
                     );
+                    projects_page_targets.push(crate::projects_page::ProjectsPageTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        company: company.clone(),
+                        authority: Arc::new(crate::projects_page::ProjectReadPageAuthority(
+                            project_read_page_backend.clone(),
+                        )),
+                    });
                     let project_task_creation_backend: Arc<
                         dyn erpx_projects_server::public::project_task_creation_http::ProjectTaskCreationHttpBackend,
                     > = Arc::new(crate::project_task_creation::ProjectTaskCreationBackend::new(
@@ -29808,6 +29820,15 @@ if !finance_payment_export_stub_targets.is_empty() {
                 )
                 .map_err(|_| "PRIVATE_API_PROJECTS_CONFIGURATION_INVALID")?,
             );
+        }
+        #[cfg(feature = "existing-business")]
+        if !projects_page_targets.is_empty() {
+            if let Some(bundle_root) = config.web_bundle_dir() {
+                router = router.merge(crate::projects_page::projects_page_router(
+                    projects_page_targets,
+                    bundle_root.join("dom"),
+                )?);
+            }
         }
         #[cfg(feature = "existing-business")]
         if !project_save_targets.is_empty() {

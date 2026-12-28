@@ -77,6 +77,12 @@ fn check_receipt(
     Ok(receipt)
 }
 
+fn stored_receipt_company(authority_json: Option<&str>) -> Option<String> {
+    let stored = authority_json?;
+    let value: serde_json::Value = serde_json::from_str(stored).ok()?;
+    value.get("companyId")?.as_str().map(str::to_owned)
+}
+
 fn require_new_work(actor: &SaveProjectActor) -> Result<(), BusinessError> {
     if !actor.purchase.new_work {
         return Err(package_required());
@@ -155,15 +161,28 @@ pub async fn save_project<R: SaveProjectRepository>(
         &record_id,
         &serde_json::to_value(input).map_err(|_| invalid_receipt())?,
     )?;
-    if let Some(receipt) = replay(
-        repository.stored_receipt(key.as_str()).await?,
-        operation,
-        &record_id,
-        &fingerprint,
-    )? {
+    let stored = repository.stored_receipt(key.as_str()).await?;
+    let stored_company = stored
+        .as_ref()
+        .and_then(|found| stored_receipt_company(found.authority_json.as_deref()));
+    if let Some(receipt) = replay(stored, operation, &record_id, &fingerprint)? {
+        if stored_company.as_deref() != Some(actor.command.company_id.as_str()) {
+            return Err(missing_project().into());
+        }
         // The retained command admits an exact replay through retained history,
         // not through currently purchased new work.
         require_history(actor)?;
+        let project = repository
+            .project(&actor.command.company_id, &record_id, &actor.command.user_id)
+            .await?
+            .ok_or_else(missing_project)?;
+        validate_current_project(&actor.command, &project)?;
+        if project.id != record_id {
+            return Err(missing_project().into());
+        }
+        if !project.is_owner {
+            return Err(owner_required().into());
+        }
         return Ok(receipt);
     }
     require_new_work(actor)?;

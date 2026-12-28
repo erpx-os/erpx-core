@@ -6,7 +6,7 @@ use crate::port::{
     AssignTask, AttachmentLink, AttachmentLinkStatus, AttachmentSet, AttachmentSetPage,
     BindAttachment, CompleteAttachmentUpload, CostAllocation, CostAllocationPage, CostSource,
     CostSourcePage, CreateAttachmentSet, CreateCost, CreateCostReceipt, CreateMilestone,
-    CreateProjectTask, CreateProjectTaskReceipt, CreateReceipt, DecideCost, DecideHandoff,
+    CreateProjectTask, CreateProjectTaskReceipt, CreateReceipt, DecideCost, DecideCostReceipt, DecideHandoff,
     DecideReceipt, DecideWorkLog, DelegateProjectTask,
     GraphActual, GraphPackage,
     GraphTask, HandoffPage, HandoffView, LinkActual, MemberPage, Milestone, MilestonePage,
@@ -152,6 +152,14 @@ pub fn task_create_allowed(
     matches!(workspace, Some(Ok(found)) if found.can_create)
 }
 
+pub fn task_workspace_visible(
+    project_id: &str,
+    workspace: Option<&Result<TaskCreationWorkspace, ProjectsError>>,
+) -> bool {
+    !project_id.is_empty()
+        && matches!(workspace, Some(Ok(found)) if found.project.id == project_id)
+}
+
 pub fn task_create_denied_reason(
     workspace: Option<&Result<TaskCreationWorkspace, ProjectsError>>,
 ) -> Option<String> {
@@ -273,6 +281,27 @@ pub fn project_record_visible(
 ) -> bool {
     !project_id.is_empty()
         && matches!(record, Some(Ok(Some(project))) if project.id == project_id)
+}
+
+pub fn detail_scope_changed(seen_stamp: &str, prop_stamp: &str) -> bool {
+    seen_stamp != prop_stamp
+}
+
+pub fn detail_reload_version_ok(
+    expected: Option<&(String, i64, String)>,
+    project: &Project,
+    stamp: &str,
+) -> bool {
+    match expected {
+        Some((id, version, expected_stamp)) => {
+            id == &project.id && expected_stamp == stamp && project.version == *version
+        }
+        None => true,
+    }
+}
+
+pub fn detail_reload_bind_ok(bind_stamp: &str, now_stamp: &str) -> bool {
+    bind_stamp == now_stamp
 }
 
 pub fn record_href(
@@ -627,6 +656,20 @@ pub fn first_project_id(page: &ProjectPage) -> Option<String> {
     page.items.first().map(|project| project.id.clone())
 }
 
+pub fn home_project_id(created: Option<&str>, page: &ProjectPage) -> Option<String> {
+    match created {
+        Some(id)
+            if !id.is_empty()
+                && id != "."
+                && id != ".."
+                && !id.chars().any(char::is_control) =>
+        {
+            Some(id.to_owned())
+        }
+        _ => first_project_id(page),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pick {
     Show(String),
@@ -880,6 +923,16 @@ pub fn task_new_back_href(
         return None;
     }
     record_section_href(slug, project_id, "tasks", record).or_else(|| projects_root_href(slug))
+}
+
+pub fn project_record_back_href(
+    slug: &str,
+    record: Option<&Result<Option<Project>, ProjectsError>>,
+) -> Option<String> {
+    if record.is_none() {
+        return None;
+    }
+    projects_root_href(slug)
 }
 
 pub const ROOT_UNAVAILABLE_TEXT: &str =
@@ -1354,6 +1407,66 @@ pub fn work_log_totals_line(
     ))
 }
 
+pub fn work_log_save_readback_line(
+    draft: &SaveWorkLog,
+    receipt: &crate::port::WorkLogReceipt,
+    prior: Option<&WorkLog>,
+    page: &WorkLogPage,
+) -> Option<String> {
+    if draft.project_id.is_empty()
+        || receipt.state != "submitted"
+        || !(1..=1440).contains(&draft.minutes)
+    {
+        return None;
+    }
+    let shape_ok = match (&draft.expected_id, draft.expected_version, prior) {
+        (None, None, None) => {
+            receipt.id == format!("project-time-{}", draft.key) && receipt.version == 1
+        }
+        (Some(want_id), Some(want_version), Some(before)) => {
+            scope_ok(&draft.project_id, &before.project_id)
+                && want_id == &before.id
+                && want_version == before.version
+                && before.version >= 1
+                && before.state == "rejected"
+                && before.is_actor
+                && draft.work_date == before.work_date
+                && receipt.id == *want_id
+                && Some(receipt.version) == before.version.checked_add(1)
+        }
+        _ => false,
+    };
+    if !shape_ok {
+        return None;
+    }
+    let mut hits = page.items.iter().filter(|seen| seen.id == receipt.id);
+    let found = hits.next()?;
+    if hits.next().is_some()
+        || !scope_ok(&draft.project_id, &found.project_id)
+        || found.version != receipt.version
+        || found.state != receipt.state
+        || found.work_date != draft.work_date
+        || found.minutes != draft.minutes
+        || !found.is_actor
+        || !found.reviewed_by.is_empty()
+        || !found.rejection_reason.is_empty()
+    {
+        return None;
+    }
+    if let Some(before) = prior {
+        if found.user_id != before.user_id {
+            return None;
+        }
+    }
+    Some(format!(
+        "Recorded time entry for project {project_id}: entry {entry_id} is {state} (version {version}).",
+        project_id = draft.project_id,
+        entry_id = found.id,
+        state = found.state,
+        version = found.version,
+    ))
+}
+
 pub fn cost_actions(alloc: &CostAllocation) -> Vec<&'static str> {
     if alloc.can_review && alloc.state == "draft" {
         vec!["approve", "reject"]
@@ -1501,6 +1614,30 @@ pub fn revise_cost_key(nonce: &str, expected_version: i64) -> String {
     format!("proj-cost-revise-{nonce}-v{expected_version}")
 }
 
+fn cost_revise_display_amount(alloc: &CostAllocation) -> Option<String> {
+    let minor = amount_minor_of(&alloc.amount).filter(|minor| *minor > 0)?;
+    Some(format!("{}.{:02}", minor / 100, minor % 100))
+}
+
+pub fn cost_revise_display_line(
+    project_id: &str,
+    project_version: i64,
+    alloc: &CostAllocation,
+) -> Option<String> {
+    if project_version < 1
+        || !scope_ok(project_id, &alloc.project_id)
+        || !cost_revisable(alloc)
+        || alloc.currency.is_empty()
+    {
+        return None;
+    }
+    let amount = cost_revise_display_amount(alloc)?;
+    Some(format!(
+        "Amount {} {} · Project version {} · Version {} · Only your own rejected allocation can be revised. The server re-checks state, version and the remaining balance.",
+        amount, alloc.currency, project_version, alloc.version
+    ))
+}
+
 pub fn revise_cost_draft(
     project_id: &str,
     alloc: &CostAllocation,
@@ -1527,6 +1664,53 @@ pub fn revise_cost_draft(
         expected_id: Some(alloc.id.clone()),
         key: key.to_owned(),
     })
+}
+
+pub fn cost_decide_readback_line(
+    project_id: &str,
+    before: &CostAllocation,
+    receipt: &DecideCostReceipt,
+    found: &CostAllocation,
+) -> Option<String> {
+    if project_id.is_empty()
+        || receipt.id.is_empty()
+        || !matches!(receipt.state.as_str(), "approved" | "rejected")
+        || before.state != "draft"
+        || before.project_id != project_id
+        || found.project_id != project_id
+        || found.id != receipt.id
+        || before.id != receipt.id
+        || found.version != receipt.version
+        || before.version.checked_add(1) != Some(receipt.version)
+        || found.state != receipt.state
+        || found.journal_line_id != before.journal_line_id
+        || found.amount != before.amount
+        || found.currency.is_empty()
+        || found.currency != before.currency
+        || found.journal_number != before.journal_number
+        || found.journal_number.is_empty()
+        || found.entry_date != before.entry_date
+        || found.journal_status != before.journal_status
+        || found.created_by != before.created_by
+        || found.created_by.is_empty()
+    {
+        return None;
+    }
+    if receipt.state == "approved" {
+        if found.journal_status != "posted"
+            || found.approved_by.is_empty()
+            || found.approved_by == found.created_by
+            || !found.rejection_reason.is_empty()
+        {
+            return None;
+        }
+    } else if !found.approved_by.is_empty() || found.rejection_reason.is_empty() {
+        return None;
+    }
+    Some(format!(
+        "Recorded cost decision for project {project_id}: {} {} {} is {}.",
+        found.journal_number, found.currency, found.amount, found.state
+    ))
 }
 
 pub fn cost_commit_readback_line(
@@ -1775,6 +1959,60 @@ pub fn prepare_handoff_draft(
         reason: reason.to_owned(),
         key: key.to_owned(),
     })
+}
+
+pub fn handoff_prepare_readback_line(
+    project_id: &str,
+    owner_id: Option<&str>,
+    draft: &PrepareHandoff,
+    receipt: &crate::port::HandoffReceipt,
+    found: &HandoffView,
+    reread_project: Option<&Project>,
+) -> Option<String> {
+    let owner = owner_id?;
+    let want_handoff = format!("project-handoff-{}", draft.key);
+    if owner.is_empty()
+        || draft.recipient_id.is_empty()
+        || draft.recipient_id == owner
+        || !scope_ok(project_id, &found.project_id)
+        || draft.project_id != project_id
+        || receipt.id != project_id
+        || found.id != want_handoff
+        || receipt.handoff_id != want_handoff
+        || receipt.version != draft.expected_version.checked_add(1)?
+        || receipt.state != "handoff_pending"
+        || receipt.snapshot_sha256 != found.snapshot_sha256
+        || found.snapshot_sha256.is_empty()
+        || found.status != "pending"
+        || found.version != 1
+        || found.source_project_version != draft.expected_version
+        || found.recipient_id != draft.recipient_id
+        || found.prepared_by != owner
+        || found.prepared_at < 1
+        || js_trim(&found.evidence) != js_trim(&draft.evidence)
+        || js_trim(&found.evidence).is_empty()
+        || !found.decided_by.is_empty()
+        || found.decided_at.is_some()
+        || !js_trim(&found.decision_reason).is_empty()
+    {
+        return None;
+    }
+    let reread = reread_project?;
+    if reread.id != project_id
+        || reread.version != receipt.version
+        || reread.state != receipt.state
+        || reread.owner != owner
+    {
+        return None;
+    }
+    Some(format!(
+        "Recorded handoff preparation for project {project_id}: handoff {handoff_id} is {status} for {recipient_id}, project is {state} (version {version}).",
+        handoff_id = found.id,
+        status = found.status,
+        recipient_id = found.recipient_id,
+        state = receipt.state,
+        version = receipt.version,
+    ))
 }
 
 pub fn decide_handoff_draft(
@@ -3507,9 +3745,13 @@ pub fn linked_actual_readback_line(
     let kind_ok = match source_kind {
         "work_log" => actual.minutes.is_some(),
         "cost_allocation" => {
-            actual.journal_status.as_deref() == Some("posted")
-                && actual.amount_minor.is_some()
-                && actual.currency.is_some()
+            graph.can_read_costs
+                && actual.journal_status.as_deref() == Some("posted")
+                && actual.amount_minor.is_some_and(|amount| amount > 0)
+                && actual
+                    .currency
+                    .as_deref()
+                    .is_some_and(|currency| !currency.is_empty())
         }
         _ => false,
     };
@@ -3805,9 +4047,6 @@ pub fn member_ids(text: &str) -> Result<Vec<String>, String> {
             out.push(found.to_owned());
         }
     }
-    if out.len() > 200 {
-        return Err("Review the member list.".to_owned());
-    }
     Ok(out)
 }
 
@@ -3879,12 +4118,50 @@ pub fn save_receipt_matches(held: &SaveProject, done: &SaveReceipt) -> bool {
     }
 }
 
+pub fn save_readback_intent(
+    held: &SaveProject,
+    done: &SaveReceipt,
+) -> Option<(SaveReceipt, SaveProject)> {
+    if save_receipt_matches(held, done) {
+        Some((done.clone(), held.clone()))
+    } else {
+        None
+    }
+}
+
+pub fn create_receipt_project_id(held: &SaveProject, done: &SaveReceipt) -> Option<String> {
+    if held.id.is_some() || !save_receipt_matches(held, done) {
+        return None;
+    }
+    if done.id.is_empty()
+        || done.id == "."
+        || done.id == ".."
+        || done.id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(done.id.clone())
+}
+
 pub fn member_roster_readback_line(
     receipt: &SaveReceipt,
     held: &SaveProject,
+    owner_id: Option<&str>,
+    reread: Option<&Project>,
     page: &MemberPage,
 ) -> Option<String> {
     if !save_receipt_matches(held, receipt) {
+        return None;
+    }
+    let found = reread?;
+    if found.id != receipt.id
+        || found.version != receipt.version
+        || found.state != "active"
+        || found.owner.is_empty()
+        || found.title.as_str() != js_trim(&held.title)
+        || found.description.as_str() != js_trim(&held.description)
+        || owner_id.is_some_and(|owner| owner.is_empty() || found.owner != owner)
+    {
         return None;
     }
     let mut expected: Vec<String> = Vec::new();
@@ -3925,6 +4202,62 @@ pub fn member_roster_readback_line(
     ))
 }
 
+pub fn save_resume_id(held: &SaveProject) -> Option<String> {
+    match &held.id {
+        Some(id) if !id.is_empty() => Some(id.clone()),
+        Some(_) => None,
+        None => Some(format!("project-{}", save_command_key(held))),
+    }
+}
+
+pub fn save_resume_row_receipt(
+    held: &SaveProject,
+    current: &Project,
+) -> Option<SaveReceipt> {
+    let done = SaveReceipt {
+        id: current.id.clone(),
+        version: current.version,
+    };
+    if !save_receipt_matches(held, &done)
+        || js_trim(&current.title) != js_trim(&held.title)
+        || js_trim(&current.description) != js_trim(&held.description)
+    {
+        return None;
+    }
+    Some(done)
+}
+
+pub fn save_resume_receipt(
+    held: &SaveProject,
+    current: &Project,
+    members: &MemberPage,
+) -> Option<SaveReceipt> {
+    let done = save_resume_row_receipt(held, current)?;
+    member_roster_readback_line(&done, held, None, Some(current), members)?;
+    Some(done)
+}
+
+async fn save_resumed_outcome(
+    port: &Arc<dyn ProjectsPort>,
+    draft: &SaveProject,
+    error: ProjectsError,
+) -> Result<Option<SaveReceipt>, ProjectsError> {
+    if !outcome_unknown(&error) {
+        return Err(error);
+    }
+    let Some(id) = save_resume_id(draft) else {
+        return Err(error);
+    };
+    let current = match port.get_project(&id).await {
+        Ok(Some(current)) => current,
+        _ => return Err(error),
+    };
+    match save_resume_row_receipt(draft, &current) {
+        Some(done) => Ok(Some(done)),
+        None => Err(error),
+    }
+}
+
 pub fn save_pending(held: bool, has_receipt: bool, has_error: bool) -> bool {
     held && !has_receipt && !has_error
 }
@@ -3951,14 +4284,6 @@ pub fn milestone_actions_for(milestone: &Milestone) -> Vec<&'static str> {
         .collect()
 }
 
-fn dependency_titles(milestones: &[Milestone], ids: &[String]) -> Option<Vec<String>> {
-    let mut titles = Vec::with_capacity(ids.len());
-    for id in ids {
-        titles.push(milestones.iter().find(|seen| &seen.id == id)?.title.clone());
-    }
-    Some(titles)
-}
-
 pub fn milestone_placed_readback_line(
     project_id: &str,
     receipt_id: &str,
@@ -3969,7 +4294,9 @@ pub fn milestone_placed_readback_line(
     description: &str,
     owner_user_id: &str,
     due_at: &str,
-    depends_on_titles: &[String],
+    parent_milestone_id: Option<&str>,
+    ordinal_position: i64,
+    depends_on_ids: &[String],
     page: &MilestonePage,
 ) -> Option<String> {
     if project_id.is_empty()
@@ -3977,6 +4304,8 @@ pub fn milestone_placed_readback_line(
         || expected_receipt_version < 1
         || receipt_version != expected_receipt_version
         || !matches!(expected_state, "planned" | "in_progress")
+        || !(0..=1_000_000).contains(&ordinal_position)
+        || parent_milestone_id == Some(receipt_id)
     {
         return None;
     }
@@ -4002,8 +4331,53 @@ pub fn milestone_placed_readback_line(
     if due_iso_at(found.due_at).as_deref() != Some(wanted_due.as_str()) {
         return None;
     }
+    if found.parent_milestone_id.as_deref() != parent_milestone_id
+        || found.ordinal_position != ordinal_position
+        || found.depends_on_ids.len() != found.depends_on.len()
+    {
+        return None;
+    }
+    let parent_title = match parent_milestone_id {
+        None => None,
+        Some(parent_id) => {
+            let mut parents = page.items.iter().filter(|seen| seen.id == parent_id);
+            let parent = parents.next()?;
+            if parents.next().is_some()
+                || parent.project_id != project_id
+                || !matches!(parent.state.as_str(), "planned" | "in_progress")
+            {
+                return None;
+            }
+            Some(parent.title.clone())
+        }
+    };
+    let mut saved_ids = found.depends_on_ids.clone();
+    let mut expected_ids = depends_on_ids.to_vec();
+    saved_ids.sort();
+    expected_ids.sort();
+    if saved_ids != expected_ids
+        || saved_ids.windows(2).any(|pair| pair[0] == pair[1])
+        || expected_ids.windows(2).any(|pair| pair[0] == pair[1])
+        || saved_ids
+            .iter()
+            .any(|dependency| dependency.is_empty() || dependency == receipt_id)
+    {
+        return None;
+    }
+    let mut fresh_titles = Vec::with_capacity(depends_on_ids.len());
+    for dependency_id in depends_on_ids {
+        let mut dependencies = page.items.iter().filter(|seen| seen.id == *dependency_id);
+        let dependency = dependencies.next()?;
+        if dependencies.next().is_some()
+            || dependency.project_id != project_id
+            || dependency.state == "cancelled"
+        {
+            return None;
+        }
+        fresh_titles.push(dependency.title.clone());
+    }
     let mut saved = found.depends_on.clone();
-    let mut expected = depends_on_titles.to_vec();
+    let mut expected = fresh_titles;
     saved.sort();
     expected.sort();
     if saved != expected {
@@ -4018,19 +4392,134 @@ pub fn milestone_placed_readback_line(
             return None;
         }
     }
+    let placed = match &parent_title {
+        Some(parent) => format!("placed under {parent} at order {}", found.ordinal_position),
+        None => format!("placed at top level at order {}", found.ordinal_position),
+    };
     if found.depends_on.is_empty() {
         Some(format!(
-            "Milestone {} is now {} (version {}). No prerequisites are recorded.",
-            found.id, found.state, found.version
+            "Milestone {} is now {} (version {}), {}. No prerequisites are recorded.",
+            found.id, found.state, found.version, placed
         ))
     } else {
         Some(format!(
-            "Milestone {} is now {} (version {}). Prerequisites: {}.",
+            "Milestone {} is now {} (version {}), {}. Prerequisites: {}.",
             found.id,
             found.state,
             found.version,
+            placed,
             found.depends_on.join(", ")
         ))
+    }
+}
+
+pub fn milestone_move_readback_line(
+    project_id: &str,
+    receipt_id: &str,
+    receipt_version: i64,
+    expected_state: &str,
+    expected_parent: Option<Option<&str>>,
+    graph: &ProjectGraph,
+    wbs: &Wbs,
+) -> Option<String> {
+    if project_id.is_empty()
+        || receipt_id.is_empty()
+        || receipt_version < 1
+        || !matches!(expected_state, "planned" | "in_progress")
+        || wbs.project.id != project_id
+        || !graph_scoped(graph, project_id)
+        || wbs
+            .milestones
+            .iter()
+            .any(|seen| seen.project_id != project_id)
+    {
+        return None;
+    }
+    let mut packages = graph
+        .packages
+        .iter()
+        .filter(|seen| seen.milestone.id == receipt_id);
+    let package = packages.next()?;
+    if packages.next().is_some()
+        || package.milestone.version != receipt_version
+        || package.milestone.state != expected_state
+        || !(0..=30).contains(&package.depth)
+    {
+        return None;
+    }
+    let mut rows = wbs
+        .milestones
+        .iter()
+        .filter(|seen| seen.id == receipt_id);
+    let row = rows.next()?;
+    if rows.next().is_some() || row.version != receipt_version || row.state != expected_state {
+        return None;
+    }
+    let segments: Vec<&str> = package.wbs.split('.').collect();
+    if segments.len() as i64 != package.depth + 1
+        || segments.iter().any(|seen| {
+            seen.parse::<i64>()
+                .map_or(true, |value| value < 1 || value.to_string() != *seen)
+        })
+    {
+        return None;
+    }
+    let mut codes: Vec<&str> = graph.packages.iter().map(|seen| seen.wbs.as_str()).collect();
+    codes.sort();
+    if codes.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    let contains_into = graph
+        .edges
+        .iter()
+        .filter(|seen| seen.kind == "contains" && seen.to == receipt_id)
+        .count();
+    match expected_parent {
+        Some(None) => {
+            if package.depth != 0 || contains_into != 0 {
+                return None;
+            }
+            Some(format!(
+                "Milestone {} is now top-level work package {} (version {}).",
+                package.milestone.id, package.wbs, package.milestone.version
+            ))
+        }
+        Some(Some(parent_id)) => {
+            if parent_id.is_empty()
+                || parent_id == receipt_id
+                || contains_into != 1
+                || !graph.edges.iter().any(|seen| {
+                    seen.kind == "contains" && seen.from == parent_id && seen.to == receipt_id
+                })
+            {
+                return None;
+            }
+            let mut parents = graph
+                .packages
+                .iter()
+                .filter(|seen| seen.milestone.id == parent_id);
+            let parent = parents.next()?;
+            let prefix = format!("{}.", parent.wbs);
+            let tail = package.wbs.strip_prefix(&prefix)?;
+            if parents.next().is_some()
+                || package.depth != parent.depth + 1
+                || tail.is_empty()
+                || tail.contains('.')
+                || tail
+                    .parse::<i64>()
+                    .map_or(true, |value| value < 1 || value.to_string() != tail)
+            {
+                return None;
+            }
+            Some(format!(
+                "Milestone {} is now work package {} under {} (version {}).",
+                package.milestone.id, package.wbs, parent_id, package.milestone.version
+            ))
+        }
+        None => Some(format!(
+            "Milestone {} is now work package {} (version {}).",
+            package.milestone.id, package.wbs, package.milestone.version
+        )),
     }
 }
 
@@ -4089,6 +4578,14 @@ pub fn step_tab(current: &str, forward: bool) -> Option<&'static str> {
         at - 1
     };
     Some(tabs[next])
+}
+
+pub fn members_tab_after_saved_reload(picked_project: bool) -> Option<&'static str> {
+    if !picked_project {
+        return None;
+    }
+    let tabs = project_tabs();
+    tabs.iter().find(|tab| **tab == "members").copied()
 }
 
 pub fn transition_key(nonce: &str, expected_version: i64) -> String {
@@ -4598,12 +5095,15 @@ fn root_block(error: Option<&ProjectsError>, retry: Callback<()>) -> Element {
     }
 }
 
-fn record_shell(slug: &str, body: Element) -> Element {
+fn record_shell(slug: &str, back_href: Option<String>, body: Element) -> Element {
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
             {head("Project", slug)}
             section { class: "proj-card", aria_label: "Project record",
+                if let Some(href) = &back_href {
+                    a { class: "proj-muted", href: "{href}", "← Projects" }
+                }
                 {body}
             }
         }
@@ -5067,7 +5567,7 @@ fn ProjectEditorPanel(
     project: Project,
     members: Vec<String>,
     members_ready: bool,
-    on_saved: Callback<()>,
+    on_saved: Callback<Option<SaveReceipt>>,
 ) -> Element {
     ProjectEditor(port.0, project, members, members_ready, on_saved)
 }
@@ -5078,15 +5578,17 @@ fn ProjectEditor(
     project: Project,
     members: Vec<String>,
     members_ready: bool,
-    on_saved: Callback<()>,
+    on_saved: Callback<Option<SaveReceipt>>,
 ) -> Element {
     let seed_title = project.title.clone();
     let seed_description = project.description.clone();
     let seed_members = members.join(", ");
+    let prior_owner = project.owner.clone();
     let mut title = use_signal(|| seed_title.clone());
     let mut description = use_signal(|| seed_description.clone());
     let mut members_text = use_signal(|| seed_members.clone());
     let mut intent = use_signal(|| None::<SaveProject>);
+    let mut readback_intent = use_signal(|| None::<(SaveReceipt, SaveProject)>);
     let mut held_port = use_signal(|| None::<Arc<dyn ProjectsPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut bound = use_signal(|| port.clone());
@@ -5095,6 +5597,7 @@ fn ProjectEditor(
         let held_stamp = held_port.read().clone().map(|held| held.scope_stamp());
         if held_stale(held_stamp, &port.scope_stamp()) {
             intent.set(None);
+            readback_intent.set(None);
             held_port.set(None);
             validation.set(None);
         }
@@ -5113,14 +5616,8 @@ fn ProjectEditor(
             match intent.read().clone() {
                 Some(draft) if !stale => {
                     let outcome = match p.save_project(&draft).await {
-                        Ok(done) => {
-                            let line = match p.list_members(&done.id).await {
-                                Ok(page) => member_roster_readback_line(&done, &draft, &page),
-                                Err(_) => None,
-                            };
-                            Ok(Some((done, line)))
-                        }
-                        Err(error) => Err(error),
+                        Ok(done) => Ok(Some(done)),
+                        Err(error) => save_resumed_outcome(&p, &draft, error).await,
                     };
                     stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
                 }
@@ -5128,17 +5625,69 @@ fn ProjectEditor(
             }
         }
     });
-    let got_submit = submit.read();
-    let (receipt, saved_members_line, submit_error) =
-        match ((*got_submit).as_ref(), intent.read().clone()) {
-            (Some(Ok(Some((done, latest)))), Some(held))
-                if save_receipt_matches(&held, done) =>
-            {
-                (Some(done.clone()), latest.clone(), None)
+    let readback = use_resource(move || {
+        let now = bound.read().scope_stamp();
+        let held = held_port.read().clone();
+        let stale = held_stale(held.as_ref().map(|held| held.scope_stamp()), &now);
+        let p = if stale {
+            bound.read().clone()
+        } else {
+            held.unwrap_or_else(|| bound.read().clone())
+        };
+        let stamp = p.scope_stamp();
+        let prior = prior_owner.clone();
+        async move {
+            match readback_intent.read().clone() {
+                Some((done, draft)) if !stale => {
+                    let page = p.list_members(&done.id).await.ok();
+                    let found = p.get_project(&done.id).await.ok().flatten();
+                    let outcome = Ok(Some(page.as_ref().and_then(|page| {
+                        member_roster_readback_line(
+                            &done,
+                            &draft,
+                            Some(prior.as_str()),
+                            found.as_ref(),
+                            page,
+                        )
+                    })));
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
+                _ => Ok(None),
             }
-            (Some(Ok(Some(_))), Some(_)) => (None, None, Some(receipt_mismatch_error())),
-            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
-            _ => (None, None, None),
+        }
+    });
+    use_effect(move || {
+        let want = match ((*submit.read()).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(held)) => save_readback_intent(&held, done),
+            _ => None,
+        };
+        if readback_intent.read().as_ref() != want.as_ref() {
+            let mut current = readback_intent;
+            current.set(want);
+            let mut r = readback;
+            r.restart();
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
+                (Some(done.clone()), None)
+            }
+            (Some(Ok(Some(_))), Some(_)) => (None, Some(receipt_mismatch_error())),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let got_readback = readback.read();
+    let saved_members_line =
+        match ((*got_readback).as_ref(), receipt.as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(line))), Some(done), Some(held))
+                if save_readback_intent(&held, done).as_ref()
+                    == readback_intent.read().as_ref() =>
+            {
+                line.clone()
+            }
+            _ => None,
         };
     let submitting = intent.read().is_some() && receipt.is_none() && submit_error.is_none();
     let title_now = title.read().clone();
@@ -5149,13 +5698,23 @@ fn ProjectEditor(
         let mut s = submit;
         s.restart();
     });
+    let saved_receipt = receipt.clone();
+    let reload_stamp = bound.read().scope_stamp();
     let reload = Callback::new(move |_: ()| {
         intent.set(None);
+        readback_intent.set(None);
         held_port.set(None);
         validation.set(None);
         let mut s = submit;
         s.restart();
-        on_saved.call(());
+        let mut r = readback;
+        r.restart();
+        let saved = if detail_reload_bind_ok(&reload_stamp, &bound.read().scope_stamp()) {
+            saved_receipt.clone()
+        } else {
+            None
+        };
+        on_saved.call(saved);
     });
     let project_id = project.id.clone();
     let save_id = project_id.clone();
@@ -5243,6 +5802,7 @@ fn ProjectEditor(
                         ) {
                             Ok(draft) => {
                                 validation.set(None);
+                                readback_intent.set(None);
                                 held_port.set(Some(held_scope.clone()));
                                 intent.set(Some(draft));
                                 let mut s = submit;
@@ -5250,6 +5810,7 @@ fn ProjectEditor(
                             }
                             Err(message) => {
                                 intent.set(None);
+                                readback_intent.set(None);
                                 held_port.set(None);
                                 validation.set(Some(message));
                             }
@@ -5263,16 +5824,17 @@ fn ProjectEditor(
 }
 
 #[component]
-fn ProjectCreatePanel(port: EditorPort, on_saved: Callback<()>) -> Element {
+fn ProjectCreatePanel(port: EditorPort, on_saved: Callback<String>) -> Element {
     ProjectCreate(port.0, on_saved)
 }
 
 #[allow(non_snake_case)]
-fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element {
+fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<String>) -> Element {
     let mut title = use_signal(String::new);
     let mut description = use_signal(String::new);
     let mut members_text = use_signal(String::new);
     let mut intent = use_signal(|| None::<SaveProject>);
+    let mut readback_intent = use_signal(|| None::<(SaveReceipt, SaveProject)>);
     let mut held_port = use_signal(|| None::<Arc<dyn ProjectsPort>>);
     let mut validation = use_signal(|| None::<String>);
     let mut bound = use_signal(|| port.clone());
@@ -5281,6 +5843,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         let held_stamp = held_port.read().clone().map(|held| held.scope_stamp());
         if held_stale(held_stamp, &port.scope_stamp()) {
             intent.set(None);
+            readback_intent.set(None);
             held_port.set(None);
             validation.set(None);
         }
@@ -5299,14 +5862,8 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
             match intent.read().clone() {
                 Some(draft) if !stale => {
                     let outcome = match p.save_project(&draft).await {
-                        Ok(done) => {
-                            let line = match p.list_members(&done.id).await {
-                                Ok(page) => member_roster_readback_line(&done, &draft, &page),
-                                Err(_) => None,
-                            };
-                            Ok(Some((done, line)))
-                        }
-                        Err(error) => Err(error),
+                        Ok(done) => Ok(Some(done)),
+                        Err(error) => save_resumed_outcome(&p, &draft, error).await,
                     };
                     stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
                 }
@@ -5314,17 +5871,62 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
             }
         }
     });
-    let got_submit = submit.read();
-    let (receipt, saved_members_line, submit_error) =
-        match ((*got_submit).as_ref(), intent.read().clone()) {
-            (Some(Ok(Some((done, latest)))), Some(held))
-                if save_receipt_matches(&held, done) =>
-            {
-                (Some(done.clone()), latest.clone(), None)
+    let readback = use_resource(move || {
+        let now = bound.read().scope_stamp();
+        let held = held_port.read().clone();
+        let stale = held_stale(held.as_ref().map(|held| held.scope_stamp()), &now);
+        let p = if stale {
+            bound.read().clone()
+        } else {
+            held.unwrap_or_else(|| bound.read().clone())
+        };
+        let stamp = p.scope_stamp();
+        async move {
+            match readback_intent.read().clone() {
+                Some((done, draft)) if !stale => {
+                    let page = p.list_members(&done.id).await.ok();
+                    let found = p.get_project(&done.id).await.ok().flatten();
+                    let outcome = Ok(Some(page.as_ref().and_then(|page| {
+                        member_roster_readback_line(&done, &draft, None, found.as_ref(), page)
+                    })));
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
+                _ => Ok(None),
             }
-            (Some(Ok(Some(_))), Some(_)) => (None, None, Some(receipt_mismatch_error())),
-            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
-            _ => (None, None, None),
+        }
+    });
+    use_effect(move || {
+        let want = match ((*submit.read()).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(held)) => save_readback_intent(&held, done),
+            _ => None,
+        };
+        if readback_intent.read().as_ref() != want.as_ref() {
+            let mut current = readback_intent;
+            current.set(want);
+            let mut r = readback;
+            r.restart();
+        }
+    });
+    let got_submit = submit.read();
+    let (receipt, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(held)) if save_receipt_matches(&held, done) => {
+                (Some(done.clone()), None)
+            }
+            (Some(Ok(Some(_))), Some(_)) => (None, Some(receipt_mismatch_error())),
+            (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+            _ => (None, None),
+        };
+    let got_readback = readback.read();
+    let saved_members_line =
+        match ((*got_readback).as_ref(), receipt.as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(line))), Some(done), Some(held))
+                if save_readback_intent(&held, done).as_ref()
+                    == readback_intent.read().as_ref() =>
+            {
+                line.clone()
+            }
+            _ => None,
         };
     let submitting = save_pending(
         intent.read().is_some(),
@@ -5347,8 +5949,14 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         s.restart();
     });
     let has_receipt = receipt.is_some();
+    let created_id = match (intent.read().clone(), &receipt) {
+        (Some(held), Some(done)) => create_receipt_project_id(&held, done),
+        _ => None,
+    };
+    let reload_stamp = bound.read().scope_stamp();
     let reload = Callback::new(move |_: ()| {
         intent.set(None);
+        readback_intent.set(None);
         held_port.set(None);
         validation.set(None);
         if create_clears_on_reload(has_receipt) {
@@ -5358,7 +5966,14 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
         }
         let mut s = submit;
         s.restart();
-        on_saved.call(());
+        let mut r = readback;
+        r.restart();
+        let created = if detail_reload_bind_ok(&reload_stamp, &bound.read().scope_stamp()) {
+            created_id.clone()
+        } else {
+            None
+        };
+        on_saved.call(created.unwrap_or_default());
     });
     let fields_blocked = submitting || held || receipt.is_some();
     rsx! {
@@ -5437,6 +6052,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                         ) {
                             Ok(draft) => {
                                 validation.set(None);
+                                readback_intent.set(None);
                                 held_port.set(Some(held_scope.clone()));
                                 intent.set(Some(draft));
                                 let mut s = submit;
@@ -5444,6 +6060,7 @@ fn ProjectCreate(port: Arc<dyn ProjectsPort>, on_saved: Callback<()>) -> Element
                             }
                             Err(message) => {
                                 intent.set(None);
+                                readback_intent.set(None);
                                 held_port.set(None);
                                 validation.set(Some(message));
                             }
@@ -5676,36 +6293,30 @@ fn MilestoneCreate(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<(CreateMilestone, MilestonePlacement)>);
     let mut validation = use_signal(|| None::<String>);
-    let prior_milestones = milestones.clone();
     let submit_port = port.clone();
     let submit: Resource<Result<Option<(CreateReceipt, Option<String>)>, ProjectsError>> =
         use_resource(move || {
         let p = submit_port.clone();
-        let prior = prior_milestones.clone();
         async move {
             match intent.read().clone() {
                 Some(draft) => {
                     let receipt = p.create_milestone_placed(&draft.0, &draft.1).await?;
                     let readback = match p.list_milestones(&draft.0.project_id).await {
-                        Ok(page) => match dependency_titles(
-                            &prior,
+                        Ok(page) => milestone_placed_readback_line(
+                            &draft.0.project_id,
+                            &receipt.id,
+                            receipt.version,
+                            1,
+                            "planned",
+                            &draft.0.title,
+                            &draft.0.description,
+                            &draft.0.owner_user_id,
+                            &draft.0.due_at,
+                            draft.1.parent_milestone_id.as_deref(),
+                            draft.1.ordinal_position.unwrap_or(-1),
                             draft.1.depends_on_milestone_ids.as_deref().unwrap_or_default(),
-                        ) {
-                            Some(titles) => milestone_placed_readback_line(
-                                &draft.0.project_id,
-                                &receipt.id,
-                                receipt.version,
-                                1,
-                                "planned",
-                                &draft.0.title,
-                                &draft.0.description,
-                                &draft.0.owner_user_id,
-                                &draft.0.due_at,
-                                &titles,
-                                &page,
-                            ),
-                            None => None,
-                        },
+                            &page,
+                        ),
                         _ => None,
                     };
                     Ok(Some((receipt, readback)))
@@ -5724,7 +6335,7 @@ fn MilestoneCreate(
             _ => (None, None, None),
         };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
-    let held = intent.read().is_some();
+    let held = held_after(intent.read().is_some(), submit_error.as_ref());
     let title_now = title.read().clone();
     let description_now = description.read().clone();
     let due_now = due_date.read().clone();
@@ -5750,6 +6361,7 @@ fn MilestoneCreate(
     });
     let draft_project = project_id.clone();
     let draft_options = options.clone();
+    let held_now = held;
     rsx! {
         div { class: "proj-editor", aria_label: "Add milestone",
             h3 { class: "proj-h3", "Add milestone" }
@@ -5894,9 +6506,7 @@ fn MilestoneCreate(
                     type: "button",
                     disabled: fields_blocked,
                     onclick: move |_| {
-                        if intent.read().is_some() {
-                            let mut s = submit;
-                            s.restart();
+                        if held_now {
                             return;
                         }
                         if !draft_options.iter().any(|seen| seen == &owner.read().clone()) {
@@ -6001,43 +6611,84 @@ fn MilestoneRevise(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<(ReviseMilestone, MilestonePlacement)>);
     let mut validation = use_signal(|| None::<String>);
-    let prior_milestones = milestones.clone();
     let prior_milestone = milestone.clone();
     let submit_port = port.clone();
     let submit: Resource<Result<Option<(ReviseReceipt, Option<String>)>, ProjectsError>> =
         use_resource(move || {
         let p = submit_port.clone();
-        let prior = prior_milestones.clone();
         let held = prior_milestone.clone();
         async move {
             match intent.read().clone() {
                 Some(draft) => {
                     let receipt = p.revise_milestone_placed(&draft.0, &draft.1).await?;
-                    let readback = match p.list_milestones(&draft.0.project_id).await {
+                    let placed = match p.list_milestones(&draft.0.project_id).await {
                         Ok(page) => {
-                            let titles = match &draft.1.depends_on_milestone_ids {
-                                Some(ids) => dependency_titles(&prior, ids),
-                                None => Some(held.depends_on.clone()),
+                            let parent_milestone_id = if draft.1.parent_supplied {
+                                draft.1.parent_milestone_id.clone()
+                            } else {
+                                held.parent_milestone_id.clone()
                             };
-                            match titles {
-                                Some(titles) => milestone_placed_readback_line(
-                                    &draft.0.project_id,
-                                    &receipt.id,
-                                    receipt.version,
-                                    draft.0.expected_version.checked_add(1).unwrap_or(-1),
-                                    &held.state,
-                                    &draft.0.title,
-                                    &draft.0.description,
-                                    &draft.0.owner_user_id,
-                                    &draft.0.due_at,
-                                    &titles,
-                                    &page,
-                                ),
-                                None => None,
-                            }
+                            let ordinal_position =
+                                draft.1.ordinal_position.unwrap_or(held.ordinal_position);
+                            let depends_on_ids = draft
+                                .1
+                                .depends_on_milestone_ids
+                                .clone()
+                                .unwrap_or_else(|| held.depends_on_ids.clone());
+                            milestone_placed_readback_line(
+                                &draft.0.project_id,
+                                &receipt.id,
+                                receipt.version,
+                                draft.0.expected_version.checked_add(1).unwrap_or(-1),
+                                &held.state,
+                                &draft.0.title,
+                                &draft.0.description,
+                                &draft.0.owner_user_id,
+                                &draft.0.due_at,
+                                parent_milestone_id.as_deref(),
+                                ordinal_position,
+                                &depends_on_ids,
+                                &page,
+                            )
                         }
                         _ => None,
                     };
+                    let readback =
+                        if draft.1.parent_supplied || draft.1.ordinal_position.is_some() {
+                            let hierarchy = p
+                                .get_project_graph(&draft.0.project_id)
+                                .await
+                                .ok()
+                                .flatten();
+                            let breakdown =
+                                p.get_wbs(&draft.0.project_id).await.ok().flatten();
+                            match (placed, hierarchy, breakdown) {
+                                (Some(line), Some(graph), Some(wbs)) => {
+                                    let expected_parent = if draft.1.parent_supplied {
+                                        Some(draft.1.parent_milestone_id.as_deref())
+                                    } else {
+                                        None
+                                    };
+                                    match milestone_move_readback_line(
+                                        &draft.0.project_id,
+                                        &receipt.id,
+                                        receipt.version,
+                                        &held.state,
+                                        expected_parent,
+                                        &graph,
+                                        &wbs,
+                                    ) {
+                                        Some(move_line) => {
+                                            Some(format!("{line} {move_line}"))
+                                        }
+                                        None => None,
+                                    }
+                                }
+                                _ => None,
+                            }
+                        } else {
+                            placed
+                        };
                     Ok(Some((receipt, readback)))
                 }
                 None => Ok(None),
@@ -6054,7 +6705,7 @@ fn MilestoneRevise(
             _ => (None, None, None),
         };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
-    let held = intent.read().is_some();
+    let held = held_after(intent.read().is_some(), submit_error.as_ref());
     let title_now = title.read().clone();
     let description_now = description.read().clone();
     let due_now = due_date.read().clone();
@@ -6089,6 +6740,7 @@ fn MilestoneRevise(
     let draft_project = project_id.clone();
     let draft_milestone = milestone.clone();
     let draft_options = options.clone();
+    let held_now = held;
     rsx! {
         div { class: "proj-editor", aria_label: "Edit milestone",
             h3 { class: "proj-h3", "Edit milestone" }
@@ -6248,9 +6900,7 @@ fn MilestoneRevise(
                         type: "button",
                         disabled: fields_blocked,
                         onclick: move |_| {
-                            if intent.read().is_some() {
-                                let mut s = submit;
-                                s.restart();
+                            if held_now {
                                 return;
                             }
                             if !draft_options.iter().any(|seen| seen == &owner.read().clone()) {
@@ -6326,20 +6976,28 @@ fn WorkLogSave(
     let mut intent = use_signal(|| None::<SaveWorkLog>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(crate::port::WorkLogReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.save_work_log(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.save_work_log(&draft).await?;
+                    let readback = match p.list_work_logs(&draft.project_id).await {
+                        Ok(page) => work_log_save_readback_line(&draft, &receipt, None, &page),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -6373,6 +7031,9 @@ fn WorkLogSave(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Time logged" }
                     p { class: "proj-muted", "Entry {done.id} is {done.state} (version {done.version}). Reload to review time entries." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -6666,22 +7327,41 @@ fn CostDecide(
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<DecideCost>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_alloc = alloc.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(DecideCostReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_alloc.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.decide_cost(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.decide_cost(&draft).await?;
+                    let readback = match p.list_cost_allocations(&draft.project_id).await {
+                        Ok(page) => find_cost(&page, &receipt.id).cloned(),
+                        _ => None,
+                    };
+                    let line = match &readback {
+                        Some(found) => {
+                            cost_decide_readback_line(&draft.project_id, &prior, &receipt, found)
+                        }
+                        _ => None,
+                    };
+                    Ok(Some((receipt, line)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
-    };
+    let (receipt, readback_line, submit_error) =
+        match ((*got_submit).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some((done, latest)))), Some(_)) => {
+                (Some(done.clone()), latest.clone(), None)
+            }
+            (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+            _ => (None, None, None),
+        };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
     let action_now = action.read().clone();
@@ -6715,6 +7395,9 @@ fn CostDecide(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Cost allocation reviewed" }
                     p { class: "proj-muted", "Allocation {done.id} is now {done.state} (version {done.version}). Reload to review cost allocations." }
+                    if let Some(line) = &readback_line {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -6979,10 +7662,18 @@ fn CostRevisePanel(
     port: EditorPort,
     project_id: String,
     project_state: Option<String>,
+    project_version: i64,
     alloc: CostAllocation,
     on_saved: Callback<()>,
 ) -> Element {
-    CostRevise(port.0, project_id, project_state, alloc, on_saved)
+    CostRevise(
+        port.0,
+        project_id,
+        project_state,
+        project_version,
+        alloc,
+        on_saved,
+    )
 }
 
 #[allow(non_snake_case)]
@@ -6990,10 +7681,13 @@ fn CostRevise(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
     project_state: Option<String>,
+    project_version: i64,
     alloc: CostAllocation,
     on_saved: Callback<()>,
 ) -> Element {
-    let mut amount = use_signal(|| alloc.amount.clone());
+    let mut amount = use_signal(|| {
+        cost_revise_display_amount(&alloc).unwrap_or_else(|| alloc.amount.clone())
+    });
     let mut intent = use_signal(|| None::<CreateCost>);
     let mut validation = use_signal(|| None::<String>);
     let prior_alloc = alloc.clone();
@@ -7042,12 +7736,15 @@ fn CostRevise(
     let amount_now = amount.read().clone();
     let validation_now = validation.read().clone();
     let frozen = project_state.as_deref().is_some_and(project_frozen);
-    let fields_blocked = submitting || held || receipt.is_some() || frozen;
+    let display_line = cost_revise_display_line(&project_id, project_version, &alloc);
+    let display_blocked = display_line.is_none();
+    let fields_blocked = submitting || held || receipt.is_some() || frozen || display_blocked;
     let retry_same = Callback::new(move |_: ()| {
         let mut s = submit;
         s.restart();
     });
-    let seed_amount = alloc.amount.clone();
+    let seed_amount =
+        cost_revise_display_amount(&alloc).unwrap_or_else(|| alloc.amount.clone());
     let reload = Callback::new(move |_: ()| {
         intent.set(None);
         validation.set(None);
@@ -7062,7 +7759,12 @@ fn CostRevise(
     rsx! {
         div { class: "proj-editor", aria_label: "Revise cost allocation",
             h3 { class: "proj-h3", "Revise rejected allocation" }
-            p { class: "proj-muted", "Amount {alloc.amount} {alloc.currency} · Version {alloc.version} · Only your own rejected allocation can be revised. The server re-checks state, version and the remaining balance." }
+            if let Some(line) = &display_line {
+                p { class: "proj-muted", "{line}" }
+            }
+            if display_blocked {
+                p { class: "proj-muted", role: "status", "Reload the cost allocation and try again." }
+            }
             if frozen {
                 p { class: "proj-muted", role: "status", "This project is not active. Reopen it before revising costs." }
             }
@@ -7165,21 +7867,33 @@ fn WorkLogRevise(
     let mut minutes = use_signal(|| log.minutes.to_string());
     let mut intent = use_signal(|| None::<SaveWorkLog>);
     let mut validation = use_signal(|| None::<String>);
+    let prior_log = log.clone();
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(crate::port::WorkLogReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_log.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.save_work_log(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.save_work_log(&draft).await?;
+                    let readback = match p.list_work_logs(&draft.project_id).await {
+                        Ok(page) => {
+                            work_log_save_readback_line(&draft, &receipt, Some(&prior), &page)
+                        }
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -7212,6 +7926,9 @@ fn WorkLogRevise(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Time entry revised" }
                     p { class: "proj-muted", "Entry {done.id} is {done.state} (version {done.version}). Reload to review time entries." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -8459,20 +9176,47 @@ fn HandoffPrepare(
     let mut intent = use_signal(|| None::<PrepareHandoff>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let prior_owner = owner_id.clone();
+    let submit: Resource<Result<Option<(crate::port::HandoffReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_owner.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.prepare_handoff(&draft).await.map(Some),
+                Some(draft) => {
+                    let done = p.prepare_handoff(&draft).await?;
+                    let found = p
+                        .list_handoffs(&draft.project_id)
+                        .await
+                        .ok()
+                        .and_then(|page| {
+                            page.items
+                                .iter()
+                                .find(|row| row.id == done.handoff_id)
+                                .cloned()
+                        });
+                    let reread_project = p.get_project(&draft.project_id).await.ok().flatten();
+                    let line = found.as_ref().and_then(|row| {
+                        handoff_prepare_readback_line(
+                            &draft.project_id,
+                            prior.as_deref(),
+                            &draft,
+                            &done,
+                            row,
+                            reread_project.as_ref(),
+                        )
+                    });
+                    Ok(Some((done, line)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, line)))), Some(_)) => (Some(done.clone()), line.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -8513,6 +9257,9 @@ fn HandoffPrepare(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Handoff prepared" }
                     p { class: "proj-muted", "Handoff {done.handoff_id} is {done.state} (project version {done.version}). Reload to review handoffs." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -11178,6 +11925,11 @@ fn Actuals(
         (*got_record).as_ref(),
         (*got_sources).as_ref(),
     );
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
+    let project_version = match (*got_record).as_ref() {
+        Some(Ok(Some(project))) if record_ok => project.version,
+        _ => 0,
+    };
     rsx! {
         div {
             if record_fail_visible {
@@ -11313,6 +12065,7 @@ fn Actuals(
                                             port: EditorPort(port.clone()),
                                             project_id: project_id.clone(),
                                             project_state: project_state.clone(),
+                                            project_version,
                                             alloc: alloc.clone(),
                                             on_saved: reload_actuals,
                                         }
@@ -11389,6 +12142,7 @@ fn Actuals(
 pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
+    let mut created = use_signal(|| None::<String>);
     let mut bound = use_signal(|| port.clone());
     let mut seen = use_signal(|| format!("{}\u{1f}{}", holding_slug, port.scope_stamp()));
     let now = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
@@ -11397,6 +12151,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         bound.set(port.clone());
         picked_milestone.set(None);
         picked_member.set(None);
+        created.set(None);
     } else if bound.read().scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
     }
@@ -11411,11 +12166,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let milestones = use_resource(move || {
         let p = bound.read().clone();
         let projects = projects;
+        let created_pick = created;
         async move {
             let stamp = p.scope_stamp();
             let got = projects.read();
+            let created_now = created_pick.read().clone();
             match (*got).as_ref() {
-                Some(Ok(page)) => match first_project_id(page) {
+                Some(Ok(page)) => match home_project_id(created_now.as_deref(), page) {
                     Some(project_id) => {
                         let outcome = p.list_milestones(&project_id).await;
                         stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
@@ -11430,11 +12187,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let members = use_resource(move || {
         let p = bound.read().clone();
         let projects = projects;
+        let created_pick = created;
         async move {
             let stamp = p.scope_stamp();
             let got = projects.read();
+            let created_now = created_pick.read().clone();
             match (*got).as_ref() {
-                Some(Ok(page)) => match first_project_id(page) {
+                Some(Ok(page)) => match home_project_id(created_now.as_deref(), page) {
                     Some(project_id) => {
                         let outcome = p.list_members(&project_id).await;
                         stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
@@ -11449,11 +12208,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let record = use_resource(move || {
         let p = bound.read().clone();
         let projects = projects;
+        let created_pick = created;
         async move {
             let stamp = p.scope_stamp();
             let got = projects.read();
+            let created_now = created_pick.read().clone();
             match (*got).as_ref() {
-                Some(Ok(page)) => match first_project_id(page) {
+                Some(Ok(page)) => match home_project_id(created_now.as_deref(), page) {
                     Some(project_id) => {
                         let outcome = p.get_project(&project_id).await;
                         stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
@@ -11468,11 +12229,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let access = use_resource(move || {
         let p = bound.read().clone();
         let projects = projects;
+        let created_pick = created;
         async move {
             let stamp = p.scope_stamp();
             let got = projects.read();
+            let created_now = created_pick.read().clone();
             match (*got).as_ref() {
-                Some(Ok(page)) => match first_project_id(page) {
+                Some(Ok(page)) => match home_project_id(created_now.as_deref(), page) {
                     Some(project_id) => {
                         let outcome = p.project_access(&project_id).await.map(Some);
                         stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
@@ -11492,9 +12255,20 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         |page: &ProjectPage| (page.items.len(), "Visible projects".to_owned()),
     );
     let got_record = record.read();
+    let created_now = created.read().clone();
     let want_first = match (*got_projects).as_ref() {
-        Some(Ok(page)) => first_project_id(page),
+        Some(Ok(page)) => home_project_id(created_now.as_deref(), page),
         _ => None,
+    };
+    let detail_heading = if created_now.is_some() {
+        "New project"
+    } else {
+        "First project"
+    };
+    let detail_lower = detail_heading.to_lowercase();
+    let open_href = match &want_first {
+        Some(id) => record_href(&holding_slug, id, (*got_record).as_ref()),
+        None => None,
     };
     let record_ok = match &want_first {
         Some(id) => project_record_visible(id, (*got_record).as_ref()),
@@ -11517,13 +12291,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
     let (mile_value, mile_caption) = tile(
         view((*got_milestones).as_ref()),
         projects_waiting || !show_milestones,
-        |page: &MilestonePage| (page.items.len(), "Milestones in first project".to_owned()),
+        |page: &MilestonePage| (page.items.len(), format!("Milestones in {detail_lower}")),
     );
     let got_members = members.read();
     let (member_value, member_caption) = tile(
         view((*got_members).as_ref()),
         projects_waiting || !show_members,
-        |page: &MemberPage| (page.items.len(), "Members in first project".to_owned()),
+        |page: &MemberPage| (page.items.len(), format!("Members in {detail_lower}")),
     );
     let want_milestone = picked_milestone.read().clone();
     let want_milestone = if show_milestones {
@@ -11546,7 +12320,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         r.restart();
     });
     let first_project_id_value = match (*got_projects).as_ref() {
-        Some(Ok(page)) => first_project_id(page),
+        Some(Ok(page)) => home_project_id(created_now.as_deref(), page),
         _ => None,
     };
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
@@ -11584,6 +12358,14 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
         let mut a = access;
         a.restart();
     });
+    let created_slug = holding_slug.clone();
+    let open_created = Callback::new(move |id: String| {
+        if project_link(&created_slug, &id).is_some() {
+            created.set(Some(id));
+        }
+        reload_home.call(());
+    });
+    let reload_home_saved = Callback::new(move |_: Option<SaveReceipt>| reload_home.call(()));
     let reload_home_milestones = Callback::new(move |_: ()| {
         let mut p = projects;
         p.restart();
@@ -11646,19 +12428,22 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                 ProjectCreatePanel {
                     key: "new-project-{port.scope_stamp()}",
                     port: EditorPort(port.clone()),
-                    on_saved: reload_home,
+                    on_saved: open_created,
                 }
             }
             }
             if first_project_id_value.is_some() {
-                section { class: "proj-card", aria_label: "First project",
-                    h2 { class: "proj-h2", "First project" }
+                section { class: "proj-card", aria_label: "{detail_heading}",
+                    h2 { class: "proj-h2", "{detail_heading}" }
                     match view((*got_record).as_ref()) {
                         View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                         View::Fail(error) => fail_block(error, retry_record),
                         View::Ready(Some(project)) => rsx! {
                             if record_ok {
                             {project_detail(project)}
+                            if let Some(href) = &open_href {
+                                a { class: "proj-btn", href: "{href}", "Open project record" }
+                            }
                             if edit_denied {
                                 p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
                             }
@@ -11669,7 +12454,7 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                                     project: project.clone(),
                                     members: roster_ids.clone(),
                                     members_ready: roster_ready,
-                                    on_saved: reload_home,
+                                    on_saved: reload_home_saved,
                                 }
                             }
                             }
@@ -11681,8 +12466,8 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
                     }
                 }
             }
-            section { class: "proj-card", aria_label: "First project milestones",
-                h2 { class: "proj-h2", "Milestones in first project" }
+            section { class: "proj-card", aria_label: "Milestones in {detail_lower}",
+                h2 { class: "proj-h2", "Milestones in {detail_lower}" }
                 if projects_waiting {
                     p { class: "proj-muted", "Loading…" }
                 }
@@ -11822,7 +12607,13 @@ pub fn ProjectsHome(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Elemen
 #[allow(non_snake_case)]
 pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element {
     let mut bound = use_signal(|| port.clone());
-    if bound.read().scope_stamp() != port.scope_stamp() {
+    let mut seen = use_signal(|| format!("{}\u{1f}{}", holding_slug, port.scope_stamp()));
+    let now = format!("{}\u{1f}{}", holding_slug, port.scope_stamp());
+    let scope_changed = *seen.read() != now;
+    if scope_changed {
+        seen.set(now);
+        bound.set(port.clone());
+    } else if bound.read().scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
     }
     let mut search_text = use_signal(String::new);
@@ -11902,6 +12693,12 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
     let mut tab = use_signal(|| "details".to_owned());
     let mut picked_milestone = use_signal(|| None::<String>);
     let mut picked_member = use_signal(|| None::<String>);
+    if scope_changed {
+        picked.set(None);
+        picked_milestone.set(None);
+        picked_member.set(None);
+        tab.set("details".to_owned());
+    }
     let got = list.read();
     let (rows, list_error) = match view((*got).as_ref()) {
         View::Ready(page) => (project_rows(page), None),
@@ -12019,6 +12816,41 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
         m.restart();
         let mut a = access;
         a.restart();
+    });
+    let reload_stamp = bound.read().scope_stamp();
+    let reread_port = port.clone();
+    let reload_project_members = Callback::new(move |_: Option<SaveReceipt>| {
+        if bound.read().scope_stamp() != reread_port.scope_stamp() {
+            bound.set(reread_port.clone());
+            picked.set(None);
+            picked_milestone.set(None);
+            picked_member.set(None);
+        }
+        if detail_reload_bind_ok(&reload_stamp, &bound.read().scope_stamp()) {
+            if let Some(next) = members_tab_after_saved_reload(picked.read().is_some()) {
+                tab.set(next.to_owned());
+            }
+        }
+        let mut l = list;
+        l.restart();
+        let mut r = record;
+        r.restart();
+        let mut m = members;
+        m.restart();
+        let mut a = access;
+        a.restart();
+    });
+    let created_slug = holding_slug.clone();
+    let open_created = Callback::new(move |id: String| {
+        if project_link(&created_slug, &id).is_some() {
+            picked.set(Some(id));
+            picked_milestone.set(None);
+            picked_member.set(None);
+            tab.set("details".to_owned());
+        }
+        reload_project.call(());
+        let mut ms = milestones;
+        ms.restart();
     });
     let reload_milestones = Callback::new(move |_: ()| {
         let mut l = list;
@@ -12138,7 +12970,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                 ProjectCreatePanel {
                     key: "new-project-{port.scope_stamp()}",
                     port: EditorPort(port.clone()),
-                    on_saved: reload_project,
+                    on_saved: open_created,
                 }
             }
             }
@@ -12201,7 +13033,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                                         project: project.clone(),
                                         members: roster_ids.clone(),
                                         members_ready: roster_ready,
-                                        on_saved: reload_project,
+                                        on_saved: reload_project_members,
                                     }
                                 }
                                 }
@@ -12408,12 +13240,17 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
 #[allow(non_snake_case)]
 pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: String) -> Element {
     let mut bound = use_signal(|| port.clone());
-    if bound.read().scope_stamp() != port.scope_stamp() {
+    let mut seen = use_signal(|| port.scope_stamp());
+    let mut persisted_expect = use_signal(|| None::<(String, i64, String)>);
+    let scope_stamp_now = port.scope_stamp();
+    let seen_stamp_now = seen.read().clone();
+    let scope_changed = detail_scope_changed(&seen_stamp_now, &scope_stamp_now);
+    if bound.read().scope_stamp() != scope_stamp_now {
         bound.set(port.clone());
     }
     let want = id.clone();
     let record_slug = holding_slug.clone();
-    let record = use_resource(move || {
+    let mut record = use_resource(move || {
         let p = bound.read().clone();
         let want = want.clone();
         let slug = record_slug.clone();
@@ -12427,7 +13264,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         }
     });
     let want_members = id.clone();
-    let members = use_resource(move || {
+    let mut members = use_resource(move || {
         let p = bound.read().clone();
         let want_members = want_members.clone();
         async move {
@@ -12440,6 +13277,12 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
             }
         }
     });
+    if scope_changed {
+        seen.set(scope_stamp_now.clone());
+        persisted_expect.set(None);
+        record.clear();
+        members.clear();
+    }
     let got = record.read();
     let got_members = members.read();
     let record_ok = project_record_visible(&id, (*got).as_ref());
@@ -12457,7 +13300,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
     let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let want_access = id.clone();
-    let access = use_resource(move || {
+    let mut access = use_resource(move || {
         let p = bound.read().clone();
         let want_access = want_access.clone();
         async move {
@@ -12470,6 +13313,17 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
             }
         }
     });
+    if scope_changed {
+        access.clear();
+    }
+    let worker_startup = use_resource(move || {
+        let p = bound.read().clone();
+        async move {
+            let stamp = p.scope_stamp();
+            let outcome = p.get_worker_startup(&WorkerSelection::default()).await;
+            stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+        }
+    });
     let got_access = access.read();
     let edit_denied = project_edit_denied(
         access_write((*got_access).as_ref()),
@@ -12480,19 +13334,63 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
         let mut r = record;
         r.restart();
     });
-    let reload_project = Callback::new(move |_: ()| {
-        let mut r = record;
-        r.restart();
-        let mut m = members;
-        m.restart();
-        let mut a = access;
-        a.restart();
+    let expect_id = id.clone();
+    let reload_stamp = bound.read().scope_stamp();
+    let reload_project = Callback::new(move |saved: Option<SaveReceipt>| {
+        match saved {
+            Some(done)
+                if done.id == expect_id
+                    && detail_reload_bind_ok(&reload_stamp, &bound.read().scope_stamp()) =>
+            {
+                persisted_expect.set(Some((
+                    done.id.clone(),
+                    done.version,
+                    bound.read().scope_stamp(),
+                )));
+                let mut r = record;
+                r.clear();
+                r.restart();
+                let mut m = members;
+                m.clear();
+                m.restart();
+                let mut a = access;
+                a.clear();
+                a.restart();
+            }
+            _ => {
+                persisted_expect.set(None);
+                let mut r = record;
+                r.restart();
+                let mut m = members;
+                m.restart();
+                let mut a = access;
+                a.restart();
+            }
+        }
     });
+    let reload_version_ok = match (*got).as_ref() {
+        Some(Ok(Some(project))) => detail_reload_version_ok(
+            persisted_expect.read().as_ref(),
+            project,
+            &port.scope_stamp(),
+        ),
+        _ => false,
+    };
+    let got_worker_startup = worker_startup.read();
+    let prepare_href = if record_ok && reload_version_ok {
+        worker_prepare_href(&holding_slug, (*got_worker_startup).as_ref())
+    } else {
+        None
+    };
+    let back_href = project_record_back_href(&holding_slug, (*got).as_ref());
     rsx! {
         div { class: "proj-root",
             style { "{CSS}" }
             {head("Project", &holding_slug)}
             section { class: "proj-card", aria_label: "Project record",
+                if let Some(href) = &back_href {
+                    a { class: "proj-muted", href: "{href}", "← Projects" }
+                }
                 match view((*got).as_ref()) {
                     View::Wait => rsx! { p { class: "proj-muted", "Loading…" } },
                     View::Fail(error) => fail_block(error, retry),
@@ -12502,7 +13400,7 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                         if edit_denied {
                             p { class: "proj-muted", role: "status", "{EDIT_LOCKED_TEXT}" }
                         }
-                        if !edit_denied {
+                        if !edit_denied && reload_version_ok {
                             ProjectEditorPanel {
                                 key: "edit-{project.id}-v{project.version}-{roster_key}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
@@ -12510,6 +13408,12 @@ pub fn ProjectRecord(port: Arc<dyn ProjectsPort>, holding_slug: String, id: Stri
                                 members: roster_ids.clone(),
                                 members_ready: roster_ready,
                                 on_saved: reload_project,
+                            }
+                        }
+                        if let Some(href) = &prepare_href {
+                            p { class: "proj-muted",
+                                "Your Company account needs an active worker profile before it can create or join Project work. "
+                                a { href: "{href}", "Prepare a Project worker" }
                             }
                         }
                         }
@@ -12532,13 +13436,17 @@ pub fn ProjectRecordSection(
     section: String,
 ) -> Element {
     let mut bound = use_signal(|| port.clone());
-    if bound.read().scope_stamp() != port.scope_stamp() {
+    let mut seen = use_signal(|| port.scope_stamp());
+    let scope_stamp_now = port.scope_stamp();
+    let seen_stamp_now = seen.read().clone();
+    let scope_changed = detail_scope_changed(&seen_stamp_now, &scope_stamp_now);
+    if bound.read().scope_stamp() != scope_stamp_now {
         bound.set(port.clone());
     }
     let known = record_section_of(&section);
     let want = id.clone();
     let record_slug = holding_slug.clone();
-    let record = use_resource(move || {
+    let mut record = use_resource(move || {
         let p = bound.read().clone();
         let want = want.clone();
         let slug = record_slug.clone();
@@ -12554,6 +13462,10 @@ pub fn ProjectRecordSection(
             stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
         }
     });
+    if scope_changed {
+        seen.set(scope_stamp_now.clone());
+        record.clear();
+    }
     let got = record.read();
     let record_ok = project_record_visible(&id, (*got).as_ref());
     let retry = Callback::new(move |_: ()| {
@@ -12561,20 +13473,37 @@ pub fn ProjectRecordSection(
         r.restart();
     });
     let Some(known) = known else {
-        return record_shell(&holding_slug, record_unavailable());
+        return record_shell(
+            &holding_slug,
+            project_record_back_href(&holding_slug, (*got).as_ref()),
+            record_unavailable(),
+        );
     };
     match view((*got).as_ref()) {
         View::Wait => record_shell(
             &holding_slug,
+            None,
             rsx! {
                 p { class: "proj-muted", "Loading…" }
             },
         ),
         View::Fail(error) if record_denied(error) => {
-            record_shell(&holding_slug, record_unavailable())
+            record_shell(
+                &holding_slug,
+                project_record_back_href(&holding_slug, (*got).as_ref()),
+                record_unavailable(),
+            )
         }
-        View::Fail(error) => record_shell(&holding_slug, fail_block(error, retry)),
-        View::Ready(_) if !record_ok => record_shell(&holding_slug, record_unavailable()),
+        View::Fail(error) => record_shell(
+            &holding_slug,
+            project_record_back_href(&holding_slug, (*got).as_ref()),
+            fail_block(error, retry),
+        ),
+        View::Ready(_) if !record_ok => record_shell(
+            &holding_slug,
+            project_record_back_href(&holding_slug, (*got).as_ref()),
+            record_unavailable(),
+        ),
         View::Ready(_) => rsx! {
             ProjectRecordSectionPanel {
                 key: "record-{known}-{id}-{port.scope_stamp()}",
@@ -13544,6 +14473,7 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     });
     let got_members = members.read();
     let got_record = record.read();
+    let record_ok = project_record_visible(&project_id, (*got_record).as_ref());
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
             page.items
@@ -13554,9 +14484,11 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && record_ok;
+    let roster_ids = if record_ok { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let (_owner_id, project_state, project_version) = match (*got_record).as_ref() {
-        Some(Ok(Some(project))) => (
+        Some(Ok(Some(project))) if record_ok => (
             Some(project.owner.clone()),
             Some(project.state.clone()),
             project.version,
@@ -13585,7 +14517,8 @@ fn Tasks(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
     });
     let show_tasks = tasks_visible(&project_id, (*got_record).as_ref(), (*got).as_ref());
     let got_workspace = workspace.read();
-    let create_allowed = task_create_allowed((*got_workspace).as_ref());
+    let create_allowed =
+        task_create_allowed((*got_workspace).as_ref()) && record_ok;
     let denied_reason = task_create_denied_reason((*got_workspace).as_ref());
     let workspace_denied_visible = matches!(
         (*got_workspace).as_ref(),
@@ -13788,6 +14721,7 @@ fn TaskNew(
         let mut m = members;
         m.restart();
     });
+    let workspace_visible = task_workspace_visible(&project_id, (*got_workspace).as_ref());
     let (roster_ids, roster_ready) = match (*got_members).as_ref() {
         Some(Ok(page)) => (
             page.items
@@ -13798,10 +14732,12 @@ fn TaskNew(
         ),
         _ => (Vec::new(), false),
     };
+    let roster_ready = roster_ready && workspace_visible;
+    let roster_ids = if workspace_visible { roster_ids } else { Vec::new() };
     let roster_key = format!("{}-{}", roster_ready, roster_ids.join(","));
     let (project_state, project_version, project_title) =
         match (*got_workspace).as_ref() {
-            Some(Ok(found)) => (
+            Some(Ok(found)) if workspace_visible => (
                 Some(found.project.state.clone()),
                 found.project.version,
                 Some(found.project.title.clone()),
@@ -13823,7 +14759,8 @@ fn TaskNew(
         Some(Err(error)) => Some(error.clone()),
         _ => None,
     };
-    let create_allowed = task_create_allowed((*got_workspace).as_ref());
+    let create_allowed =
+        task_create_allowed((*got_workspace).as_ref()) && workspace_visible;
     let denied_reason = task_create_denied_reason((*got_workspace).as_ref());
     let workspace_denied_visible = matches!(
         (*got_workspace).as_ref(),
@@ -13846,7 +14783,7 @@ fn TaskNew(
         .unwrap_or_else(|| "All projects".to_owned());
     let due_seed = task_new_due_seed(initial_due_date.as_deref());
     let assignees = match (*got_workspace).as_ref() {
-        Some(Ok(found)) => assignee_options(&found.options),
+        Some(Ok(found)) if workspace_visible => assignee_options(&found.options),
         _ => Vec::new(),
     };
     let assignee_key = assignee_ids(&assignees).join(",");
@@ -14853,6 +15790,48 @@ mod tests {
     }
 
     #[test]
+    fn roster_overcapacity_reaches_server_and_rejections_render_verbatim() {
+        let text = (0..201)
+            .map(|index| format!("user-{index}"))
+            .collect::<Vec<String>>()
+            .join(",");
+        assert_eq!(member_ids(&text).expect("ids").len(), 201);
+        assert_eq!(
+            save_draft("project-1", "Alpha site", "", &text, 2)
+                .expect("draft")
+                .member_user_ids
+                .len(),
+            201
+        );
+        assert_eq!(
+            create_project_draft("New site", "", &text)
+                .expect("draft")
+                .member_user_ids
+                .len(),
+            201
+        );
+        let over = ProjectsError::Invalid(
+            "Review the project title, brief, members and version.".to_owned(),
+        );
+        assert_eq!(
+            error_line(&over),
+            "Review the project title, brief, members and version."
+        );
+        assert!(!held_after(true, Some(&over)));
+        assert!(!outcome_unknown(&over));
+        let inactive = ProjectsError::Conflict(
+            "An active employee or contractor engagement and account are required in this company."
+                .to_owned(),
+        );
+        assert_eq!(
+            error_line(&inactive),
+            "An active employee or contractor engagement and account are required in this company."
+        );
+        assert!(held_after(true, Some(&inactive)));
+        assert!(!outcome_unknown(&inactive));
+    }
+
+    #[test]
     fn save_draft_builds_update_or_rejects_locally() {
         let draft = save_draft("project-1", "  Alpha site ", " Brief ", "user-1, user-2", 2)
             .expect("draft");
@@ -14948,11 +15927,142 @@ mod tests {
     }
 
     #[test]
+    fn create_receipt_project_id_only_for_confirmed_create() {
+        let created = create_project_draft("New site", "", "").expect("draft");
+        let receipt = SaveReceipt {
+            id: format!("project-{}", save_command_key(&created)),
+            version: 1,
+        };
+        assert_eq!(
+            create_receipt_project_id(&created, &receipt),
+            Some(receipt.id.clone())
+        );
+        assert_eq!(
+            create_receipt_project_id(
+                &created,
+                &SaveReceipt {
+                    id: receipt.id.clone(),
+                    version: 2,
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            create_receipt_project_id(
+                &created,
+                &SaveReceipt {
+                    id: "project-other".to_owned(),
+                    version: 1,
+                }
+            ),
+            None
+        );
+        let held = save_draft("project-1", "Alpha site", "Brief", "user-1", 2).expect("draft");
+        assert_eq!(
+            create_receipt_project_id(
+                &held,
+                &SaveReceipt {
+                    id: "project-1".to_owned(),
+                    version: 3,
+                }
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn home_project_id_prefers_created_selection() {
+        let page = ProjectPage {
+            items: vec![Project {
+                id: "project-first".to_owned(),
+                title: "First".to_owned(),
+                description: String::new(),
+                owner: "user-1".to_owned(),
+                state: "active".to_owned(),
+                version: 1,
+                updated_at: 0,
+            }],
+        };
+        assert_eq!(
+            home_project_id(Some("project-new"), &page),
+            Some("project-new".to_owned())
+        );
+        assert_eq!(
+            home_project_id(None, &page),
+            Some("project-first".to_owned())
+        );
+        assert_eq!(
+            home_project_id(Some(""), &page),
+            Some("project-first".to_owned())
+        );
+        assert_eq!(
+            home_project_id(Some("."), &page),
+            Some("project-first".to_owned())
+        );
+        assert_eq!(
+            home_project_id(Some(".."), &page),
+            Some("project-first".to_owned())
+        );
+    }
+
+    #[test]
     fn save_pending_stays_held_until_receipt_or_error() {
         assert!(save_pending(true, false, false));
         assert!(!save_pending(true, true, false));
         assert!(!save_pending(true, false, true));
         assert!(!save_pending(false, false, false));
+    }
+
+    #[test]
+    fn save_readback_intent_only_for_the_confirmed_receipt() {
+        let held = save_draft("project-1", "Alpha site", "Brief", "user-1", 2).expect("draft");
+        let done = SaveReceipt {
+            id: "project-1".to_owned(),
+            version: 3,
+        };
+        assert_eq!(
+            save_readback_intent(&held, &done),
+            Some((done.clone(), held.clone()))
+        );
+        assert_eq!(
+            save_readback_intent(
+                &held,
+                &SaveReceipt {
+                    id: "project-2".to_owned(),
+                    version: 3,
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            save_readback_intent(
+                &held,
+                &SaveReceipt {
+                    id: "project-1".to_owned(),
+                    version: 2,
+                }
+            ),
+            None
+        );
+        let created = create_project_draft("New site", "", "").expect("draft");
+        let receipt = SaveReceipt {
+            id: format!("project-{}", save_command_key(&created)),
+            version: 1,
+        };
+        assert_eq!(
+            save_readback_intent(&created, &receipt),
+            Some((receipt.clone(), created.clone()))
+        );
+        assert_eq!(
+            save_readback_intent(
+                &created,
+                &SaveReceipt {
+                    id: receipt.id.clone(),
+                    version: 2,
+                }
+            ),
+            None
+        );
     }
 
     #[test]
@@ -14973,16 +16083,125 @@ mod tests {
             version: 4,
         };
         let page = member_page();
+        let saved = Project {
+            id: "project-1".to_owned(),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            owner: "owner-1".to_owned(),
+            state: "active".to_owned(),
+            version: 4,
+            updated_at: 7,
+        };
         assert_eq!(
-            member_roster_readback_line(&receipt, &held, &page).as_deref(),
+            member_roster_readback_line(&receipt, &held, Some("owner-1"), Some(&saved), &page)
+                .as_deref(),
             Some("Recorded members for project project-1: 2 assigned.")
         );
+        assert_eq!(
+            member_roster_readback_line(&receipt, &held, None, Some(&saved), &page).as_deref(),
+            Some("Recorded members for project project-1: 2 assigned.")
+        );
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            None,
+            &page
+        )
+        .is_none());
+        let other_project = Project {
+            id: "project-2".to_owned(),
+            ..saved.clone()
+        };
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&other_project),
+            &page
+        )
+        .is_none());
+        let stale_version = Project {
+            version: 3,
+            ..saved.clone()
+        };
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&stale_version),
+            &page
+        )
+        .is_none());
+        let frozen = Project {
+            state: "completed".to_owned(),
+            ..saved.clone()
+        };
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&frozen),
+            &page
+        )
+        .is_none());
+        let other_owner = Project {
+            owner: "owner-2".to_owned(),
+            ..saved.clone()
+        };
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&other_owner),
+            &page
+        )
+        .is_none());
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some(""),
+            Some(&saved),
+            &page
+        )
+        .is_none());
+        let other_title = Project {
+            title: "Other site".to_owned(),
+            ..saved.clone()
+        };
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&other_title),
+            &page
+        )
+        .is_none());
+        let other_brief = Project {
+            description: "Other brief".to_owned(),
+            ..saved.clone()
+        };
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&other_brief),
+            &page
+        )
+        .is_none());
         let short = MemberPage {
             items: vec![ProjectMember {
                 user_id: "user-1".to_owned(),
             }],
         };
-        assert!(member_roster_readback_line(&receipt, &held, &short).is_none());
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&saved),
+            &short
+        )
+        .is_none());
         let foreign = MemberPage {
             items: vec![
                 ProjectMember {
@@ -14993,15 +16212,36 @@ mod tests {
                 },
             ],
         };
-        assert!(member_roster_readback_line(&receipt, &held, &foreign).is_none());
+        assert!(member_roster_readback_line(
+            &receipt,
+            &held,
+            Some("owner-1"),
+            Some(&saved),
+            &foreign
+        )
+        .is_none());
         let stale = SaveReceipt {
             id: "project-1".to_owned(),
             version: 3,
         };
-        assert!(member_roster_readback_line(&stale, &held, &page).is_none());
+        assert!(member_roster_readback_line(
+            &stale,
+            &held,
+            Some("owner-1"),
+            Some(&saved),
+            &page
+        )
+        .is_none());
         let mut over = held.clone();
         over.member_user_ids = (0..201).map(|index| format!("user-{index}")).collect();
-        assert!(member_roster_readback_line(&receipt, &over, &page).is_none());
+        assert!(member_roster_readback_line(
+            &receipt,
+            &over,
+            Some("owner-1"),
+            Some(&saved),
+            &page
+        )
+        .is_none());
         let empty_held = SaveProject {
             id: Some("project-1".to_owned()),
             title: "Alpha site".to_owned(),
@@ -15011,10 +16251,197 @@ mod tests {
         };
         let empty_page = MemberPage { items: Vec::new() };
         assert_eq!(
-            member_roster_readback_line(&receipt, &empty_held, &empty_page).as_deref(),
+            member_roster_readback_line(
+                &receipt,
+                &empty_held,
+                Some("owner-1"),
+                Some(&saved),
+                &empty_page
+            )
+            .as_deref(),
             Some("Recorded members for project project-1: 0 assigned.")
         );
-        assert!(member_roster_readback_line(&receipt, &empty_held, &page).is_none());
+        assert!(member_roster_readback_line(
+            &receipt,
+            &empty_held,
+            Some("owner-1"),
+            Some(&saved),
+            &page
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn save_resume_id_binds_the_held_edit_or_derived_create() {
+        let held = save_draft("project-1", "Alpha site", "Brief", "user-1", 2).expect("draft");
+        assert_eq!(save_resume_id(&held).as_deref(), Some("project-1"));
+        let mut blank = held.clone();
+        blank.id = Some(String::new());
+        assert!(save_resume_id(&blank).is_none());
+        let created = create_project_draft("New site", "", "").expect("draft");
+        assert_eq!(
+            save_resume_id(&created),
+            Some(format!("project-{}", save_command_key(&created)))
+        );
+    }
+
+    #[test]
+    fn save_resume_receipt_only_for_the_exact_persisted_save() {
+        let held = SaveProject {
+            id: Some("project-1".to_owned()),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            member_user_ids: vec!["user-1".to_owned(), "user-2".to_owned()],
+            expected_version: 3,
+        };
+        let saved = Project {
+            id: "project-1".to_owned(),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            owner: "user-9".to_owned(),
+            state: "active".to_owned(),
+            version: 4,
+            updated_at: 1,
+        };
+        let page = member_page();
+        assert_eq!(
+            save_resume_receipt(&held, &saved, &page),
+            Some(SaveReceipt {
+                id: "project-1".to_owned(),
+                version: 4,
+            })
+        );
+        let mut padded = held.clone();
+        padded.title = "  Alpha site  ".to_owned();
+        assert!(save_resume_receipt(&padded, &saved, &page).is_some());
+        for current in [
+            Project {
+                version: 3,
+                ..saved.clone()
+            },
+            Project {
+                version: 5,
+                ..saved.clone()
+            },
+            Project {
+                id: "project-2".to_owned(),
+                ..saved.clone()
+            },
+            Project {
+                title: "Other site".to_owned(),
+                ..saved.clone()
+            },
+            Project {
+                description: "Other brief".to_owned(),
+                ..saved.clone()
+            },
+        ] {
+            assert!(save_resume_receipt(&held, &current, &page).is_none());
+        }
+        let short = MemberPage {
+            items: vec![ProjectMember {
+                user_id: "user-1".to_owned(),
+            }],
+        };
+        assert!(save_resume_receipt(&held, &saved, &short).is_none());
+        let created = create_project_draft("New site", "Brief", "user-1").expect("draft");
+        let created_row = Project {
+            id: format!("project-{}", save_command_key(&created)),
+            title: "New site".to_owned(),
+            description: "Brief".to_owned(),
+            owner: "user-1".to_owned(),
+            state: "active".to_owned(),
+            version: 1,
+            updated_at: 1,
+        };
+        let created_page = MemberPage {
+            items: vec![ProjectMember {
+                user_id: "user-1".to_owned(),
+            }],
+        };
+        assert_eq!(
+            save_resume_receipt(&created, &created_row, &created_page),
+            Some(SaveReceipt {
+                id: created_row.id.clone(),
+                version: 1,
+            })
+        );
+        assert!(save_resume_receipt(
+            &created,
+            &Project {
+                version: 2,
+                ..created_row.clone()
+            },
+            &created_page
+        )
+        .is_none());
+        assert!(save_resume_receipt(
+            &created,
+            &Project {
+                id: "project-other".to_owned(),
+                ..created_row
+            },
+            &created_page
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn save_resume_row_receipt_confirms_the_row_without_the_roster() {
+        let held = SaveProject {
+            id: Some("project-1".to_owned()),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            member_user_ids: vec!["user-1".to_owned(), "user-2".to_owned()],
+            expected_version: 2,
+        };
+        let saved = Project {
+            id: "project-1".to_owned(),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            owner: "user-9".to_owned(),
+            state: "active".to_owned(),
+            version: 3,
+            updated_at: 1,
+        };
+        assert_eq!(
+            save_resume_row_receipt(&held, &saved),
+            Some(SaveReceipt {
+                id: "project-1".to_owned(),
+                version: 3,
+            })
+        );
+        assert!(save_resume_receipt(&held, &saved, &member_page()).is_some());
+        let short = MemberPage {
+            items: vec![ProjectMember {
+                user_id: "user-1".to_owned(),
+            }],
+        };
+        assert!(save_resume_receipt(&held, &saved, &short).is_none());
+        for current in [
+            Project {
+                version: 2,
+                ..saved.clone()
+            },
+            Project {
+                version: 4,
+                ..saved.clone()
+            },
+            Project {
+                id: "project-2".to_owned(),
+                ..saved.clone()
+            },
+            Project {
+                title: "Other site".to_owned(),
+                ..saved.clone()
+            },
+            Project {
+                description: "Other brief".to_owned(),
+                ..saved.clone()
+            },
+        ] {
+            assert!(save_resume_row_receipt(&held, &current).is_none());
+        }
     }
 
     #[test]
@@ -15093,6 +16520,32 @@ mod tests {
         ));
         assert!(!held_after(true, Some(&ProjectsError::NotFound)));
         assert!(!held_after(false, None));
+    }
+
+    #[test]
+    fn dependency_cycle_rejection_releases_editor_for_same_scope_retry() {
+        for message in [
+            "A milestone cannot depend on itself.",
+            "This prerequisite would create a project dependency cycle.",
+            "Prerequisites must be milestones in this project.",
+            "A cancelled milestone cannot be a prerequisite.",
+        ] {
+            let error = ProjectsError::Invalid(message.to_owned());
+            assert!(!held_after(true, Some(&error)));
+            assert!(!retryable(&error));
+            assert!(!outcome_unknown(&error));
+            assert_eq!(error_line(&error), message);
+        }
+        let conflict = ProjectsError::Conflict(
+            "The current milestone dependency changed. Reload it and try again.".to_owned(),
+        );
+        assert!(held_after(true, Some(&conflict)));
+        assert!(retryable(&conflict));
+        assert!(!outcome_unknown(&conflict));
+        let unavailable =
+            ProjectsError::Unavailable("connection failed".to_owned());
+        assert!(held_after(true, Some(&unavailable)));
+        assert!(outcome_unknown(&unavailable));
     }
 
     #[test]
@@ -15179,6 +16632,18 @@ mod tests {
         assert_eq!(step_tab("details", false), Some("workers"));
         assert_eq!(step_tab("unknown", true), Some("milestones"));
         assert_eq!(step_tab("unknown", false), Some("workers"));
+    }
+
+    #[test]
+    fn members_tab_after_saved_reload_requires_a_picked_project() {
+        assert_eq!(
+            members_tab_after_saved_reload(true),
+            Some("members")
+        );
+        assert_eq!(members_tab_after_saved_reload(false), None);
+        assert!(project_tabs().contains(&"members"));
+        assert_eq!(tab_label("members"), "Members");
+        assert_eq!(tab_id("members"), "proj-tab-members");
     }
 
     #[test]
@@ -15389,6 +16854,23 @@ mod tests {
         assert!(!task_create_allowed(Some(&missing)));
         assert!(!task_create_allowed(Some(&down)));
         assert!(!task_create_allowed(None));
+    }
+
+    #[test]
+    fn task_workspace_visible_rejects_stale_other_project() {
+        let found = creation_workspace(true, None);
+        let foreign = creation_workspace(true, None).map(|mut seen| {
+            seen.project.id = "project-2".to_owned();
+            seen
+        });
+        let forbidden: Result<TaskCreationWorkspace, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert!(task_workspace_visible("project-1", Some(&found)));
+        assert!(!task_workspace_visible("project-2", Some(&found)));
+        assert!(!task_workspace_visible("project-1", Some(&foreign)));
+        assert!(!task_workspace_visible("", Some(&found)));
+        assert!(!task_workspace_visible("project-1", Some(&forbidden)));
+        assert!(!task_workspace_visible("project-1", None));
     }
 
     #[test]
@@ -15615,6 +17097,43 @@ mod tests {
     }
 
     #[test]
+    fn project_record_back_href_keeps_list_exit_only_for_valid_tenant_link() {
+        let root = "/holdings/acme/projects-routines/projects";
+        let found: Result<Option<Project>, ProjectsError> = Ok(Some(proj("active", 1)));
+        assert_eq!(
+            project_record_back_href("acme", Some(&found)).as_deref(),
+            Some(root)
+        );
+        let denied: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Forbidden("no".to_owned()));
+        assert_eq!(
+            project_record_back_href("acme", Some(&denied)).as_deref(),
+            Some(root)
+        );
+        let missing: Result<Option<Project>, ProjectsError> = Err(ProjectsError::NotFound);
+        assert_eq!(
+            project_record_back_href("acme", Some(&missing)).as_deref(),
+            Some(root)
+        );
+        let gone: Result<Option<Project>, ProjectsError> = Ok(None);
+        assert_eq!(
+            project_record_back_href("acme", Some(&gone)).as_deref(),
+            Some(root)
+        );
+        let down: Result<Option<Project>, ProjectsError> =
+            Err(ProjectsError::Unavailable("down".to_owned()));
+        assert_eq!(
+            project_record_back_href("acme", Some(&down)).as_deref(),
+            Some(root)
+        );
+        assert_eq!(project_record_back_href("acme", None), None);
+        assert_eq!(project_record_back_href("a/b", Some(&found)), None);
+        assert_eq!(project_record_back_href("", Some(&found)), None);
+        assert_eq!(project_record_back_href(".", Some(&found)), None);
+        assert_eq!(project_record_back_href("..", Some(&found)), None);
+    }
+
+    #[test]
     fn owner_locked_visible_requires_settled_inputs_and_explicit_refusal() {
         let allowed: Result<ProjectAccess, ProjectsError> = Ok(ProjectAccess {
             is_owner: true,
@@ -15734,6 +17253,50 @@ mod tests {
         let failed: Result<Option<Project>, ProjectsError> =
             Err(ProjectsError::Unavailable("down".to_owned()));
         assert!(!project_record_visible("project-1", Some(&failed)));
+    }
+
+    #[test]
+    fn detail_scope_changed_only_when_stamp_moves() {
+        assert!(!detail_scope_changed("scope-a", "scope-a"));
+        assert!(detail_scope_changed("scope-a", "scope-b"));
+        assert!(detail_scope_changed("scope-a", ""));
+        assert!(detail_scope_changed("", "scope-b"));
+        assert!(!detail_scope_changed("", ""));
+    }
+
+    #[test]
+    fn detail_reload_bind_ok_only_for_the_presenting_scope() {
+        assert!(detail_reload_bind_ok("scope-a", "scope-a"));
+        assert!(!detail_reload_bind_ok("scope-a", "scope-b"));
+        assert!(!detail_reload_bind_ok("scope-a", ""));
+        assert!(!detail_reload_bind_ok("", "scope-b"));
+    }
+
+    #[test]
+    fn detail_reload_version_ok_only_for_the_confirmed_persisted_version() {
+        let project = Project {
+            id: "project-1".to_owned(),
+            title: "Alpha site".to_owned(),
+            description: "Brief".to_owned(),
+            owner: "user-9".to_owned(),
+            state: "active".to_owned(),
+            version: 4,
+            updated_at: 1,
+        };
+        assert!(detail_reload_version_ok(None, &project, "scope-b"));
+        let expected = ("project-1".to_owned(), 4, "scope-a".to_owned());
+        assert!(detail_reload_version_ok(Some(&expected), &project, "scope-a"));
+        let older_confirmed = ("project-1".to_owned(), 3, "scope-a".to_owned());
+        assert!(!detail_reload_version_ok(
+            Some(&older_confirmed),
+            &project,
+            "scope-a"
+        ));
+        let ahead = ("project-1".to_owned(), 5, "scope-a".to_owned());
+        assert!(!detail_reload_version_ok(Some(&ahead), &project, "scope-a"));
+        let foreign = ("project-2".to_owned(), 4, "scope-a".to_owned());
+        assert!(!detail_reload_version_ok(Some(&foreign), &project, "scope-a"));
+        assert!(!detail_reload_version_ok(Some(&expected), &project, "scope-b"));
     }
 
     #[test]
@@ -17053,6 +18616,61 @@ mod tests {
             ),
             None
         );
+        let mut locked_graph = graph.clone();
+        locked_graph.can_read_costs = false;
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_cost,
+                "project-1",
+                "milestone-1",
+                "cost_allocation",
+                "alloc-1",
+                1,
+                &locked_graph,
+            ),
+            None
+        );
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_log,
+                "project-1",
+                "milestone-1",
+                "work_log",
+                "log-1",
+                2,
+                &locked_graph,
+            )
+            .as_deref(),
+            Some("Recorded in the work breakdown: Work log log-1 is linked to milestone-1.")
+        );
+        let mut blank_cost_graph = graph.clone();
+        blank_cost_graph.actuals[1].amount_minor = Some(0);
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_cost,
+                "project-1",
+                "milestone-1",
+                "cost_allocation",
+                "alloc-1",
+                1,
+                &blank_cost_graph,
+            ),
+            None
+        );
+        blank_cost_graph.actuals[1].amount_minor = Some(15000);
+        blank_cost_graph.actuals[1].currency = Some(String::new());
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_cost,
+                "project-1",
+                "milestone-1",
+                "cost_allocation",
+                "alloc-1",
+                1,
+                &blank_cost_graph,
+            ),
+            None
+        );
     }
 
     #[test]
@@ -17265,6 +18883,9 @@ mod tests {
             owner: "user-1".to_owned(),
             owner_user_id: "user-1".to_owned(),
             overdue: false,
+            parent_milestone_id: None,
+            ordinal_position: 0,
+            depends_on_ids: Vec::new(),
             depends_on: Vec::new(),
             blocked_by: Vec::new(),
         }
@@ -17398,6 +19019,128 @@ mod tests {
         assert_eq!(
             handoff_recipient_options(None, &members),
             vec!["user-1".to_owned(), "user-2".to_owned()]
+        );
+    }
+
+    #[test]
+    fn handoff_prepare_readback_line_confirms_only_the_recorded_preparation() {
+        let draft = PrepareHandoff {
+            project_id: "project-1".to_owned(),
+            expected_version: 5,
+            recipient_id: "user-2".to_owned(),
+            evidence: "Evidence retained".to_owned(),
+            reason: "Send for independent acceptance.".to_owned(),
+            key: "proj-handoff-nonce-1".to_owned(),
+        };
+        let receipt = crate::port::HandoffReceipt {
+            id: "project-1".to_owned(),
+            version: 6,
+            state: "handoff_pending".to_owned(),
+            handoff_id: "project-handoff-proj-handoff-nonce-1".to_owned(),
+            snapshot_sha256: "a".repeat(64),
+        };
+        let mut found = hoff("pending", true, false, true);
+        found.id = "project-handoff-proj-handoff-nonce-1".to_owned();
+        let pending_project = proj("handoff_pending", 6);
+        let want = Some(
+            "Recorded handoff preparation for project project-1: handoff project-handoff-proj-handoff-nonce-1 is pending for user-2, project is handoff_pending (version 6)."
+                .to_owned(),
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &receipt, &found, Some(&pending_project)),
+            want
+        );
+        let mut padded = draft.clone();
+        padded.evidence = "  Evidence retained  ".to_owned();
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &padded, &receipt, &found, Some(&pending_project)),
+            want
+        );
+        let mut stale_version = found.clone();
+        stale_version.version = 2;
+        let mut moved_status = found.clone();
+        moved_status.status = "accepted".to_owned();
+        let mut foreign = found.clone();
+        foreign.id = "project-handoff-other".to_owned();
+        let mut foreign_project = found.clone();
+        foreign_project.project_id = "project-2".to_owned();
+        let mut changed_snapshot = found.clone();
+        changed_snapshot.snapshot_sha256 = "b".repeat(64);
+        let mut changed_recipient = found.clone();
+        changed_recipient.recipient_id = "user-3".to_owned();
+        let mut self_recipient = found.clone();
+        self_recipient.recipient_id = "user-1".to_owned();
+        let mut wrong_preparer = found.clone();
+        wrong_preparer.prepared_by = "user-9".to_owned();
+        let mut unstamped = found.clone();
+        unstamped.prepared_at = 0;
+        let mut changed_evidence = found.clone();
+        changed_evidence.evidence = "Other evidence.".to_owned();
+        let mut stale_source = found.clone();
+        stale_source.source_project_version = 4;
+        let mut already_decided = found.clone();
+        already_decided.status = "accepted".to_owned();
+        already_decided.version = 2;
+        already_decided.decided_by = "user-2".to_owned();
+        already_decided.decided_at = Some(2);
+        already_decided.decision_reason = "Accepted after review.".to_owned();
+        for row in [&stale_version, &moved_status, &foreign, &foreign_project, &changed_snapshot, &changed_recipient, &self_recipient, &wrong_preparer, &unstamped, &changed_evidence, &stale_source, &already_decided] {
+            assert_eq!(
+                handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &receipt, row, Some(&pending_project)),
+                None
+            );
+        }
+        let mut stale_receipt = receipt.clone();
+        stale_receipt.version = 5;
+        let mut moved_receipt = receipt.clone();
+        moved_receipt.state = "active".to_owned();
+        let mut foreign_receipt = receipt.clone();
+        foreign_receipt.handoff_id = "project-handoff-other".to_owned();
+        let stale_project = proj("handoff_pending", 5);
+        let moved_project = proj("active", 6);
+        let mut foreign_owner_project = pending_project.clone();
+        foreign_owner_project.owner = "user-9".to_owned();
+        let mut owner_recipient = draft.clone();
+        owner_recipient.recipient_id = "user-1".to_owned();
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &stale_receipt, &found, Some(&pending_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &moved_receipt, &found, Some(&pending_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &foreign_receipt, &found, Some(&pending_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", None, &draft, &receipt, &found, Some(&pending_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-9"), &draft, &receipt, &found, Some(&pending_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &owner_recipient, &receipt, &found, Some(&pending_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &receipt, &found, None),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &receipt, &found, Some(&stale_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &receipt, &found, Some(&moved_project)),
+            None
+        );
+        assert_eq!(
+            handoff_prepare_readback_line("project-1", Some("user-1"), &draft, &receipt, &found, Some(&foreign_owner_project)),
+            None
         );
     }
 
@@ -18204,72 +19947,70 @@ mod tests {
         done.due_at = 1_772_323_200_000;
         done.owner_user_id = "user-2".to_owned();
         done.depends_on = vec!["Site prep".to_owned()];
+        done.depends_on_ids = vec!["milestone-0".to_owned()];
+        done.ordinal_position = 2;
         let page = MilestonePage {
             items: vec![prior.clone(), done.clone()],
         };
-        let titles = vec!["Site prep".to_owned()];
-        assert_eq!(
-            dependency_titles(&page.items, &["milestone-0".to_owned()]),
-            Some(vec!["Site prep".to_owned()])
-        );
-        assert_eq!(dependency_titles(&page.items, &["ghost".to_owned()]), None);
+        let ids = vec!["milestone-0".to_owned()];
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", " Pour slab ",
-                " Ground floor ", "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+                " Ground floor ", "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &page,
             )
             .as_deref(),
-            Some("Milestone milestone-1 is now planned (version 1). Prerequisites: Site prep.")
+            Some("Milestone milestone-1 is now planned (version 1), placed at top level at order 2. Prerequisites: Site prep.")
         );
         let mut blocked = done.clone();
         blocked.blocked_by = vec!["Site prep".to_owned()];
         let blocked_page = MilestonePage {
-            items: vec![blocked],
+            items: vec![prior.clone(), blocked],
         };
         assert!(milestone_placed_readback_line(
             "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-            "user-2", "2026-03-01T00:00:00Z", &titles, &blocked_page,
+            "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &blocked_page,
         )
         .is_some());
         let mut revised = done.clone();
         revised.state = "in_progress".to_owned();
         revised.version = 3;
         let revised_page = MilestonePage {
-            items: vec![revised],
+            items: vec![prior.clone(), revised],
         };
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 3, 3, "in_progress", "Pour slab",
-                "Ground floor", "user-2", "2026-03-01T00:00:00Z", &titles, &revised_page,
+                "Ground floor", "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &revised_page,
             )
             .as_deref(),
-            Some("Milestone milestone-1 is now in_progress (version 3). Prerequisites: Site prep.")
+            Some("Milestone milestone-1 is now in_progress (version 3), placed at top level at order 2. Prerequisites: Site prep.")
         );
         let mut bare = done.clone();
         bare.depends_on = Vec::new();
+        bare.depends_on_ids = Vec::new();
         let bare_page = MilestonePage {
             items: vec![bare],
         };
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &[], &bare_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &[], &bare_page,
             )
             .as_deref(),
-            Some("Milestone milestone-1 is now planned (version 1). No prerequisites are recorded.")
+            Some("Milestone milestone-1 is now planned (version 1), placed at top level at order 2. No prerequisites are recorded.")
         );
         let mut frac = done.clone();
         frac.due_at = 1_772_323_200_500;
         let frac_page = MilestonePage {
-            items: vec![frac],
+            items: vec![prior.clone(), frac],
         };
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00.500Z", &titles, &frac_page,
+                "user-2", "2026-03-01T00:00:00.500Z", None, 2, &ids, &frac_page,
             )
             .as_deref(),
-            Some("Milestone milestone-1 is now planned (version 1). Prerequisites: Site prep.")
+            Some("Milestone milestone-1 is now planned (version 1), placed at top level at order 2. Prerequisites: Site prep.")
         );
         let mut stale = done.clone();
         stale.version = 2;
@@ -18287,96 +20028,183 @@ mod tests {
         let mut ghost_blocked = done.clone();
         ghost_blocked.blocked_by = vec!["Ghost".to_owned()];
         let ghost_page = MilestonePage {
-            items: vec![ghost_blocked],
+            items: vec![prior.clone(), ghost_blocked],
         };
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 3, 2, "in_progress", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &revised_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &revised_page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 2, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &stale_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &stale_page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &revised_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &revised_page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &foreign_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &foreign_page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &duplicate_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &duplicate_page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &ghost_page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &ghost_page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour walls", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-9", "2026-03-01T00:00:00Z", &titles, &page,
+                "user-9", "2026-03-01T00:00:00Z", None, 2, &ids, &page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-02T00:00:00Z", &titles, &page,
+                "user-2", "2026-03-02T00:00:00Z", None, 2, &ids, &page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &[], &page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &[], &page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor", "user-2",
-                "2026-03-01T00:00:00Z", &titles, &page,
+                "2026-03-01T00:00:00Z", None, 2, &ids, &page,
             ),
             None
         );
         assert_eq!(
             milestone_placed_readback_line(
                 "project-1", "milestone-1", 1, 1, "completed", "Pour slab", "Ground floor",
-                "user-2", "2026-03-01T00:00:00Z", &titles, &page,
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &page,
+            ),
+            None
+        );
+        let mut placed = done.clone();
+        placed.parent_milestone_id = Some("milestone-0".to_owned());
+        let placed_page = MilestonePage {
+            items: vec![prior.clone(), placed],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", Some("milestone-0"), 2, &ids, &placed_page,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now planned (version 1), placed under Site prep at order 2. Prerequisites: Site prep.")
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", Some("milestone-0"), 2, &ids, &page,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", None, 3, &ids, &page,
+            ),
+            None
+        );
+        let mut renamed_prior = prior.clone();
+        renamed_prior.title = "Site preparation".to_owned();
+        let mut renamed_done = done.clone();
+        renamed_done.depends_on = vec!["Site preparation".to_owned()];
+        let renamed_page = MilestonePage {
+            items: vec![renamed_prior, renamed_done],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &renamed_page,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now planned (version 1), placed at top level at order 2. Prerequisites: Site preparation.")
+        );
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", None, 2,
+                &["ghost".to_owned()], &page,
+            ),
+            None
+        );
+        let mut foreign_prior = prior.clone();
+        foreign_prior.project_id = "project-2".to_owned();
+        let foreign_dep_page = MilestonePage {
+            items: vec![foreign_prior, done.clone()],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &foreign_dep_page,
+            ),
+            None
+        );
+        let mut cancelled_prior = prior.clone();
+        cancelled_prior.state = "cancelled".to_owned();
+        let cancelled_dep_page = MilestonePage {
+            items: vec![cancelled_prior, done.clone()],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &cancelled_dep_page,
+            ),
+            None
+        );
+        let mut duplicated = done.clone();
+        duplicated.depends_on_ids = vec!["milestone-0".to_owned(), "milestone-0".to_owned()];
+        duplicated.depends_on = vec!["Site prep".to_owned(), "Site prep".to_owned()];
+        let duplicated_dep_page = MilestonePage {
+            items: vec![prior.clone(), duplicated],
+        };
+        assert_eq!(
+            milestone_placed_readback_line(
+                "project-1", "milestone-1", 1, 1, "planned", "Pour slab", "Ground floor",
+                "user-2", "2026-03-01T00:00:00Z", None, 2, &ids, &duplicated_dep_page,
             ),
             None
         );
@@ -18420,6 +20248,294 @@ mod tests {
             can_review: true,
             is_creator: false,
         }
+    }
+
+    #[test]
+    fn milestone_move_readback_line_confirms_only_the_saved_move() {
+        let mut parent = mile("planned", 1);
+        parent.id = "milestone-0".to_owned();
+        parent.title = "Site prep".to_owned();
+        let moved = mile("planned", 2);
+        let totals = crate::port::GraphTotals {
+            approved_minutes: 0,
+            cost_by_currency: Vec::new(),
+        };
+        let graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: vec![
+                GraphPackage {
+                    milestone: parent.clone(),
+                    wbs: "1".to_owned(),
+                    depth: 0,
+                    tasks: Vec::new(),
+                    approved_minutes: 0,
+                    cost_by_currency: Vec::new(),
+                },
+                GraphPackage {
+                    milestone: moved.clone(),
+                    wbs: "1.2".to_owned(),
+                    depth: 1,
+                    tasks: Vec::new(),
+                    approved_minutes: 0,
+                    cost_by_currency: Vec::new(),
+                },
+            ],
+            tasks: Vec::new(),
+            actuals: Vec::new(),
+            edges: vec![crate::port::GraphEdge {
+                from: "milestone-0".to_owned(),
+                to: "milestone-1".to_owned(),
+                kind: "contains".to_owned(),
+            }],
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: totals.clone(),
+        };
+        let wbs = Wbs {
+            project: proj("active", 1),
+            milestones: vec![parent.clone(), moved.clone()],
+        };
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(Some("milestone-0")),
+                &graph,
+                &wbs,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now work package 1.2 under milestone-0 (version 2).")
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &graph, &wbs,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now work package 1.2 (version 2).")
+        );
+        let top_graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: vec![
+                GraphPackage {
+                    milestone: parent.clone(),
+                    wbs: "1".to_owned(),
+                    depth: 0,
+                    tasks: Vec::new(),
+                    approved_minutes: 0,
+                    cost_by_currency: Vec::new(),
+                },
+                GraphPackage {
+                    milestone: moved.clone(),
+                    wbs: "2".to_owned(),
+                    depth: 0,
+                    tasks: Vec::new(),
+                    approved_minutes: 0,
+                    cost_by_currency: Vec::new(),
+                },
+            ],
+            tasks: Vec::new(),
+            actuals: Vec::new(),
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: totals.clone(),
+        };
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(None),
+                &top_graph,
+                &wbs,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now top-level work package 2 (version 2).")
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(Some("milestone-0")),
+                &top_graph,
+                &wbs,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", Some(None), &graph, &wbs,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(Some("milestone-9")),
+                &graph,
+                &wbs,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 3, "planned", None, &graph, &wbs,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "in_progress", None, &graph, &wbs,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line("", "milestone-1", 2, "planned", None, &graph, &wbs),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 0, "planned", None, &graph, &wbs,
+            ),
+            None
+        );
+        let mut duplicate_graph = graph.clone();
+        duplicate_graph.packages.push(graph.packages[1].clone());
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &duplicate_graph, &wbs,
+            ),
+            None
+        );
+        let mut duplicate_code = graph.clone();
+        duplicate_code.packages[0].wbs = "1.2".to_owned();
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(Some("milestone-0")),
+                &duplicate_code,
+                &wbs,
+            ),
+            None
+        );
+        let mut bad_tail = graph.clone();
+        bad_tail.packages[1].wbs = "1.02".to_owned();
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &bad_tail, &wbs,
+            ),
+            None
+        );
+        let mut bad_depth = graph.clone();
+        bad_depth.packages[1].depth = 0;
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &bad_depth, &wbs,
+            ),
+            None
+        );
+        let mut missing_edge = graph.clone();
+        missing_edge.edges.clear();
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(Some("milestone-0")),
+                &missing_edge,
+                &wbs,
+            ),
+            None
+        );
+        let mut extra_edge = graph.clone();
+        extra_edge.edges.push(crate::port::GraphEdge {
+            from: "milestone-9".to_owned(),
+            to: "milestone-1".to_owned(),
+            kind: "contains".to_owned(),
+        });
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1",
+                "milestone-1",
+                2,
+                "planned",
+                Some(Some("milestone-0")),
+                &extra_edge,
+                &wbs,
+            ),
+            None
+        );
+        let mut stale_graph = graph.clone();
+        stale_graph.packages[1].milestone.version = 1;
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &stale_graph, &wbs,
+            ),
+            None
+        );
+        let mut foreign_graph = graph.clone();
+        foreign_graph.project.id = "project-2".to_owned();
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &foreign_graph, &wbs,
+            ),
+            None
+        );
+        let mut stale_wbs = wbs.clone();
+        stale_wbs.milestones[1].version = 1;
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &graph, &stale_wbs,
+            ),
+            None
+        );
+        let missing_wbs = Wbs {
+            project: proj("active", 1),
+            milestones: vec![parent.clone()],
+        };
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &graph, &missing_wbs,
+            ),
+            None
+        );
+        let mut duplicate_wbs = wbs.clone();
+        duplicate_wbs.milestones.push(moved.clone());
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &graph, &duplicate_wbs,
+            ),
+            None
+        );
+        let mut foreign_wbs = wbs.clone();
+        foreign_wbs.project.id = "project-2".to_owned();
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &graph, &foreign_wbs,
+            ),
+            None
+        );
+        assert_eq!(
+            milestone_move_readback_line(
+                "project-1", "milestone-1", 2, "planned", None, &top_graph, &wbs,
+            )
+            .as_deref(),
+            Some("Milestone milestone-1 is now work package 2 (version 2).")
+        );
     }
 
     #[test]
@@ -18499,6 +20615,167 @@ mod tests {
         assert_eq!(
             save_work_log_draft("", "2026-01-14", "480", &key).expect_err("missing project"),
             "Reload the project and try again."
+        );
+    }
+
+    #[test]
+    fn work_log_save_readback_line_confirms_only_the_recorded_save() {
+        let key = work_log_key("0123456789abcdef0123456789abcdef");
+        let draft = save_work_log_draft("project-1", "2026-01-14", " 480 ", &key).expect("draft");
+        let receipt = crate::port::WorkLogReceipt {
+            id: format!("project-time-{key}"),
+            version: 1,
+            state: "submitted".to_owned(),
+        };
+        let mut saved = log("submitted", 1, true, false);
+        saved.id = receipt.id.clone();
+        let page = WorkLogPage {
+            items: vec![saved.clone()],
+        };
+        assert_eq!(
+            work_log_save_readback_line(&draft, &receipt, None, &page),
+            Some(format!(
+                "Recorded time entry for project project-1: entry {} is submitted (version 1).",
+                receipt.id
+            ))
+        );
+        let prior = log("rejected", 2, true, false);
+        let revise_key = work_log_key("fedcba9876543210fedcba9876543210");
+        let revise_draft =
+            revise_work_log_draft("project-1", &prior, "600", &revise_key).expect("revise draft");
+        let revise_receipt = crate::port::WorkLogReceipt {
+            id: prior.id.clone(),
+            version: 3,
+            state: "submitted".to_owned(),
+        };
+        let mut revised = log("submitted", 3, true, false);
+        revised.minutes = 600;
+        let revise_page = WorkLogPage {
+            items: vec![revised.clone()],
+        };
+        assert_eq!(
+            work_log_save_readback_line(&revise_draft, &revise_receipt, Some(&prior), &revise_page),
+            Some(
+                "Recorded time entry for project project-1: entry log-1 is submitted (version 3)."
+                    .to_owned()
+            )
+        );
+        let mut stale = saved.clone();
+        stale.version = 2;
+        let mut moved = saved.clone();
+        moved.state = "approved".to_owned();
+        let mut foreign = saved.clone();
+        foreign.project_id = "project-2".to_owned();
+        let mut changed_minutes = saved.clone();
+        changed_minutes.minutes = 481;
+        let mut changed_date = saved.clone();
+        changed_date.work_date = "2026-01-15".to_owned();
+        let mut not_actor = saved.clone();
+        not_actor.is_actor = false;
+        let mut reviewed = saved.clone();
+        reviewed.reviewed_by = "user-1".to_owned();
+        let mut rejected = saved.clone();
+        rejected.rejection_reason = "Wrong day".to_owned();
+        for item in [
+            stale,
+            moved,
+            foreign,
+            changed_minutes,
+            changed_date,
+            not_actor,
+            reviewed,
+            rejected,
+        ] {
+            let refused = WorkLogPage { items: vec![item] };
+            assert_eq!(
+                work_log_save_readback_line(&draft, &receipt, None, &refused),
+                None
+            );
+        }
+        let duplicate = WorkLogPage {
+            items: vec![saved.clone(), saved.clone()],
+        };
+        assert_eq!(
+            work_log_save_readback_line(&draft, &receipt, None, &duplicate),
+            None
+        );
+        assert_eq!(
+            work_log_save_readback_line(
+                &draft,
+                &receipt,
+                None,
+                &WorkLogPage { items: Vec::new() }
+            ),
+            None
+        );
+        for bad_receipt in [
+            crate::port::WorkLogReceipt {
+                id: "project-time-other".to_owned(),
+                version: 1,
+                state: "submitted".to_owned(),
+            },
+            crate::port::WorkLogReceipt {
+                id: receipt.id.clone(),
+                version: 2,
+                state: "submitted".to_owned(),
+            },
+            crate::port::WorkLogReceipt {
+                id: receipt.id.clone(),
+                version: 1,
+                state: "approved".to_owned(),
+            },
+        ] {
+            assert_eq!(
+                work_log_save_readback_line(&draft, &bad_receipt, None, &page),
+                None
+            );
+        }
+        assert_eq!(
+            work_log_save_readback_line(&draft, &receipt, Some(&prior), &page),
+            None
+        );
+        assert_eq!(
+            work_log_save_readback_line(&revise_draft, &revise_receipt, None, &revise_page),
+            None
+        );
+        let mut other_user = revised.clone();
+        other_user.user_id = "user-9".to_owned();
+        assert_eq!(
+            work_log_save_readback_line(
+                &revise_draft,
+                &revise_receipt,
+                Some(&prior),
+                &WorkLogPage {
+                    items: vec![other_user]
+                }
+            ),
+            None
+        );
+        for blocked_prior in [
+            log("submitted", 2, true, false),
+            log("approved", 2, true, false),
+            log("rejected", 2, false, true),
+        ] {
+            assert_eq!(
+                work_log_save_readback_line(
+                    &revise_draft,
+                    &revise_receipt,
+                    Some(&blocked_prior),
+                    &revise_page
+                ),
+                None
+            );
+        }
+        let mut moved_prior = prior.clone();
+        moved_prior.version = 5;
+        assert_eq!(
+            work_log_save_readback_line(
+                &revise_draft,
+                &revise_receipt,
+                Some(&moved_prior),
+                &revise_page
+            ),
+            None
         );
     }
 
@@ -18780,6 +21057,40 @@ mod tests {
     }
 
     #[test]
+    fn cost_revise_display_line_wires_project_version_and_currency_precision() {
+        let mut own = alloc("150");
+        own.state = "rejected".to_owned();
+        own.is_creator = true;
+        own.version = 2;
+        assert_eq!(
+            cost_revise_display_line("project-1", 7, &own),
+            Some(
+                "Amount 150.00 THB · Project version 7 · Version 2 · Only your own rejected allocation can be revised. The server re-checks state, version and the remaining balance."
+                    .to_owned()
+            )
+        );
+        own.amount = "45.5".to_owned();
+        assert_eq!(
+            cost_revise_display_line("project-1", 7, &own)
+                .map(|line| line.contains("45.50 THB")),
+            Some(true)
+        );
+        own.amount = "1.005".to_owned();
+        assert_eq!(cost_revise_display_line("project-1", 7, &own), None);
+        own.amount = "0".to_owned();
+        assert_eq!(cost_revise_display_line("project-1", 7, &own), None);
+        own.amount = "150.00".to_owned();
+        assert_eq!(cost_revise_display_line("project-1", 0, &own), None);
+        assert_eq!(cost_revise_display_line("project-1", -1, &own), None);
+        assert_eq!(cost_revise_display_line("project-2", 7, &own), None);
+        own.currency = String::new();
+        assert_eq!(cost_revise_display_line("project-1", 7, &own), None);
+        own.currency = "THB".to_owned();
+        own.state = "draft".to_owned();
+        assert_eq!(cost_revise_display_line("project-1", 7, &own), None);
+    }
+
+    #[test]
     fn cost_commit_readback_line_confirms_only_the_saved_commitment() {
         let key = create_cost_key("0123456789abcdef0123456789abcdef");
         let before_source = source("9000", "90");
@@ -18938,6 +21249,81 @@ mod tests {
             cost_commit_readback_line("", None, Some(&before_source), &draft, &receipt, &saved, Some(&after_source)),
             None
         );
+    }
+
+
+    #[test]
+    fn cost_decide_readback_line_confirms_only_the_recorded_decision() {
+        let before = alloc("150.00");
+        let approved_receipt = DecideCostReceipt {
+            id: "alloc-1".to_owned(),
+            version: 2,
+            state: "approved".to_owned(),
+        };
+        let mut approved = before.clone();
+        approved.state = "approved".to_owned();
+        approved.version = 2;
+        approved.approved_by = "user-9".to_owned();
+        assert_eq!(
+            cost_decide_readback_line("project-1", &before, &approved_receipt, &approved).as_deref(),
+            Some("Recorded cost decision for project project-1: JV-7 THB 150.00 is approved.")
+        );
+        let rejected_receipt = DecideCostReceipt {
+            id: "alloc-1".to_owned(),
+            version: 2,
+            state: "rejected".to_owned(),
+        };
+        let mut rejected = before.clone();
+        rejected.state = "rejected".to_owned();
+        rejected.version = 2;
+        rejected.rejection_reason = "Please correct this allocation.".to_owned();
+        assert_eq!(
+            cost_decide_readback_line("project-1", &before, &rejected_receipt, &rejected).as_deref(),
+            Some("Recorded cost decision for project project-1: JV-7 THB 150.00 is rejected.")
+        );
+        let mut stale = approved.clone();
+        stale.version = 3;
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &stale), None);
+        let mut moved = approved.clone();
+        moved.state = "draft".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &moved), None);
+        let mut foreign = approved.clone();
+        foreign.id = "alloc-2".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &foreign), None);
+        let mut other_project = approved.clone();
+        other_project.project_id = "project-2".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &other_project), None);
+        let mut changed_amount = approved.clone();
+        changed_amount.amount = "151.00".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &changed_amount), None);
+        let mut changed_currency = approved.clone();
+        changed_currency.currency = "USD".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &changed_currency), None);
+        let mut changed_line = approved.clone();
+        changed_line.journal_line_id = "line-2".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &changed_line), None);
+        let mut changed_journal = approved.clone();
+        changed_journal.journal_number = "JV-8".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &changed_journal), None);
+        let mut unposted = approved.clone();
+        unposted.journal_status = "reversed".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &unposted), None);
+        let mut no_approver = approved.clone();
+        no_approver.approved_by = String::new();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &no_approver), None);
+        let mut self_approved = approved.clone();
+        self_approved.approved_by = "user-2".to_owned();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &approved_receipt, &self_approved), None);
+        let mut no_reason = rejected.clone();
+        no_reason.rejection_reason = String::new();
+        assert_eq!(cost_decide_readback_line("project-1", &before, &rejected_receipt, &no_reason), None);
+        assert_eq!(cost_decide_readback_line("", &before, &approved_receipt, &approved), None);
+        let wrong_receipt = DecideCostReceipt {
+            id: "alloc-2".to_owned(),
+            version: 2,
+            state: "approved".to_owned(),
+        };
+        assert_eq!(cost_decide_readback_line("project-1", &before, &wrong_receipt, &approved), None);
     }
 
     #[test]
