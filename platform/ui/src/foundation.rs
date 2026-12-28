@@ -30630,6 +30630,7 @@ enum AppsLink {
     Handbook(String),
     Executive(String),
     Plan(String),
+    StaffTasks,
     StaffTask(String),
 }
 
@@ -30696,7 +30697,25 @@ fn apps_staff_task_entry(slug: &str, raw: &str) -> AppsEntry {
         None => (head, None),
     };
     let parts: Vec<&str> = path.split('/').collect();
-    if parts.len() < 4 || parts[1] != "holdings" || parts[3] != "projects-routines" {
+    if parts.len() < 4 || parts[1] != "holdings" {
+        return AppsEntry::Nav;
+    }
+    if parts[3] == "staff-tasks" {
+        if slug.is_empty() || pct_decode(parts[2]).as_deref() != Some(slug) {
+            return AppsEntry::Unavailable;
+        }
+        if query.is_some()
+            || !crate::front_access::valid_return_path(raw)
+            || apps_staff_task_secret_present(raw)
+        {
+            return AppsEntry::Unavailable;
+        }
+        if parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()) {
+            return AppsEntry::Link(AppsLink::StaffTasks);
+        }
+        return AppsEntry::Unavailable;
+    }
+    if parts[3] != "projects-routines" {
         return AppsEntry::Nav;
     }
     if slug.is_empty() || pct_decode(parts[2]).as_deref() != Some(slug) {
@@ -31049,6 +31068,41 @@ fn apps_entry_staff_task_links_fail_closed_without_nav_bypass() {
             "northstar",
             Some("/holdings/acme/projects-routines/tasks/t1".to_owned())
         ),
+        AppsEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_opens_staff_tasks_from_legacy_holdings_link_and_fails_closed() {
+    for raw in [
+        "/holdings/acme/staff-tasks".to_owned(),
+        "/holdings/acme/staff-tasks/".to_owned(),
+        "/holdings/%61cme/staff-tasks".to_owned(),
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.clone())),
+            AppsEntry::Link(AppsLink::StaffTasks),
+            "legacy staff tasks link must open the list: {raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/staff-tasks".to_owned(),
+        "/holdings/acme/staff-tasks/t1".to_owned(),
+        "/holdings/acme/staff-tasks//".to_owned(),
+        "/holdings/acme/staff-tasks?queue=all".to_owned(),
+        "/holdings/acme/staff-tasks?q=x".to_owned(),
+        "/holdings/acme/staff-tasks?token=x".to_owned(),
+        "/holdings/acme/staff-tasks?companyId=co-other".to_owned(),
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.clone())),
+            AppsEntry::Unavailable,
+            "denied staff tasks link must fail closed, never Nav: {raw}"
+        );
+    }
+    assert_eq!(
+        apps_entry("", Some("/holdings/acme/staff-tasks".to_owned())),
         AppsEntry::Unavailable
     );
 }
@@ -31950,6 +32004,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
         AppsEntry::Link(AppsLink::Handbook(_)) => Some(AppsScreen::HandbookRecord),
         AppsEntry::Link(AppsLink::Executive(_)) => Some(AppsScreen::ExecutiveRecord),
         AppsEntry::Link(AppsLink::Plan(_)) => Some(AppsScreen::DailyPlan),
+        AppsEntry::Link(AppsLink::StaffTasks) => Some(AppsScreen::StaffTasks),
         AppsEntry::Link(AppsLink::StaffTask(_)) => Some(AppsScreen::StaffTaskRecord),
         AppsEntry::Nav | AppsEntry::Unavailable => None,
     };

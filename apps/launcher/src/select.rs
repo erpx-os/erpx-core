@@ -1160,6 +1160,8 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
         Some(Product::Customer)
     } else if raw.as_deref().is_some_and(crate::support::entry_path) {
         Some(Product::Support)
+    } else if raw.as_deref().is_some_and(crate::legal::entry_path) {
+        Some(Product::Legal)
     } else if path.is_some_and(|path| {
         raw.as_deref()
             .is_some_and(|raw| sales_duplicate_entry_path(path, raw))
@@ -3731,6 +3733,75 @@ mod tests {
                 "{search} {path}"
             );
         }
+    }
+
+    #[test]
+    fn legal_envelope_family_deep_link_selects_legal_behind_host_gate() {
+        let host = Some("acme.jesadakorn.com");
+        for (search, path) in [
+            ("", "/legal/acme/contract/c1/documents"),
+            ("", "/legal/acme/contract/c1/activity"),
+            ("?section=documents", "/legal/acme/contract/c1"),
+            ("?recordSection=activity", "/legal/acme/contract/c1"),
+            ("", "/holdings/acme/services/legal/contract/c1/documents"),
+            (
+                "",
+                "/holdings/acme/@record/services/legal/contract/c1/activity",
+            ),
+            ("?record=c1&kind=contract&section=documents", "/legal/acme"),
+            (
+                "?record=c1&kind=contract&section=documents",
+                "/holdings/acme/services/legal",
+            ),
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some(path), host),
+                Selection::Product(Product::Legal),
+                "{search} {path}"
+            );
+        }
+        for (search, path) in [
+            ("", "/legal/acme/contract/c1/overview"),
+            ("", "/legal/acme/contract/c1/holds"),
+            ("", "/legal/acme/contract/c1"),
+            ("?section=overview", "/legal/acme/contract/c1"),
+            (
+                "?section=documents&section=documents",
+                "/legal/acme/contract/c1",
+            ),
+            ("?recordSection=%zz", "/legal/acme/contract/c1/documents"),
+            ("", "/holdings/acme/services/legal/contract/c1/holds"),
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some(path), host),
+                Selection::None,
+                "{search} {path}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=finance",
+                Some("/legal/acme/contract/c1/documents"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "",
+                Some("/legal/acme/contract/c1/documents"),
+                Some("evil.example")
+            ),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=legal",
+                Some("/legal/acme/contract/c1/documents"),
+                host
+            ),
+            Selection::Product(Product::Legal)
+        );
     }
 
     #[test]

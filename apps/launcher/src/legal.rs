@@ -553,6 +553,22 @@ fn canonical_entry(path: &str, slug: &str, raw: &str) -> Entry {
     }
 }
 
+#[allow(dead_code)]
+pub(crate) fn entry_path(raw: &str) -> bool {
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let slug = match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "legal", slug, ..] | ["", "holdings", slug, ..] => *slug,
+        _ => return false,
+    };
+    if !scope_segment_ok(slug) {
+        return false;
+    }
+    matches!(
+        entry_for(slug, Some(raw.to_owned())),
+        Entry::Link(Link::Section(_, _, "documents" | "activity"))
+    )
+}
+
 fn launch_path_ok(path: &str) -> bool {
     matches!(path, "/launch" | "/dom/launch" | "/blitz/launch")
 }
@@ -1966,7 +1982,7 @@ pub fn LegalStandalone() -> Element {
 mod tests {
     use super::{
         Entry, FollowNav, Gate, Link, Screen, account_login_href, clean_id, drawer_for,
-        drawer_next, drawer_screen, entry_for, follow, gate, launch_company, login_expired,
+        drawer_next, drawer_screen, entry_for, entry_path, follow, gate, launch_company, login_expired,
         login_next, login_path, lookup_ready, port_key, section_link_ok, section_query,
         tenant_key,
     };
@@ -5626,6 +5642,61 @@ mod tests {
         assert!(mount.contains(
             "KindsView { port: view.clone(), slug: slug.clone(), kind: kind_now }"
         ));
+    }
+
+    #[test]
+    fn legal_envelope_family_entry_path_selects_documents_and_activity_only() {
+        for raw in [
+            "/legal/acme/contract/c1/documents",
+            "/legal/acme/contract/c1/activity",
+            "/legal/acme/contract/c1?section=documents",
+            "/legal/acme/contract/c1?recordSection=activity",
+            "/legal/acme/request/r1/documents",
+            "/legal/acme?record=c1&kind=contract&section=documents",
+            "/legal/acme?record=c1&kind=contract&recordSection=activity",
+            "/holdings/acme/services/legal/contract/c1/documents",
+            "/holdings/acme/@record/services/legal/contract/c1/activity",
+            "/holdings/acme/branches/main/departments/ops/services/legal/contract/c1/documents?section=documents",
+            "/holdings/acme/services/legal?record=c1&kind=contract&section=activity",
+            "/legal/acme/req%75est/r%31/d%6Fcum%65nts",
+            "/holdings/other/services/legal/contract/c1/documents",
+        ] {
+            assert!(entry_path(raw), "{raw}");
+        }
+        for raw in [
+            "/legal/acme/contract/c1",
+            "/legal/acme/contract/c1/overview",
+            "/legal/acme/contract/c1/holds",
+            "/legal/acme/contract/c1/bogus",
+            "/legal/acme/contract/c1/documents/extra",
+            "/legal/acme/contract/has%20space/documents",
+            "/legal/acme/bogus/c1/documents",
+            "/legal/acme/citations/c9/documents",
+            "/legal/acme/contract/c1/documents?section=activity",
+            "/legal/acme/contract/c1?section=documents&section=documents",
+            "/legal/acme?record=c1&kind=contract&section=overview",
+            "/legal/acme?record=c1&kind=bogus&section=documents",
+            "/holdings/acme/services/legal/contract/c1",
+            "/holdings/acme/services/legal/contract/c1/holds",
+            "/holdings/acme/bogus/services/legal/contract/c1/documents",
+            "/legal/acme/contract/c1/documents?recordSection=%zz",
+        ] {
+            assert!(!entry_path(raw), "{raw}");
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/other/services/legal/contract/c1/documents".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/legal/acme/contract/c1/documents".to_owned())
+            ),
+            Entry::Link(Link::Section("contract", "c1".to_owned(), "documents"))
+        );
     }
 
     #[test]

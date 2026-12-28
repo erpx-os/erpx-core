@@ -364,6 +364,7 @@ enum Link {
     Handbook(String),
     Executive(String, &'static str),
     Plan(String),
+    StaffTasks,
     StaffTask(String),
 }
 
@@ -563,6 +564,30 @@ fn staff_task_entry(slug: &str, raw: &str) -> Entry {
     Entry::Link(Link::StaffTask(id))
 }
 
+fn staff_tasks_entry(slug: &str, raw: &str) -> Entry {
+    let head = raw.split('#').next().unwrap_or_default();
+    if head.contains('?') {
+        return Entry::Unavailable;
+    }
+    let parts: Vec<&str> = head.split('/').collect();
+    if parts.len() < 4 || parts[1] != "holdings" || parts[3] != "staff-tasks" {
+        return Entry::Nav;
+    }
+    if slug.is_empty() || staff_pct_decode(parts[2]).as_deref() != Some(slug) {
+        return Entry::Unavailable;
+    }
+    if authority_param_present(raw)
+        || staff_task_secret_present(raw)
+        || !erpx_ui::valid_return_path(raw)
+    {
+        return Entry::Unavailable;
+    }
+    if parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()) {
+        return Entry::Link(Link::StaffTasks);
+    }
+    Entry::Unavailable
+}
+
 fn executive_report_entry(slug: &str, raw: &str) -> Entry {
     let head = raw.split('#').next().unwrap_or_default();
     let (path, query) = match head.split_once('?') {
@@ -664,6 +689,11 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return Entry::Link(Link::Post(id.to_owned()));
     }
     if holding_parts.get(1) == Some(&"holdings")
+        && holding_parts.get(3) == Some(&"staff-tasks")
+    {
+        return staff_tasks_entry(slug, &raw);
+    }
+    if holding_parts.get(1) == Some(&"holdings")
         && holding_parts.get(3) == Some(&"projects-routines")
     {
         return staff_task_entry(slug, &raw);
@@ -736,6 +766,7 @@ fn link_screen(link: &Link) -> Screen {
         Link::Handbook(_) => Screen::HandbookRecord,
         Link::Executive(..) => Screen::ExecutiveRecord,
         Link::Plan(_) => Screen::DailyPlan,
+        Link::StaffTasks => Screen::StaffTasks,
         Link::StaffTask(_) => Screen::StaffTaskRecord,
     }
 }
@@ -1694,7 +1725,10 @@ fn supplementary_entries(
             || authority_param_present(&href)
             || core_ids.contains(id.as_str())
             || core_hrefs.contains(&href)
-            || !matches!(entry, Entry::Nav | Entry::Link(Link::StaffTask(_)))
+            || !matches!(
+                entry,
+                Entry::Nav | Entry::Link(Link::StaffTask(_)) | Entry::Link(Link::StaffTasks)
+            )
             || ids.contains(id.as_str())
             || hrefs.contains(&href)
         {
@@ -2053,6 +2087,7 @@ pub fn AppsStandalone() -> Element {
         Entry::Link(Link::Handbook(_)) => Screen::HandbookRecord,
         Entry::Link(Link::Executive(..)) => Screen::ExecutiveRecord,
         Entry::Link(Link::Plan(_)) => Screen::DailyPlan,
+        Entry::Link(Link::StaffTasks) => Screen::StaffTasks,
         Entry::Link(Link::StaffTask(_)) => Screen::StaffTaskRecord,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
@@ -2204,6 +2239,7 @@ pub fn AppsStandalone() -> Element {
                         staff_task_id.set(Some(id));
                     }
                     Some(Link::Posts) => {}
+                    Some(Link::StaffTasks) => {}
                     None => {}
                 }
             }
@@ -3722,6 +3758,46 @@ mod screen_tests {
         assert_eq!(
             entry_for("", Some("/holdings/acme/projects-routines/tasks/t1".to_owned())),
             Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn entry_opens_staff_tasks_from_legacy_holdings_link_and_fails_closed() {
+        for raw in [
+            "/holdings/acme/staff-tasks".to_owned(),
+            "/holdings/acme/staff-tasks/".to_owned(),
+            "/holdings/%61cme/staff-tasks".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Link(Link::StaffTasks),
+                "legacy staff tasks link must open the list: {raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/staff-tasks".to_owned(),
+            "/holdings/acme/staff-tasks/t1".to_owned(),
+            "/holdings/acme/staff-tasks//".to_owned(),
+            "/holdings/acme/staff-tasks?queue=all".to_owned(),
+            "/holdings/acme/staff-tasks?q=x".to_owned(),
+            "/holdings/acme/staff-tasks?token=x".to_owned(),
+            "/holdings/acme/staff-tasks?companyId=co-other".to_owned(),
+            "/holdings/acme/staff-tasks#?companyId=co-other".to_owned(),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "denied staff tasks link must fail closed, never Nav: {raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/holdings/acme/staff-tasks".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(link_screen(&Link::StaffTasks), Screen::StaffTasks);
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::Link(Link::StaffTasks)),
+            Some((Screen::StaffTasks, Some(Link::StaffTasks)))
         );
     }
 
