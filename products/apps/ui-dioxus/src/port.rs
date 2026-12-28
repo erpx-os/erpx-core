@@ -752,6 +752,25 @@ pub struct StaffTask {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffApprovalStep {
+    pub id: String,
+    pub ordinal: i64,
+    pub approver_user_id: String,
+    pub approver_name: Option<String>,
+    pub authority: String,
+    pub state: String,
+    pub required_role: Option<String>,
+    pub stage: Option<String>,
+    pub route_snapshot_json: Option<String>,
+    pub decided_at: Option<i64>,
+    pub decision_action: Option<String>,
+    pub decision_actor_user_id: Option<String>,
+    pub decision_actor_name: Option<String>,
+    pub decision_reason: Option<String>,
+    pub decision_created_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaffTaskDetail {
     pub task: StaffTask,
     pub permitted_actions: Vec<String>,
@@ -759,6 +778,34 @@ pub struct StaffTaskDetail {
     pub can_decide: bool,
     pub delegation_id: Option<String>,
     pub delegate_user_id: Option<String>,
+    pub approval_state: String,
+    pub approval_phase: Option<String>,
+    pub approval_blocked_reason: Option<String>,
+    pub approval_steps: Vec<StaffApprovalStep>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTaskFlowStep {
+    pub key: String,
+    pub action: String,
+    pub role: String,
+    pub team_name: String,
+    pub primary_user_id: Option<String>,
+    pub primary_name: Option<String>,
+    pub status: String,
+    pub blocker: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTaskFlow {
+    pub record_id: String,
+    pub record_version: i64,
+    pub state: String,
+    pub can_act: bool,
+    pub can_manage: bool,
+    pub blocker: Option<String>,
+    pub current: Option<StaffTaskFlowStep>,
+    pub next: Option<StaffTaskFlowStep>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1752,6 +1799,14 @@ pub trait AppsPort: Send + Sync {
         })
     }
 
+    fn get_staff_task_flow<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<StaffTaskFlow>> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff task flow is unavailable".to_owned(),
+            ))
+        })
+    }
+
     fn save_staff_task<'a>(
         &'a self,
         _input: &'a StaffSave,
@@ -2158,6 +2213,10 @@ pub trait AppsPort: Send + Sync {
         false
     }
 
+    fn staff_beta(&self) -> bool {
+        false
+    }
+
     fn in_scope(&self) -> bool {
         self.company_audience().is_some()
             || self.branch_audience().is_some()
@@ -2189,6 +2248,7 @@ pub struct HttpAppsPort<T: Transport> {
     context_user: Option<String>,
     transport: T,
     upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
+    beta: bool,
 }
 
 impl<T: Transport> HttpAppsPort<T> {
@@ -2206,6 +2266,7 @@ impl<T: Transport> HttpAppsPort<T> {
             context_user: None,
             transport,
             upload_transport: None,
+            beta: false,
         }
     }
 
@@ -2229,6 +2290,11 @@ impl<T: Transport> HttpAppsPort<T> {
         } else {
             self.context_user = None;
         }
+        self
+    }
+
+    pub fn with_beta(mut self, beta: bool) -> Self {
+        self.beta = beta;
         self
     }
 
@@ -4169,6 +4235,230 @@ fn staff_task_of(row: &Value) -> Option<StaffTask> {
     })
 }
 
+fn staff_opt_bounded_of(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) if value.trim().is_empty() => Some(None),
+        Some(Value::String(value)) if bounded_text(value, max) => Some(Some(value.clone())),
+        Some(_) => None,
+    }
+}
+
+fn staff_display_of(row: &Value, key: &str, max: usize) -> Option<Option<String>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(value)) => {
+            let text: String = value
+                .chars()
+                .take(max)
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect();
+            let text = text.trim().to_owned();
+            if text.is_empty() {
+                Some(None)
+            } else {
+                Some(Some(text))
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+fn staff_approval_step_of(row: &Value) -> Option<StaffApprovalStep> {
+    let id = id_of(row)?;
+    if id.chars().count() > 180 || id.chars().any(char::is_control) {
+        return None;
+    }
+    let ordinal = req_int(row, "ordinal")?;
+    if ordinal < 0 {
+        return None;
+    }
+    let approver_user_id = req_str(row, "approverUserId")?;
+    if approver_user_id.is_empty()
+        || approver_user_id.chars().count() > 180
+        || approver_user_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let authority = req_str(row, "authority")?;
+    if !bounded_text(&authority, 180) {
+        return None;
+    }
+    let state = req_str(row, "state")?;
+    if !bounded_text(&state, 80) {
+        return None;
+    }
+    let route_snapshot_json = match row.get("routeSnapshotJson") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.chars().count() <= 4096 => Some(value.clone()),
+        Some(_) => None,
+    };
+    let decided_at = match row.get("decidedAt") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64()?),
+        Some(_) => return None,
+    };
+    if decided_at.is_some_and(|value| value < 0) {
+        return None;
+    }
+    let (
+        decision_action,
+        decision_actor_user_id,
+        decision_actor_name,
+        decision_reason,
+        decision_created_at,
+    ) = match row.get("decision") {
+            None | Some(Value::Null) => (None, None, None, None, None),
+            Some(decision) => {
+                let action = req_str(decision, "action")?;
+                if !bounded_text(&action, 80) {
+                    return None;
+                }
+                let actor_user_id = req_str(decision, "actorUserId")?;
+                if actor_user_id.is_empty()
+                    || actor_user_id.chars().count() > 180
+                    || actor_user_id.chars().any(char::is_control)
+                {
+                    return None;
+                }
+                let created_at = req_int(decision, "createdAt")?;
+                if created_at < 0 {
+                    return None;
+                }
+                (
+                    Some(action),
+                    Some(actor_user_id),
+                    staff_display_of(decision, "actorName", 500)?,
+                    staff_display_of(decision, "reason", 500)?,
+                    Some(created_at),
+                )
+            }
+        };
+    if (decided_at.is_some() || decision_created_at.is_some())
+        && decided_at != decision_created_at
+    {
+        return None;
+    }
+    Some(StaffApprovalStep {
+        id,
+        ordinal,
+        approver_user_id,
+        approver_name: staff_display_of(row, "approverName", 500)?,
+        authority,
+        state,
+        required_role: staff_opt_bounded_of(row, "requiredRole", 180)?,
+        stage: staff_opt_bounded_of(row, "stage", 180)?,
+        route_snapshot_json,
+        decided_at,
+        decision_action,
+        decision_actor_user_id,
+        decision_actor_name,
+        decision_reason,
+        decision_created_at,
+    })
+}
+
+fn staff_approval_steps_of(approval: &Value) -> Option<Vec<StaffApprovalStep>> {
+    let raw = approval.get("steps")?.as_array()?;
+    if raw.len() > 100 {
+        return None;
+    }
+    let mut steps: Vec<StaffApprovalStep> = Vec::new();
+    for row in raw {
+        let step = staff_approval_step_of(row)?;
+        if steps.last().is_some_and(|seen: &StaffApprovalStep| seen.ordinal >= step.ordinal) {
+            return None;
+        }
+        steps.push(step);
+    }
+    Some(steps)
+}
+
+fn staff_task_flow_step_of(row: &Value) -> Option<StaffTaskFlowStep> {
+    let key = req_str(row, "key")?;
+    if !bounded_text(&key, 180) {
+        return None;
+    }
+    let action = req_str(row, "action")?;
+    if !bounded_text(&action, 300) {
+        return None;
+    }
+    let role = req_str(row, "role")?;
+    if !bounded_text(&role, 180) {
+        return None;
+    }
+    let team_name = req_str(row, "teamName")?;
+    if team_name.chars().count() > 180 || team_name.chars().any(char::is_control) {
+        return None;
+    }
+    let status = req_str(row, "status")?;
+    if !matches!(status.as_str(), "current" | "upcoming" | "recorded") {
+        return None;
+    }
+    let (primary_user_id, primary_name) = match row.get("primary") {
+        None | Some(Value::Null) => (None, None),
+        Some(primary) => {
+            let user_id = req_str(primary, "userId")?;
+            if user_id.is_empty()
+                || user_id.chars().count() > 180
+                || user_id.chars().any(char::is_control)
+            {
+                return None;
+            }
+            let name = staff_opt_bounded_of(primary, "name", 500)?;
+            (Some(user_id), name.filter(|value| !value.is_empty()))
+        }
+    };
+    Some(StaffTaskFlowStep {
+        key,
+        action,
+        role,
+        team_name,
+        primary_user_id,
+        primary_name,
+        status,
+        blocker: staff_opt_bounded_of(row, "blocker", 500)?,
+    })
+}
+
+fn staff_task_flow_of(data: &Value, want_id: &str) -> Option<StaffTaskFlow> {
+    if data.get("kind")?.as_str()? != "staff_task" || data.get("recordId")?.as_str()? != want_id {
+        return None;
+    }
+    let record_version = req_int(data, "recordVersion")?;
+    if !(0..=STAFF_MAX_VERSION).contains(&record_version) {
+        return None;
+    }
+    let state = req_str(data, "state")?;
+    if !bounded_text(&state, 80) {
+        return None;
+    }
+    let current = match data.get("current") {
+        None | Some(Value::Null) => None,
+        Some(row) => Some(staff_task_flow_step_of(row)?),
+    };
+    if current.as_ref().is_some_and(|step| step.status != "current") {
+        return None;
+    }
+    let next = match data.get("next") {
+        None | Some(Value::Null) => None,
+        Some(row) => Some(staff_task_flow_step_of(row)?),
+    };
+    if next.as_ref().is_some_and(|step| step.status == "current") {
+        return None;
+    }
+    Some(StaffTaskFlow {
+        record_id: want_id.to_owned(),
+        record_version,
+        state,
+        can_act: req_bool(data, "canAct")?,
+        can_manage: req_bool(data, "canManage")?,
+        blocker: staff_opt_bounded_of(data, "blocker", 500)?,
+        current,
+        next,
+    })
+}
+
 fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
     let task = staff_task_of(data.get("task")?)?;
     if task.id != want_id {
@@ -4199,7 +4489,15 @@ fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
         }
         permitted_actions.push(action.to_owned());
     }
-    let can_decide = data.get("approval")?.get("can_decide")?.as_bool()?;
+    let approval = data.get("approval")?;
+    let can_decide = approval.get("can_decide")?.as_bool()?;
+    let approval_state = req_str(approval, "state")?;
+    if !bounded_text(&approval_state, 80) {
+        return None;
+    }
+    let approval_phase = staff_opt_bounded_of(approval, "phase", 180)?;
+    let approval_blocked_reason = staff_opt_bounded_of(approval, "blocked_reason", 500)?;
+    let approval_steps = staff_approval_steps_of(approval)?;
     let (delegation_id, delegate_user_id) = match data.get("delegation") {
         None | Some(Value::Null) => (None, None),
         Some(row) => (
@@ -4214,6 +4512,10 @@ fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
         can_decide,
         delegation_id,
         delegate_user_id,
+        approval_state,
+        approval_phase,
+        approval_blocked_reason,
+        approval_steps,
     })
 }
 
@@ -6168,7 +6470,16 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 ContextIdentity::stamp_with_user(&self.context, self.context_user.as_deref())
             )
         };
-        ContextIdentity::stamp_with_selector(&base, &self.send_headers())
+        let stamp = ContextIdentity::stamp_with_selector(&base, &self.send_headers());
+        if self.beta {
+            format!("{stamp}|beta")
+        } else {
+            stamp
+        }
+    }
+
+    fn staff_beta(&self) -> bool {
+        self.beta
     }
 
     fn list_posts<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, PostPage> {
@@ -7538,6 +7849,21 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             staff_detail_of(&data, id)
                 .map(Some)
                 .ok_or_else(|| AppsError::Unavailable("malformed staff task".into()))
+        })
+    }
+
+    fn get_staff_task_flow<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StaffTaskFlow>> {
+        Box::pin(async move {
+            self.check_record(id, "staff task reference is required")?;
+            let suffix = format!("/flows/staff_task/{}", escape(id));
+            let reply = self.get_opt(&suffix, &["NOT_FOUND"])?;
+            let Some(reply) = reply else {
+                return Ok(None);
+            };
+            let data = data_of(&reply.body)?;
+            staff_task_flow_of(&data, id)
+                .map(Some)
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task flow".into()))
         })
     }
 
@@ -9073,6 +9399,22 @@ mod menu_tests {
         let newer = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
             .with_context(ctx2);
         assert_ne!(newer.scope_stamp(), with_ctx.scope_stamp());
+    }
+
+    #[test]
+    fn staff_beta_defaults_off_and_joins_scope_stamp() {
+        let plain = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        assert!(!plain.staff_beta());
+        assert_eq!(plain.scope_stamp(), "4:acme|0|");
+        let beta = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+            .with_beta(true);
+        assert!(beta.staff_beta());
+        assert_ne!(beta.scope_stamp(), plain.scope_stamp());
+        let still_plain =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+                .with_beta(false);
+        assert!(!still_plain.staff_beta());
+        assert_eq!(still_plain.scope_stamp(), plain.scope_stamp());
     }
 
     #[test]

@@ -3283,6 +3283,15 @@ impl Live {
             body: text[..split].to_owned(),
         })
     }
+
+    pub fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        self.send("PUT", url, headers, Some(body))
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -30630,7 +30639,7 @@ enum AppsLink {
     Handbook(String),
     Executive(String),
     Plan(String),
-    StaffTasks,
+    StaffTasks(&'static str, String, bool),
     StaffTask(String),
 }
 
@@ -30690,6 +30699,61 @@ fn apps_staff_task_secret_present(raw: &str) -> bool {
     false
 }
 
+fn apps_staff_tasks_query(query: Option<&str>) -> Option<(&'static str, String, bool)> {
+    let mut queue: Option<&'static str> = None;
+    let mut search: Option<String> = None;
+    let mut create: Option<bool> = None;
+    let mut seen_section = false;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = pct_decode(&raw_key.replace('+', " "))?;
+            let value = pct_decode(&raw_value.replace('+', " "))?;
+            match key.as_str() {
+                "queue" => {
+                    if queue.is_some() {
+                        return None;
+                    }
+                    queue = Some(match value.as_str() {
+                        "todo" => "todo",
+                        "waiting" => "waiting",
+                        "completed" => "completed",
+                        "all" => "all",
+                        _ => return None,
+                    });
+                }
+                "q" => {
+                    if search.is_some() || value.chars().any(char::is_control) {
+                        return None;
+                    }
+                    search = Some(value);
+                }
+                "new" => {
+                    if create.is_some() {
+                        return None;
+                    }
+                    create = Some(!value.is_empty());
+                }
+                "recordSection" | "section" => {
+                    if seen_section || (value != "overview" && value != "record") {
+                        return None;
+                    }
+                    seen_section = true;
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some((
+        queue.unwrap_or("all"),
+        search.unwrap_or_default(),
+        create.unwrap_or(false),
+    ))
+}
+
 fn apps_staff_task_entry(slug: &str, raw: &str) -> AppsEntry {
     let head = raw.split('#').next().unwrap_or_default();
     let (path, query) = match head.split_once('?') {
@@ -30704,14 +30768,18 @@ fn apps_staff_task_entry(slug: &str, raw: &str) -> AppsEntry {
         if slug.is_empty() || pct_decode(parts[2]).as_deref() != Some(slug) {
             return AppsEntry::Unavailable;
         }
-        if query.is_some()
-            || !crate::front_access::valid_return_path(raw)
+        if !crate::front_access::valid_return_path(raw)
             || apps_staff_task_secret_present(raw)
         {
             return AppsEntry::Unavailable;
         }
         if parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()) {
-            return AppsEntry::Link(AppsLink::StaffTasks);
+            return match apps_staff_tasks_query(query) {
+                Some((queue, search, create)) => {
+                    AppsEntry::Link(AppsLink::StaffTasks(queue, search, create))
+                }
+                None => AppsEntry::Unavailable,
+            };
         }
         return AppsEntry::Unavailable;
     }
@@ -31075,25 +31143,76 @@ fn apps_entry_staff_task_links_fail_closed_without_nav_bypass() {
 #[cfg(test)]
 #[test]
 fn apps_entry_opens_staff_tasks_from_legacy_holdings_link_and_fails_closed() {
+    assert_eq!(
+        apps_entry("acme", Some("/holdings/acme/staff-tasks".to_owned())),
+        AppsEntry::Link(AppsLink::StaffTasks("all", String::new(), false))
+    );
     for raw in [
-        "/holdings/acme/staff-tasks".to_owned(),
         "/holdings/acme/staff-tasks/".to_owned(),
         "/holdings/%61cme/staff-tasks".to_owned(),
+        "/holdings/acme/staff-tasks?queue=all".to_owned(),
+        "/holdings/acme/staff-tasks?recordSection=overview".to_owned(),
+        "/holdings/acme/staff-tasks?section=record".to_owned(),
+        "/holdings/acme/staff-tasks?new=".to_owned(),
     ] {
         assert_eq!(
             apps_entry("acme", Some(raw.clone())),
-            AppsEntry::Link(AppsLink::StaffTasks),
-            "legacy staff tasks link must open the list: {raw}"
+            AppsEntry::Link(AppsLink::StaffTasks("all", String::new(), false)),
+            "default staff tasks link must open the list: {raw}"
+        );
+    }
+    for (raw, want) in [
+        (
+            "/holdings/acme/staff-tasks?queue=todo".to_owned(),
+            ("todo", String::new(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=waiting&q=Inspect".to_owned(),
+            ("waiting", "Inspect".to_owned(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=completed&q=Dock+check".to_owned(),
+            ("completed", "Dock check".to_owned(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?q=%44ock".to_owned(),
+            ("all", "Dock".to_owned(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?new=task".to_owned(),
+            ("all", String::new(), true),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=todo&new=task".to_owned(),
+            ("todo", String::new(), true),
+        ),
+        (
+            "/holdings/acme/staff-tasks?new=anything".to_owned(),
+            ("all", String::new(), true),
+        ),
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.clone())),
+            AppsEntry::Link(AppsLink::StaffTasks(want.0, want.1, want.2)),
+            "legacy staff tasks parameters must survive dispatch: {raw}"
         );
     }
     for raw in [
         "/holdings/other/staff-tasks".to_owned(),
         "/holdings/acme/staff-tasks/t1".to_owned(),
         "/holdings/acme/staff-tasks//".to_owned(),
-        "/holdings/acme/staff-tasks?queue=all".to_owned(),
-        "/holdings/acme/staff-tasks?q=x".to_owned(),
+        "/holdings/acme/staff-tasks?queue=bogus".to_owned(),
+        "/holdings/acme/staff-tasks?queue=".to_owned(),
+        "/holdings/acme/staff-tasks?queue=todo&queue=all".to_owned(),
+        "/holdings/acme/staff-tasks?q=a&q=b".to_owned(),
+        "/holdings/acme/staff-tasks?new=a&new=b".to_owned(),
         "/holdings/acme/staff-tasks?token=x".to_owned(),
         "/holdings/acme/staff-tasks?companyId=co-other".to_owned(),
+        "/holdings/acme/staff-tasks?unknown=x".to_owned(),
+        "/holdings/acme/staff-tasks?recordSection=tasks".to_owned(),
+        "/holdings/acme/staff-tasks?recordSection=overview&section=record".to_owned(),
+        "/holdings/acme/staff-tasks?q=%00".to_owned(),
+        "/holdings/acme/staff-tasks?queue=%zz".to_owned(),
     ] {
         assert_eq!(
             apps_entry("acme", Some(raw.clone())),
@@ -31978,8 +32097,14 @@ fn ApsExecutiveRecordView(port: AppsPort, slug: String, id: String) -> Element {
 }
 
 #[component]
-fn ApsStaffTaskListView(port: AppsPort, slug: String) -> Element {
-    erpx_apps_product_ui::StaffTaskList(port.0, slug)
+fn ApsStaffTaskListView(
+    port: AppsPort,
+    slug: String,
+    queue: &'static str,
+    initial_query: String,
+    create_requested: bool,
+) -> Element {
+    erpx_apps_product_ui::StaffTaskList(port.0, slug, queue, initial_query, create_requested)
 }
 
 #[component]
@@ -32004,7 +32129,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
         AppsEntry::Link(AppsLink::Handbook(_)) => Some(AppsScreen::HandbookRecord),
         AppsEntry::Link(AppsLink::Executive(_)) => Some(AppsScreen::ExecutiveRecord),
         AppsEntry::Link(AppsLink::Plan(_)) => Some(AppsScreen::DailyPlan),
-        AppsEntry::Link(AppsLink::StaffTasks) => Some(AppsScreen::StaffTasks),
+        AppsEntry::Link(AppsLink::StaffTasks(..)) => Some(AppsScreen::StaffTasks),
         AppsEntry::Link(AppsLink::StaffTask(_)) => Some(AppsScreen::StaffTaskRecord),
         AppsEntry::Nav | AppsEntry::Unavailable => None,
     };
@@ -32046,6 +32171,12 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     };
     let linked_task = match &entry {
         AppsEntry::Link(AppsLink::StaffTask(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_staff_tasks = match &entry {
+        AppsEntry::Link(AppsLink::StaffTasks(queue, search, create)) => {
+            Some((*queue, search.clone(), *create))
+        }
         _ => None,
     };
     let mut screen = use_signal(|| {
@@ -32118,6 +32249,24 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let mut plan_date = use_signal(|| linked_plan.clone());
     let mut task_text = use_signal(|| linked_task.clone().unwrap_or_default());
     let mut task_id = use_signal(|| linked_task.clone());
+    let mut staff_queue = use_signal(|| {
+        linked_staff_tasks
+            .clone()
+            .map(|(queue, _, _)| queue)
+            .unwrap_or("all")
+    });
+    let mut staff_search = use_signal(|| {
+        linked_staff_tasks
+            .clone()
+            .map(|(_, search, _)| search)
+            .unwrap_or_default()
+    });
+    let mut staff_create = use_signal(|| {
+        linked_staff_tasks
+            .clone()
+            .map(|(_, _, create)| create)
+            .unwrap_or(false)
+    });
     let now = *screen.read();
     let post_value = post_text.read().clone();
     let pact_value = pact_text.read().clone();
@@ -32167,6 +32316,12 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let tman = tman_id.read().clone();
     let plan = plan_date.read().clone();
     let task = task_id.read().clone();
+    let staff_key = format!(
+        "apps-staff-tasks-{}-{}-{}",
+        *staff_queue.read(),
+        staff_search.read(),
+        *staff_create.read()
+    );
     if entry == AppsEntry::Unavailable {
         return rsx! {
             section { class: "fx-card", aria_label: "Apps record link unavailable",
@@ -33299,7 +33454,9 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
                     AppsWorkspaceChoiceView { port: choice.clone(), epoch: choice_epoch, open: choice_launcher_open() }
                 },
                 AppsScreen::StaffTasks => rsx! {
-                    ApsStaffTaskListView { port: AppsPort(live.clone()), slug: slug.clone() }
+                    div { key: "{staff_key}",
+                        ApsStaffTaskListView { port: AppsPort(live.clone()), slug: slug.clone(), queue: *staff_queue.read(), initial_query: staff_search.read().clone(), create_requested: *staff_create.read() }
+                    }
                 },
                 AppsScreen::StaffTaskRecord => rsx! {
                     div {
@@ -54359,7 +54516,7 @@ mod tests {
         let view_at = source.find("fn ApsStaffTaskListView").expect("view");
         let panel_at = source.find("fn AppsPanel").expect("panel");
         let view = &source[view_at..panel_at];
-        assert!(view.contains("StaffTaskList(port.0, slug)"));
+        assert!(view.contains("StaffTaskList(port.0, slug, queue, initial_query, create_requested)"));
         assert!(view.contains("StaffTaskRecord(port.0, slug, id)"));
         let panel_end = panel_at
             + source[panel_at..]

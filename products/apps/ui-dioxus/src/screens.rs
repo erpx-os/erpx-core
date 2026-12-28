@@ -873,7 +873,7 @@ fn HomeNotes(port: AppsPortRef, holding_slug: String) -> Element {
 
 #[component]
 fn HomeStaff(port: AppsPortRef, holding_slug: String) -> Element {
-    StaffTaskList(port.0, holding_slug)
+    StaffTaskList(port.0, holding_slug, "all", String::new(), false)
 }
 
 #[component]

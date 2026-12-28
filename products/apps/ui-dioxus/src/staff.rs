@@ -4,9 +4,10 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 
 use crate::port::{
-    AppsError, AppsPort, STAFF_MAX_VERSION, StaffReceipt, StaffSave, StaffTask, StaffTaskDetail,
-    TASK_EVIDENCE_MAX_BYTES, TASK_EVIDENCE_MEDIA_TYPES, TaskEvidenceReceipt,
-    TaskEvidenceSet, TaskEvidenceUpload, staff_time_ok,
+    AppsError, AppsPort, STAFF_MAX_VERSION, StaffApprovalStep, StaffReceipt, StaffSave, StaffTask,
+    StaffTaskDetail, StaffTaskFlow, TASK_EVIDENCE_MAX_BYTES,
+    TASK_EVIDENCE_MEDIA_TYPES, TaskEvidenceLink, TaskEvidenceReceipt, TaskEvidenceSet, TaskEvidenceUpload,
+    staff_time_ok,
 };
 use crate::screens::{
     Row, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp, showing_line,
@@ -107,6 +108,31 @@ pub fn staff_hits(tasks: &[StaffTask], query: &str) -> Vec<StaffTask> {
         .collect()
 }
 
+pub const STAFF_QUEUES: [&str; 4] = ["todo", "waiting", "completed", "all"];
+
+pub fn staff_queue_of(state: &str) -> &'static str {
+    match state {
+        "start_approval" | "completion_approval" => "waiting",
+        "completed" | "cancelled" => "completed",
+        _ => "todo",
+    }
+}
+
+pub fn staff_in_queue(state: &str, queue: &str) -> bool {
+    queue == "all" || staff_queue_of(state) == queue
+}
+
+pub fn staff_queue_hits(tasks: &[StaffTask], query: &str, queue: &str) -> Vec<StaffTask> {
+    staff_hits(tasks, query)
+        .into_iter()
+        .filter(|task| staff_in_queue(&task.state, queue))
+        .collect()
+}
+
+pub fn staff_create_open(requested: bool, beta: bool) -> bool {
+    requested && !beta
+}
+
 pub fn staff_due_text(task: &StaffTask) -> String {
     match task.due_at {
         Some(due) => format!("Due {due}"),
@@ -116,6 +142,97 @@ pub fn staff_due_text(task: &StaffTask) -> String {
 
 pub fn staff_can(detail: &StaffTaskDetail, action: &str) -> bool {
     detail.permitted_actions.iter().any(|seen| seen == action)
+}
+
+pub fn staff_flow_responsible(flow: &StaffTaskFlow) -> String {
+    match &flow.current {
+        Some(step) => match &step.primary_name {
+            Some(name) if !name.is_empty() => name.clone(),
+            _ if !step.team_name.is_empty() => step.team_name.clone(),
+            _ => "Assignment required".to_owned(),
+        },
+        None => "No owner needed".to_owned(),
+    }
+}
+
+pub fn staff_next_action_line(flow: &StaffTaskFlow, detail: &StaffTaskDetail) -> String {
+    if flow.can_act && !detail.permitted_actions.is_empty() {
+        return "Ready for you to continue below.".to_owned();
+    }
+    match &flow.current {
+        Some(step) => format!(
+            "Waiting for {}.",
+            match &step.primary_name {
+                Some(name) if !name.is_empty() => name.as_str(),
+                _ => "an eligible owner",
+            }
+        ),
+        None => "The recorded history is available below.".to_owned(),
+    }
+}
+
+pub fn staff_approval_current(steps: &[StaffApprovalStep]) -> Option<&StaffApprovalStep> {
+    steps.iter().find(|step| step.state == "pending")
+}
+
+pub fn staff_approval_step_name(step: &StaffApprovalStep) -> String {
+    match &step.approver_name {
+        Some(name) if !name.is_empty() => name.clone(),
+        _ => step.approver_user_id.clone(),
+    }
+}
+
+pub fn staff_decision_label(action: &str) -> String {
+    match action {
+        "override" => "Decision on behalf of assigned approver".to_owned(),
+        "reroute" => "Approver changed".to_owned(),
+        _ => action.to_owned(),
+    }
+}
+
+pub fn staff_approval_source(snapshot: Option<&str>) -> Option<String> {
+    let text = snapshot?;
+    let parsed: serde_json::Value = serde_json::from_str(text).ok()?;
+    if let Some(version) = parsed.get("departmentPolicyVersion") {
+        let version = version.as_i64()?;
+        let head = match parsed
+            .get("departmentPolicyId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            Some(_) => format!("Department flow v{version}"),
+            None => "Appointed department head".to_owned(),
+        };
+        let selector = if parsed
+            .get("selector")
+            .and_then(|selector| selector.get("kind"))
+            .and_then(serde_json::Value::as_str)
+            == Some("position")
+        {
+            "position"
+        } else {
+            "person"
+        };
+        let rerouted =
+            parsed.get("rerouted").and_then(serde_json::Value::as_bool) == Some(true);
+        return Some(if rerouted {
+            format!("{head} \u{b7} {selector} \u{b7} approver changed")
+        } else {
+            format!("{head} \u{b7} {selector}")
+        });
+    }
+    if parsed.get("appointmentKind").and_then(serde_json::Value::as_str) == Some("hr") {
+        let appointed = parsed
+            .get("appointedPersonId")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty());
+        return Some(if appointed.is_some() {
+            "Appointed HR reviewer".to_owned()
+        } else {
+            "HR role".to_owned()
+        });
+    }
+    None
 }
 
 pub fn staff_open_id(opened: &Option<String>, denied: bool) -> Option<String> {
@@ -310,12 +427,44 @@ pub fn staff_evidence_options(sets: &[TaskEvidenceSet]) -> Vec<TaskEvidenceSet> 
         .collect()
 }
 
+fn staff_evidence_link_blocked(link: &TaskEvidenceLink) -> bool {
+    link.link_state == "draft"
+        && link.source_state.as_deref() != Some("available")
+        && !matches!(
+            link.source_state.as_deref(),
+            Some("malware_rejected" | "destroyed")
+        )
+}
+
+fn staff_evidence_link_failed(link: &TaskEvidenceLink) -> bool {
+    link.link_state == "draft" && link.source_state.as_deref() == Some("scan_error")
+}
+
+fn staff_evidence_link_rejected(link: &TaskEvidenceLink) -> bool {
+    link.link_state == "draft"
+        && matches!(
+            link.source_state.as_deref(),
+            Some("malware_rejected" | "destroyed")
+        )
+}
+
+pub fn staff_evidence_set_blocked(set: &TaskEvidenceSet) -> bool {
+    set.state == "draft" && set.links.iter().any(staff_evidence_link_blocked)
+}
+
+pub fn staff_evidence_set_failed(set: &TaskEvidenceSet) -> bool {
+    set.state == "draft" && set.links.iter().any(staff_evidence_link_failed)
+}
+
+pub fn staff_evidence_set_rejected(set: &TaskEvidenceSet) -> bool {
+    !staff_evidence_set_blocked(set)
+        && set.state == "draft"
+        && staff_evidence_active_count(set) >= 1
+        && set.links.iter().any(staff_evidence_link_rejected)
+}
+
 pub fn staff_evidence_pending(sets: &[TaskEvidenceSet]) -> bool {
-    sets.iter().any(|set| {
-        set.state == "draft"
-            && staff_evidence_active_count(set) >= 1
-            && !staff_evidence_bindable(set)
-    })
+    sets.iter().any(staff_evidence_set_blocked)
 }
 
 pub fn staff_delegate_draft(
@@ -531,6 +680,139 @@ fn not_found(title: &str) -> Element {
         div { class: "app-empty",
             p { class: "app-empty-title", "{title}" }
             p { class: "app-muted", "It may belong to another workspace, or it may no longer exist." }
+        }
+    }
+}
+
+fn staff_task_next_action(flow: &StaffTaskFlow, detail: &StaffTaskDetail) -> Element {
+    let next_action = flow
+        .current
+        .as_ref()
+        .map(|step| step.action.clone())
+        .unwrap_or_else(|| "No further action".to_owned());
+    let current_step = flow
+        .current
+        .as_ref()
+        .map(|step| step.action.clone())
+        .unwrap_or_else(|| "No active step".to_owned());
+    rsx! {
+        section { class: "app-card", aria_label: "Next action",
+            dl { class: "app-fields",
+                div { class: "app-field", dt { "Next action" } dd { strong { "{next_action}" } } }
+                if let Some(blocked) = &flow.blocker {
+                    div { class: "app-field", dt { "Blocked" } dd { "{blocked}" } }
+                }
+                div { class: "app-field", dt { "Status" } dd { "{staff_state_label(&flow.state)}" } }
+                div { class: "app-field", dt { "Responsible person" } dd { "{staff_flow_responsible(flow)}" } }
+                div { class: "app-field", dt { "Current step" } dd { "{current_step}" } }
+            }
+            if flow.blocker.is_none() {
+                p { class: "app-muted", "{staff_next_action_line(flow, detail)}" }
+            }
+        }
+    }
+}
+
+fn staff_approval_history(detail: &StaffTaskDetail) -> Element {
+    let current = staff_approval_current(&detail.approval_steps);
+    let current_id = current.map(|step| step.id.clone());
+    let current_line = current.map(|step| {
+        let label = if step.authority == "hr_admin" {
+            "HR review"
+        } else if step.stage.as_deref() == Some("department_approval") {
+            "Department review"
+        } else {
+            "Named review"
+        };
+        format!("{} \u{b7} {label}", staff_approval_step_name(step))
+    });
+    let step_lines: Vec<String> = detail
+        .approval_steps
+        .iter()
+        .map(|step| {
+            let label = if step.authority == "hr_admin" {
+                "HR"
+            } else if step.stage.as_deref() == Some("department_approval") {
+                "Department approver"
+            } else {
+                "Named approver"
+            };
+            let mut line = format!(
+                "{} \u{b7} {label} \u{b7} {}",
+                staff_approval_step_name(step),
+                step.state
+            );
+            if current_id.as_deref() == Some(step.id.as_str()) {
+                line.push_str(" \u{b7} current step");
+            }
+            line
+        })
+        .collect();
+    let step_sources: Vec<Option<String>> = detail
+        .approval_steps
+        .iter()
+        .map(|step| staff_approval_source(step.route_snapshot_json.as_deref()))
+        .collect();
+    let decision_lines: Vec<Option<String>> = detail
+        .approval_steps
+        .iter()
+        .map(|step| {
+            step.decision_action.as_ref().map(|action| {
+                let actor = match &step.decision_actor_name {
+                    Some(name) if !name.is_empty() => name.clone(),
+                    _ => step
+                        .decision_actor_user_id
+                        .clone()
+                        .unwrap_or_else(|| "Previous approver".to_owned()),
+                };
+                let reason = match &step.decision_reason {
+                    Some(reason) if !reason.is_empty() => reason.clone(),
+                    _ => "No additional note".to_owned(),
+                };
+                let mut line = format!(
+                    "{} \u{b7} {actor} \u{b7} {reason}",
+                    staff_decision_label(action)
+                );
+                if let Some(created_at) = step.decision_created_at {
+                    line.push_str(&format!(" \u{b7} {created_at}"));
+                }
+                line
+            })
+        })
+        .collect();
+    rsx! {
+        section { class: "app-card", aria_label: "Approval",
+            h2 { class: "app-h2", "Approval" }
+            if let Some(blocked) = &detail.approval_blocked_reason {
+                p { class: "app-muted", role: "status", "Blocked: {blocked}" }
+            }
+            if let Some(line) = &current_line {
+                p { strong { "Current approver: {line}" } }
+            }
+            details {
+                summary { "Approval route and history" }
+                if let Some(phase) = &detail.approval_phase {
+                    p { class: "app-muted", "Saved route at submission \u{b7} {phase} \u{b7} {detail.approval_state}" }
+                }
+                if !detail.approval_steps.is_empty() {
+                    ol {
+                        for (index, line) in step_lines.iter().enumerate() {
+                            li { key: "{detail.approval_steps[index].id}",
+                                "{line}"
+                                if let Some(source) = &step_sources[index] {
+                                    small { class: "app-muted", " \u{b7} {source}" }
+                                }
+                                if let Some(decision) = &decision_lines[index] {
+                                    p { class: "app-muted", "{decision}" }
+                                }
+                            }
+                        }
+                    }
+                }
+                if detail.approval_phase.is_none() && detail.approval_steps.is_empty() {
+                    p { class: "app-muted", "The route is captured when submitted." }
+                }
+            }
         }
     }
 }
@@ -866,13 +1148,20 @@ pub fn StaffTaskCompose(
 }
 
 #[allow(non_snake_case)]
-pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
+pub fn StaffTaskList(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    queue: &'static str,
+    initial_query: String,
+    create_requested: bool,
+) -> Element {
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
     let mut shown = use_signal(|| None::<(String, Vec<StaffTask>)>);
-    let mut query = use_signal(String::new);
+    let mut query = use_signal(|| initial_query.clone());
+    let mut queue_sel = use_signal(|| queue.to_owned());
     let mut opened = use_signal(|| None::<String>);
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
@@ -910,7 +1199,8 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
         if opened.read().is_some() {
             opened.set(None);
         }
-        query.set(String::new());
+        query.set(initial_query.clone());
+        queue_sel.set(queue.to_owned());
         let mut next = list;
         next.restart();
     });
@@ -952,12 +1242,15 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
     let denied = list_cleared(fail.as_ref());
     let opened_now = staff_open_id(&opened.read().clone(), denied);
     let query_now = query.read().clone();
+    let queue_now = queue_sel.read().clone();
     let visible = fresh
         .as_ref()
-        .map(|tasks| staff_hits(tasks, &query_now));
+        .map(|tasks| staff_queue_hits(tasks, &query_now, &queue_now));
     let tasks_line = visible.as_ref().map_or_else(String::new, |tasks| {
         showing_line(tasks.len(), fresh.as_ref().map(Vec::len), "task", "tasks")
     });
+    let create_open = staff_create_open(create_requested, port.staff_beta());
+    let show_compose = !create_requested || create_open;
     rsx! {
         div { class: "app-root",
             onkeydown: move |evt| {
@@ -969,7 +1262,12 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
             },
             style { "{CSS}" }
             {head("Staff tasks", &holding_slug)}
-            {StaffTaskCompose(port.clone(), holding_slug.clone(), "list")}
+            if show_compose {
+                {StaffTaskCompose(port.clone(), holding_slug.clone(), "list")}
+            }
+            if create_requested && !create_open {
+                p { class: "app-muted", role: "status", "This link asked to create a task. Beta workspaces start from the queue below." }
+            }
             section { class: "app-card", aria_label: "Staff tasks",
                 h2 { class: "app-h2", "Staff tasks" }
                 div { class: "app-form-field",
@@ -981,6 +1279,19 @@ pub fn StaffTaskList(port: Arc<dyn AppsPort>, holding_slug: String) -> Element {
                         placeholder: "Title, state or assignee",
                         value: "{query_now}",
                         oninput: move |evt| query.set(evt.value()),
+                    }
+                }
+                div { class: "app-form-field",
+                    label { r#for: "app-staff-list-queue", "Queue" }
+                    select {
+                        id: "app-staff-list-queue",
+                        class: "app-input",
+                        value: "{queue_now}",
+                        onchange: move |evt| queue_sel.set(evt.value()),
+                        option { value: "todo", selected: queue_now == "todo", "To do" }
+                        option { value: "waiting", selected: queue_now == "waiting", "Waiting" }
+                        option { value: "completed", selected: queue_now == "completed", "Completed" }
+                        option { value: "all", selected: queue_now == "all", "All work" }
                     }
                 }
                 if let Some(tasks) = &visible {
@@ -1056,6 +1367,13 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
         let got = p.get_staff_task(&want).await;
         (key, got)
     });
+    let flow_record = use_resource(move || async move {
+        let p = live_port.read().clone();
+        let key = seeded.read().clone();
+        let want = key.1.clone();
+        let got = p.get_staff_task_flow(&want).await;
+        (key, got)
+    });
     use_effect(move || {
         let current = applied_key.read().clone();
         if *seen_key.read() == current {
@@ -1065,6 +1383,8 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
         seen_rev.set(shared_staff_revision(&current.0));
         let mut next = record;
         next.restart();
+        let mut next_flow = flow_record;
+        next_flow.restart();
     });
     use_effect(move || {
         let current = shared_staff_revision(&key_stamp.read().clone());
@@ -1074,6 +1394,8 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
         seen_rev.set(current);
         let mut next = record;
         next.restart();
+        let mut next_flow = flow_record;
+        next_flow.restart();
     });
     let got = record.read().clone();
     let shown_key = got.as_ref().map(|(key, _)| key.clone());
@@ -1082,9 +1404,18 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
     } else {
         None
     };
+    let flow_got = flow_record.read().clone();
+    let flow_shown_key = flow_got.as_ref().map(|(key, _)| key.clone());
+    let flow_now = if staff_record_current(flow_shown_key.as_ref(), &current_key) {
+        flow_got.as_ref().map(|(_, result)| result.clone())
+    } else {
+        None
+    };
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
+        let mut next_flow = flow_record;
+        next_flow.restart();
     });
     rsx! {
         div { class: "app-root",
@@ -1096,9 +1427,15 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
                     None => rsx! { p { class: "app-muted", "Loading\u{2026}" } },
                     Some(Err(error)) => fail_block(error, retry),
                     Some(Ok(Some(detail))) => rsx! {
+                        {match &flow_now {
+                            Some(Ok(Some(flow))) if flow.record_id == detail.task.id => staff_task_next_action(flow, detail),
+                            Some(Ok(_)) | Some(Err(_)) => rsx! { p { class: "app-muted", "Next action is unavailable." } },
+                            _ => rsx! {},
+                        }}
                         {staff_detail_fields(detail)}
                         {StaffTaskUpdateForm(port.clone(), holding_slug.clone(), detail.clone())}
                         {StaffTaskActions(port.clone(), holding_slug.clone(), detail.clone())}
+                        {staff_approval_history(detail)}
                     },
                     Some(Ok(None)) => not_found("Task not found"),
                 }
@@ -1787,10 +2124,23 @@ pub fn StaffTaskActions(
                             {
                                 Some(done.set_id.clone())
                             }
-                            Some(_) if staff_evidence_pending(&evidence_rows) => {
+                            Some(done)
+                                if evidence_rows
+                                    .iter()
+                                    .find(|set| set.id == done.set_id)
+                                    .is_some_and(staff_evidence_set_blocked) =>
+                            {
+                                let failed = evidence_rows
+                                    .iter()
+                                    .find(|set| set.id == done.set_id)
+                                    .is_some_and(staff_evidence_set_failed);
                                 validation.set(
-                                    "Wait for every uploaded file to pass its security scan before changing the task."
-                                        .to_owned(),
+                                    if failed {
+                                        "The evidence scan failed. Check the scan status again, or upload a replacement file, before changing the task."
+                                    } else {
+                                        "Wait for every uploaded file to pass its security scan before changing the task."
+                                    }
+                                    .to_owned(),
                                 );
                                 return;
                             }
@@ -1862,7 +2212,16 @@ pub fn StaffTaskActions(
     };
     let bindable_sets = staff_evidence_options(&evidence_rows);
     let evidence_pending_now = staff_evidence_pending(&evidence_rows);
+    let evidence_failed_now = evidence_rows.iter().any(staff_evidence_set_failed);
+    let evidence_rejected_now = evidence_rows.iter().any(staff_evidence_set_rejected);
     let completed_now = completed_evidence.read().clone();
+    let completed_set_now = completed_now.as_ref().and_then(|done| {
+        evidence_rows.iter().find(|set| set.id == done.set_id)
+    });
+    let completed_failed_now = completed_set_now.is_some_and(staff_evidence_set_failed);
+    let completed_rejected_now = completed_set_now.is_some_and(staff_evidence_set_rejected);
+    let scan_check = retry_evidence.clone();
+    let scan_check_key = "staff-evidence-scan-check";
     let effective_evidence = match &completed_now {
         Some(done) if bindable_sets.iter().any(|set| set.id == done.set_id) => {
             Some(done.set_id.clone())
@@ -1940,6 +2299,10 @@ pub fn StaffTaskActions(
                     if let Some(done) = &completed_now {
                         if bindable_sets.iter().any(|set| set.id == done.set_id) {
                             p { class: "app-muted", role: "status", "Evidence uploaded and ready to attach." }
+                        } else if completed_failed_now {
+                            p { class: "app-muted", role: "status", "Evidence uploaded. Its security scan failed; check again or upload a replacement file." }
+                        } else if completed_rejected_now {
+                            p { class: "app-muted", role: "status", "Evidence uploaded. The security scan rejected this file; upload a replacement file to attach evidence." }
                         } else {
                             p { class: "app-muted", role: "status", "Evidence uploaded. Waiting for its security scan." }
                         }
@@ -1981,8 +2344,27 @@ pub fn StaffTaskActions(
                             }
                         }
                     }
-                    if evidence_pending_now {
+                    if evidence_failed_now {
+                        p { class: "app-muted", role: "status", "An evidence security scan failed. Check the scan status again, or upload a replacement file." }
+                    } else if evidence_pending_now {
                         p { class: "app-muted", role: "status", "Evidence files are waiting for their security scan." }
+                    }
+                    if evidence_rejected_now {
+                        p { class: "app-muted", role: "status", "A security scan rejected an evidence file. Upload a replacement file to attach evidence." }
+                    }
+                    if (evidence_pending_now || evidence_failed_now) && upload_intent_now.is_none() {
+                        button {
+                            key: "{scan_check_key}",
+                            class: "app-btn app-btn-ghost",
+                            disabled: submitting || locked,
+                            onclick: move |_| {
+                                if submitting || locked {
+                                    return;
+                                }
+                                scan_check.call(());
+                            },
+                            "Check scan status"
+                        }
                     }
                 }
             }
@@ -2638,6 +3020,10 @@ mod tests {
             can_decide: false,
             delegation_id: None,
             delegate_user_id: None,
+            approval_state: "not_required".to_owned(),
+            approval_phase: None,
+            approval_blocked_reason: None,
+            approval_steps: Vec::new(),
         }
     }
 
@@ -2712,6 +3098,41 @@ mod tests {
     }
 
     #[test]
+    fn queue_filters_states_and_beta_gate_blocks_link_create() {
+        assert_eq!(staff_queue_of("draft"), "todo");
+        assert_eq!(staff_queue_of("ready"), "todo");
+        assert_eq!(staff_queue_of("in_progress"), "todo");
+        assert_eq!(staff_queue_of("rework"), "todo");
+        assert_eq!(staff_queue_of("start_approval"), "waiting");
+        assert_eq!(staff_queue_of("completion_approval"), "waiting");
+        assert_eq!(staff_queue_of("completed"), "completed");
+        assert_eq!(staff_queue_of("cancelled"), "completed");
+        assert!(staff_in_queue("ready", "all"));
+        assert!(!staff_in_queue("ready", "waiting"));
+        assert!(!staff_in_queue("ready", "bogus"));
+        let tasks = vec![
+            task("draft"),
+            task("ready"),
+            task("in_progress"),
+            task("rework"),
+            task("start_approval"),
+            task("completion_approval"),
+            task("completed"),
+            task("cancelled"),
+        ];
+        assert_eq!(staff_queue_hits(&tasks, "", "todo").len(), 4);
+        assert_eq!(staff_queue_hits(&tasks, "", "waiting").len(), 2);
+        assert_eq!(staff_queue_hits(&tasks, "", "completed").len(), 2);
+        assert_eq!(staff_queue_hits(&tasks, "", "all").len(), 8);
+        assert_eq!(staff_queue_hits(&tasks, "inspect", "todo").len(), 4);
+        assert_eq!(staff_queue_hits(&tasks, "inspect", "waiting").len(), 2);
+        assert!(staff_create_open(true, false));
+        assert!(!staff_create_open(true, true));
+        assert!(!staff_create_open(false, false));
+        assert!(!staff_create_open(false, true));
+    }
+
+    #[test]
     fn open_id_hides_on_denied_and_keeps_pick() {
         let picked = Some("task-1".to_owned());
         assert_eq!(staff_open_id(&picked, false), picked);
@@ -2781,7 +3202,7 @@ mod tests {
     #[test]
     fn detail_parses_permitted_actions_and_not_found_is_none() {
         let body = format!(
-            r#"{{"data":{{"task":{},"approval":{{"state":"ready","can_decide":false}},"permitted_actions":["start","complete"],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
+            r#"{{"data":{{"task":{},"approval":{{"state":"pending","phase":"start","can_decide":false,"blocked_reason":null,"steps":[{{"id":"step-1","ordinal":0,"approverUserId":"approver","approverName":"Approver User","authority":"named","state":"pending","requiredRole":null,"stage":null,"routeSnapshotJson":"{{\"departmentPolicyVersion\":2,\"departmentPolicyId\":\"dept-1\",\"selector\":{{\"kind\":\"position\"}},\"rerouted\":true}}","decidedAt":null,"decision":null}}]}},"permitted_actions":["start","complete"],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
             task_row("ready")
         );
         let stub = Stub::new(vec![reply(200, &body)]);
@@ -2791,12 +3212,156 @@ mod tests {
             .expect("present");
         assert_eq!(got.permitted_actions, vec!["start".to_owned(), "complete".to_owned()]);
         assert!(!got.can_decide);
+        assert_eq!(got.approval_state, "pending");
+        assert_eq!(got.approval_phase.as_deref(), Some("start"));
+        assert_eq!(got.approval_steps.len(), 1);
+        assert_eq!(
+            got.approval_steps[0].approver_name.as_deref(),
+            Some("Approver User")
+        );
+        assert_eq!(got.approval_steps[0].decision_action, None);
+        assert_eq!(
+            staff_approval_source(got.approval_steps[0].route_snapshot_json.as_deref()).as_deref(),
+            Some("Department flow v2 \u{b7} position \u{b7} approver changed")
+        );
+        assert_eq!(
+            staff_approval_current(&got.approval_steps).map(|step| step.id.as_str()),
+            Some("step-1")
+        );
         let missing = Stub::new(vec![reply(
             404,
             r#"{"error":{"code":"TASK_NOT_FOUND","message":"Task not found."}}"#,
         )]);
         let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], missing);
         assert_eq!(run(port.get_staff_task("task-1")), Ok(None));
+        let bad_steps_body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"pending","can_decide":false}},"permitted_actions":["start"],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
+            task_row("ready")
+        );
+        let bad_steps = Stub::new(vec![reply(200, &bad_steps_body)]);
+        let bad_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], bad_steps);
+        assert_eq!(
+            run(bad_port.get_staff_task("task-1")),
+            Err(AppsError::Unavailable("malformed staff task".into()))
+        );
+    }
+
+    #[test]
+    fn detail_tolerates_multiline_decision_note() {
+        let body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"approved","can_decide":false,"blocked_reason":null,"steps":[{{"id":"step-1","ordinal":0,"approverUserId":"approver","approverName":"Approver User","authority":"named","state":"approved","requiredRole":null,"stage":null,"routeSnapshotJson":null,"decidedAt":1790000000000,"decision":{{"action":"approve","actorUserId":"approver","actorName":"Approver User","reason":"Checked\non site","createdAt":1790000000000}}}}]}},"permitted_actions":["start"],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
+            task_row("ready")
+        );
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let got = run(port.get_staff_task("task-1")).expect("present").expect("present");
+        assert_eq!(got.approval_steps.len(), 1);
+        assert_eq!(
+            got.approval_steps[0].decision_action.as_deref(),
+            Some("approve")
+        );
+        assert_eq!(
+            got.approval_steps[0].decision_reason.as_deref(),
+            Some("Checked on site")
+        );
+    }
+
+    #[test]
+    fn flow_parses_current_step_and_binds_record() {
+        let body = r#"{"data":{"kind":"staff_task","recordId":"task-1","recordVersion":3,"version":1,"defaultsRevision":0,"state":"ready","steps":[],"current":{"key":"work","action":"Start / complete assigned work","role":"assignee","allowedRoles":[],"teamName":"","primary":{"userId":"assignee","name":"Assignee User","teamId":null,"teamName":""},"candidates":[],"status":"current","blocker":null},"next":null,"canAct":true,"canManage":false,"blocker":null,"history":[]}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let flow = run(port.get_staff_task_flow("task-1"))
+            .expect("flow")
+            .expect("present");
+        assert_eq!(flow.record_id, "task-1");
+        assert!(flow.can_act);
+        assert_eq!(
+            flow.current.as_ref().map(|step| step.action.as_str()),
+            Some("Start / complete assigned work")
+        );
+        assert_eq!(staff_flow_responsible(&flow), "Assignee User");
+        assert_eq!(
+            staff_next_action_line(&flow, &detail(&["start"])),
+            "Ready for you to continue below."
+        );
+        let calls = calls.lock().expect("calls lock");
+        assert_eq!(calls[0].0, "GET");
+        assert!(calls[0]
+            .1
+            .ends_with("/api/v1/holdings/acme/flows/staff_task/task-1"));
+        drop(calls);
+        let wrong_body = body.replace(r#""recordId":"task-1""#, r#""recordId":"task-2""#);
+        let wrong = Stub::new(vec![reply(200, &wrong_body)]);
+        let wrong_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], wrong);
+        assert_eq!(
+            run(wrong_port.get_staff_task_flow("task-1")),
+            Err(AppsError::Unavailable(
+                "malformed staff task flow".into()
+            ))
+        );
+        let missing = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+        )]);
+        let missing_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], missing);
+        assert_eq!(run(missing_port.get_staff_task_flow("task-1")), Ok(None));
+    }
+
+    #[test]
+    fn next_action_line_honors_permitted_actions() {
+        let flow = StaffTaskFlow {
+            record_id: "task-1".to_owned(),
+            record_version: 3,
+            state: "ready".to_owned(),
+            can_act: true,
+            can_manage: false,
+            blocker: None,
+            current: Some(crate::port::StaffTaskFlowStep {
+                key: "work".to_owned(),
+                action: "Start / complete assigned work".to_owned(),
+                role: "assignee".to_owned(),
+                team_name: String::new(),
+                primary_user_id: Some("assignee".to_owned()),
+                primary_name: Some("Assignee User".to_owned()),
+                status: "current".to_owned(),
+                blocker: None,
+            }),
+            next: None,
+        };
+        assert_eq!(
+            staff_next_action_line(&flow, &detail(&[])),
+            "Waiting for Assignee User."
+        );
+        assert_eq!(
+            staff_next_action_line(&flow, &detail(&["start"])),
+            "Ready for you to continue below."
+        );
+        let mut waiting = flow.clone();
+        waiting.can_act = false;
+        assert_eq!(
+            staff_next_action_line(&waiting, &detail(&["start"])),
+            "Waiting for Assignee User."
+        );
+        let mut done = flow.clone();
+        done.current = None;
+        assert_eq!(
+            staff_next_action_line(&done, &detail(&[])),
+            "The recorded history is available below."
+        );
+        assert_eq!(staff_flow_responsible(&done), "No owner needed");
+        assert_eq!(
+            staff_approval_source(Some(r#"{"appointmentKind":"hr"}"#)).as_deref(),
+            Some("HR role")
+        );
+        assert_eq!(staff_approval_source(Some("not json")), None);
+        assert_eq!(
+            staff_decision_label("override"),
+            "Decision on behalf of assigned approver"
+        );
+        assert_eq!(staff_decision_label("reroute"), "Approver changed");
+        assert_eq!(staff_decision_label("approve"), "approve");
     }
 
     #[test]
@@ -3027,6 +3592,24 @@ mod tests {
         let waiting = evidence_set(vec![evidence_link("quarantined")]);
         assert!(!staff_evidence_bindable(&waiting));
         assert!(staff_evidence_pending(&[waiting]));
+        let scanning = evidence_set(vec![evidence_link("scanning")]);
+        assert!(!staff_evidence_bindable(&scanning));
+        assert!(staff_evidence_set_blocked(&scanning));
+        assert!(!staff_evidence_set_failed(&scanning));
+        let failed = evidence_set(vec![evidence_link("scan_error")]);
+        assert!(!staff_evidence_bindable(&failed));
+        assert!(staff_evidence_set_blocked(&failed));
+        assert!(staff_evidence_set_failed(&failed));
+        assert!(staff_evidence_pending(&[failed]));
+        let rejected = evidence_set(vec![evidence_link("malware_rejected")]);
+        assert!(!staff_evidence_bindable(&rejected));
+        assert!(staff_evidence_set_rejected(&rejected));
+        assert!(!staff_evidence_set_blocked(&rejected));
+        assert!(!staff_evidence_pending(&[rejected]));
+        let destroyed = evidence_set(vec![evidence_link("destroyed")]);
+        assert!(staff_evidence_set_rejected(&destroyed));
+        let unscanned = evidence_set(vec![evidence_link("legacy_unscanned")]);
+        assert!(staff_evidence_set_blocked(&unscanned));
     }
 
     #[test]

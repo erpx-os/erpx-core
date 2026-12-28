@@ -63,6 +63,8 @@ fn port_scope(
 
 struct AppsBytes {
     base: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    inner: erpx_ui::Live,
 }
 
 fn upload_decode(text: &str) -> Option<String> {
@@ -137,7 +139,14 @@ fn evidence_upload_ok(base: &str, url: &str) -> bool {
 }
 
 fn apps_bytes(base: String) -> Arc<dyn BytesTransport> {
-    Arc::new(AppsBytes { base })
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes: Arc<dyn BytesTransport> = Arc::new(AppsBytes {
+        base,
+        inner: erpx_ui::live_transport(),
+    });
+    #[cfg(target_arch = "wasm32")]
+    let bytes: Arc<dyn BytesTransport> = Arc::new(AppsBytes { base });
+    bytes
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -165,13 +174,13 @@ impl BytesTransport for AppsBytes {
     fn put_bytes(
         &self,
         url: &str,
-        _headers: &[(String, String)],
-        _body: &[u8],
+        headers: &[(String, String)],
+        body: &[u8],
     ) -> Result<erpx_client::TransportResponse, String> {
         if !evidence_upload_ok(&self.base, url) {
             return Err("evidence upload URL refused".to_owned());
         }
-        Err("evidence upload unavailable on this client".to_owned())
+        self.inner.put_bytes(url, headers, body)
     }
 }
 
@@ -348,7 +357,7 @@ enum Link {
     TaskNew(String, Option<String>),
     Workers(Wsel),
     RoleChoice(RoleEntry),
-    StaffTasks,
+    StaffTasks(&'static str, String, bool),
     StaffTaskNew(Option<String>, Option<String>),
     Operations,
     Routines,
@@ -942,6 +951,61 @@ fn scoped_parts(parts: &[&str]) -> Option<Result<Vec<String>, ()>> {
     Some(Ok(norm))
 }
 
+fn staff_tasks_query(query: Option<&str>) -> Option<(&'static str, String, bool)> {
+    let mut queue: Option<&'static str> = None;
+    let mut search: Option<String> = None;
+    let mut create: Option<bool> = None;
+    let mut seen_section = false;
+    if let Some(query) = query {
+        for pair in query.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = pct(raw_key)?;
+            let value = pct(raw_value)?;
+            match key.as_str() {
+                "queue" => {
+                    if queue.is_some() {
+                        return None;
+                    }
+                    queue = Some(match value.as_str() {
+                        "todo" => "todo",
+                        "waiting" => "waiting",
+                        "completed" => "completed",
+                        "all" => "all",
+                        _ => return None,
+                    });
+                }
+                "q" => {
+                    if search.is_some() || value.chars().any(char::is_control) {
+                        return None;
+                    }
+                    search = Some(value);
+                }
+                "new" => {
+                    if create.is_some() {
+                        return None;
+                    }
+                    create = Some(!value.is_empty());
+                }
+                "recordSection" | "section" => {
+                    if seen_section || (value != "overview" && value != "record") {
+                        return None;
+                    }
+                    seen_section = true;
+                }
+                _ => return None,
+            }
+        }
+    }
+    Some((
+        queue.unwrap_or("all"),
+        search.unwrap_or_default(),
+        create.unwrap_or(false),
+    ))
+}
+
 fn entry_for_holding(path: &str, slug: &str, query: Option<&str>) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() >= 4 && parts[1] == "holdings" && parts[3] == "choose-work-role" {
@@ -955,12 +1019,16 @@ fn entry_for_holding(path: &str, slug: &str, query: Option<&str>) -> Entry {
     }
     if parts.len() >= 4 && parts[1] == "holdings" && parts[3] == "staff-tasks" {
         if decoded_slug(parts[2]).as_deref() != Some(slug)
-            || parts.len() != 4
-            || !section_ok(query)
+            || !(parts.len() == 4 || (parts.len() == 5 && parts[4].is_empty()))
         {
             return Entry::Unavailable;
         }
-        return Entry::Link(Link::StaffTasks);
+        return match staff_tasks_query(query) {
+            Some((queue, search, create)) => {
+                Entry::Link(Link::StaffTasks(queue, search, create))
+            }
+            None => Entry::Unavailable,
+        };
     }
     if parts.len() >= 4 && parts[1] == "holdings" && parts[3] == "requests" {
         if decoded_slug(parts[2]).as_deref() != Some(slug)
@@ -1095,7 +1163,12 @@ fn entry_for_routine(parts: &[&str], query: Option<&str>) -> Entry {
     }
     if parts.len() == 5 {
         return match kind.as_deref() {
-            Some("tasks") => Entry::Link(Link::StaffTasks),
+            Some("tasks") => match staff_tasks_query(query) {
+                Some((queue, search, create)) => {
+                    Entry::Link(Link::StaffTasks(queue, search, create))
+                }
+                None => Entry::Unavailable,
+            },
             Some("operations") if section_ok(query) => Entry::Link(Link::Operations),
             Some("routines") if section_ok(query) => Entry::Link(Link::Routines),
             _ => Entry::Unavailable,
@@ -1353,7 +1426,7 @@ fn sync_target(entry: &Entry) -> Target {
         Entry::Link(Link::TaskNew(..)) => Screen::TaskNew,
         Entry::Link(Link::Workers(_)) => Screen::Workers,
         Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
-        Entry::Link(Link::StaffTasks) => Screen::StaffTasks,
+        Entry::Link(Link::StaffTasks(..)) => Screen::StaffTasks,
         Entry::Link(Link::StaffTaskNew(..)) => Screen::StaffTaskNew,
         Entry::Link(Link::Operations) => Screen::Operations,
         Entry::Link(Link::Routines) => Screen::Routines,
@@ -1385,7 +1458,7 @@ fn sync_target(entry: &Entry) -> Target {
             Link::StaffTaskNew(project, due) => {
                 (project.clone(), Wsel::default(), due.clone(), "overview")
             }
-            Link::RoleChoice(_) | Link::StaffTasks | Link::Operations | Link::Routines
+            Link::RoleChoice(_) | Link::StaffTasks(..) | Link::Operations | Link::Routines
             | Link::WorkQueue => {
                 (None, Wsel::default(), None, "overview")
             }
@@ -1652,8 +1725,14 @@ fn TaskNewView(port: Port, slug: String, id: String, due: Option<String>) -> Ele
 }
 
 #[component]
-fn StaffTasksView(port: AppsPortWrap, slug: String) -> Element {
-    StaffTaskList(port.0, slug)
+fn StaffTasksView(
+    port: AppsPortWrap,
+    slug: String,
+    queue: &'static str,
+    initial_query: String,
+    create_requested: bool,
+) -> Element {
+    StaffTaskList(port.0, slug, queue, initial_query, create_requested)
 }
 
 #[component]
@@ -2236,6 +2315,30 @@ pub fn ProjectsStandalone() -> Element {
     let mut sel = use_signal(|| linked.workers.clone());
     let mut due = use_signal(|| linked.due.clone());
     let mut section = use_signal(|| linked.section);
+    let linked_staff = match &entry {
+        Entry::Link(Link::StaffTasks(queue, search, create)) => {
+            Some((*queue, search.clone(), *create))
+        }
+        _ => None,
+    };
+    let mut staff_queue = use_signal(|| {
+        linked_staff
+            .clone()
+            .map(|(queue, _, _)| queue)
+            .unwrap_or("all")
+    });
+    let mut staff_search = use_signal(|| {
+        linked_staff
+            .clone()
+            .map(|(_, search, _)| search)
+            .unwrap_or_default()
+    });
+    let mut staff_create = use_signal(|| {
+        linked_staff
+            .clone()
+            .map(|(_, _, create)| create)
+            .unwrap_or(false)
+    });
     let mut seen_role = use_signal(|| live_role.clone());
     let mut seen_entry = use_signal(|| Some(entry.clone()));
     let mut drawer = use_signal(|| pane_for(&entry));
@@ -2268,6 +2371,18 @@ pub fn ProjectsStandalone() -> Element {
         sel.set(target.workers.clone());
         due.set(target.due.clone());
         section.set(target.section);
+        match &entry {
+            Entry::Link(Link::StaffTasks(queue, search, create)) => {
+                staff_queue.set(*queue);
+                staff_search.set(search.clone());
+                staff_create.set(*create);
+            }
+            _ => {
+                staff_queue.set("all");
+                staff_search.set(String::new());
+                staff_create.set(false);
+            }
+        }
     }
     let active = *screen.read();
     let previous_role = seen_role.read().clone();
@@ -2295,6 +2410,9 @@ pub fn ProjectsStandalone() -> Element {
     let person_now = worker_open.clone().unwrap_or_default();
     let staff_project = open.clone();
     let staff_project_text = staff_project.clone().unwrap_or_default();
+    let staff_queue_text = *staff_queue.read();
+    let staff_search_text = staff_search.read().clone();
+    let staff_create_text = *staff_create.read();
     let worker_account_text = worker_sel.account.clone().unwrap_or_default();
     let task_due_text = task_due.clone().unwrap_or_default();
     let effect_role = live_role.clone();
@@ -2311,6 +2429,9 @@ pub fn ProjectsStandalone() -> Element {
             sel.set(Wsel::default());
             due.set(None);
             section.set("overview");
+            staff_queue.set("all");
+            staff_search.set(String::new());
+            staff_create.set(false);
         }
     });
     let view = Port(port.clone());
@@ -2510,8 +2631,8 @@ pub fn ProjectsStandalone() -> Element {
             }
         },
         Screen::StaffTasks => rsx! {
-            div { key: "{Screen::StaffTasks.key()}",
-                StaffTasksView { port: apps_view.clone(), slug: slug.clone() }
+            div { key: "proj-staff-tasks-{staff_queue_text}-{staff_search_text}-{staff_create_text}",
+                StaffTasksView { port: apps_view.clone(), slug: slug.clone(), queue: staff_queue_text, initial_query: staff_search.read().clone(), create_requested: staff_create_text }
             }
         },
         Screen::StaffTaskNew => rsx! {
@@ -4804,11 +4925,26 @@ mod tests {
         );
         assert_eq!(
             entry_for("acme", Some(format!("{base}/tasks"))),
-            Entry::Link(Link::StaffTasks)
+            Entry::Link(Link::StaffTasks("all", String::new(), false))
         );
         assert_eq!(
-            sync_target(&Entry::Link(Link::StaffTasks)),
+            sync_target(&Entry::Link(Link::StaffTasks(
+                "all",
+                String::new(),
+                false
+            ))),
             target(Screen::StaffTasks, None)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("{base}/tasks?queue=todo&q=Inspect&new=task"))
+            ),
+            Entry::Link(Link::StaffTasks("todo", "Inspect".to_owned(), true))
+        );
+        assert_eq!(
+            entry_for("acme", Some(format!("{base}/tasks?queue=bogus"))),
+            Entry::Unavailable
         );
         assert_eq!(
             entry_for("acme", Some(format!("{base}/tasks/new"))),
@@ -4929,7 +5065,7 @@ mod tests {
         let source = include_str!("projects.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
-        assert!(production.contains("StaffTaskList(port.0, slug)"));
+        assert!(production.contains("StaffTaskList(port.0, slug, queue, initial_query, create_requested)"));
         assert!(production.contains("StaffTaskCompose(port.0, slug, \"new\")"));
         assert!(production.contains("Operations are not available in this app yet."));
         assert!(production.contains("Routines are not available in this app yet."));
@@ -5251,13 +5387,45 @@ mod tests {
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.clone())),
-                Entry::Link(Link::StaffTasks),
+                Entry::Link(Link::StaffTasks("all", String::new(), false)),
                 "canonical staff task list must dispatch typed: {raw}"
             );
         }
         assert_eq!(
-            sync_target(&Entry::Link(Link::StaffTasks)),
+            sync_target(&Entry::Link(Link::StaffTasks("all", String::new(), false))),
             target(Screen::StaffTasks, None)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/staff-tasks/".to_owned())
+            ),
+            Entry::Link(Link::StaffTasks("all", String::new(), false))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/staff-tasks?queue=waiting&q=Dock+check&new=task".to_owned())
+            ),
+            Entry::Link(Link::StaffTasks(
+                "waiting",
+                "Dock check".to_owned(),
+                true
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/staff-tasks?queue=bogus".to_owned())
+            ),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/staff-tasks?token=x".to_owned())
+            ),
+            Entry::Unavailable
         );
         for raw in [
             "/holdings/acme/requests".to_owned(),
@@ -5293,7 +5461,6 @@ mod tests {
             "/holdings/other/requests".to_owned(),
             "/holdings/other/work?type=service_request".to_owned(),
             "/holdings/%6fther/staff-tasks".to_owned(),
-            "/holdings/acme/staff-tasks/".to_owned(),
             "/holdings/acme/staff-tasks/new".to_owned(),
             "/holdings/acme/staff-tasks/t1".to_owned(),
             "/holdings/acme/requests/new".to_owned(),
@@ -5330,7 +5497,7 @@ mod tests {
         let source = include_str!("projects.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
-        assert!(production.contains("StaffTaskList(port.0, slug)"));
+        assert!(production.contains("StaffTaskList(port.0, slug, queue, initial_query, create_requested)"));
         assert!(production.contains("Work queue unavailable"));
         assert!(production.contains("Work items are not available in this app yet."));
         let start = source.find("pub fn ProjectsStandalone").expect("mount");
