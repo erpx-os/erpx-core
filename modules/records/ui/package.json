@@ -78,7 +78,6 @@
     "./components/loaders/self-service--leave-evidence-panel": "./src/components/loaders/self-service--leave-evidence-panel.tsx",
     "./components/loaders/modules--ledger-controls": "./src/components/loaders/modules--ledger-controls.tsx",
     "./components/loaders/modules--customer-identity-console": "./src/components/loaders/modules--customer-identity-console.tsx",
-    "./components/loaders/modules--finance-asset-console": "./src/components/loaders/modules--finance-asset-console.tsx",
     "./components/loaders/modules--payroll-liabilities-panel": "./src/components/loaders/modules--payroll-liabilities-panel.tsx",
     "./components/loaders/sales-customers--hub-form": "./src/components/loaders/sales-customers--hub-form.tsx",
     "./components/loaders/modules--landed-cost-controls": "./src/components/loaders/modules--landed-cost-controls.tsx",

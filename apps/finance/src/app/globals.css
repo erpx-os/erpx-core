@@ -1106,7 +1106,6 @@
 @source "../../../../modules/finance/ui/src/components/expense-posting-setup.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-accrual-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-ai-panel.tsx";
-@source "../../../../modules/finance/ui/src/components/finance-asset-console.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-asset-policy-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-bank-automation-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-billing-revision.tsx";
@@ -1197,8 +1196,6 @@
 @source "../../../../modules/finance/ui/src/public/native/native-finance-owner-envelope.ts";
 @source "../../../../modules/finance/ui/src/public/server.ts";
 @source "../../../../modules/finance/ui/src/public/service-no-charge.ts";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/assets/[id]/[recordSection]/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/assets/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/close/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/close/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/accounting/journals/[id]/[recordSection]/page.tsx";
@@ -1297,9 +1294,6 @@
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/reports/statement-packages/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/setup/thai-documents/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/setup/thai-documents/[id]/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/assets/[id]/[recordSection]/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/assets/[id]/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/assets/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/book-adjustments/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/close/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/close/[id]/page.tsx";
@@ -1443,7 +1437,6 @@
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/reports/statement-packages/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/reports/statement-packages/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/setup/ai/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/setup/asset-policies/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/setup/books/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/setup/chart/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/setup/checklist/page.tsx";
@@ -3074,7 +3067,6 @@
 @source "../../../../modules/records/ui/src/components/loaders/modules--expense-controls.tsx";
 @source "../../../../modules/records/ui/src/components/loaders/modules--expense-posting-setup.tsx";
 @source "../../../../modules/records/ui/src/components/loaders/modules--expense-workflow-controls.tsx";
-@source "../../../../modules/records/ui/src/components/loaders/modules--finance-asset-console.tsx";
 @source "../../../../modules/records/ui/src/components/loaders/modules--inventory-reorder-console.tsx";
 @source "../../../../modules/records/ui/src/components/loaders/modules--invoice-controls.tsx";
 @source "../../../../modules/records/ui/src/components/loaders/modules--ledger-controls.tsx";
@@ -3677,9 +3669,6 @@
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/expenses/new/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/expenses/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/accounting/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/asset-policies/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/assets/[id]/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/assets/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/bank/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/book-adjustments/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/close/screen.tsx";

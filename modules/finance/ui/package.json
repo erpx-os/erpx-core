@@ -16,7 +16,6 @@
     "./components/finance-engine-controls": "./src/components/finance-engine-controls.tsx",
     "./components/finance-due-controls": "./src/components/finance-due-controls.tsx",
     "./components/payment-correction": "./src/components/payment-correction.tsx",
-    "./components/finance-asset-console": "./src/components/finance-asset-console.tsx",
     "./components/intercompany-console": "./src/components/intercompany-console.tsx",
     "./components/payment-lifecycle": "./src/components/payment-lifecycle.tsx",
     "./components/finance-record-workspace": "./src/components/finance-record-workspace.tsx",
