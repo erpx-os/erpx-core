@@ -425,6 +425,7 @@ pub fn action_label(action: ApplicationAction) -> &'static str {
         ApplicationAction::Reject => "Reject candidate",
         ApplicationAction::Withdraw => "Withdraw candidate",
         ApplicationAction::Reassign => "Reassign owner",
+        ApplicationAction::Reschedule => "Reschedule interview",
     }
 }
 
@@ -445,6 +446,7 @@ pub fn legal_actions(
             if proposal_status == Some("accepted") {
                 actions.push(ApplicationAction::Select);
             }
+            actions.push(ApplicationAction::Reschedule);
             actions.push(ApplicationAction::Withdraw);
             actions.push(ApplicationAction::Reassign);
             actions
@@ -549,6 +551,7 @@ pub fn legal_actions_for(detail: &ApplicationDetail) -> Vec<ApplicationAction> {
                     ApplicationAction::Interview
                         | ApplicationAction::Select
                         | ApplicationAction::Reassign
+                        | ApplicationAction::Reschedule
                 ))
             && (*act != ApplicationAction::Reassign || !detail.owners.is_empty())
             && purchase_ok(
@@ -570,6 +573,8 @@ pub fn change_ok(
     reason: &str,
     owner_id: &str,
     owners: &[Owner],
+    starts: &str,
+    ends: &str,
 ) -> bool {
     if !(3..=3000).contains(&reason.trim().chars().count()) {
         return false;
@@ -577,6 +582,11 @@ pub fn change_ok(
     if action == ApplicationAction::Reassign {
         let owner = owner_id.trim();
         !owner.is_empty() && owners.iter().any(|person| person.id == owner)
+    } else if matches!(
+        action,
+        ApplicationAction::Interview | ApplicationAction::Reschedule
+    ) {
+        schedule_of(starts, ends).is_some()
     } else {
         true
     }
@@ -587,15 +597,23 @@ pub fn change_submit_ok(
     action: ApplicationAction,
     reason: &str,
     owner: &str,
+    starts: &str,
+    ends: &str,
 ) -> bool {
     detail.can_write == Some(true)
         && legal_actions_for(detail).contains(&action)
-        && change_ok(action, reason, owner, &detail.owners)
+        && change_ok(action, reason, owner, &detail.owners, starts, ends)
 }
 
 pub fn score_of(text: &str) -> Option<i64> {
     let score = text.trim().parse::<i64>().ok()?;
     (0..=10_000).contains(&score).then_some(score)
+}
+
+pub fn schedule_of(starts: &str, ends: &str) -> Option<(i64, i64)> {
+    let starts = starts.trim().parse::<i64>().ok()?;
+    let ends = ends.trim().parse::<i64>().ok()?;
+    (starts > 0 && ends > starts).then_some((starts, ends))
 }
 
 pub fn score_label(score_bps: i64) -> String {
@@ -1987,6 +2005,7 @@ pub struct ChangeDraft {
     pub expected_version: i64,
     pub reason: String,
     pub owner_id: Option<String>,
+    pub schedule: Option<(i64, i64)>,
     pub current_status: String,
     pub key: String,
 }
@@ -1995,6 +2014,8 @@ pub struct ChangeHandlers {
     pub pick: Callback<ApplicationAction>,
     pub owner: Callback<String>,
     pub reason: Callback<String>,
+    pub starts: Callback<String>,
+    pub ends: Callback<String>,
     pub submit: Callback<()>,
     pub retry: Callback<()>,
     pub refresh: Callback<()>,
@@ -2385,6 +2406,9 @@ fn application_detail_full(detail: &ApplicationDetail) -> Element {
             if let Some(until) = &detail.retention_until {
                 div { class: "rec-field", dt { "Candidate retention until" } dd { "{until}" } }
             }
+            if let (Some(starts), Some(ends)) = (detail.interview_starts_at, detail.interview_ends_at) {
+                div { class: "rec-field", dt { "Interview window" } dd { "{starts} to {ends}" } }
+            }
             if let Some(eligible) = detail.owner_eligible {
                 div { class: "rec-field",
                     dt { "Owner eligibility" }
@@ -2418,6 +2442,8 @@ fn application_change_view(
     action: Option<ApplicationAction>,
     reason: &str,
     owner: &str,
+    starts: &str,
+    ends: &str,
     saving: bool,
     saved: Option<&ApplicationReceipt>,
     error: Option<&RecruitError>,
@@ -2454,7 +2480,7 @@ fn application_change_view(
             p { class: "rec-muted rec-actions", "Refresh the application before continuing." }
         };
     }
-    let ready_ok = action.is_some_and(|act| change_ok(act, reason, owner, &detail.owners));
+    let ready_ok = action.is_some_and(|act| change_ok(act, reason, owner, &detail.owners, starts, ends));
     let reason_bad = action.is_some()
         && !reason.trim().is_empty()
         && !(3..=3000).contains(&reason.trim().chars().count());
@@ -2504,6 +2530,37 @@ fn application_change_view(
                                 for person in detail.owners.clone() {
                                     option { key: "{person.id}", value: "{person.id}", "{person.name}" }
                                 }
+                            }
+                        }
+                    }
+                    if matches!(action, Some(ApplicationAction::Interview) | Some(ApplicationAction::Reschedule)) {
+                        div { class: "rec-filter",
+                            label { class: "rec-label", r#for: "rec-change-starts", "Interview start (epoch ms)" }
+                            input {
+                                id: "rec-change-starts",
+                                class: "rec-input",
+                                r#type: "text",
+                                placeholder: "Example: 1800003600000",
+                                value: "{starts}",
+                                disabled: saving,
+                                oninput: move |event| h.starts.call(event.value()),
+                            }
+                        }
+                        div { class: "rec-filter",
+                            label { class: "rec-label", r#for: "rec-change-ends", "Interview end (epoch ms)" }
+                            input {
+                                id: "rec-change-ends",
+                                class: "rec-input",
+                                r#type: "text",
+                                placeholder: "Example: 1800007200000",
+                                value: "{ends}",
+                                disabled: saving,
+                                oninput: move |event| h.ends.call(event.value()),
+                            }
+                        }
+                        if action == Some(ApplicationAction::Reschedule) {
+                            if let (Some(cur_starts), Some(cur_ends)) = (detail.interview_starts_at, detail.interview_ends_at) {
+                                p { class: "rec-muted", "Current interview: {cur_starts} to {cur_ends} (epoch ms)." }
                             }
                         }
                     }
@@ -5223,6 +5280,8 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
     let mut action_pick = use_signal(|| None::<ApplicationAction>);
     let mut owner_pick = use_signal(String::new);
     let mut reason_pick = use_signal(String::new);
+    let mut starts_pick = use_signal(String::new);
+    let mut ends_pick = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut recommendation_pick = use_signal(|| Recommendation::Hire);
     let mut score_pick = use_signal(String::new);
@@ -5255,6 +5314,7 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
                         want.expected_version,
                         &want.reason,
                         want.owner_id.as_deref(),
+                        want.schedule,
                         &want.current_status,
                         &want.key,
                     )
@@ -5495,6 +5555,8 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
         .or_else(|| actions_now.first().copied());
     let reason_now = reason_pick.read().clone();
     let owner_now = owner_pick.read().clone();
+    let starts_now = starts_pick.read().clone();
+    let ends_now = ends_pick.read().clone();
     let recommendation_now = recommendation_pick.read().clone();
     let score_now = score_pick.read().clone();
     let evidence_now = evidence_pick.read().clone();
@@ -5975,6 +6037,8 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
         action_pick.set(None);
         owner_pick.set(String::new());
         reason_pick.set(String::new());
+        starts_pick.set(String::new());
+        ends_pick.set(String::new());
         prop_draft.set(None);
         review_draft.set(None);
         recommendation_pick.set(Recommendation::Hire);
@@ -6011,7 +6075,10 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
             };
             let reason = reason_pick.read().trim().to_owned();
             let owner = owner_pick.read().trim().to_owned();
-            if !change_submit_ok(detail, act, &reason, &owner) {
+            let starts = starts_pick.read().trim().to_owned();
+            let ends = ends_pick.read().trim().to_owned();
+            let schedule = schedule_of(&starts, &ends);
+            if !change_submit_ok(detail, act, &reason, &owner, &starts, &ends) {
                 return;
             }
             let owner_id = if act == ApplicationAction::Reassign {
@@ -6026,6 +6093,7 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
                         && current.expected_version == detail.version.unwrap_or(0)
                         && current.reason == reason
                         && current.owner_id == owner_id
+                        && current.schedule == schedule
                         && current.current_status == detail.application.state =>
                 {
                     current.key.clone()
@@ -6041,6 +6109,7 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
                 expected_version: detail.version.unwrap_or(0),
                 reason,
                 owner_id,
+                schedule,
                 current_status: detail.application.state.clone(),
                 key,
             }));
@@ -6050,6 +6119,8 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
         pick: Callback::new(move |act: ApplicationAction| action_pick.set(Some(act))),
         owner: Callback::new(move |value: String| owner_pick.set(value)),
         reason: Callback::new(move |value: String| reason_pick.set(value)),
+        starts: Callback::new(move |value: String| starts_pick.set(value)),
+        ends: Callback::new(move |value: String| ends_pick.set(value)),
         submit: submit_change,
         retry: retry_change,
         refresh: refresh_change,
@@ -6353,6 +6424,8 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
         action_pick.set(None);
         owner_pick.set(String::new());
         reason_pick.set(String::new());
+        starts_pick.set(String::new());
+        ends_pick.set(String::new());
         prop_draft.set(None);
         review_draft.set(None);
         recommendation_pick.set(Recommendation::Hire);
@@ -6493,6 +6566,8 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
                                                 action_pick.set(None);
                                                 owner_pick.set(String::new());
                                                 reason_pick.set(String::new());
+                                                starts_pick.set(String::new());
+                                                ends_pick.set(String::new());
                                                 prop_draft.set(None);
                                                 review_draft.set(None);
                                                 recommendation_pick.set(Recommendation::Hire);
@@ -6554,7 +6629,7 @@ fn candidate_pipeline_body(port: Arc<dyn RecruitPort>, holding_slug: String) -> 
                                 {fail_block(error, retry_doc)}
                             }
                             {application_detail_full(detail)}
-                            {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
+                            {application_change_view(detail, action_now, &reason_now, &owner_now, &starts_now, &ends_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
                         {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
                         {offer_view(detail, &offer_currency_now, &offer_amount_now, &offer_start_now, &offer_expires_now, &offer_terms_now, offer_saving, offer_saved.as_ref(), offer_error.as_ref(), offer_handlers)}
@@ -6639,6 +6714,8 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
     let mut action_pick = use_signal(|| None::<ApplicationAction>);
     let mut owner_pick = use_signal(String::new);
     let mut reason_pick = use_signal(String::new);
+    let mut starts_pick = use_signal(String::new);
+    let mut ends_pick = use_signal(String::new);
     let mut draft = use_signal(|| None::<ChangeDraft>);
     let mut recommendation_pick = use_signal(|| Recommendation::Hire);
     let mut score_pick = use_signal(String::new);
@@ -6671,6 +6748,7 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
                         want.expected_version,
                         &want.reason,
                         want.owner_id.as_deref(),
+                        want.schedule,
                         &want.current_status,
                         &want.key,
                     )
@@ -6827,6 +6905,8 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
         .or_else(|| actions_now.first().copied());
     let reason_now = reason_pick.read().clone();
     let owner_now = owner_pick.read().clone();
+    let starts_now = starts_pick.read().clone();
+    let ends_now = ends_pick.read().clone();
     let recommendation_now = recommendation_pick.read().clone();
     let score_now = score_pick.read().clone();
     let evidence_now = evidence_pick.read().clone();
@@ -7305,6 +7385,8 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
         action_pick.set(None);
         owner_pick.set(String::new());
         reason_pick.set(String::new());
+        starts_pick.set(String::new());
+        ends_pick.set(String::new());
         prop_draft.set(None);
         review_draft.set(None);
         recommendation_pick.set(Recommendation::Hire);
@@ -7341,7 +7423,10 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
             };
             let reason = reason_pick.read().trim().to_owned();
             let owner = owner_pick.read().trim().to_owned();
-            if !change_submit_ok(detail, act, &reason, &owner) {
+            let starts = starts_pick.read().trim().to_owned();
+            let ends = ends_pick.read().trim().to_owned();
+            let schedule = schedule_of(&starts, &ends);
+            if !change_submit_ok(detail, act, &reason, &owner, &starts, &ends) {
                 return;
             }
             let owner_id = if act == ApplicationAction::Reassign {
@@ -7356,6 +7441,7 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
                         && current.expected_version == detail.version.unwrap_or(0)
                         && current.reason == reason
                         && current.owner_id == owner_id
+                        && current.schedule == schedule
                         && current.current_status == detail.application.state =>
                 {
                     current.key.clone()
@@ -7371,6 +7457,7 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
                 expected_version: detail.version.unwrap_or(0),
                 reason,
                 owner_id,
+                schedule,
                 current_status: detail.application.state.clone(),
                 key,
             }));
@@ -7380,6 +7467,8 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
         pick: Callback::new(move |act: ApplicationAction| action_pick.set(Some(act))),
         owner: Callback::new(move |value: String| owner_pick.set(value)),
         reason: Callback::new(move |value: String| reason_pick.set(value)),
+        starts: Callback::new(move |value: String| starts_pick.set(value)),
+        ends: Callback::new(move |value: String| ends_pick.set(value)),
         submit: submit_change,
         retry: retry_change,
         refresh: refresh_change,
@@ -7402,7 +7491,7 @@ fn application_record_body(port: Arc<dyn RecruitPort>, holding_slug: String, id:
                             {fail_block(error, retry_doc)}
                         }
                         {application_detail_full(detail)}
-                        {application_change_view(detail, action_now, &reason_now, &owner_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
+                        {application_change_view(detail, action_now, &reason_now, &owner_now, &starts_now, &ends_now, saving, saved.as_ref(), change_error.as_ref(), change_handlers)}
                         {proposal_view(detail, recommendation_now, &score_now, &evidence_now, proposal_saving, proposal_saved.as_ref(), proposal_error.as_ref(), proposal_handlers)}
                         {review_view(detail, review_action_now, &review_reason_now, review_saving, review_saved.as_ref(), review_error.as_ref(), review_handlers)}
                         {offer_view(detail, &offer_currency_now, &offer_amount_now, &offer_start_now, &offer_expires_now, &offer_terms_now, offer_saving, offer_saved.as_ref(), offer_error.as_ref(), offer_handlers)}
@@ -8580,7 +8669,7 @@ mod tests {
         amount_label, amount_minor_of, application_change_key, application_event_line,
         application_handoff_id,
         can_draft_offer, can_reject, candidate_current,
-        can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok,
+        can_review_proposal, can_submit_proposal, change_ok, currency_of, date_ok, schedule_of,
         application_doc_context, application_doc_context_error,
         application_record_section_ok, application_view, candidate_privacy_record_section_ok,
         candidate_privacy_view,
@@ -8676,18 +8765,18 @@ mod tests {
 
     #[test]
     fn legal_actions_follow_owner_transitions() {
-        use ApplicationAction::{Interview, Reassign, Reject, Select, Withdraw};
+        use ApplicationAction::{Interview, Reassign, Reject, Reschedule, Select, Withdraw};
         assert_eq!(
             legal_actions("applied", Some(true), None),
             vec![Interview, Reject, Withdraw, Reassign]
         );
         assert_eq!(
             legal_actions("interview", Some(true), Some("accepted")),
-            vec![Select, Withdraw, Reassign]
+            vec![Select, Reschedule, Withdraw, Reassign]
         );
         assert_eq!(
             legal_actions("interview", Some(true), Some("submitted")),
-            vec![Withdraw, Reassign]
+            vec![Reschedule, Withdraw, Reassign]
         );
         assert_eq!(
             legal_actions("selected", Some(true), None),
@@ -8714,27 +8803,62 @@ mod tests {
             ApplicationAction::Interview,
             "Ready to talk",
             "",
-            &owners
+            &owners,
+            "1800003600000",
+            "1800007200000"
         ));
-        assert!(!change_ok(ApplicationAction::Interview, "no", "", &owners));
+        assert!(!change_ok(
+            ApplicationAction::Interview,
+            "no",
+            "",
+            &owners,
+            "1800003600000",
+            "1800007200000"
+        ));
+        assert!(!change_ok(
+            ApplicationAction::Interview,
+            "Ready to talk",
+            "",
+            &owners,
+            "",
+            ""
+        ));
+        assert!(!change_ok(
+            ApplicationAction::Reschedule,
+            "Ready to talk",
+            "",
+            &owners,
+            "1800007200000",
+            "1800003600000"
+        ));
         assert!(change_ok(
             ApplicationAction::Reassign,
             "Owner left the company",
             "user-2",
-            &owners
+            &owners,
+            "",
+            ""
         ));
         assert!(!change_ok(
             ApplicationAction::Reassign,
             "Owner left the company",
             "user-9",
-            &owners
+            &owners,
+            "",
+            ""
         ));
         assert!(!change_ok(
             ApplicationAction::Reassign,
             "Owner left the company",
             "",
-            &owners
+            &owners,
+            "",
+            ""
         ));
+        assert_eq!(schedule_of("1800003600000", "1800007200000"), Some((1_800_003_600_000, 1_800_007_200_000)));
+        assert_eq!(schedule_of(" 1800003600000 ", "1800007200000"), Some((1_800_003_600_000, 1_800_007_200_000)));
+        assert_eq!(schedule_of("soon", "1800007200000"), None);
+        assert_eq!(schedule_of("1800007200000", "1800003600000"), None);
         if let Some(key) = application_change_key() {
             assert!(erpx_client::wire::valid_command_key(&key));
             assert_ne!(key, application_change_key().unwrap_or_default());
@@ -8762,6 +8886,8 @@ mod tests {
             candidate_email: None,
             retention_until: None,
             candidate_status: None,
+            interview_starts_at: None,
+            interview_ends_at: None,
             owner_eligible: Some(true),
             version: Some(4),
             can_write: Some(true),
@@ -8868,6 +8994,7 @@ mod tests {
         );
         withdrawn_interview.candidate_status = Some("withdrawn".to_owned());
         assert!(!legal_actions_for(&withdrawn_interview).contains(&Select));
+        assert!(!legal_actions_for(&withdrawn_interview).contains(&ApplicationAction::Reschedule));
         assert!(legal_actions_for(&withdrawn_interview).contains(&Withdraw));
         let mut erased_interview = withdrawn_interview.clone();
         erased_interview.candidate_status = Some("erased".to_owned());
@@ -8891,6 +9018,7 @@ mod tests {
         current.retention_until = Some("2999-01-01".to_owned());
         assert!(candidate_current(&current));
         assert!(legal_actions_for(&current).contains(&Select));
+        assert!(legal_actions_for(&current).contains(&ApplicationAction::Reschedule));
         let absent = detail(
             "applied",
             None,
@@ -9844,18 +9972,24 @@ mod tests {
             &seen,
             ApplicationAction::Interview,
             "Ready to talk",
-            ""
+            "",
+            "1800003600000",
+            "1800007200000"
         ));
         assert!(!super::change_submit_ok(
             &seen,
             ApplicationAction::Interview,
             "no",
-            ""
+            "",
+            "1800003600000",
+            "1800007200000"
         ));
         assert!(!super::change_submit_ok(
             &seen,
             ApplicationAction::Select,
             "Ready to talk",
+            "",
+            "",
             ""
         ));
         let mut read_only = seen.clone();
@@ -9864,7 +9998,9 @@ mod tests {
             &read_only,
             ApplicationAction::Interview,
             "Ready to talk",
-            ""
+            "",
+            "1800003600000",
+            "1800007200000"
         ));
         let mut unknown_write = seen.clone();
         unknown_write.can_write = None;
@@ -9872,7 +10008,9 @@ mod tests {
             &unknown_write,
             ApplicationAction::Interview,
             "Ready to talk",
-            ""
+            "",
+            "1800003600000",
+            "1800007200000"
         ));
         let mut ineligible = seen.clone();
         ineligible.owner_eligible = Some(false);
@@ -9880,19 +10018,25 @@ mod tests {
             &ineligible,
             ApplicationAction::Reassign,
             "Owner left the company",
-            "user-2"
+            "user-2",
+            "",
+            ""
         ));
         assert!(!super::change_submit_ok(
             &ineligible,
             ApplicationAction::Reassign,
             "Owner left the company",
-            "user-9"
+            "user-9",
+            "",
+            ""
         ));
         assert!(super::change_submit_ok(
             &seen,
             ApplicationAction::Reassign,
             "Owner left the company",
-            "user-2"
+            "user-2",
+            "",
+            ""
         ));
     }
 
@@ -10402,13 +10546,17 @@ mod tests {
             &seen,
             ApplicationAction::Reassign,
             "Owner left the company",
-            "user-2"
+            "user-2",
+            "",
+            ""
         ));
         assert!(!super::change_submit_ok(
             &seen,
             ApplicationAction::Reassign,
             "Owner left the company",
-            "user-9"
+            "user-9",
+            "",
+            ""
         ));
     }
 

@@ -306,6 +306,8 @@ fn sample_detail() -> ApplicationDetail {
         candidate_email: Some("jane.doe@example.com".to_owned()),
         retention_until: Some("2028-01-01".to_owned()),
         candidate_status: Some("active".to_owned()),
+        interview_starts_at: None,
+        interview_ends_at: None,
         owner_eligible: Some(true),
         version: Some(4),
         can_write: Some(true),

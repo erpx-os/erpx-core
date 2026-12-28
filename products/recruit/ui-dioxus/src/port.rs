@@ -428,6 +428,8 @@ pub struct ApplicationDetail {
     pub candidate_email: Option<String>,
     pub retention_until: Option<String>,
     pub candidate_status: Option<String>,
+    pub interview_starts_at: Option<i64>,
+    pub interview_ends_at: Option<i64>,
     pub owner_eligible: Option<bool>,
     pub version: Option<i64>,
     pub can_write: Option<bool>,
@@ -451,6 +453,7 @@ pub enum ApplicationAction {
     Reject,
     Withdraw,
     Reassign,
+    Reschedule,
 }
 
 impl ApplicationAction {
@@ -461,6 +464,7 @@ impl ApplicationAction {
             ApplicationAction::Reject => "reject",
             ApplicationAction::Withdraw => "withdraw",
             ApplicationAction::Reassign => "reassign",
+            ApplicationAction::Reschedule => "reschedule",
         }
     }
 
@@ -473,6 +477,7 @@ impl ApplicationAction {
                 matches!(current, "applied" | "interview" | "selected").then_some("withdrawn")
             }
             ApplicationAction::Reassign => known_application_status(current).then_some(current),
+            ApplicationAction::Reschedule => (current == "interview").then_some("interview"),
         }
     }
 }
@@ -941,6 +946,7 @@ pub trait RecruitPort: Send + Sync {
         _expected_version: i64,
         _reason: &'a str,
         _owner_id: Option<&'a str>,
+        _schedule: Option<(i64, i64)>,
         _current_status: &'a str,
         _key: &'a str,
     ) -> Fut<'a, ApplicationReceipt> {
@@ -2306,6 +2312,27 @@ fn opt_owner_eligible(row: &Value) -> Result<Option<bool>, RecruitError> {
     }
 }
 
+fn interview_window(row: &Value) -> Result<Option<(i64, i64)>, RecruitError> {
+    let starts = row.get("interview_starts_at").filter(|value| !value.is_null());
+    let ends = row.get("interview_ends_at").filter(|value| !value.is_null());
+    match (starts, ends) {
+        (None, None) => Ok(None),
+        (Some(starts), Some(ends)) => {
+            let starts = starts.as_i64().filter(|seen| *seen > 0);
+            let ends = ends.as_i64().filter(|seen| *seen > 0);
+            match (starts, ends) {
+                (Some(starts), Some(ends)) if ends > starts => Ok(Some((starts, ends))),
+                _ => Err(RecruitError::Unavailable(
+                    "malformed application detail".into(),
+                )),
+            }
+        }
+        _ => Err(RecruitError::Unavailable(
+            "malformed application detail".into(),
+        )),
+    }
+}
+
 fn opt_version(row: &Value) -> Result<Option<i64>, RecruitError> {
     match row.get("version") {
         None | Some(Value::Null) => Ok(None),
@@ -3101,6 +3128,7 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
         None => None,
     };
     let erased = req_text(row, "candidate_status").as_deref() == Some("erased");
+    let interview = interview_window(row)?;
     Ok(ApplicationDetail {
         application,
         requisition_id: opt_text(row, "requisition_id")?,
@@ -3111,6 +3139,8 @@ fn detail_at(row: &Value, data: Option<&Value>) -> Result<ApplicationDetail, Rec
         },
         retention_until: opt_text(row, "retention_until")?,
         candidate_status: opt_candidate_status(row)?,
+        interview_starts_at: interview.map(|seen| seen.0),
+        interview_ends_at: interview.map(|seen| seen.1),
         owner_eligible: opt_owner_eligible(row)?,
         version: opt_version(row)?,
         can_write: match data {
@@ -3155,6 +3185,7 @@ fn change_body(
     expected_version: i64,
     reason: &str,
     owner_id: Option<&str>,
+    schedule: Option<(i64, i64)>,
 ) -> Result<String, RecruitError> {
     if expected_version < 1 {
         return Err(RecruitError::Invalid(
@@ -3177,6 +3208,29 @@ fn change_body(
             "An owner is only used when reassigning.".into(),
         ));
     }
+    let scheduled = matches!(
+        action,
+        ApplicationAction::Interview | ApplicationAction::Reschedule
+    );
+    let window = match schedule {
+        Some((starts, ends)) if starts > 0 && ends > starts => Some((starts, ends)),
+        Some(_) => {
+            return Err(RecruitError::Invalid(
+                "Choose an interview window ending after it starts.".into(),
+            ))
+        }
+        None => None,
+    };
+    if scheduled && window.is_none() {
+        return Err(RecruitError::Invalid(
+            "Choose an interview window for this change.".into(),
+        ));
+    }
+    if !scheduled && schedule.is_some() {
+        return Err(RecruitError::Invalid(
+            "An interview window is only used when scheduling an interview.".into(),
+        ));
+    }
     let mut body = serde_json::json!({
         "action": action.wire(),
         "expectedVersion": expected_version,
@@ -3184,6 +3238,10 @@ fn change_body(
     });
     if let Some(owner) = owner {
         body["ownerId"] = Value::String(owner.to_owned());
+    }
+    if let Some((starts, ends)) = window {
+        body["interviewStartsAt"] = Value::Number(starts.into());
+        body["interviewEndsAt"] = Value::Number(ends.into());
     }
     Ok(body.to_string())
 }
@@ -4241,6 +4299,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
         expected_version: i64,
         reason: &'a str,
         owner_id: Option<&'a str>,
+        schedule: Option<(i64, i64)>,
         current_status: &'a str,
         key: &'a str,
     ) -> Fut<'a, ApplicationReceipt> {
@@ -4251,7 +4310,7 @@ impl<T: Transport + Send + Sync> RecruitPort for HttpRecruitPort<T> {
                     "Use a valid Idempotency-Key for this action.".into(),
                 ));
             }
-            let body = change_body(action, expected_version, reason, owner_id)?;
+            let body = change_body(action, expected_version, reason, owner_id, schedule)?;
             let suffix = format!("/applications/{}", escape(id));
             let reply = self.post(&suffix, &body, key)?;
             let data = data_of(&reply.body)?;
@@ -5352,14 +5411,62 @@ mod tests {
     }
 
     #[test]
+    fn detail_full_parses_interview_window_and_fails_closed() {
+        let mut data = json!({"application": {"id":"a1","job_title":"E","candidate_name":"J","status":"interview","interview_starts_at":10,"interview_ends_at":20}});
+        let seen = detail_full(&data).expect("window detail");
+        assert_eq!(seen.interview_starts_at, Some(10));
+        assert_eq!(seen.interview_ends_at, Some(20));
+        data["application"]["interview_ends_at"] = json!(10);
+        assert!(detail_full(&data).is_err());
+        data["application"]["interview_ends_at"] = json!(20);
+        data["application"]
+            .as_object_mut()
+            .expect("application object")
+            .remove("interview_starts_at");
+        assert!(detail_full(&data).is_err());
+        data["application"]["interview_starts_at"] = json!("soon");
+        assert!(detail_full(&data).is_err());
+        data["application"]["interview_starts_at"] = json!(10);
+        data["application"]["interview_ends_at"] = Value::Null;
+        assert!(detail_full(&data).is_err());
+    }
+
+    #[test]
+    fn change_body_reschedule_carries_window() {
+        let body: Value = serde_json::from_str(
+            &change_body(
+                ApplicationAction::Reschedule,
+                4,
+                "Panel moved to Thursday",
+                None,
+                Some((1_800_003_600_000, 1_800_007_200_000)),
+            )
+            .expect("body"),
+        )
+        .expect("json");
+        assert_eq!(body["action"], "reschedule");
+        assert_eq!(body["interviewStartsAt"], 1_800_003_600_000_i64);
+        assert_eq!(body["interviewEndsAt"], 1_800_007_200_000_i64);
+    }
+
+    #[test]
     fn change_body_matches_owner_contract() {
         let body: Value = serde_json::from_str(
-            &change_body(ApplicationAction::Interview, 3, "  Ready to talk  ", None).expect("body"),
+            &change_body(
+                ApplicationAction::Interview,
+                3,
+                "  Ready to talk  ",
+                None,
+                Some((1_800_003_600_000, 1_800_007_200_000)),
+            )
+            .expect("body"),
         )
         .expect("json");
         assert_eq!(body["action"], "interview");
         assert_eq!(body["expectedVersion"], 3);
         assert_eq!(body["reason"], "Ready to talk");
+        assert_eq!(body["interviewStartsAt"], 1_800_003_600_000_i64);
+        assert_eq!(body["interviewEndsAt"], 1_800_007_200_000_i64);
         assert!(body.get("ownerId").is_none());
         let body: Value = serde_json::from_str(
             &change_body(
@@ -5367,6 +5474,7 @@ mod tests {
                 3,
                 "Owner left the company",
                 Some("user-2"),
+                None,
             )
             .expect("body"),
         )
@@ -5377,15 +5485,33 @@ mod tests {
 
     #[test]
     fn change_body_rejects_invalid_input() {
-        assert!(change_body(ApplicationAction::Interview, 0, "Valid reason", None).is_err());
-        assert!(change_body(ApplicationAction::Interview, 1, "no", None).is_err());
-        assert!(change_body(ApplicationAction::Reassign, 1, "Valid reason", None).is_err());
+        assert!(change_body(ApplicationAction::Interview, 0, "Valid reason", None, None).is_err());
+        assert!(change_body(ApplicationAction::Interview, 1, "no", None, None).is_err());
+        assert!(change_body(ApplicationAction::Interview, 1, "Valid reason", None, None).is_err());
+        assert!(change_body(
+            ApplicationAction::Interview,
+            1,
+            "Valid reason",
+            None,
+            Some((20, 10))
+        )
+        .is_err());
+        assert!(change_body(ApplicationAction::Reassign, 1, "Valid reason", None, None).is_err());
+        assert!(change_body(
+            ApplicationAction::Withdraw,
+            1,
+            "Valid reason",
+            None,
+            Some((10, 20))
+        )
+        .is_err());
         assert!(
             change_body(
                 ApplicationAction::Withdraw,
                 1,
                 "Valid reason",
-                Some("user-2")
+                Some("user-2"),
+                None,
             )
             .is_err()
         );
@@ -5445,6 +5571,7 @@ mod tests {
             (ApplicationAction::Withdraw, "selected", "withdrawn"),
             (ApplicationAction::Reassign, "applied", "applied"),
             (ApplicationAction::Reassign, "offered", "offered"),
+            (ApplicationAction::Reschedule, "interview", "interview"),
         ] {
             let data = json!({"id": "app1", "status": want, "version": 5});
             let receipt =
@@ -5479,6 +5606,8 @@ mod tests {
         for (action, current, want) in [
             (ApplicationAction::Interview, "interview", "interview"),
             (ApplicationAction::Interview, "selected", "interview"),
+            (ApplicationAction::Reschedule, "applied", "interview"),
+            (ApplicationAction::Reschedule, "selected", "interview"),
             (ApplicationAction::Interview, "offered", "interview"),
             (ApplicationAction::Select, "applied", "selected"),
             (ApplicationAction::Select, "selected", "selected"),

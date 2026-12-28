@@ -12,7 +12,8 @@ use crate::domain::talent_application::{
     application_change_identity, application_change_with_owner, application_changed, application_id,
     application_idempotency_conflict, application_not_found, application_readback_invalid,
     create_application_identity, create_application_plan, create_proposal_identity,
-    create_proposal_plan, independent_review_required, proposal_change_identity,
+    create_proposal_plan, independent_review_required, interview_conflict, interview_in_past,
+    proposal_change_identity,
     proposal_change_plan, proposal_id, proposal_idempotency_conflict, proposal_not_found,
     proposal_readback_invalid, proposal_required, require_current_candidate,
     require_open_requisition, require_owner_eligible,
@@ -140,6 +141,14 @@ pub trait TalentApplicationCommandRepository {
         &'a mut self,
         actor: &'a TalentActor,
         application_id: &'a str,
+    ) -> ApplicationFuture<'a, bool, Self::Error>;
+    fn interview_conflict<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        candidate_id: &'a str,
+        exclude_application_id: &'a str,
+        starts_at: i64,
+        ends_at: i64,
     ) -> ApplicationFuture<'a, bool, Self::Error>;
     fn commit_application_create<'a>(
         &'a mut self,
@@ -301,6 +310,19 @@ pub async fn change_application<R: TalentApplicationCommandRepository>(
     }
     if input.action.requires_current_candidate() {
         require_current_candidate(Some(row.candidate()), today)?;
+    }
+    if input.action.requires_window() {
+        let starts_at = input.interview_starts_at.unwrap_or(0);
+        let ends_at = input.interview_ends_at.unwrap_or(0);
+        if starts_at <= now {
+            return Err(interview_in_past().into());
+        }
+        if repository
+            .interview_conflict(actor, &row.candidate_id, id, starts_at, ends_at)
+            .await?
+        {
+            return Err(interview_conflict().into());
+        }
     }
     if input.action == crate::domain::talent_application::ApplicationAction::Select
         && !repository.accepted_proposal(actor, id).await?

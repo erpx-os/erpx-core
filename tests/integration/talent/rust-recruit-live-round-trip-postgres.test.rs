@@ -776,7 +776,9 @@ async fn recruit_live_requisition_round_trip_and_denied_role() {
         let interview_body = serde_json::json!({
             "action": "interview",
             "expectedVersion": 1,
-            "reason": "Schedule the interview"
+            "reason": "Schedule the interview",
+            "interviewStartsAt": 1_800_003_600_000_i64,
+            "interviewEndsAt": 1_800_007_200_000_i64
         })
         .to_string();
         let mut iph = hdrs(

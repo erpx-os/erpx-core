@@ -96,10 +96,17 @@ pub struct WorkspaceApplicationRow {
     pub candidate_name: String,
     pub candidate_status: String,
     pub owner_eligible: bool,
+    pub interview_starts_at: Option<i64>,
+    pub interview_ends_at: Option<i64>,
 }
 
 impl WorkspaceApplicationRow {
     pub fn validate_source(&self) -> Result<(), BusinessError> {
+        let window_ok = match (self.interview_starts_at, self.interview_ends_at) {
+            (None, None) => true,
+            (Some(starts), Some(ends)) => starts > 0 && ends > starts,
+            _ => false,
+        };
         if self.id.is_empty()
             || self.company_id.is_empty()
             || self.requisition_id.is_empty()
@@ -125,6 +132,7 @@ impl WorkspaceApplicationRow {
                     | "rejected"
                     | "withdrawn"
             )
+            || !window_ok
         {
             return Err(source_invalid());
         }
@@ -269,6 +277,8 @@ mod tests {
             candidate_name: "Anong Candidate".into(),
             candidate_status: "active".into(),
             owner_eligible: true,
+            interview_starts_at: None,
+            interview_ends_at: None,
         }
     }
 

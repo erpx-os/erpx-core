@@ -369,6 +369,8 @@ impl RecruitPort for Mock {
                     candidate_email: None,
                     retention_until: None,
                     candidate_status: None,
+                    interview_starts_at: None,
+                    interview_ends_at: None,
                     owner_eligible: None,
                     version: None,
                     can_write: None,
@@ -2339,6 +2341,7 @@ fn http_change_application_success_receipt() {
         2,
         "  Panel scheduled for Tuesday  ",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))
@@ -2366,6 +2369,8 @@ fn http_change_application_success_receipt() {
     assert_eq!(body["action"], "interview");
     assert_eq!(body["expectedVersion"], 2);
     assert_eq!(body["reason"], "Panel scheduled for Tuesday");
+    assert_eq!(body["interviewStartsAt"], 1_800_003_600_000_i64);
+    assert_eq!(body["interviewEndsAt"], 1_800_007_200_000_i64);
     assert_eq!(body.get("ownerId"), None);
     let rec = Rec::new(
         200,
@@ -2378,6 +2383,7 @@ fn http_change_application_success_receipt() {
         2,
         "Owner is unavailable this week",
         Some("user-2"),
+        None,
         "interview",
         "rec-application-reassign-test1",
     ))
@@ -2387,6 +2393,42 @@ fn http_change_application_success_receipt() {
     assert_eq!(calls.len(), 1);
     assert!(calls[0].0.contains(r#""action":"reassign""#), "{}", calls[0].0);
     assert!(calls[0].0.contains(r#""ownerId":"user-2""#), "{}", calls[0].0);
+}
+
+#[test]
+fn http_reschedule_application_success_receipt() {
+    let rec = Rec::new(
+        200,
+        r#"{"data":{"id":"app1","status":"interview","version":4},"context":{}}"#,
+    );
+    let port = http(rec.clone());
+    let receipt = run(port.change_application(
+        "app1",
+        ApplicationAction::Reschedule,
+        3,
+        "Panel moved to Thursday",
+        None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
+        "interview",
+        "rec-application-reschedule-t1",
+    ))
+    .expect("receipt");
+    assert_eq!(receipt.id, "app1");
+    assert_eq!(receipt.status, "interview");
+    assert_eq!(receipt.version, 4);
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""action":"reschedule""#), "{}", calls[0].0);
+    assert!(
+        calls[0].0.contains(r#""interviewStartsAt":1800003600000"#),
+        "{}",
+        calls[0].0
+    );
+    assert!(
+        calls[0].0.contains(r#""interviewEndsAt":1800007200000"#),
+        "{}",
+        calls[0].0
+    );
 }
 
 #[test]
@@ -2402,6 +2444,7 @@ fn http_change_application_validation_and_forbidden() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))
@@ -2423,6 +2466,7 @@ fn http_change_application_validation_and_forbidden() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))
@@ -2431,15 +2475,15 @@ fn http_change_application_validation_and_forbidden() {
     assert_eq!(rec.calls().len(), 1);
     let rec = Rec::new(200, "{}");
     let port = http(rec.clone());
-    for (id, action, version, reason, owner, key) in [
-        ("app1", ApplicationAction::Interview, 0, "Panel scheduled", None, "rec-application-change-test1"),
-        ("app1", ApplicationAction::Interview, 2, "no", None, "rec-application-change-test1"),
-        ("app1", ApplicationAction::Reassign, 2, "Owner is unavailable", None, "rec-application-change-test1"),
-        ("app1", ApplicationAction::Interview, 2, "Panel scheduled", Some("user-2"), "rec-application-change-test1"),
-        ("", ApplicationAction::Interview, 2, "Panel scheduled", None, "rec-application-change-test1"),
-        ("app1", ApplicationAction::Interview, 2, "Panel scheduled", None, "short"),
+    for (id, action, version, reason, owner, schedule, key) in [
+        ("app1", ApplicationAction::Interview, 0, "Panel scheduled", None, Some((1_800_003_600_000, 1_800_007_200_000)), "rec-application-change-test1"),
+        ("app1", ApplicationAction::Interview, 2, "no", None, Some((1_800_003_600_000, 1_800_007_200_000)), "rec-application-change-test1"),
+        ("app1", ApplicationAction::Reassign, 2, "Owner is unavailable", None, None, "rec-application-change-test1"),
+        ("app1", ApplicationAction::Interview, 2, "Panel scheduled", Some("user-2"), Some((1_800_003_600_000, 1_800_007_200_000)), "rec-application-change-test1"),
+        ("", ApplicationAction::Interview, 2, "Panel scheduled", None, Some((1_800_003_600_000, 1_800_007_200_000)), "rec-application-change-test1"),
+        ("app1", ApplicationAction::Interview, 2, "Panel scheduled", None, Some((1_800_003_600_000, 1_800_007_200_000)), "short"),
     ] {
-        let err = run(port.change_application(id, action, version, reason, owner, "applied", key))
+        let err = run(port.change_application(id, action, version, reason, owner, schedule, "applied", key))
             .expect_err("invalid input must fail locally");
         assert!(matches!(err, RecruitError::Invalid(_)), "{err}");
         assert_not_locks(&err);
@@ -2457,6 +2501,7 @@ fn http_change_application_unknown_result_locks_held_draft() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))
@@ -2482,6 +2527,7 @@ fn http_change_application_unknown_result_locks_held_draft() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))
@@ -2505,6 +2551,7 @@ fn http_change_application_receipt_rejects_illegal_source_status() {
         ApplicationAction::Select,
         2,
         "Panel selected the candidate",
+        None,
         None,
         "applied",
         "rec-application-change-test1",
@@ -3762,6 +3809,7 @@ fn http_change_application_replay_same_key_same_receipt() {
             2,
             "Panel scheduled for Tuesday",
             None,
+            Some((1_800_003_600_000, 1_800_007_200_000)),
             "applied",
             "rec-application-change-test1",
         ))
@@ -5328,6 +5376,7 @@ fn http_application_retry_replay_then_stale_requisition_response_is_hidden() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))
@@ -5343,6 +5392,7 @@ fn http_application_retry_replay_then_stale_requisition_response_is_hidden() {
         2,
         "Panel scheduled for Tuesday",
         None,
+        Some((1_800_003_600_000, 1_800_007_200_000)),
         "applied",
         "rec-application-change-test1",
     ))

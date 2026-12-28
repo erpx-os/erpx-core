@@ -427,6 +427,8 @@ fn talent_workspace_value(
             "job_title": row.job_title,
             "candidate_name": redacted_name(&row.candidate_status, &row.candidate_name),
             "candidate_status": row.candidate_status,
+            "interview_starts_at": row.interview_starts_at,
+            "interview_ends_at": row.interview_ends_at,
             "owner_eligible": row.owner_eligible,
         })).collect::<Vec<_>>(),
         "people": workspace.people.iter().map(|row| serde_json::json!({

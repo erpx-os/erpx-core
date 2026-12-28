@@ -31,7 +31,7 @@ const AUTHORITY: &str = "a.id=$1 AND a.user_id=$2 AND a.company_id=$3 AND a.revo
 
 const APPLICATION_SELECT: &str = "SELECT a.id,a.company_id,a.requisition_id,a.requisition_version,\
  a.candidate_id,a.status,a.owner_id,a.created_by,a.version,a.created_at,a.updated_at,\
- c.status candidate_status,c.version candidate_version,c.retention_until \
+ c.status candidate_status,c.version candidate_version,c.retention_until,a.interview_starts_at,a.interview_ends_at \
  FROM talent_applications a \
  JOIN talent_requisitions r ON r.id=a.requisition_id \
  JOIN talent_candidates c ON c.id=a.candidate_id AND c.company_id=a.company_id";
@@ -59,6 +59,8 @@ fn map_application(row: sqlx::postgres::PgRow) -> Result<ApplicationRow, sqlx::E
         candidate_status: row.try_get("candidate_status")?,
         candidate_version: row.try_get("candidate_version")?,
         retention_until: row.try_get("retention_until")?,
+        interview_starts_at: row.try_get("interview_starts_at")?,
+        interview_ends_at: row.try_get("interview_ends_at")?,
     })
 }
 
@@ -318,6 +320,8 @@ impl<'c> PgTalentApplications<'c> {
         if row.status != plan.status
             || row.version != plan.version
             || row.owner_id != plan.owner_id
+            || row.interview_starts_at != plan.interview_starts_at
+            || row.interview_ends_at != plan.interview_ends_at
             || row.updated_at != plan.now
         {
             return Err(application_readback_invalid().into());
@@ -552,6 +556,40 @@ impl TalentApplicationCommandRepository for PgTalentApplications<'_> {
         })
     }
 
+    fn interview_conflict<'a>(
+        &'a mut self,
+        actor: &'a TalentActor,
+        candidate_id: &'a str,
+        exclude_application_id: &'a str,
+        starts_at: i64,
+        ends_at: i64,
+    ) -> ApplicationFuture<'a, bool, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+                .bind(format!(
+                    "talent-interview-candidate:{}:{}",
+                    actor.company_id.as_str(),
+                    candidate_id
+                ))
+                .execute(&mut *self.connection)
+                .await?;
+            Ok(sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM talent_applications \
+                 WHERE company_id=$1 AND candidate_id=$2 AND id<>$3 AND status='interview' \
+                 AND interview_starts_at IS NOT NULL \
+                 AND interview_starts_at<$5 AND $4<interview_ends_at)",
+            )
+            .bind(actor.company_id.as_str())
+            .bind(candidate_id)
+            .bind(exclude_application_id)
+            .bind(starts_at)
+            .bind(ends_at)
+            .fetch_one(&mut *self.connection)
+            .await?)
+        })
+    }
+
     fn commit_application_create<'a>(
         &'a mut self,
         actor: &'a TalentActor,
@@ -671,7 +709,8 @@ impl TalentApplicationCommandRepository for PgTalentApplications<'_> {
             self.lock_command(key).await?;
             let changed = sqlx::query(
                 "UPDATE talent_applications SET status=$5,owner_id=$6,version=version+1,\
-                 updated_at=$7 WHERE id=$1 AND company_id=$2 AND version=$3 AND status=$4",
+                 updated_at=$7,interview_starts_at=$8,interview_ends_at=$9 \
+                 WHERE id=$1 AND company_id=$2 AND version=$3 AND status=$4",
             )
             .bind(&plan.id)
             .bind(&plan.company_id)
@@ -680,6 +719,8 @@ impl TalentApplicationCommandRepository for PgTalentApplications<'_> {
             .bind(&plan.status)
             .bind(&plan.owner_id)
             .bind(plan.now)
+            .bind(plan.interview_starts_at)
+            .bind(plan.interview_ends_at)
             .execute(&mut *self.connection)
             .await?
             .rows_affected();

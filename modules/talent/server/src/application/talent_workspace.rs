@@ -176,6 +176,8 @@ mod tests {
             candidate_name: "Anong Candidate".into(),
             candidate_status: "active".into(),
             owner_eligible: true,
+            interview_starts_at: None,
+            interview_ends_at: None,
         }
     }
 

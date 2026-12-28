@@ -119,6 +119,8 @@ fn map_application(row: sqlx::postgres::PgRow) -> Result<WorkspaceApplicationRow
             candidate_name: row.try_get("candidate_name")?,
             candidate_status: row.try_get("candidate_status")?,
             owner_eligible: owner_eligible(&row)?,
+            interview_starts_at: row.try_get("interview_starts_at")?,
+            interview_ends_at: row.try_get("interview_ends_at")?,
         })
     })();
     match mapped {
