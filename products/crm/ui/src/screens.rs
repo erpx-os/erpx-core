@@ -15,8 +15,12 @@ use crate::port::{
     IdentityContact,
     IdentityContactCreate, IdentityGuestLink, IdentityGuestSharing, IdentityLinkFinance,
     IdentityLinkGuest, Lead, LeadCreate, LeadGuestCandidate, LeadGuestContext, LeadPage,
-    LeadQualify, LeadQualifyReceipt, LeadReassign, LeadStateChange,
-    LinkedQuote, LinkedSales, MarketingReportView, MarketingTouch,
+    CandidateEngagement, CandidateHandoff, LeadQualify, LeadQualifyReceipt, LeadReassign,
+    MarketingCandidateReceipt, candidate_handoff_readback_matches,
+    candidate_handoff_receipt_matches,
+    LeadStateChange, LinkedQuote, LinkedSales, MarketingAssetCreate, MarketingAssetReceipt,
+    MarketingCandidateDetail, MarketingReportView, MarketingTouch, ProviderReadiness,
+    ProviderReadinessView,
     OpenOpportunitiesQuery, OpenOpportunity, OpportunityCount, OpportunityCountsQuery,
     Opportunity, OpportunityChange, OpportunityReceipt, PurchaseContext, PurchaseControls,
     QualifyCustomer,
@@ -1811,6 +1815,200 @@ pub fn build_qualify(
     })
 }
 
+const NONCE_BLOCKED_CANDIDATE: &str =
+    "A secure reference could not be created, so no candidate change was recorded. Try again.";
+const CANDIDATE_NOT_PENDING: &str = "This candidate is no longer pending, so no change is offered.";
+const CANDIDATE_WRITE_BLOCKED: &str =
+    "Your selected role does not grant Marketing write access for this candidate.";
+const CANDIDATE_HANDOFF_BLOCKED: &str =
+    "Independent review is required before this candidate can enter CRM. Ask another Marketing reviewer to hand off this candidate.";
+
+pub fn candidate_qualify_block(detail: &MarketingCandidateDetail) -> Option<String> {
+    if detail.candidate.status != "pending" {
+        return Some(CANDIDATE_NOT_PENDING.to_owned());
+    }
+    if detail.candidate.version < 1 {
+        return Some("Candidate version is unavailable — reload the candidate.".to_owned());
+    }
+    if detail.can_write != Some(true) {
+        return Some(CANDIDATE_WRITE_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn candidate_handoff_block(detail: &MarketingCandidateDetail) -> Option<String> {
+    if detail.candidate.status != "pending" {
+        return Some(CANDIDATE_NOT_PENDING.to_owned());
+    }
+    if detail.candidate.version < 1 {
+        return Some("Candidate version is unavailable — reload the candidate.".to_owned());
+    }
+    if detail.can_write != Some(true) {
+        return Some(CANDIDATE_WRITE_BLOCKED.to_owned());
+    }
+    if detail.can_handoff != Some(true) {
+        return Some(CANDIDATE_HANDOFF_BLOCKED.to_owned());
+    }
+    None
+}
+
+pub fn build_candidate_engagement(
+    detail: &MarketingCandidateDetail,
+    event_type: &str,
+    channel: &str,
+    reason: &str,
+) -> Result<CandidateEngagement, String> {
+    if let Some(note) = candidate_qualify_block(detail) {
+        return Err(note);
+    }
+    let event = event_type.trim();
+    if !(2..=80).contains(&event.chars().count()) || event.contains('\0') {
+        return Err("Enter an event type of at least 2 characters.".to_owned());
+    }
+    let channel = channel.trim();
+    if !(2..=80).contains(&channel.chars().count()) || channel.contains('\0') {
+        return Err("Enter a channel of at least 2 characters.".to_owned());
+    }
+    let evidence = reason.trim();
+    if !(3..=3000).contains(&evidence.chars().count()) || evidence.contains('\0') {
+        return Err("Add qualification evidence of at least 3 characters.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_CANDIDATE.to_owned())?;
+    Ok(CandidateEngagement {
+        expected_version: detail.candidate.version,
+        event_type: event.to_owned(),
+        channel: channel.to_owned(),
+        reason: evidence.to_owned(),
+        intent,
+    })
+}
+
+pub fn build_candidate_handoff(
+    detail: &MarketingCandidateDetail,
+    reason: &str,
+    due_date: &str,
+) -> Result<CandidateHandoff, String> {
+    if let Some(note) = candidate_handoff_block(detail) {
+        return Err(note);
+    }
+    let evidence = reason.trim();
+    if !(3..=3000).contains(&evidence.chars().count()) || evidence.contains('\0') {
+        return Err("Add review evidence of at least 3 characters.".to_owned());
+    }
+    let due = due_date.trim();
+    if !due.is_empty() && !valid_activity_date(due) {
+        return Err("Use a valid follow-up date.".to_owned());
+    }
+    let intent = mint().ok_or_else(|| NONCE_BLOCKED_CANDIDATE.to_owned())?;
+    Ok(CandidateHandoff {
+        expected_version: detail.candidate.version,
+        reason: evidence.to_owned(),
+        due_date: if due.is_empty() {
+            None
+        } else {
+            Some(due.to_owned())
+        },
+        intent,
+    })
+}
+
+pub fn candidate_handoff_receipt_matches_held(
+    receipt: &MarketingCandidateReceipt,
+    candidate_id: &str,
+    held: &CandidateHandoff,
+) -> bool {
+    candidate_handoff_receipt_matches(receipt, candidate_id, held)
+}
+
+pub fn candidate_handoff_engaged_block(
+    detail: &MarketingCandidateDetail,
+    engaged_version: Option<i64>,
+) -> Option<String> {
+    match engaged_version {
+        Some(version) if detail.candidate.version < version => Some(
+            "Engagement recorded for a newer candidate version - reload the candidate before handing off."
+                .to_owned(),
+        ),
+        _ => None,
+    }
+}
+
+pub fn candidate_handoff_persisted(
+    receipt: Option<&MarketingCandidateReceipt>,
+    held: Option<&CandidateHandoff>,
+    candidate_id: &str,
+    detail: Option<&MarketingCandidateDetail>,
+) -> bool {
+    match (receipt, held, detail) {
+        (Some(receipt), Some(held), Some(detail)) => {
+            candidate_handoff_receipt_matches_held(receipt, candidate_id, held)
+                && candidate_handoff_readback_matches(receipt, detail)
+        }
+        _ => false,
+    }
+}
+
+pub fn candidate_handoff_persisted_lead(
+    detail: &MarketingCandidateDetail,
+) -> Option<String> {
+    match &detail.candidate.crm_lead_id {
+        Some(value)
+            if detail.candidate.status == "handed_off"
+                && !value.is_empty()
+                && value.chars().count() <= 200 =>
+        {
+            Some(value.clone())
+        }
+        _ => None,
+    }
+}
+
+pub fn candidate_handoff_result_lead(
+    receipt: Option<&MarketingCandidateReceipt>,
+    held: Option<&CandidateHandoff>,
+    candidate_id: &str,
+    detail: Option<&MarketingCandidateDetail>,
+) -> Option<String> {
+    let lead = candidate_handoff_persisted_lead(detail?)?;
+    if receipt.is_none() && held.is_none() {
+        return Some(lead);
+    }
+    candidate_handoff_persisted(receipt, held, candidate_id, detail).then_some(lead)
+}
+
+pub fn candidate_handoff_tracked_result_lead(
+    receipt: Option<&MarketingCandidateReceipt>,
+    held: Option<&CandidateHandoff>,
+    candidate_id: &str,
+    detail: Option<&MarketingCandidateDetail>,
+    error: Option<&CrmError>,
+) -> Option<String> {
+    if candidate_engagement_revoked(error) {
+        return None;
+    }
+    candidate_handoff_result_lead(receipt, held, candidate_id, detail)
+}
+
+pub fn candidate_engagement_revoked(error: Option<&CrmError>) -> bool {
+    matches!(
+        error,
+        Some(CrmError::Unauthorized | CrmError::Denied(_) | CrmError::NotFound)
+    )
+}
+
+pub fn candidate_engagement_access(
+    company_id: String,
+    detail: Option<&MarketingCandidateDetail>,
+    error: Option<&CrmError>,
+) -> erpx_marketing_product_ui::EngagementAccess {
+    let revoked = candidate_engagement_revoked(error);
+    erpx_marketing_product_ui::EngagementAccess {
+        can_read: detail.is_some() || revoked,
+        can_write: !revoked && detail.is_some_and(|held| held.can_write == Some(true)),
+        company_id,
+    }
+}
+
 const REASSIGN_MANAGER_BLOCKED: &str =
     "Only a sales manager can change ownership. Ask a sales manager to reassign this lead.";
 const REASSIGN_UNKNOWN_BLOCKED: &str =
@@ -2971,6 +3169,31 @@ pub fn marketing_report_rows(view: &MarketingReportView) -> Vec<Row> {
     view.metrics.iter().map(report_row).collect()
 }
 
+pub fn provider_readiness_row(item: &ProviderReadiness) -> Row {
+    Row {
+        id: item.id.clone(),
+        title: item.name.clone(),
+        sub: join_bits(&[
+            &format!("Status {}", item.status),
+            &format!("Version {}", item.version),
+            &item.blockers.join(", "),
+        ]),
+        amount: if item.ready {
+            "Ready".to_owned()
+        } else {
+            "Not ready".to_owned()
+        },
+    }
+}
+
+pub fn provider_readiness_rows(view: &ProviderReadinessView) -> Vec<Row> {
+    view.items.iter().map(provider_readiness_row).collect()
+}
+
+pub fn provider_readiness_ready_count(view: &ProviderReadinessView) -> usize {
+    view.items.iter().filter(|item| item.ready).count()
+}
+
 pub fn report_break_row(item: &ReportBreak) -> Row {
     let ids = break_drilldown_ids(item).join(" · ");
     Row {
@@ -3078,8 +3301,31 @@ fn path_segment_encode(value: &str) -> String {
     out
 }
 
-pub fn marketing_candidate_href(candidate_id: &str) -> String {
-    format!("/marketing/{}", path_segment_encode(candidate_id))
+pub fn marketing_candidate_href(holding_slug: &str, candidate_id: &str) -> String {
+    format!(
+        "/holdings/{}/customers-sales/sales/pipeline/{}",
+        path_segment_encode(holding_slug),
+        path_segment_encode(candidate_id)
+    )
+}
+
+pub fn marketing_report_candidate_href(holding_slug: &str, candidate_id: &str) -> Option<String> {
+    if candidate_id.trim() != candidate_id
+        || candidate_id.is_empty()
+        || candidate_id == "."
+        || candidate_id == ".."
+        || candidate_id.chars().count() > 100
+        || candidate_id.contains('\\')
+        || candidate_id.contains('%')
+        || candidate_id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+    {
+        return None;
+    }
+    let href = erpx_marketing_product_ui::engagement_report_href(holding_slug, candidate_id)?;
+    if href.rsplit('/').next() != Some(candidate_id) {
+        return None;
+    }
+    Some(href)
 }
 
 pub fn report_access_text(access: &ReportAccess) -> String {
@@ -7482,6 +7728,687 @@ fn ReportLeadRecord(port: ActPort, holding_slug: String, id: String) -> Element 
 }
 
 #[allow(non_snake_case)]
+pub fn ProviderReadinessPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let first = port.clone();
+    let readiness = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            (stamp, p.get_provider_readiness().await)
+        }
+    });
+    let retry_readiness = Callback::new(move |_: ()| {
+        let mut r = readiness;
+        r.restart();
+    });
+    let key_now = stamp_now.clone();
+    let got_raw = readiness.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &key_now);
+    let ready_view: Option<ProviderReadinessView> = match got {
+        Some(Ok(held)) => Some(held.clone()),
+        _ => None,
+    };
+    let waiting = got.is_none();
+    let view_error = match got {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Provider readiness", &holding_slug)}
+            section { class: "crm-card", aria_label: "Provider readiness",
+                h2 { class: "crm-h2", "Provider readiness" }
+                p { class: "crm-muted", "Derived from the stored provider status in this workspace. No external provider is contacted." }
+                if waiting {
+                    p { class: "crm-muted", "Loading…" }
+                }
+                if let Some(error) = &view_error {
+                    { fail_block(error, retry_readiness) }
+                }
+                if let Some(held) = &ready_view {
+                    p { class: "crm-row-title",
+                        "{provider_readiness_ready_count(held)} of {held.items.len()} providers ready"
+                    }
+                    if held.items.is_empty() {
+                        div { class: "crm-empty",
+                            p { class: "crm-muted", "No providers in this workspace." }
+                        }
+                    }
+                    div { class: "crm-rows",
+                        for item in held.items.iter() {
+                            div {
+                                key: "provider-{provider_readiness_row(item).id}",
+                                class: "crm-row",
+                                span {
+                                    span { class: "crm-row-title", "{provider_readiness_row(item).title}" }
+                                    span { class: "crm-row-sub", "{provider_readiness_row(item).sub}" }
+                                }
+                                span { class: "crm-row-amount", "{provider_readiness_row(item).amount}" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn build_marketing_asset_create(
+    kind: &str,
+    name: &str,
+    headline: &str,
+    summary: &str,
+    reference: &str,
+    consent_required: bool,
+    intent: &str,
+) -> MarketingAssetCreate {
+    MarketingAssetCreate {
+        kind: kind.trim().to_owned(),
+        name: name.trim().to_owned(),
+        headline: headline.trim().to_owned(),
+        summary: summary.trim().to_owned(),
+        reference: reference.trim().to_owned(),
+        consent_required,
+        content_asset_id: None,
+        content_version: None,
+        media_publication_id: None,
+        intent: intent.to_owned(),
+    }
+}
+
+pub fn MarketingAssetDraftPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
+    let mut f_kind = use_signal(|| "form".to_owned());
+    let mut f_name = use_signal(String::new);
+    let mut f_headline = use_signal(String::new);
+    let mut f_summary = use_signal(String::new);
+    let mut f_reference = use_signal(String::new);
+    let mut f_consent = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut validation = use_signal(|| None::<String>);
+    let mut done = use_signal(|| None::<MarketingAssetReceipt>);
+    let scope = format!(
+        "marketing-asset-create:{}",
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None)
+    );
+    let kind_now = f_kind.read().clone();
+    let name_now = f_name.read().clone();
+    let headline_now = f_headline.read().clone();
+    let summary_now = f_summary.read().clone();
+    let reference_now = f_reference.read().clone();
+    let consent_now = *f_consent.read();
+    let busy_now = *busy.read();
+    let error_now = validation.read().clone();
+    let done_now = done.read().clone();
+    let is_form = kind_now == "form";
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Marketing assets", &holding_slug)}
+            section { class: "crm-card", aria_label: "Draft marketing asset",
+                h2 { class: "crm-h2", "Draft marketing asset" }
+                p { class: "crm-muted", "Saving drafts the profile in draft state. A separate reviewer must activate it before public use." }
+                label { class: "crm-form-label", r#for: "crm-mkt-asset-kind",
+                    "Kind"
+                    select {
+                        id: "crm-mkt-asset-kind",
+                        class: "crm-input",
+                        value: "{kind_now}",
+                        disabled: busy_now,
+                        aria_label: "Marketing asset kind",
+                        onchange: move |e| f_kind.set(e.value()),
+                        option { value: "form", "Form" }
+                        option { value: "content", "Content" }
+                        option { value: "domain", "Domain" }
+                        option { value: "provider", "Provider" }
+                    }
+                }
+                label { class: "crm-form-label", r#for: "crm-mkt-asset-name",
+                    "Name"
+                    input {
+                        id: "crm-mkt-asset-name",
+                        class: "crm-input",
+                        value: "{name_now}",
+                        disabled: busy_now,
+                        aria_label: "Marketing asset name",
+                        oninput: move |e| f_name.set(e.value()),
+                    }
+                }
+                if is_form {
+                    label { class: "crm-form-label", r#for: "crm-mkt-asset-headline",
+                        "Public headline"
+                        input {
+                            id: "crm-mkt-asset-headline",
+                            class: "crm-input",
+                            value: "{headline_now}",
+                            disabled: busy_now,
+                            aria_label: "Marketing form headline",
+                            oninput: move |e| f_headline.set(e.value()),
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-mkt-asset-summary",
+                        "Supporting text"
+                        input {
+                            id: "crm-mkt-asset-summary",
+                            class: "crm-input",
+                            value: "{summary_now}",
+                            disabled: busy_now,
+                            aria_label: "Marketing form supporting text",
+                            oninput: move |e| f_summary.set(e.value()),
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-mkt-asset-consent",
+                        input {
+                            id: "crm-mkt-asset-consent",
+                            r#type: "checkbox",
+                            checked: consent_now,
+                            disabled: busy_now,
+                            onclick: move |_| { let now = *f_consent.read(); f_consent.set(!now); },
+                        }
+                        " Require visitor consent before submitting"
+                    }
+                } else {
+                    label { class: "crm-form-label", r#for: "crm-mkt-asset-reference",
+                        "Evidence or reference"
+                        input {
+                            id: "crm-mkt-asset-reference",
+                            class: "crm-input",
+                            value: "{reference_now}",
+                            disabled: busy_now,
+                            aria_label: "Marketing asset reference",
+                            oninput: move |e| f_reference.set(e.value()),
+                        }
+                    }
+                    label { class: "crm-form-label", r#for: "crm-mkt-asset-summary",
+                        "What should reviewers know?"
+                        input {
+                            id: "crm-mkt-asset-summary",
+                            class: "crm-input",
+                            value: "{summary_now}",
+                            disabled: busy_now,
+                            aria_label: "Marketing asset review summary",
+                            oninput: move |e| f_summary.set(e.value()),
+                        }
+                    }
+                }
+                if let Some(error) = &error_now {
+                    p { class: "crm-muted", role: "alert", "{error}" }
+                }
+                if let Some(receipt) = &done_now {
+                    div { class: "crm-done", role: "status",
+                        p { class: "crm-empty-title", "Asset drafted" }
+                        p { class: "crm-muted", "Draft {receipt.id} · status {receipt.status} · version {receipt.version}. Independent review is still required." }
+                    }
+                }
+                button {
+                    class: "crm-btn",
+                    r#type: "button",
+                    disabled: busy_now,
+                    aria_label: "Save marketing asset draft",
+                    onclick: move |_| {
+                        let draft_kind = f_kind.read().clone();
+                        let draft_name = f_name.read().clone();
+                        let draft_headline = f_headline.read().clone();
+                        let draft_summary = f_summary.read().clone();
+                        let draft_reference = f_reference.read().clone();
+                        let draft_consent = *f_consent.read();
+                        let fingerprint = source_fingerprint(&[
+                            draft_kind.clone(),
+                            draft_name.trim().to_owned(),
+                            draft_headline.trim().to_owned(),
+                            draft_summary.trim().to_owned(),
+                            draft_reference.trim().to_owned(),
+                            if draft_consent { "true".to_owned() } else { "false".to_owned() },
+                        ]);
+                        let intent = match stored_intent(&scope, &fingerprint) {
+                            Some(held) => held,
+                            None => match mint() {
+                                Some(minted) => {
+                                    remember_intent(&scope, &fingerprint, &minted);
+                                    minted
+                                }
+                                None => String::new(),
+                            },
+                        };
+                        let draft = build_marketing_asset_create(
+                            &draft_kind,
+                            &draft_name,
+                            &draft_headline,
+                            &draft_summary,
+                            &draft_reference,
+                            draft_consent,
+                            &intent,
+                        );
+                        let p = port.clone();
+                        let scope_done = scope.clone();
+                        busy.set(true);
+                        validation.set(None);
+                        spawn(async move {
+                            match p.create_marketing_asset(&draft).await {
+                                Ok(receipt) => {
+                                    forget_intent(&scope_done);
+                                    done.set(Some(receipt));
+                                }
+                                Err(error) => {
+                                    validation.set(Some(error.to_string()));
+                                }
+                            }
+                            busy.set(false);
+                        });
+                    },
+                    "Save draft"
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn MarketingCandidatePanel(
+    port: Arc<dyn CrmPort>,
+    holding_slug: String,
+    candidate_id: String,
+    engagement_port: Option<Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>>,
+) -> Element {
+    let stamp_now = source_fingerprint(&[
+        tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
+        port.user_id().unwrap_or_default(),
+        port.scope_ids().join("\u{1f}"),
+        candidate_id.clone(),
+    ]);
+    let mut live_stamp = use_signal(|| stamp_now.clone());
+    if *live_stamp.read() != stamp_now {
+        live_stamp.set(stamp_now.clone());
+    }
+    let mut refresh = use_signal(|| 0i64);
+    let first = port.clone();
+    let want = candidate_id.clone();
+    let detail_res = use_resource(move || {
+        let p = first.clone();
+        let want = want.clone();
+        async move {
+            let stamp = live_stamp.read().clone();
+            let stamp = source_fingerprint(&[stamp, refresh.read().to_string()]);
+            (stamp, p.get_marketing_candidate(&want).await)
+        }
+    });
+    let mut q_event = use_signal(String::new);
+    let mut q_channel = use_signal(String::new);
+    let mut q_reason = use_signal(String::new);
+    let mut q_intent = use_signal(|| None::<CandidateEngagement>);
+    let mut q_validation = use_signal(|| None::<String>);
+    let second = port.clone();
+    let q_candidate = candidate_id.clone();
+    let q_submit = use_resource(move || {
+        let p = second.clone();
+        let q_candidate = q_candidate.clone();
+        async move {
+            match q_intent.read().clone() {
+                Some(engagement) => p
+                    .record_candidate_engagement(&q_candidate, &engagement)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let mut h_reason = use_signal(String::new);
+    let mut h_due = use_signal(String::new);
+    let mut h_intent = use_signal(|| None::<CandidateHandoff>);
+    let mut h_validation = use_signal(|| None::<String>);
+    let mut engaged_mark = use_signal(|| None::<(String, i64)>);
+    let engaged_candidate = candidate_id.clone();
+    let engaged_reported = Callback::new(move |version: i64| {
+        let mut mark = engaged_mark;
+        mark.set(Some((engaged_candidate.clone(), version)));
+    });
+    let third = port.clone();
+    let h_candidate = candidate_id.clone();
+    let h_submit = use_resource(move || {
+        let p = third.clone();
+        let h_candidate = h_candidate.clone();
+        async move {
+            match h_intent.read().clone() {
+                Some(handoff) => p
+                    .handoff_marketing_candidate(&h_candidate, &handoff)
+                    .await
+                    .map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
+    let reload = Callback::new(move |_: ()| {
+        let mut n = refresh;
+        let next = n.read().saturating_add(1);
+        n.set(next);
+        let mut r = detail_res;
+        r.restart();
+    });
+    let detail_key = source_fingerprint(&[stamp_now.clone(), refresh.read().to_string()]);
+    let got_raw = detail_res.read();
+    let got = tenant_record_current((*got_raw).as_ref(), &detail_key);
+    let detail_now: Option<&MarketingCandidateDetail> = match got {
+        Some(Ok(Some(detail))) => Some(detail),
+        _ => None,
+    };
+    let q_block = detail_now.and_then(candidate_qualify_block);
+    let h_block = detail_now.and_then(candidate_handoff_block);
+    let q_error = q_validation.read().clone();
+    let h_error = h_validation.read().clone();
+    let h_held = h_intent.read().clone();
+    let q_receipt = match &*q_submit.read() {
+        Some(Ok(Some(receipt))) => Some(receipt.clone()),
+        _ => None,
+    };
+    let h_receipt = match &*h_submit.read() {
+        Some(Ok(Some(receipt))) => Some(receipt.clone()),
+        _ => None,
+    }
+    .filter(|receipt| {
+        h_held
+            .as_ref()
+            .is_some_and(|held| candidate_handoff_receipt_matches_held(receipt, &candidate_id, held))
+    });
+    let h_receipt_lead = h_receipt
+        .as_ref()
+        .and_then(|receipt| receipt.crm_lead_id.clone())
+        .unwrap_or_default();
+    let detail_error = match got {
+        Some(Err(error)) => Some(error),
+        _ => None,
+    };
+    let h_result_lead = candidate_handoff_tracked_result_lead(
+        h_receipt.as_ref(),
+        h_held.as_ref(),
+        &candidate_id,
+        detail_now,
+        detail_error,
+    );
+    let h_recorded = h_receipt.is_some() && !candidate_engagement_revoked(detail_error);
+    let engaged_mark_now = engaged_mark
+        .read()
+        .clone()
+        .filter(|(id, _)| id == &candidate_id)
+        .map(|(_, version)| version);
+    let engaged_version = [
+        q_receipt.as_ref().map(|receipt| receipt.version),
+        engaged_mark_now,
+    ]
+    .into_iter()
+    .flatten()
+    .max();
+    let h_engaged = detail_now.and_then(|detail| {
+        candidate_handoff_engaged_block(detail, engaged_version)
+    });
+    let q_submit_error = match &*q_submit.read() {
+        Some(Err(error)) => Some(error.to_string()),
+        _ => None,
+    };
+    let h_submit_error = match &*h_submit.read() {
+        Some(Err(error)) => Some(error.to_string()),
+        _ => None,
+    };
+    let detail_owned = detail_now.cloned();
+    let q_detail = detail_owned.clone();
+    let h_detail = detail_owned.clone();
+    let h_engaged_now = h_engaged.clone();
+    let q_busy = matches!(*q_submit.state().read(), UseResourceState::Pending);
+    let h_busy = matches!(*h_submit.state().read(), UseResourceState::Pending);
+    let q_event_now = q_event.read().clone();
+    let q_channel_now = q_channel.read().clone();
+    let q_reason_now = q_reason.read().clone();
+    let h_reason_now = h_reason.read().clone();
+    let h_due_now = h_due.read().clone();
+    let engagement_access = candidate_engagement_access(
+        port.company_id().unwrap_or_default(),
+        detail_now,
+        detail_error,
+    );
+    let engagement_revoked = candidate_engagement_revoked(detail_error);
+    rsx! {
+        div { class: "crm-root",
+            style { "{CSS}" }
+            {head("Marketing lead candidate", &holding_slug)}
+            section { class: "crm-card", aria_label: "Marketing lead candidate",
+                h2 { class: "crm-h2", "Lead candidate" }
+                match view(got) {
+                    View::Wait => rsx! { p { class: "crm-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(None) => not_found("Lead candidate not found"),
+                    View::Ready(Some(detail)) => rsx! {
+                        p { class: "crm-muted",
+                            "{detail.candidate.contact_name} · {detail.candidate.form_name} v{detail.candidate.form_version} · {detail.candidate.status} · version {detail.candidate.version}"
+                        }
+                        p { class: "crm-muted", "{detail.candidate.contact_detail}" }
+                        p { class: "crm-muted", "{detail.candidate.brief}" }
+                        if let Some(crm_lead_id) = &detail.candidate.crm_lead_id {
+                            p { class: "crm-muted", "CRM lead {crm_lead_id}" }
+                        }
+                        if !detail.history.is_empty() {
+                            ul { class: "crm-readiness", aria_label: "Candidate history",
+                                for event in &detail.history {
+                                    li { key: "{event.id}", "{event.event_type} · {event.channel} · {event.evidence}" }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+            if detail_owned.is_some() || engagement_revoked {
+                if let Some(engagement) = &engagement_port {
+                    erpx_marketing_product_ui::EngagementReportEntry {
+                        port: erpx_marketing_product_ui::feature_engagement::EngagementPort(
+                            engagement.clone(),
+                        ),
+                        access: engagement_access.clone(),
+                        journey: erpx_marketing_product_ui::EngagementJourney::MarketingPanel,
+                        holding_slug: holding_slug.clone(),
+                        candidate_id: candidate_id.clone(),
+                        candidate_version: detail_owned
+                            .as_ref()
+                            .map_or(0, |detail| detail.candidate.version),
+                        candidate_status: detail_owned.as_ref().map_or_else(String::new, |detail| {
+                            detail.candidate.status.clone()
+                        }),
+                        revoked: engagement_revoked,
+                        on_recorded_version: engaged_reported,
+                    }
+                }
+            }
+            if let Some(result_lead) = &h_result_lead {
+                p { class: "crm-muted", role: "status", "Handed off as CRM lead {result_lead}." }
+            }
+            if detail_now.is_some() && detail_now.map(|detail| detail.candidate.status.as_str()) == Some("pending") {
+                if engagement_port.is_none() {
+                section { class: "crm-card", aria_label: "Qualify lead candidate",
+                    h2 { class: "crm-h2", "Qualify candidate" }
+                    p { class: "crm-muted", "Record engagement evidence for this pending candidate. The server re-checks your role, branch scope and candidate version." }
+                    if let Some(note) = &q_block {
+                        p { class: "crm-muted", role: "alert", "{note}" }
+                    }
+                    label { class: "crm-form-label",
+                        "Event type"
+                        input {
+                            class: "crm-input",
+                            value: "{q_event_now}",
+                            aria_label: "Candidate event type",
+                            disabled: q_block.is_some() || q_busy,
+                            oninput: move |e| {
+                                let mut s = q_event;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "crm-form-label",
+                        "Channel"
+                        input {
+                            class: "crm-input",
+                            value: "{q_channel_now}",
+                            aria_label: "Candidate channel",
+                            disabled: q_block.is_some() || q_busy,
+                            oninput: move |e| {
+                                let mut s = q_channel;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "crm-form-label",
+                        "Qualification evidence"
+                        textarea {
+                            class: "crm-input",
+                            value: "{q_reason_now}",
+                            aria_label: "Candidate qualification evidence",
+                            disabled: q_block.is_some() || q_busy,
+                            oninput: move |e| {
+                                let mut s = q_reason;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    if let Some(message) = &q_error {
+                        p { class: "crm-muted", role: "alert", "{message}" }
+                    }
+                    if let Some(message) = &q_submit_error {
+                        p { class: "crm-muted", role: "alert", "{message}" }
+                    }
+                    if let Some(receipt) = &q_receipt {
+                        p { class: "crm-muted", role: "status", "Recorded qualification for version {receipt.version}." }
+                    }
+                    button {
+                        class: "crm-btn",
+                        r#type: "button",
+                        disabled: q_block.is_some() || q_busy,
+                        aria_label: "Record candidate qualification",
+                        onclick: move |_| {
+                            let Some(detail) = &q_detail else {
+                                return;
+                            };
+                            match build_candidate_engagement(detail, &q_event_now, &q_channel_now, &q_reason_now) {
+                                Ok(mut engagement) => {
+                                    if let Some(prev) = q_intent.read().clone() {
+                                        let mut held = engagement.clone();
+                                        held.intent = prev.intent.clone();
+                                        if held == prev {
+                                            engagement.intent = prev.intent;
+                                        }
+                                    }
+                                    q_validation.set(None);
+                                    q_intent.set(Some(engagement));
+                                    let mut s = q_submit;
+                                    s.restart();
+                                }
+                                Err(message) => q_validation.set(Some(message)),
+                            }
+                        },
+                        if q_busy { "Recording…" } else { "Record qualification" }
+                    }
+                }
+                }
+                section { class: "crm-card", aria_label: "Hand off lead candidate",
+                    h2 { class: "crm-h2", "Independent CRM handoff" }
+                    p { class: "crm-muted", "Create the CRM lead from this pending candidate. The candidate creator cannot hand off their own candidate; the server enforces independent review." }
+                    if let Some(note) = &h_block {
+                        p { class: "crm-muted", role: "alert", "{note}" }
+                    }
+                    if let Some(note) = &h_engaged {
+                        p { class: "crm-muted", role: "alert", "{note}" }
+                    }
+                    label { class: "crm-form-label",
+                        "Follow-up due date"
+                        input {
+                            class: "crm-input",
+                            r#type: "date",
+                            value: "{h_due_now}",
+                            aria_label: "Candidate handoff due date",
+                            disabled: h_block.is_some() || h_engaged.is_some() || h_busy || h_recorded,
+                            oninput: move |e| {
+                                let mut s = h_due;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    label { class: "crm-form-label",
+                        "Review evidence"
+                        textarea {
+                            class: "crm-input",
+                            value: "{h_reason_now}",
+                            aria_label: "Candidate handoff review evidence",
+                            disabled: h_block.is_some() || h_engaged.is_some() || h_busy || h_recorded,
+                            oninput: move |e| {
+                                let mut s = h_reason;
+                                s.set(e.value());
+                            },
+                        }
+                    }
+                    if let Some(message) = &h_error {
+                        p { class: "crm-muted", role: "alert", "{message}" }
+                    }
+                    if let Some(message) = &h_submit_error {
+                        p { class: "crm-muted", role: "alert", "{message}" }
+                    }
+                    if h_recorded {
+                        p { class: "crm-muted", role: "status", "Handoff recorded as CRM lead {h_receipt_lead}. Reload the candidate to confirm it persisted." }
+                    }
+                    button {
+                        class: "crm-btn",
+                        r#type: "button",
+                        disabled: h_block.is_some() || h_engaged.is_some() || h_busy || h_recorded,
+                        aria_label: "Hand off candidate to CRM",
+                        onclick: move |_| {
+                            if h_recorded || h_engaged_now.is_some() {
+                                return;
+                            }
+                            let Some(detail) = &h_detail else {
+                                return;
+                            };
+                            match build_candidate_handoff(detail, &h_reason_now, &h_due_now) {
+                                Ok(mut handoff) => {
+                                    if let Some(prev) = h_intent.read().clone() {
+                                        let mut held = handoff.clone();
+                                        held.intent = prev.intent.clone();
+                                        if held == prev {
+                                            handoff.intent = prev.intent;
+                                        }
+                                    }
+                                    h_validation.set(None);
+                                    h_intent.set(Some(handoff));
+                                    let mut s = h_submit;
+                                    s.restart();
+                                }
+                                Err(message) => h_validation.set(Some(message)),
+                            }
+                        },
+                        if h_busy { "Handing off…" } else { "Create CRM lead" }
+                    }
+                }
+            }
+            if q_receipt.is_some() || h_recorded {
+                button {
+                    class: "crm-btn crm-btn-ghost",
+                    r#type: "button",
+                    aria_label: "Reload lead candidate",
+                    onclick: move |_| reload.call(()),
+                    "Reload candidate"
+                }
+            }
+        }
+    }
+}
+
 pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> Element {
     let stamp_now = source_fingerprint(&[
         tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
@@ -7684,10 +8611,14 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                                         for candidate_id in report_drilldown_ids(metric) {
                                             div {
                                                 key: "metric-cand-{metric.id}-{candidate_id}",
-                                                a {
-                                                    class: "crm-row-sub",
-                                                    href: "{marketing_candidate_href(&candidate_id)}",
-                                                    "{candidate_id}"
+                                                if let Some(href) = marketing_report_candidate_href(&holding_slug, &candidate_id) {
+                                                    a {
+                                                        class: "crm-row-sub",
+                                                        href: "{href}",
+                                                        "{candidate_id}"
+                                                    }
+                                                } else {
+                                                    span { class: "crm-row-sub", "{candidate_id}" }
                                                 }
                                             }
                                         }
@@ -7718,10 +8649,14 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                                         for candidate_id in marketing_touch_candidate_ids(touch) {
                                             div {
                                                 key: "first-cand-{candidate_id}",
-                                                a {
-                                                    class: "crm-row-sub",
-                                                    href: "{marketing_candidate_href(&candidate_id)}",
-                                                    "{candidate_id}"
+                                                if let Some(href) = marketing_report_candidate_href(&holding_slug, &candidate_id) {
+                                                    a {
+                                                        class: "crm-row-sub",
+                                                        href: "{href}",
+                                                        "{candidate_id}"
+                                                    }
+                                                } else {
+                                                    span { class: "crm-row-sub", "{candidate_id}" }
                                                 }
                                             }
                                         }
@@ -7764,10 +8699,14 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                                         for candidate_id in marketing_touch_candidate_ids(touch) {
                                             div {
                                                 key: "last-cand-{candidate_id}",
-                                                a {
-                                                    class: "crm-row-sub",
-                                                    href: "{marketing_candidate_href(&candidate_id)}",
-                                                    "{candidate_id}"
+                                                if let Some(href) = marketing_report_candidate_href(&holding_slug, &candidate_id) {
+                                                    a {
+                                                        class: "crm-row-sub",
+                                                        href: "{href}",
+                                                        "{candidate_id}"
+                                                    }
+                                                } else {
+                                                    span { class: "crm-row-sub", "{candidate_id}" }
                                                 }
                                             }
                                         }
@@ -7798,10 +8737,14 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                             for candidate_id in marketing_unattributed_ids(held) {
                                 div {
                                     key: "unattributed-cand-{candidate_id}",
-                                    a {
-                                        class: "crm-row-sub",
-                                        href: "{marketing_candidate_href(&candidate_id)}",
-                                        "{candidate_id}"
+                                    if let Some(href) = marketing_report_candidate_href(&holding_slug, &candidate_id) {
+                                        a {
+                                            class: "crm-row-sub",
+                                            href: "{href}",
+                                            "{candidate_id}"
+                                        }
+                                    } else {
+                                        span { class: "crm-row-sub", "{candidate_id}" }
                                     }
                                 }
                             }
@@ -11254,7 +12197,8 @@ mod tests {
         build_opportunity_counts_query, open_opportunity_row,
         open_opportunity_rows, opportunity_count_row, opportunity_count_rows, opportunity_source,
         report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
-        marketing_candidate_href, marketing_touch_candidate_ids, marketing_touch_lead_ids,
+        marketing_candidate_href, marketing_report_candidate_href,
+        marketing_touch_candidate_ids, marketing_touch_lead_ids,
         marketing_touch_title, marketing_unattributed_ids, marketing_unattributed_text,
         MarketingReportView, MarketingTouch,
         reviewed_customers, stage_actions, stage_filter_label, unlinked_accounts,
@@ -13666,12 +14610,40 @@ mod tests {
 
     #[test]
     fn marketing_candidate_href_is_canonical_and_encodes_the_segment() {
-        assert_eq!(marketing_candidate_href("cand-1"), "/marketing/cand-1");
         assert_eq!(
-            marketing_candidate_href("cand 1/x?y"),
-            "/marketing/cand%201%2Fx%3Fy"
+            marketing_candidate_href("acme", "cand-1"),
+            "/holdings/acme/customers-sales/sales/pipeline/cand-1"
         );
-        assert_eq!(marketing_candidate_href("café"), "/marketing/caf%C3%A9");
+        assert_eq!(
+            marketing_candidate_href("acme", "cand 1/x?y"),
+            "/holdings/acme/customers-sales/sales/pipeline/cand%201%2Fx%3Fy"
+        );
+        assert_eq!(
+            marketing_candidate_href("acme", "café"),
+            "/holdings/acme/customers-sales/sales/pipeline/caf%C3%A9"
+        );
+    }
+
+    #[test]
+    fn marketing_report_candidate_href_jumps_to_scoped_engagement_record() {
+        assert_eq!(
+            marketing_report_candidate_href("acme", "cand-1").as_deref(),
+            Some("/holdings/acme/customers-sales/sales/pipeline/cand-1")
+        );
+        assert_eq!(marketing_report_candidate_href("Acme", "cand-1"), None);
+        assert_eq!(marketing_report_candidate_href("", "cand-1"), None);
+        assert_eq!(marketing_report_candidate_href("acme", ""), None);
+        assert_eq!(marketing_report_candidate_href("acme", "cand\n1"), None);
+        assert_eq!(marketing_report_candidate_href("acme", "cand 1"), None);
+        assert_eq!(marketing_report_candidate_href("acme", "cand/1"), None);
+        assert_eq!(marketing_report_candidate_href("acme", "cand%201"), None);
+        assert_eq!(marketing_report_candidate_href("acme", ".."), None);
+        assert_eq!(marketing_report_candidate_href("acme", "café"), None);
+        assert_eq!(
+            marketing_report_candidate_href("acme", &"c".repeat(100)).map(|href| href.len()),
+            Some("/holdings/acme/customers-sales/sales/pipeline/".len() + 100)
+        );
+        assert_eq!(marketing_report_candidate_href("acme", &"c".repeat(101)), None);
     }
 
     fn attachment_account_policy() -> AttachmentAccountPolicy {
@@ -14192,5 +15164,257 @@ mod tests {
         assert!(field.contains("set_focus(true)"));
         #[cfg(feature = "blitz")]
         assert!(super::CSS.contains(".crm-root button:focus,.crm-root input:focus"));
+    }
+
+    fn candidate_detail(status: &str, can_handoff: Option<bool>) -> super::MarketingCandidateDetail {
+        use crate::port::{MarketingCandidate, MarketingCandidateDetail};
+        MarketingCandidateDetail {
+            candidate: MarketingCandidate {
+                id: "cand-1".to_owned(),
+                company_id: "co1".to_owned(),
+                branch_id: "br1".to_owned(),
+                department_id: None,
+                form_id: "form-1".to_owned(),
+                form_version: 1,
+                form_name: "Spring form".to_owned(),
+                contact_name: "Ada".to_owned(),
+                contact_detail: "ada@example.com".to_owned(),
+                consent_evidence: "Signed consent".to_owned(),
+                attribution_json: "{}".to_owned(),
+                brief: "Needs follow-up".to_owned(),
+                status: status.to_owned(),
+                crm_lead_id: None,
+                created_by: "creator-1".to_owned(),
+                reviewed_by: None,
+                version: 1,
+                created_at: 10,
+                updated_at: 20,
+            },
+            history: Vec::new(),
+            can_write: Some(true),
+            can_handoff,
+        }
+    }
+
+    #[test]
+    fn candidate_qualify_and_handoff_blocks_follow_pending_and_independent_review() {
+        let pending = candidate_detail("pending", Some(true));
+        assert!(super::candidate_qualify_block(&pending).is_none());
+        assert!(super::candidate_handoff_block(&pending).is_none());
+        let done = candidate_detail("handed_off", Some(true));
+        assert!(super::candidate_qualify_block(&done).is_some());
+        assert!(super::candidate_handoff_block(&done).is_some());
+        let own = candidate_detail("pending", Some(false));
+        assert!(super::candidate_qualify_block(&own).is_none());
+        assert_eq!(super::candidate_handoff_block(&own).as_deref(), Some(super::CANDIDATE_HANDOFF_BLOCKED));
+        let mut absent = candidate_detail("pending", None);
+        absent.can_write = None;
+        assert_eq!(super::candidate_qualify_block(&absent).as_deref(), Some(super::CANDIDATE_WRITE_BLOCKED));
+        assert_eq!(super::candidate_handoff_block(&absent).as_deref(), Some(super::CANDIDATE_WRITE_BLOCKED));
+        let mut no_handoff_flag = candidate_detail("pending", None);
+        assert!(super::candidate_qualify_block(&no_handoff_flag).is_none());
+        no_handoff_flag.can_write = Some(true);
+        assert_eq!(super::candidate_handoff_block(&no_handoff_flag).as_deref(), Some(super::CANDIDATE_HANDOFF_BLOCKED));
+        let mut no_write_flag = candidate_detail("pending", Some(true));
+        no_write_flag.can_write = None;
+        assert_eq!(super::candidate_handoff_block(&no_write_flag).as_deref(), Some(super::CANDIDATE_WRITE_BLOCKED));
+    }
+
+    #[test]
+    fn candidate_builders_validate_fields_and_version() {
+        let pending = candidate_detail("pending", Some(true));
+        let built = super::build_candidate_engagement(&pending, "call", "phone", "Called the lead").expect("engagement");
+        assert_eq!(built.expected_version, 1);
+        assert!(super::build_candidate_engagement(&pending, "c", "phone", "Called the lead").is_err());
+        assert!(super::build_candidate_engagement(&pending, "call", "phone", "no").is_err());
+        let handoff = super::build_candidate_handoff(&pending, "Consent reviewed", "2026-03-08").expect("handoff");
+        assert_eq!(handoff.due_date.as_deref(), Some("2026-03-08"));
+        let no_due = super::build_candidate_handoff(&pending, "Consent reviewed", "").expect("handoff no due");
+        assert!(no_due.due_date.is_none());
+        assert!(super::build_candidate_handoff(&pending, "Consent reviewed", "2026-13-01").is_err());
+    }
+
+    #[test]
+    fn candidate_handoff_outcome_binds_receipt_and_persisted_detail() {
+        let pending = candidate_detail("pending", Some(true));
+        let handoff = super::build_candidate_handoff(&pending, "Consent reviewed", "2026-03-08").expect("handoff");
+        let receipt = super::MarketingCandidateReceipt {
+            id: "cand-1".to_owned(),
+            status: "handed_off".to_owned(),
+            version: 2,
+            crm_lead_id: Some("lead-9".to_owned()),
+        };
+        let mut persisted = candidate_detail("handed_off", Some(true));
+        persisted.candidate.version = 2;
+        persisted.candidate.crm_lead_id = Some("lead-9".to_owned());
+        assert!(super::candidate_handoff_persisted(Some(&receipt), Some(&handoff), "cand-1", Some(&persisted)));
+        assert!(!super::candidate_handoff_persisted(Some(&receipt), Some(&handoff), "cand-2", Some(&persisted)));
+        let mut foreign = persisted.clone();
+        foreign.candidate.crm_lead_id = Some("lead-2".to_owned());
+        assert!(!super::candidate_handoff_persisted(Some(&receipt), Some(&handoff), "cand-1", Some(&foreign)));
+        assert!(!super::candidate_handoff_persisted(Some(&receipt), Some(&handoff), "cand-1", Some(&pending)));
+        let mut wrong_receipt = receipt.clone();
+        wrong_receipt.version = 3;
+        assert!(!super::candidate_handoff_persisted(Some(&wrong_receipt), Some(&handoff), "cand-1", Some(&persisted)));
+        let mut edited = handoff.clone();
+        edited.expected_version = 2;
+        assert!(!super::candidate_handoff_persisted(Some(&receipt), Some(&edited), "cand-1", Some(&persisted)));
+        assert!(!super::candidate_handoff_persisted(Some(&receipt), None, "cand-1", Some(&persisted)));
+        assert!(!super::candidate_handoff_persisted(None, Some(&handoff), "cand-1", Some(&persisted)));
+    }
+
+    #[test]
+    fn candidate_handoff_result_lead_uses_actual_persisted_detail() {
+        let pending = candidate_detail("pending", Some(true));
+        let handoff = super::build_candidate_handoff(&pending, "Consent reviewed", "2026-03-08").expect("handoff");
+        let receipt = super::MarketingCandidateReceipt {
+            id: "cand-1".to_owned(),
+            status: "handed_off".to_owned(),
+            version: 2,
+            crm_lead_id: Some("lead-9".to_owned()),
+        };
+        let mut persisted = candidate_detail("handed_off", Some(true));
+        persisted.candidate.version = 2;
+        persisted.candidate.crm_lead_id = Some("lead-9".to_owned());
+        assert_eq!(
+            super::candidate_handoff_result_lead(Some(&receipt), Some(&handoff), "cand-1", Some(&persisted)).as_deref(),
+            Some("lead-9")
+        );
+        assert_eq!(
+            super::candidate_handoff_result_lead(None, None, "cand-1", Some(&persisted)).as_deref(),
+            Some("lead-9")
+        );
+        let mut foreign = persisted.clone();
+        foreign.candidate.crm_lead_id = Some("lead-2".to_owned());
+        assert!(super::candidate_handoff_result_lead(Some(&receipt), Some(&handoff), "cand-1", Some(&foreign)).is_none());
+        assert!(super::candidate_handoff_result_lead(None, Some(&handoff), "cand-1", Some(&persisted)).is_none());
+        assert!(super::candidate_handoff_result_lead(Some(&receipt), Some(&handoff), "cand-2", Some(&persisted)).is_none());
+        assert!(super::candidate_handoff_result_lead(None, None, "cand-1", Some(&pending)).is_none());
+        let mut no_lead = persisted.clone();
+        no_lead.candidate.crm_lead_id = None;
+        assert!(super::candidate_handoff_result_lead(None, None, "cand-1", Some(&no_lead)).is_none());
+        let mut blank_lead = persisted.clone();
+        blank_lead.candidate.crm_lead_id = Some(String::new());
+        assert!(super::candidate_handoff_result_lead(None, None, "cand-1", Some(&blank_lead)).is_none());
+        assert!(super::candidate_handoff_result_lead(None, None, "cand-1", None).is_none());
+    }
+
+    #[test]
+    fn candidate_handoff_tracked_reload_respects_permission_revocation() {
+        use crate::port::CrmError;
+        let mut persisted = candidate_detail("handed_off", Some(true));
+        persisted.candidate.version = 2;
+        persisted.candidate.crm_lead_id = Some("lead-9".to_owned());
+        assert_eq!(
+            super::candidate_handoff_tracked_result_lead(None, None, "cand-1", Some(&persisted), None).as_deref(),
+            Some("lead-9")
+        );
+        for error in [
+            CrmError::Denied("no".to_owned()),
+            CrmError::Unauthorized,
+            CrmError::NotFound,
+        ] {
+            assert!(super::candidate_handoff_tracked_result_lead(None, None, "cand-1", Some(&persisted), Some(&error)).is_none());
+        }
+        assert_eq!(
+            super::candidate_handoff_tracked_result_lead(None, None, "cand-1", Some(&persisted), Some(&CrmError::Unavailable("down".to_owned()))).as_deref(),
+            Some("lead-9")
+        );
+        assert!(super::candidate_handoff_tracked_result_lead(None, None, "cand-1", None, Some(&CrmError::Denied("no".to_owned()))).is_none());
+    }
+
+    #[test]
+    fn candidate_handoff_blocks_stale_detail_after_engagement() {
+        let pending = candidate_detail("pending", Some(true));
+        assert!(super::candidate_handoff_engaged_block(&pending, Some(2)).is_some());
+        assert!(super::candidate_handoff_engaged_block(&pending, Some(1)).is_none());
+        assert!(super::candidate_handoff_engaged_block(&pending, None).is_none());
+        let mut reloaded = pending.clone();
+        reloaded.candidate.version = 2;
+        assert!(super::candidate_handoff_engaged_block(&reloaded, Some(2)).is_none());
+    }
+
+    #[test]
+    fn candidate_engagement_access_uses_crm_readback_and_clears_on_denial() {
+        use crate::port::CrmError;
+        let writable = candidate_detail("pending", Some(true));
+        let granted = super::candidate_engagement_access("co1".to_owned(), Some(&writable), None);
+        assert!(granted.can_read);
+        assert!(granted.can_write);
+        assert!(!super::candidate_engagement_revoked(None));
+        assert_eq!(
+            erpx_marketing_product_ui::engagement_entry_state(&granted, false),
+            erpx_marketing_product_ui::EngagementEntryState::Ready
+        );
+        let mut read_only = candidate_detail("pending", Some(true));
+        read_only.can_write = Some(false);
+        let limited = super::candidate_engagement_access("co1".to_owned(), Some(&read_only), None);
+        assert!(limited.can_read);
+        assert!(!limited.can_write);
+        let mut absent_flag = candidate_detail("pending", Some(true));
+        absent_flag.can_write = None;
+        assert!(!super::candidate_engagement_access("co1".to_owned(), Some(&absent_flag), None).can_write);
+        for error in [
+            CrmError::Denied("no".to_owned()),
+            CrmError::Unauthorized,
+            CrmError::NotFound,
+        ] {
+            let cleared = super::candidate_engagement_access("co1".to_owned(), None, Some(&error));
+            assert!(super::candidate_engagement_revoked(Some(&error)));
+            assert!(!cleared.can_write);
+            assert_eq!(
+                erpx_marketing_product_ui::engagement_entry_state(&cleared, true),
+                erpx_marketing_product_ui::EngagementEntryState::Cleared
+            );
+        }
+        let transient = super::candidate_engagement_access(
+            "co1".to_owned(),
+            None,
+            Some(&CrmError::Unavailable("down".to_owned())),
+        );
+        assert!(!transient.can_read);
+        assert!(!transient.can_write);
+        assert!(!super::candidate_engagement_revoked(Some(&CrmError::Unavailable("down".to_owned()))));
+        assert_eq!(
+            erpx_marketing_product_ui::engagement_entry_state(&transient, false),
+            erpx_marketing_product_ui::EngagementEntryState::Hidden
+        );
+    }
+
+}
+
+#[cfg(test)]
+mod provider_readiness_screen_tests {
+    use super::*;
+
+    #[test]
+    fn provider_rows_show_stored_status_without_external_state() {
+        let view = ProviderReadinessView {
+            items: vec![
+                ProviderReadiness {
+                    id: "provider-1".into(),
+                    name: "Mail".into(),
+                    status: "active".into(),
+                    version: 2,
+                    ready: true,
+                    blockers: vec![],
+                },
+                ProviderReadiness {
+                    id: "provider-2".into(),
+                    name: "Sms".into(),
+                    status: "draft".into(),
+                    version: 1,
+                    ready: false,
+                    blockers: vec!["provider_not_active".into()],
+                },
+            ],
+        };
+        let rows = provider_readiness_rows(&view);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].amount, "Ready");
+        assert!(rows[0].sub.contains("Status active"));
+        assert_eq!(rows[1].amount, "Not ready");
+        assert!(rows[1].sub.contains("provider_not_active"));
+        assert_eq!(provider_readiness_ready_count(&view), 1);
     }
 }

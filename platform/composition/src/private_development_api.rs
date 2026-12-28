@@ -16745,6 +16745,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_lead_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_engagement_timeline_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut marketing_lead_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut marketing_route_command_targets = Vec::new();
@@ -17585,6 +17587,14 @@ async fn assemble_checked(
                     );
                     marketing_lead_targets.push(
                         erpx_marketing_server::public::lead_candidate_http::MarketingLeadHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: marketing_backend.clone(),
+                        },
+                    );
+                    marketing_engagement_timeline_targets.push(
+                        erpx_marketing_server::public::feature_engagement::EngagementTimelineHttpTarget {
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
@@ -29310,6 +29320,15 @@ if !finance_payment_export_stub_targets.is_empty() {
                     marketing_lead_targets,
                 )
                 .map_err(|_| "PRIVATE_API_MARKETING_LEAD_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !marketing_engagement_timeline_targets.is_empty() {
+            router = router.merge(
+                erpx_marketing_server::public::feature_engagement::engagement_timeline_http_router(
+                    marketing_engagement_timeline_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_ENGAGEMENT_TIMELINE_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

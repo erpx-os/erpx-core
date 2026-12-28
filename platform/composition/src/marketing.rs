@@ -28,6 +28,12 @@ use erpx_marketing_server::public::lead_candidate::{
     create_candidate as create_marketing_candidate, lead_detail,
     record_engagement as record_marketing_engagement, review_asset as review_marketing_asset,
 };
+use erpx_marketing_server::public::feature_engagement::{
+    EngagementTimelineHttpBackend, EngagementTimelineHttpFuture, EngagementTimelineHttpRequest,
+    EngagementTimelineHttpResponse, EngagementTimelineQuery, RecordEngagementHttpFuture,
+    RecordEngagementHttpRequest, RecordEngagementHttpResponse,
+    engagement_timeline as read_engagement_timeline,
+};
 use erpx_marketing_server::public::lead_candidate_command_http::{
     MarketingAssetReviewHttpRequest, MarketingCommandHttpRequest, MarketingLeadCommandHttpBackend,
     MarketingLeadCommandHttpFuture, MarketingLeadCommandHttpRequest,
@@ -1430,6 +1436,124 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
     }
 }
 
+impl<C> MarketingService<C>
+where
+    C: Clock + Send + Sync + 'static,
+{
+    pub async fn engagement_timeline_read<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        query: EngagementTimelineQuery,
+    ) -> Result<EngagementTimelineHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let query = query.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let mode = purchase_mode()?;
+                        let selected = current.selection();
+                        let workspace = selected.workspace();
+                        let assignment = selected.assignment();
+                        let actor = MarketingLeadActor {
+                            user_id: current.user_id().as_str().to_owned(),
+                            company_id: workspace.company_id.as_str().to_owned(),
+                            branch_id: workspace.branch_id.clone(),
+                            department_id: workspace.department_id.clone(),
+                            assignment_id: assignment.id.as_str().to_owned(),
+                            role: Some(assignment.role.clone()),
+                            authority_revision: Some(selected.revision()),
+                            assignment_version: Some(assignment.version),
+                            permissions: current.command_iam_metadata().permissions.clone(),
+                            modules: current.modules().to_vec(),
+                            expires_at: current.expires_at(),
+                        };
+                        let mut witness = None;
+                        let data = if mode == PackageEnforcementMode::Disabled {
+                            let page = read_engagement_timeline(
+                                &actor,
+                                &query,
+                                &mut PgMarketingLead,
+                                connection,
+                                now,
+                            )
+                            .await
+                            .map_err(business)?;
+                            serde_json::to_value(page).map_err(|_| unavailable())?
+                        } else {
+                            candidate_source_witness(connection, &actor, &query.candidate_id)
+                                .await
+                                .map_err(business)?;
+                            let flags = capability_flags(
+                                connection,
+                                &holding,
+                                &company,
+                                "sales.marketing",
+                                mode,
+                                now,
+                            )
+                            .await?;
+                            if !flags.history {
+                                return Err(package_required().into());
+                            }
+                            witness = Some(flags.witness);
+                            let page = read_engagement_timeline(
+                                &actor,
+                                &query,
+                                &mut PgMarketingLead,
+                                connection,
+                                now,
+                            )
+                            .await
+                            .map_err(business)?;
+                            serde_json::to_value(page).map_err(|_| unavailable())?
+                        };
+                        if let Some(witness) = witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
+                        Ok(EngagementTimelineHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+}
+
 pub struct MarketingBackend<C> {
     policy: Arc<AccountPolicy>,
     scopes: Arc<dyn BusinessScopeSlugs>,
@@ -1575,6 +1699,49 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadHttpBackend for MarketingBac
                 )
                 .await
                 .map_err(business)
+        })
+    }
+}
+
+impl<C: Clock + Send + Sync + 'static> EngagementTimelineHttpBackend for MarketingBackend<C> {
+    fn timeline<'a>(
+        &'a self,
+        request: EngagementTimelineHttpRequest<'a>,
+    ) -> EngagementTimelineHttpFuture<'a, EngagementTimelineHttpResponse> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .engagement_timeline_read(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.query.clone(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
+    fn record_engagement<'a>(
+        &'a self,
+        request: RecordEngagementHttpRequest<'a>,
+    ) -> RecordEngagementHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let receipt = self
+                .service
+                .record_engagement(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.candidate_id,
+                    request.key,
+                    request.command.action_input(),
+                )
+                .await
+                .map_err(business)?;
+            let data = serde_json::to_value(receipt).map_err(|_| unavailable())?;
+            Ok(RecordEngagementHttpResponse { data })
         })
     }
 }

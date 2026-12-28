@@ -1,0 +1,1137 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+
+use erpx_client::wire::{command_key as shared_command_key, error_message, escape, valid_command_key};
+use erpx_client::{Transport, TransportResponse};
+use serde_json::Value;
+
+pub const TIMELINE_PAGE_LIMIT: usize = 500;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EngagementError {
+    Unauthorized,
+    NotFound,
+    Unavailable(String),
+    Invalid(String),
+    Denied(String),
+    Conflict(String),
+}
+
+impl fmt::Display for EngagementError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unauthorized => write!(f, "unauthorized"),
+            Self::NotFound => write!(f, "not found"),
+            Self::Unavailable(message) => write!(f, "unavailable: {message}"),
+            Self::Invalid(message) => write!(f, "invalid request: {message}"),
+            Self::Denied(message) => write!(f, "denied: {message}"),
+            Self::Conflict(message) => write!(f, "conflict: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for EngagementError {}
+
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, EngagementError>> + Send + 'a>>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngagementEvent {
+    pub id: String,
+    pub candidate_id: String,
+    pub version: i64,
+    pub event_type: String,
+    pub channel: String,
+    pub evidence: String,
+    pub actor_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementRoi {
+    pub finance_posted_revenue_minor: Option<i64>,
+    pub linked_cost_minor: Option<i64>,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimelinePage {
+    pub candidate_id: String,
+    pub candidate_status: String,
+    pub candidate_version: i64,
+    pub items: Vec<EngagementEvent>,
+    pub next_cursor_version: Option<i64>,
+    pub roi: Option<EngagementRoi>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordEngagement {
+    pub expected_version: i64,
+    pub event_type: String,
+    pub channel: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngagementReceipt {
+    pub id: String,
+    pub version: i64,
+}
+
+pub trait MarketingEngagementPort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn get_timeline<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        limit: usize,
+        cursor_version: Option<i64>,
+    ) -> Fut<'a, TimelinePage>;
+    fn record_engagement<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        input: &'a RecordEngagement,
+    ) -> Fut<'a, EngagementReceipt>;
+}
+
+pub struct HttpMarketingEngagementPort<T: Transport> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    context: Option<erpx_client::Context>,
+    transport: T,
+}
+
+impl<T: Transport> HttpMarketingEngagementPort<T> {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Self {
+        Self {
+            base: base_url.into().trim_end_matches('/').to_owned(),
+            slug: holding_slug.into(),
+            headers,
+            context: None,
+            transport,
+        }
+    }
+
+    pub fn with_context(mut self, context: erpx_client::Context) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    fn url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/marketing{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn send_headers(&self) -> Vec<(String, String)> {
+        erpx_client::legal_wire::scoped_headers(
+            &self.headers,
+            self.context.as_ref(),
+            None,
+        )
+    }
+
+    fn reply_error(status: u16, body: &str) -> EngagementError {
+        let message =
+            error_message(body).unwrap_or_else(|| format!("http {status}"));
+        match status {
+            401 => EngagementError::Unauthorized,
+            403 => EngagementError::Denied(message),
+            404 => EngagementError::NotFound,
+            409 => EngagementError::Conflict(message),
+            400 | 422 => EngagementError::Invalid(message),
+            _ => EngagementError::Unavailable(message),
+        }
+    }
+
+    fn get(&self, suffix: &str) -> Result<TransportResponse, EngagementError> {
+        if self.slug.is_empty() {
+            return Err(EngagementError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(&self.url(suffix), &self.send_headers())
+            .map_err(EngagementError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            Ok(reply)
+        } else {
+            Err(Self::reply_error(reply.status, &reply.body))
+        }
+    }
+
+    fn post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, EngagementError> {
+        if self.slug.is_empty() {
+            return Err(EngagementError::Invalid("holding slug is required".into()));
+        }
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), "application/json".to_owned()));
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+        let reply = self
+            .transport
+            .post(&self.url(suffix), &headers, body)
+            .map_err(EngagementError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            Ok(reply)
+        } else {
+            Err(Self::reply_error(reply.status, &reply.body))
+        }
+    }
+}
+
+fn bad() -> EngagementError {
+    EngagementError::Unavailable("malformed engagement timeline response".into())
+}
+
+fn text_of(row: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .find_map(|key| row.get(*key).and_then(Value::as_str))
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn int_of(row: &Value, keys: &[&str]) -> Option<i64> {
+    keys.iter().find_map(|key| {
+        row.get(*key)
+            .and_then(Value::as_i64)
+            .or_else(|| row.get(*key).and_then(Value::as_str).and_then(|value| value.trim().parse::<i64>().ok()))
+    })
+}
+
+fn opt_minor_of(row: &Value, keys: &[&str]) -> Result<Option<i64>, EngagementError> {
+    for key in keys {
+        if let Some(value) = row.get(*key) {
+            if value.is_null() {
+                return Ok(None);
+            }
+            return match value.as_i64() {
+                Some(amount) if amount >= 0 => Ok(Some(amount)),
+                _ => Err(bad()),
+            };
+        }
+    }
+    Ok(None)
+}
+
+fn roi_of(data: &Value) -> Result<Option<EngagementRoi>, EngagementError> {
+    let Some(value) = data.get("roi") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    if !value.is_object() {
+        return Err(bad());
+    }
+    let currency = match value.get("currency") {
+        None => String::new(),
+        Some(Value::String(code)) if !code.trim().is_empty() && code.trim().chars().count() <= 8 => {
+            code.trim().to_owned()
+        }
+        _ => return Err(bad()),
+    };
+    Ok(Some(EngagementRoi {
+        finance_posted_revenue_minor: opt_minor_of(
+            value,
+            &["financePostedRevenueMinor", "finance_posted_revenue_minor"],
+        )?,
+        linked_cost_minor: opt_minor_of(value, &["linkedCostMinor", "linked_cost_minor"])?,
+        currency,
+    }))
+}
+
+pub fn roi_basis_points(roi: &EngagementRoi) -> Option<i64> {
+    let revenue = roi.finance_posted_revenue_minor?;
+    let cost = roi.linked_cost_minor?;
+    if cost <= 0 {
+        return None;
+    }
+    let basis = (i128::from(revenue) - i128::from(cost)) * 10_000 / i128::from(cost);
+    i64::try_from(basis).ok()
+}
+
+fn minor_text(amount: i64, currency: &str) -> String {
+    if currency.is_empty() {
+        format!("{amount} minor units")
+    } else {
+        format!("{amount} minor units {currency}")
+    }
+}
+
+fn percent_text(basis_points: i64) -> String {
+    let sign = if basis_points < 0 { "-" } else { "" };
+    let magnitude = basis_points.unsigned_abs();
+    format!("{sign}{}.{:02}%", magnitude / 100, magnitude % 100)
+}
+
+pub fn engagement_roi_lines(roi: Option<&EngagementRoi>) -> Vec<String> {
+    let Some(roi) = roi else {
+        return vec![
+            "ROI readback is absent for this candidate — no finance-posted revenue or explicitly linked cost has been reported. Absent is not zero.".to_owned(),
+        ];
+    };
+    let revenue = match roi.finance_posted_revenue_minor {
+        Some(amount) => format!(
+            "Finance-posted revenue: {} (finance posted)",
+            minor_text(amount, &roi.currency)
+        ),
+        None => "Finance-posted revenue: not reported yet (absent, not zero)".to_owned(),
+    };
+    let cost = match roi.linked_cost_minor {
+        Some(amount) => format!(
+            "Explicitly linked cost: {}",
+            minor_text(amount, &roi.currency)
+        ),
+        None => "Explicitly linked cost: not reported yet (absent, not zero)".to_owned(),
+    };
+    let result = match roi_basis_points(roi) {
+        Some(basis) => format!("ROI: {} basis points ({})", basis, percent_text(basis)),
+        None => {
+            "ROI: not calculable yet — requires both finance-posted revenue and a non-zero explicitly linked cost.".to_owned()
+        }
+    };
+    vec![revenue, cost, result]
+}
+
+fn data_of(body: &str) -> Result<Value, EngagementError> {
+    let root: Value = serde_json::from_str(body).map_err(|error| EngagementError::Unavailable(error.to_string()))?;
+    root.get("data")
+        .cloned()
+        .ok_or_else(|| EngagementError::Unavailable("missing data envelope".into()))
+}
+
+fn event_of(row: &Value) -> Option<EngagementEvent> {
+    let id = text_of(row, &["id"]);
+    let candidate_id = text_of(row, &["candidate_id", "candidateId"]);
+    let event_type = text_of(row, &["event_type", "eventType"]);
+    let channel = text_of(row, &["channel"]);
+    let evidence = text_of(row, &["evidence"]);
+    let actor_id = text_of(row, &["actor_id", "actorId"]);
+    if id.is_empty() || candidate_id.is_empty() || actor_id.is_empty() {
+        return None;
+    }
+    Some(EngagementEvent {
+        id,
+        candidate_id,
+        version: int_of(row, &["version"])?,
+        event_type,
+        channel,
+        evidence,
+        actor_id,
+        created_at: int_of(row, &["created_at", "createdAt"])?,
+    })
+}
+
+pub fn timeline_page_of(body: &str, candidate_id: &str) -> Result<TimelinePage, EngagementError> {
+    let data = data_of(body)?;
+    if text_of(&data, &["candidateId", "candidate_id"]) != candidate_id {
+        return Err(bad());
+    }
+    let candidate_version = int_of(&data, &["candidateVersion", "candidate_version"]).ok_or_else(bad)?;
+    if candidate_version < 1 {
+        return Err(bad());
+    }
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if rows.len() > TIMELINE_PAGE_LIMIT {
+        return Err(bad());
+    }
+    let mut seen = BTreeSet::new();
+    let mut previous: Option<i64> = None;
+    let mut items = Vec::new();
+    for row in rows {
+        let event = event_of(row).ok_or_else(bad)?;
+        if event.candidate_id != candidate_id
+            || event.version < 1
+            || event.event_type.trim().chars().count() < 2
+            || event.channel.trim().chars().count() < 2
+            || event.evidence.trim().chars().count() < 3
+            || !seen.insert(event.version)
+            || previous.is_some_and(|held| event.version >= held)
+        {
+            return Err(bad());
+        }
+        previous = Some(event.version);
+        items.push(event);
+    }
+    let next_cursor_version = int_of(&data, &["nextCursorVersion", "next_cursor_version"]);
+    if let Some(cursor) = next_cursor_version {
+        if cursor < 1 || items.last().is_none_or(|event| cursor != event.version) {
+            return Err(bad());
+        }
+    }
+    Ok(TimelinePage {
+        candidate_id: candidate_id.to_owned(),
+        candidate_status: text_of(&data, &["candidateStatus", "candidate_status"]),
+        candidate_version,
+        items,
+        next_cursor_version,
+        roi: roi_of(&data)?,
+    })
+}
+
+pub fn append_timeline(existing: &[EngagementEvent], page: &TimelinePage) -> Vec<EngagementEvent> {
+    let mut seen: BTreeSet<i64> = existing.iter().map(|event| event.version).collect();
+    let mut out = existing.to_vec();
+    for event in &page.items {
+        if seen.insert(event.version) {
+            out.push(event.clone());
+        }
+    }
+    out
+}
+
+fn trimmed_valid(value: &str, min: usize, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    let count = trimmed.chars().count();
+    if (min..=max).contains(&count) && !value.contains('\0') {
+        Some(trimmed.to_owned())
+    } else {
+        None
+    }
+}
+
+pub fn build_record_engagement(
+    expected_version: i64,
+    event_type: &str,
+    channel: &str,
+    reason: &str,
+) -> Result<RecordEngagement, EngagementError> {
+    if !(1..=9_007_199_254_740_991).contains(&expected_version) {
+        return Err(EngagementError::Invalid(
+            "reload the candidate before recording engagement".into(),
+        ));
+    }
+    let event_type = trimmed_valid(event_type, 2, 80).ok_or_else(|| {
+        EngagementError::Invalid("event type needs 2 to 80 characters".into())
+    })?;
+    let channel = trimmed_valid(channel, 2, 80).ok_or_else(|| {
+        EngagementError::Invalid("channel needs 2 to 80 characters".into())
+    })?;
+    let reason = trimmed_valid(reason, 3, 3000).ok_or_else(|| {
+        EngagementError::Invalid("evidence needs 3 to 3000 characters".into())
+    })?;
+    Ok(RecordEngagement {
+        expected_version,
+        event_type,
+        channel,
+        reason,
+    })
+}
+
+pub fn record_engagement_key(candidate_id: &str, input: &RecordEngagement) -> String {
+    shared_command_key(
+        "marketing-engagement",
+        &[
+            candidate_id,
+            &input.expected_version.to_string(),
+            &input.event_type,
+            &input.channel,
+            &input.reason,
+        ],
+    )
+}
+
+pub fn engagement_title(event: &EngagementEvent) -> String {
+    event.event_type.clone()
+}
+
+pub fn engagement_meta(event: &EngagementEvent) -> String {
+    format!(
+        "{} · revision {} · {}",
+        event.channel, event.version, event.created_at
+    )
+}
+
+impl<T: Transport + Send + Sync> MarketingEngagementPort for HttpMarketingEngagementPort<T> {
+    fn scope_stamp(&self) -> String {
+        let mut stamp = String::new();
+        stamp.push_str(&self.slug.len().to_string());
+        stamp.push(':');
+        stamp.push_str(&self.slug);
+        stamp.push(';');
+        for (name, value) in &self.headers {
+            stamp.push_str(&name.len().to_string());
+            stamp.push(':');
+            stamp.push_str(name);
+            stamp.push_str(&value.len().to_string());
+            stamp.push(':');
+            stamp.push_str(value);
+            stamp.push(';');
+        }
+        stamp.push_str(&erpx_client::ContextIdentity::stamp_of(&self.context));
+        stamp
+    }
+
+    fn get_timeline<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        limit: usize,
+        cursor_version: Option<i64>,
+    ) -> Fut<'a, TimelinePage> {
+        Box::pin(async move {
+            if candidate_id.is_empty()
+                || candidate_id.chars().count() > 200
+                || !(1..=TIMELINE_PAGE_LIMIT).contains(&limit)
+                || cursor_version.is_some_and(|version| version < 1)
+            {
+                return Err(EngagementError::Invalid(
+                    "review the engagement timeline request".into(),
+                ));
+            }
+            let mut suffix = format!("/leads/{}/engagement-timeline?limit={limit}", escape(candidate_id));
+            if let Some(cursor) = cursor_version {
+                suffix.push_str(&format!("&cursorVersion={cursor}"));
+            }
+            let reply = self.get(&suffix)?;
+            timeline_page_of(&reply.body, candidate_id)
+        })
+    }
+
+    fn record_engagement<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        input: &'a RecordEngagement,
+    ) -> Fut<'a, EngagementReceipt> {
+        Box::pin(async move {
+            let built = build_record_engagement(
+                input.expected_version,
+                &input.event_type,
+                &input.channel,
+                &input.reason,
+            )?;
+            let key = record_engagement_key(candidate_id, &built);
+            if !valid_command_key(&key) {
+                return Err(EngagementError::Unavailable(
+                    "a secure reference could not be created".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "expectedVersion": built.expected_version,
+                "eventType": built.event_type,
+                "channel": built.channel,
+                "reason": built.reason,
+            })
+            .to_string();
+            let suffix = format!("/leads/{}/engagements", escape(candidate_id));
+            let reply = self.post(&suffix, &body, &key)?;
+            let data = data_of(&reply.body)?;
+            let receipt = EngagementReceipt {
+                id: text_of(&data, &["id"]),
+                version: int_of(&data, &["version"]).unwrap_or(0),
+            };
+            if receipt.id != candidate_id || receipt.version != built.expected_version + 1 {
+                return Err(bad());
+            }
+            Ok(receipt)
+        })
+    }
+}
+
+pub const CANDIDATE_PAGE_LIMIT: usize = 200;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptureCandidate {
+    pub form_id: String,
+    pub form_version: i64,
+    pub branch_id: String,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub consent_evidence: String,
+    pub attribution: BTreeMap<String, String>,
+    pub brief: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CandidateRow {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub form_id: String,
+    pub form_version: i64,
+    pub form_name: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub consent_evidence: String,
+    pub attribution: BTreeMap<String, String>,
+    pub brief: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub crm_lead_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+pub trait MarketingLeadCandidatePort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn list_candidates<'a>(&'a self) -> Fut<'a, Vec<CandidateRow>>;
+
+    fn capture_candidate<'a>(
+        &'a self,
+        input: &'a CaptureCandidate,
+    ) -> Fut<'a, CandidateReceipt>;
+}
+
+fn valid_candidate_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
+fn valid_attribution(attribution: &BTreeMap<String, String>) -> bool {
+    attribution.len() <= 50
+        && attribution.iter().all(|(key, value)| {
+            !key.is_empty()
+                && key.chars().count() <= 200
+                && value.chars().count() <= 300
+                && !key.chars().any(char::is_control)
+                && !value.chars().any(char::is_control)
+        })
+}
+
+pub fn build_capture_candidate(
+    form_id: &str,
+    form_version: i64,
+    branch_id: &str,
+    contact_name: &str,
+    contact_detail: &str,
+    consent_evidence: &str,
+    attribution: &BTreeMap<String, String>,
+    brief: &str,
+) -> Result<CaptureCandidate, EngagementError> {
+    if !valid_candidate_id(form_id) || !valid_candidate_id(branch_id) {
+        return Err(EngagementError::Invalid(
+            "form and branch are required".into(),
+        ));
+    }
+    if !(1..=9_007_199_254_740_991).contains(&form_version) {
+        return Err(EngagementError::Invalid(
+            "form version needs to be at least 1".into(),
+        ));
+    }
+    if !valid_attribution(attribution) {
+        return Err(EngagementError::Invalid(
+            "review the attribution entries".into(),
+        ));
+    }
+    Ok(CaptureCandidate {
+        form_id: form_id.to_owned(),
+        form_version,
+        branch_id: branch_id.to_owned(),
+        contact_name: trimmed_valid(contact_name, 2, 160).ok_or_else(|| {
+            EngagementError::Invalid("contact name needs 2 to 160 characters".into())
+        })?,
+        contact_detail: trimmed_valid(contact_detail, 3, 3000).ok_or_else(|| {
+            EngagementError::Invalid("contact detail needs 3 to 3000 characters".into())
+        })?,
+        consent_evidence: trimmed_valid(consent_evidence, 3, 3000).ok_or_else(|| {
+            EngagementError::Invalid("consent evidence needs 3 to 3000 characters".into())
+        })?,
+        attribution: attribution.clone(),
+        brief: trimmed_valid(brief, 3, 3000).ok_or_else(|| {
+            EngagementError::Invalid("brief needs 3 to 3000 characters".into())
+        })?,
+    })
+}
+
+pub fn capture_candidate_key(input: &CaptureCandidate) -> String {
+    let attribution = input
+        .attribution
+        .iter()
+        .map(|(key, value)| format!("{key}={value}"))
+        .collect::<Vec<String>>()
+        .join(";");
+    shared_command_key(
+        "marketing-candidate",
+        &[
+            &input.form_id,
+            &input.form_version.to_string(),
+            &input.branch_id,
+            &input.contact_name,
+            &input.contact_detail,
+            &input.consent_evidence,
+            &attribution,
+            &input.brief,
+        ],
+    )
+}
+
+fn candidate_row_of(row: &Value) -> Result<CandidateRow, EngagementError> {
+    let id = text_of(row, &["id"]);
+    let status = text_of(row, &["status"]);
+    let form_id = text_of(row, &["form_id", "formId"]);
+    let form_name = text_of(row, &["form_name", "formName"]);
+    let branch_id = text_of(row, &["branch_id", "branchId"]);
+    let contact_name = text_of(row, &["contact_name", "contactName"]);
+    let contact_detail = text_of(row, &["contact_detail", "contactDetail"]);
+    let consent_evidence = text_of(row, &["consent_evidence", "consentEvidence"]);
+    let brief = text_of(row, &["brief"]);
+    let attribution_json = text_of(row, &["attribution_json", "attributionJson"]);
+    let attribution: BTreeMap<String, String> = if attribution_json.is_empty() {
+        BTreeMap::new()
+    } else {
+        serde_json::from_str(&attribution_json).map_err(|_| bad())?
+    };
+    let version = int_of(row, &["version"]).ok_or_else(bad)?;
+    let form_version = int_of(row, &["form_version", "formVersion"]).ok_or_else(bad)?;
+    let created_at = int_of(row, &["created_at", "createdAt"]).ok_or_else(bad)?;
+    let updated_at = int_of(row, &["updated_at", "updatedAt"]).ok_or_else(bad)?;
+    if !valid_candidate_id(&id)
+        || !matches!(status.as_str(), "pending" | "handed_off" | "rejected")
+        || version < 1
+        || form_version < 1
+        || !valid_candidate_id(&form_id)
+        || !valid_candidate_id(&branch_id)
+        || form_name.trim().chars().count() < 2
+        || contact_name.trim().chars().count() < 2
+        || contact_detail.trim().chars().count() < 3
+        || consent_evidence.trim().chars().count() < 3
+        || brief.trim().chars().count() < 3
+        || created_at < 0
+        || updated_at < created_at
+        || !valid_attribution(&attribution)
+    {
+        return Err(bad());
+    }
+    let optional_id = |keys: &[&str]| -> Result<Option<String>, EngagementError> {
+        match row.get(keys[0]).or_else(|| keys.get(1).and_then(|key| row.get(*key))) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => match value.as_str() {
+                Some(text) if valid_candidate_id(text) => Ok(Some(text.to_owned())),
+                _ => Err(bad()),
+            },
+        }
+    };
+    Ok(CandidateRow {
+        id,
+        status,
+        version,
+        form_id,
+        form_version,
+        form_name,
+        branch_id,
+        department_id: optional_id(&["department_id", "departmentId"])?,
+        contact_name,
+        contact_detail,
+        consent_evidence,
+        attribution,
+        brief,
+        created_at,
+        updated_at,
+        crm_lead_id: optional_id(&["crm_lead_id", "crmLeadId"])?,
+    })
+}
+
+pub fn candidates_of(body: &str) -> Result<Vec<CandidateRow>, EngagementError> {
+    let data = data_of(body)?;
+    let rows = data
+        .get("candidates")
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    if rows.len() > CANDIDATE_PAGE_LIMIT {
+        return Err(bad());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for row in rows {
+        let candidate = candidate_row_of(row)?;
+        if !seen.insert(candidate.id.clone()) {
+            return Err(bad());
+        }
+        out.push(candidate);
+    }
+    Ok(out)
+}
+
+pub fn candidate_receipt_of(body: &str) -> Result<CandidateReceipt, EngagementError> {
+    let data = data_of(body)?;
+    let receipt = CandidateReceipt {
+        id: text_of(&data, &["id"]),
+        status: text_of(&data, &["status"]),
+        version: int_of(&data, &["version"]).unwrap_or(0),
+    };
+    if !valid_candidate_id(&receipt.id) || receipt.status != "pending" || receipt.version != 1 {
+        return Err(bad());
+    }
+    Ok(receipt)
+}
+
+impl<T: Transport + Send + Sync> MarketingLeadCandidatePort for HttpMarketingEngagementPort<T> {
+    fn scope_stamp(&self) -> String {
+        <Self as MarketingEngagementPort>::scope_stamp(self)
+    }
+
+    fn list_candidates<'a>(&'a self) -> Fut<'a, Vec<CandidateRow>> {
+        Box::pin(async move {
+            let reply = self.get("")?;
+            candidates_of(&reply.body)
+        })
+    }
+
+    fn capture_candidate<'a>(
+        &'a self,
+        input: &'a CaptureCandidate,
+    ) -> Fut<'a, CandidateReceipt> {
+        Box::pin(async move {
+            let built = build_capture_candidate(
+                &input.form_id,
+                input.form_version,
+                &input.branch_id,
+                &input.contact_name,
+                &input.contact_detail,
+                &input.consent_evidence,
+                &input.attribution,
+                &input.brief,
+            )?;
+            let key = capture_candidate_key(&built);
+            if !valid_command_key(&key) {
+                return Err(EngagementError::Unavailable(
+                    "a secure reference could not be created".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "formId": built.form_id,
+                "formVersion": built.form_version,
+                "branchId": built.branch_id,
+                "contactName": built.contact_name,
+                "contactDetail": built.contact_detail,
+                "consentEvidence": built.consent_evidence,
+                "attribution": built.attribution,
+                "brief": built.brief,
+            })
+            .to_string();
+            let reply = self.post("/leads", &body, &key)?;
+            candidate_receipt_of(&reply.body)
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIMELINE_BODY: &str = r##"{"data":{"candidateId":"cand-1","candidateVersion":3,"candidateStatus":"pending","items":[{"id":"e2","candidateId":"cand-1","version":2,"eventType":"call","channel":"phone","evidence":"left voicemail","actorId":"u1","createdAt":20},{"id":"e1","candidateId":"cand-1","version":1,"eventType":"form","channel":"web","evidence":"submitted form","actorId":"u1","createdAt":10}],"nextCursorVersion":1}}"##;
+
+    #[test]
+    fn timeline_page_readback_allows_descending_persisted_page() {
+        let page = timeline_page_of(TIMELINE_BODY, "cand-1").expect("timeline page");
+        assert_eq!(page.candidate_id, "cand-1");
+        assert_eq!(page.candidate_version, 3);
+        assert_eq!(page.candidate_status, "pending");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].version, 2);
+        assert_eq!(page.items[1].version, 1);
+        assert_eq!(page.next_cursor_version, Some(1));
+    }
+
+    #[test]
+    fn timeline_page_readback_blocks_error_and_malformed_bodies() {
+        let blocked = [
+            r#"{"error":{"code":"REPORT_ACCESS_REQUIRED","message":"denied"}}"#.to_owned(),
+            TIMELINE_BODY.replace("\"candidateId\":\"cand-1\"", "\"candidateId\":\"cand-9\""),
+            TIMELINE_BODY.replace("\"createdAt\":20", "\"createdAt\":10").replace(
+                "\"version\":2",
+                "\"version\":1",
+            ),
+            TIMELINE_BODY.replace("\"candidateVersion\":3", "\"candidateVersion\":0"),
+        ];
+        for body in blocked.iter() {
+            assert!(
+                timeline_page_of(body, "cand-1").is_err(),
+                "blocked body must not read back: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn record_engagement_build_blocks_stale_version_and_short_evidence() {
+        assert!(matches!(
+            build_record_engagement(0, "call", "phone", "left voicemail"),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(matches!(
+            build_record_engagement(3, "call", "phone", "hi"),
+            Err(EngagementError::Invalid(_))
+        ));
+        let built = build_record_engagement(3, "call", "phone", "left voicemail").expect("record");
+        assert_eq!(built.expected_version, 3);
+        let key = record_engagement_key("cand-1", &built);
+        assert!(valid_command_key(&key), "idempotency key must be valid: {key}");
+        assert_eq!(key, record_engagement_key("cand-1", &built));
+    }
+
+    fn page_body(extra: &str) -> String {
+        format!(
+            "{{\"data\":{{\"candidateId\":\"cand-1\",\"candidateStatus\":\"pending\",\"candidateVersion\":3,\"items\":[]{extra}}}}}"
+        )
+    }
+
+    #[test]
+    fn absent_roi_is_not_zero() {
+        let page = timeline_page_of(&page_body(""), "cand-1").unwrap();
+        assert_eq!(page.roi, None);
+        let lines = engagement_roi_lines(page.roi.as_ref());
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].contains("absent"));
+        assert!(lines[0].contains("Absent is not zero"));
+    }
+
+    #[test]
+    fn null_roi_is_absent() {
+        let page = timeline_page_of(&page_body(",\"roi\":null"), "cand-1").unwrap();
+        assert_eq!(page.roi, None);
+    }
+
+    #[test]
+    fn zero_revenue_and_cost_are_actual_zero_not_absent() {
+        let page = timeline_page_of(
+            &page_body(",\"roi\":{\"financePostedRevenueMinor\":0,\"linkedCostMinor\":0,\"currency\":\"THB\"}"),
+            "cand-1",
+        )
+        .unwrap();
+        let roi = page.roi.as_ref().unwrap();
+        assert_eq!(roi.finance_posted_revenue_minor, Some(0));
+        assert_eq!(roi.linked_cost_minor, Some(0));
+        assert_eq!(roi_basis_points(roi), None);
+        let lines = engagement_roi_lines(Some(roi));
+        assert!(lines[0].contains("0 minor units THB"));
+        assert!(!lines[0].contains("not reported"));
+        assert!(lines[1].contains("0 minor units THB"));
+        assert!(lines[2].contains("not calculable"));
+    }
+
+    #[test]
+    fn posted_revenue_and_linked_cost_yield_roi() {
+        let page = timeline_page_of(
+            &page_body(",\"roi\":{\"financePostedRevenueMinor\":150000,\"linkedCostMinor\":50000,\"currency\":\"THB\"}"),
+            "cand-1",
+        )
+        .unwrap();
+        let roi = page.roi.as_ref().unwrap();
+        assert_eq!(roi_basis_points(roi), Some(20_000));
+        let lines = engagement_roi_lines(Some(roi));
+        assert!(lines[0].contains("150000 minor units THB"));
+        assert!(lines[1].contains("50000 minor units THB"));
+        assert!(lines[2].contains("20000 basis points (200.00%)"));
+    }
+
+    #[test]
+    fn partial_roi_distinguishes_missing_component() {
+        let page = timeline_page_of(
+            &page_body(",\"roi\":{\"financePostedRevenueMinor\":150000}"),
+            "cand-1",
+        )
+        .unwrap();
+        let roi = page.roi.as_ref().unwrap();
+        assert_eq!(roi_basis_points(roi), None);
+        let lines = engagement_roi_lines(Some(roi));
+        assert!(lines[0].contains("150000 minor units"));
+        assert!(lines[1].contains("not reported yet (absent, not zero)"));
+        assert!(lines[2].contains("not calculable"));
+    }
+
+    fn capture_attribution() -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("campaignId".to_owned(), "camp-1".to_owned()),
+            ("source".to_owned(), "form".to_owned()),
+        ])
+    }
+
+    #[test]
+    fn capture_build_blocks_invalid_fields_and_keys_stably() {
+        let empty = BTreeMap::new();
+        assert!(matches!(
+            build_capture_candidate("", 1, "br1", "Som Chai", "som@test.example", "consented on call", &empty, "wants a quote"),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(matches!(
+            build_capture_candidate("form-1", 0, "br1", "Som Chai", "som@test.example", "consented on call", &empty, "wants a quote"),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(matches!(
+            build_capture_candidate("form-1", 2, "br1", "S", "som@test.example", "consented on call", &empty, "wants a quote"),
+            Err(EngagementError::Invalid(_))
+        ));
+        let mut long = BTreeMap::new();
+        long.insert("source".to_owned(), "x".repeat(301));
+        assert!(matches!(
+            build_capture_candidate("form-1", 2, "br1", "Som Chai", "som@test.example", "consented on call", &long, "wants a quote"),
+            Err(EngagementError::Invalid(_))
+        ));
+        let built = build_capture_candidate(
+            "form-1",
+            2,
+            "br1",
+            "Som Chai",
+            "som@test.example",
+            "consented on call",
+            &capture_attribution(),
+            "wants a quote",
+        )
+        .expect("capture");
+        let key = capture_candidate_key(&built);
+        assert!(valid_command_key(&key), "idempotency key must be valid: {key}");
+        assert_eq!(key, capture_candidate_key(&built));
+        let edited = build_capture_candidate(
+            "form-1",
+            2,
+            "br1",
+            "Som Chai",
+            "som@test.example",
+            "consented on call",
+            &capture_attribution(),
+            "wants a different quote",
+        )
+        .expect("capture");
+        assert_ne!(key, capture_candidate_key(&edited));
+    }
+
+    const CANDIDATES_BODY: &str = r##"{"data":{"candidates":[{"id":"cand-1","company_id":"co1","branch_id":"br1","department_id":null,"form_id":"form-1","form_version":2,"form_name":"Quote form","contact_name":"Som Chai","contact_detail":"som@test.example","consent_evidence":"consented on call","attribution_json":"{\"campaignId\":\"camp-1\",\"source\":\"form\"}","brief":"wants a quote","status":"pending","crm_lead_id":null,"version":1,"created_at":10,"updated_at":10}]}}"##;
+
+    #[test]
+    fn candidates_of_parses_workspace_rows_and_preserves_attribution() {
+        let rows = candidates_of(CANDIDATES_BODY).expect("candidates");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, "cand-1");
+        assert_eq!(rows[0].status, "pending");
+        assert_eq!(rows[0].form_name, "Quote form");
+        assert_eq!(rows[0].attribution.get("campaignId").map(String::as_str), Some("camp-1"));
+        assert_eq!(rows[0].attribution.get("source").map(String::as_str), Some("form"));
+        assert_eq!(rows[0].crm_lead_id, None);
+    }
+
+    #[test]
+    fn candidates_of_fails_closed_on_malformed_rows() {
+        for body in [
+            r#"{"data":{"candidates":[{"id":"cand-1"}]}}"#.to_owned(),
+            CANDIDATES_BODY.replace("\"status\":\"pending\"", "\"status\":\"unknown\""),
+            CANDIDATES_BODY.replace("\"version\":1", "\"version\":0"),
+            CANDIDATES_BODY.replace("\"attribution_json\":\"{\\\"campaignId\\\":\\\"camp-1\\\",\\\"source\\\":\\\"form\\\"}\"", "\"attribution_json\":\"not-json\""),
+            r#"{"error":{"code":"REPORT_ACCESS_REQUIRED","message":"denied"}}"#.to_owned(),
+        ] {
+            assert!(candidates_of(&body).is_err(), "blocked body: {body}");
+        }
+    }
+
+    #[test]
+    fn candidate_receipt_requires_pending_version_one() {
+        let receipt = candidate_receipt_of(r#"{"data":{"id":"marketing-candidate-k1","status":"pending","version":1}}"#).expect("receipt");
+        assert_eq!(receipt.id, "marketing-candidate-k1");
+        assert_eq!(receipt.status, "pending");
+        assert_eq!(receipt.version, 1);
+        assert!(candidate_receipt_of(r#"{"data":{"id":"x","status":"handed_off","version":2}}"#).is_err());
+        assert!(candidate_receipt_of(r#"{"data":{"id":"","status":"pending","version":1}}"#).is_err());
+    }
+
+    struct HeaderTransport;
+
+    impl Transport for HeaderTransport {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn post(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn patch(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> Vec<&'a str> {
+        headers
+            .iter()
+            .filter(|(seen, _)| seen.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn send_headers_stamp_work_context_and_replace_stale_headers() {
+        let context = erpx_client::Context::new(
+            "co-1",
+            "as-7",
+            42,
+            3,
+            Some("main".to_owned()),
+            Some("sales".to_owned()),
+        )
+        .expect("context");
+        let stale = vec![
+            ("cookie".to_owned(), "session=1".to_owned()),
+            ("x-erpx-context-company".to_owned(), "co-old".to_owned()),
+            ("x-erpx-context-assignment".to_owned(), "as-old".to_owned()),
+            ("x-erpx-context-revision".to_owned(), "1".to_owned()),
+            ("x-erpx-context-assignment-version".to_owned(), "1".to_owned()),
+            ("x-erpx-workspace-branch".to_owned(), "old-branch".to_owned()),
+        ];
+        let port = HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "acme", stale.clone(), HeaderTransport)
+            .with_context(context);
+        let sent = port.send_headers();
+        assert_eq!(header_values(&sent, "cookie"), vec!["session=1"]);
+        assert_eq!(header_values(&sent, "x-erpx-context-company"), vec!["co-1"]);
+        assert_eq!(header_values(&sent, "x-erpx-context-assignment"), vec!["as-7"]);
+        assert_eq!(header_values(&sent, "x-erpx-context-revision"), vec!["42"]);
+        assert_eq!(
+            header_values(&sent, "x-erpx-context-assignment-version"),
+            vec!["3"]
+        );
+        assert_eq!(header_values(&sent, "x-erpx-workspace-branch"), vec!["main"]);
+        assert_eq!(header_values(&sent, "x-erpx-workspace-department"), vec!["sales"]);
+        let bare = HttpMarketingEngagementPort::new("http://127.0.0.1:3100", "acme", stale, HeaderTransport);
+        assert!(header_values(&bare.send_headers(), "x-erpx-context-revision").is_empty());
+        assert_ne!(
+            MarketingEngagementPort::scope_stamp(&port),
+            MarketingEngagementPort::scope_stamp(&bare)
+        );
+    }
+
+    #[test]
+    fn negative_or_malformed_roi_fails_closed() {
+        for extra in [
+            ",\"roi\":{\"financePostedRevenueMinor\":-1}",
+            ",\"roi\":{\"linkedCostMinor\":\"50000\"}",
+            ",\"roi\":\"reported\"",
+            ",\"roi\":{\"financePostedRevenueMinor\":1.5}",
+        ] {
+            assert!(
+                timeline_page_of(&page_body(extra), "cand-1").is_err(),
+                "{extra}"
+            );
+        }
+    }
+
+}

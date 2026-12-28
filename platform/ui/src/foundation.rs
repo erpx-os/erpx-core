@@ -14220,6 +14220,58 @@ impl PartialEq for CrmPort {
     }
 }
 
+#[derive(Clone)]
+struct EngagementPort(
+    Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>,
+    Arc<dyn erpx_marketing_product_ui::MarketingLeadCandidatePort>,
+);
+
+impl PartialEq for EngagementPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) && Arc::ptr_eq(&self.1, &other.1)
+    }
+}
+
+fn live_engagement_port(held: Option<erpx_client::Context>) -> EngagementPort {
+    let context = held_context(held);
+    let headers = match setting("ERPX_INBOX_COOKIE") {
+        Some(cookie) => vec![("cookie".to_owned(), cookie)],
+        None => Vec::new(),
+    };
+    let (base, slug, anchor, transport) = match live_config() {
+        Ok(config) => (
+            config.base.clone(),
+            config.slug.clone(),
+            config.anchor.clone(),
+            client_transport(config.fingerprint.clone()),
+        ),
+        Err(error) => (
+            default_base(),
+            String::new(),
+            String::new(),
+            blocked_transport(error),
+        ),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let headers = {
+        let mut headers = headers;
+        if let Some(host) = anchor.split("://").nth(1).filter(|host| !host.is_empty()) {
+            headers.push(("host".to_owned(), host.to_owned()));
+        }
+        headers
+    };
+    #[cfg(target_arch = "wasm32")]
+    let _ = &anchor;
+    let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
+    let http = erpx_marketing_product_ui::HttpMarketingEngagementPort::new(base, slug, headers, transport);
+    let http = match &context {
+        Some(held) => http.with_context(held.clone()),
+        None => http,
+    };
+    let http = Arc::new(http);
+    EngagementPort(http.clone(), http)
+}
+
 fn live_crm_port(held: Option<erpx_client::Context>) -> CrmPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
@@ -14362,6 +14414,16 @@ fn ReportsView(port: CrmPort, slug: String, filters: erpx_crm_product_ui::port::
 }
 
 #[component]
+fn MarketingReportsView(port: CrmPort, slug: String) -> Element {
+    erpx_crm_product_ui::screens::MarketingReportsPanel(port.0, slug)
+}
+
+#[component]
+fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String) -> Element {
+    erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()))
+}
+
+#[component]
 fn WorkView(port: CrmPort, slug: String) -> Element {
     erpx_crm_product_ui::WorkPanel(port.0, slug)
 }
@@ -14463,18 +14525,18 @@ fn crm_destination(row: &Row, slug: &str) -> Option<CrmDestination> {
 }
 
 #[component]
-fn CrmWindow(port: CrmPort, slug: String, destination: Option<CrmDestination>) -> Element {
+fn CrmWindow(port: CrmPort, engagement: EngagementPort, slug: String, destination: Option<CrmDestination>, candidate_read: bool, candidate_write: bool) -> Element {
     let scope = erpx_crm_product_ui::screens::lead_scope_key(&port.0, &slug);
     let key = format!("{scope}:{destination:?}");
     rsx! {
         for identity in [key] {
-            CrmPanel { key: "{identity}", port: port.clone(), slug: slug.clone(), destination: destination.clone() }
+            CrmPanel { key: "{identity}", port: port.clone(), engagement: engagement.clone(), slug: slug.clone(), destination: destination.clone(), candidate_read, candidate_write }
         }
     }
 }
 
 #[component]
-fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) -> Element {
+fn CrmPanel(port: CrmPort, engagement: EngagementPort, slug: String, destination: Option<CrmDestination>, candidate_read: bool, candidate_write: bool) -> Element {
     let mut screen = use_signal(|| match &destination {
         Some(CrmDestination::Page(_)) => CrmScreen::Lead,
         Some(CrmDestination::Activities(_)) => CrmScreen::Activities,
@@ -14504,6 +14566,7 @@ fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) ->
     let activity_value = activity_text.read().clone();
     let lead = lead_id.read().clone();
     let activity = activity_id.read().clone();
+    let candidate_company = port.0.company_id().unwrap_or_default();
     let created = Callback::new(move |id: String| {
         lead_text.set(id.clone());
         lead_id.set(crm_id(&id));
@@ -14640,6 +14703,18 @@ fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) ->
                 },
                 CrmScreen::Capture => rsx! {
                     LeadCaptureView { port: port.clone(), slug: slug.clone(), on_created: created }
+                    erpx_marketing_product_ui::LeadCandidatesPanel {
+                        key: "marketing-lead-candidates",
+                        port: erpx_marketing_product_ui::feature_lead_candidates::LeadCandidatePort(
+                            engagement.1.clone(),
+                        ),
+                        access: erpx_marketing_product_ui::CandidateAccess {
+                            company_id: candidate_company.clone(),
+                            can_read: candidate_read,
+                            can_write: candidate_write,
+                        },
+                        holding_slug: slug.clone(),
+                    }
                 },
                 CrmScreen::Lead => rsx! {
                     div {
@@ -14662,6 +14737,9 @@ fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) ->
                     if let Some(id) = &lead {
                         div { key: "crm-lead-{id}",
                             LeadRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                        div { key: "crm-candidate-{id}",
+                            CandidateView { port: port.clone(), engagement: engagement.clone(), slug: slug.clone(), id: id.clone() }
                         }
                     } else {
                         p { class: "fx-muted", "Enter a lead ID to open the lead record." }
@@ -14776,6 +14854,7 @@ fn CrmPanel(port: CrmPort, slug: String, destination: Option<CrmDestination>) ->
                 },
                 CrmScreen::Reports => rsx! {
                     ReportsView { port: port.clone(), slug: slug.clone(), filters }
+                    MarketingReportsView { port: port.clone(), slug: slug.clone() }
                 },
                 CrmScreen::Work => rsx! {
                     WorkView { port: port.clone(), slug: slug.clone() }
@@ -35601,6 +35680,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut manufacturing_port = use_signal(|| live_manufacturing_port(state.read().3.clone()));
     let mut pms_port = use_signal(|| live_pms_port(state.read().3.clone()));
     let mut crm_port = use_signal(|| live_crm_port(state.read().3.clone()));
+    let mut engagement_port = use_signal(|| live_engagement_port(state.read().3.clone()));
     let mut customer_port = use_signal(|| {
         live_customer_port(
             state.read().3.clone(),
@@ -36120,6 +36200,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             manufacturing_port.set(live_manufacturing_port(held_now.clone()));
             pms_port.set(live_pms_port(held_now.clone()));
             crm_port.set(live_crm_port(held_now.clone()));
+            engagement_port.set(live_engagement_port(held_now.clone()));
             customer_port.set(live_customer_port(held_now.clone(), customer_user_now));
             legal_port.set(live_legal_port(held_now.clone(), legal_user_now.clone()));
             portal_port.set(live_portal_port(held_now.clone()));
@@ -36154,6 +36235,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         if people_context_stale(bound_crm.as_ref(), people_now.as_ref()) || user_stale {
             crm_bound.set(people_now.clone());
             crm_port.set(live_crm_port(people_now.clone()));
+            engagement_port.set(live_engagement_port(people_now.clone()));
         }
         let bound_projects = projects_bound.read().clone();
         if people_context_stale(bound_projects.as_ref(), people_now.as_ref()) || user_stale {
@@ -36310,6 +36392,15 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .unwrap_or_default();
     let crm_on = crm_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let crm = crm_port.read().clone();
+    let engagement = engagement_port.read().clone();
+    let candidate_read = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .is_some_and(|work| work.permissions().iter().any(|permission| permission.as_str() == "records.read"));
+    let candidate_write = work
+        .as_ref()
+        .filter(|work| context_live(work))
+        .is_some_and(|work| work.permissions().iter().any(|permission| permission.as_str() == "records.write"));
     let customer_on = customer_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
     let customer = customer_port.read().clone();
     let legal_on = legal_active(area_now.as_deref(), &sections, &tiles) && ports_fresh;
@@ -36679,6 +36770,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 people_port.set(live_people_port(state.read().3.clone()));
                                 people_bound.set(state.read().0.context().cloned());
                                 crm_port.set(live_crm_port(state.read().3.clone()));
+                                engagement_port.set(live_engagement_port(state.read().3.clone()));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(item.term.clone()));
                                 focus_target(focus_mounts, TASKS_ID);
@@ -36842,6 +36934,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 people_port.set(live_people_port(state.read().3.clone()));
                                 people_bound.set(state.read().0.context().cloned());
                                 crm_port.set(live_crm_port(state.read().3.clone()));
+                                engagement_port.set(live_engagement_port(state.read().3.clone()));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_target(focus_mounts, TASKS_ID);
@@ -36890,6 +36983,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                                 people_port.set(live_people_port(state.read().3.clone()));
                                 people_bound.set(state.read().0.context().cloned());
                                 crm_port.set(live_crm_port(state.read().3.clone()));
+                                engagement_port.set(live_engagement_port(state.read().3.clone()));
                                 crm_bound.set(state.read().0.context().cloned());
                                 area.set(Some(term.clone()));
                                 focus_target(focus_mounts, TASKS_ID);
@@ -37001,7 +37095,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if crm_on {
                     div { key: "crm-{mount_stamp}",
-                        CrmWindow { port: crm.clone(), slug: panel_slug.clone(), destination: active_crm }
+                        CrmWindow { port: crm.clone(), engagement: engagement.clone(), slug: panel_slug.clone(), destination: active_crm, candidate_read, candidate_write }
                     }
                 }
                 if customer_on {
@@ -54117,7 +54211,7 @@ mod tests {
                 button { aria_label: "Company", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "east", true)))), "Company" }
                 button { aria_label: "Branch", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "west", true)))), "Branch" }
                 button { aria_label: "Revoke", onclick: move |_| port.set(CrmPort(Arc::new(Fixture("B", "west", false)))), "Revoke" }
-                CrmWindow { port: current, slug: "acme", destination: target }
+                CrmWindow { port: current, engagement: live_engagement_port(None), slug: "acme", destination: target, candidate_read: false, candidate_write: false }
             }
         }
 

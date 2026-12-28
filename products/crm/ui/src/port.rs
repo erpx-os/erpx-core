@@ -657,6 +657,111 @@ pub struct MarketingReportView {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderReadiness {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub version: i64,
+    pub ready: bool,
+    pub blockers: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderReadinessView {
+    pub items: Vec<ProviderReadiness>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketingAssetCreate {
+    pub kind: String,
+    pub name: String,
+    pub headline: String,
+    pub summary: String,
+    pub reference: String,
+    pub consent_required: bool,
+    pub content_asset_id: Option<String>,
+    pub content_version: Option<i64>,
+    pub media_publication_id: Option<String>,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketingAssetReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketingCandidate {
+    pub id: String,
+    pub company_id: String,
+    pub branch_id: String,
+    pub department_id: Option<String>,
+    pub form_id: String,
+    pub form_version: i64,
+    pub form_name: String,
+    pub contact_name: String,
+    pub contact_detail: String,
+    pub consent_evidence: String,
+    pub attribution_json: String,
+    pub brief: String,
+    pub status: String,
+    pub crm_lead_id: Option<String>,
+    pub created_by: String,
+    pub reviewed_by: Option<String>,
+    pub version: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketingCandidateEvent {
+    pub id: String,
+    pub candidate_id: String,
+    pub version: i64,
+    pub event_type: String,
+    pub channel: String,
+    pub evidence: String,
+    pub actor_id: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketingCandidateDetail {
+    pub candidate: MarketingCandidate,
+    pub history: Vec<MarketingCandidateEvent>,
+    pub can_write: Option<bool>,
+    pub can_handoff: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateEngagement {
+    pub expected_version: i64,
+    pub event_type: String,
+    pub channel: String,
+    pub reason: String,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateHandoff {
+    pub expected_version: i64,
+    pub reason: String,
+    pub due_date: Option<String>,
+    pub intent: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MarketingCandidateReceipt {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub crm_lead_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PurchaseControls {
     pub new_work: bool,
     pub settle_existing: bool,
@@ -1042,6 +1147,55 @@ pub trait CrmPort: Send + Sync {
             ))
         })
     }
+    fn get_provider_readiness<'a>(&'a self) -> Fut<'a, ProviderReadinessView> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "CRM provider readiness is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn create_marketing_asset<'a>(
+        &'a self,
+        _create: &'a MarketingAssetCreate,
+    ) -> Fut<'a, MarketingAssetReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Marketing asset drafting is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn get_marketing_candidate<'a>(
+        &'a self,
+        _candidate_id: &'a str,
+    ) -> Fut<'a, Option<MarketingCandidateDetail>> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Marketing lead candidates are unavailable in this port".into(),
+            ))
+        })
+    }
+    fn record_candidate_engagement<'a>(
+        &'a self,
+        _candidate_id: &'a str,
+        _engagement: &'a CandidateEngagement,
+    ) -> Fut<'a, MarketingCandidateReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Marketing candidate qualification is unavailable in this port".into(),
+            ))
+        })
+    }
+    fn handoff_marketing_candidate<'a>(
+        &'a self,
+        _candidate_id: &'a str,
+        _handoff: &'a CandidateHandoff,
+    ) -> Fut<'a, MarketingCandidateReceipt> {
+        Box::pin(async move {
+            Err(CrmError::Unavailable(
+                "Marketing candidate handoff is unavailable in this port".into(),
+            ))
+        })
+    }
     fn get_capture_purchase<'a>(&'a self) -> Fut<'a, Option<PurchaseContext>> {
         Box::pin(async move { Ok(None) })
     }
@@ -1399,6 +1553,33 @@ impl<T: Transport> HttpCrmPort<T> {
         body: &str,
         extra: &[(String, String)],
     ) -> Result<TransportResponse, CrmError> {
+        self.post_to(&self.url(suffix), body, extra)
+    }
+
+    fn post_root(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, CrmError> {
+        self.post_to(&self.root_url(suffix), body, extra)
+    }
+
+    fn post_to(
+        &self,
+        url: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, CrmError> {
+        self.post_url(url, body, extra)
+    }
+
+    fn post_url(
+        &self,
+        url: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, CrmError> {
         if self.slug.is_empty() {
             return Err(CrmError::Invalid("holding slug is required".into()));
         }
@@ -1419,7 +1600,7 @@ impl<T: Transport> HttpCrmPort<T> {
         }).cloned());
         let reply = self
             .transport
-            .post(&self.url(suffix), &headers, body)
+            .post(url, &headers, body)
             .map_err(CrmError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return self.checked(reply);
@@ -1434,6 +1615,24 @@ impl<T: Transport> HttpCrmPort<T> {
             400 | 422 => CrmError::Invalid(message),
             _ => CrmError::Unavailable(message),
         })
+    }
+
+    fn marketing_candidate_detail(
+        &self,
+        candidate_id: &str,
+    ) -> Result<Option<MarketingCandidateDetail>, CrmError> {
+        if candidate_id.is_empty() || candidate_id.chars().count() > 200 {
+            return Err(CrmError::Invalid("candidate id is required".into()));
+        }
+        let suffix = format!("/marketing/leads/{}", escape(candidate_id));
+        let reply = match self.get_root(&suffix) {
+            Ok(reply) => reply,
+            Err(CrmError::NotFound) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let root: Value = serde_json::from_str(&reply.body)
+            .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+        marketing_candidate_detail_of(&root).map(Some)
     }
 
     fn workspace_data(&self, id: &str) -> Result<Option<Value>, CrmError> {
@@ -1623,6 +1822,217 @@ fn int_of(row: &Value, keys: &[&str]) -> Option<i64> {
                 .and_then(|value| value.trim().parse::<i64>().ok())
         })
     })
+}
+
+fn marketing_candidate_of(row: &Value) -> Result<MarketingCandidate, CrmError> {
+    let bad = || CrmError::Unavailable("malformed marketing candidate in response".into());
+    let id = text_of(row, &["id"]);
+    let status = text_of(row, &["status"]);
+    let version = int_of(row, &["version"]).ok_or_else(bad)?;
+    if id.is_empty() || id.chars().count() > 200 || version < 1 {
+        return Err(bad());
+    }
+    if !matches!(status.as_str(), "pending" | "handed_off" | "rejected") {
+        return Err(bad());
+    }
+    Ok(MarketingCandidate {
+        id,
+        company_id: text_of(row, &["company_id", "companyId"]),
+        branch_id: text_of(row, &["branch_id", "branchId"]),
+        department_id: opt_text(row, &["department_id", "departmentId"]),
+        form_id: text_of(row, &["form_id", "formId"]),
+        form_version: int_of(row, &["form_version", "formVersion"]).unwrap_or(0),
+        form_name: text_of(row, &["form_name", "formName"]),
+        contact_name: text_of(row, &["contact_name", "contactName"]),
+        contact_detail: text_of(row, &["contact_detail", "contactDetail"]),
+        consent_evidence: text_of(row, &["consent_evidence", "consentEvidence"]),
+        attribution_json: text_of(row, &["attribution_json", "attributionJson"]),
+        brief: text_of(row, &["brief"]),
+        status,
+        crm_lead_id: opt_text(row, &["crm_lead_id", "crmLeadId"]),
+        created_by: text_of(row, &["created_by", "createdBy"]),
+        reviewed_by: opt_text(row, &["reviewed_by", "reviewedBy"]),
+        version,
+        created_at: int_of(row, &["created_at", "createdAt"]).unwrap_or(0),
+        updated_at: int_of(row, &["updated_at", "updatedAt"]).unwrap_or(0),
+    })
+}
+
+fn marketing_candidate_event_of(row: &Value) -> Result<MarketingCandidateEvent, CrmError> {
+    let bad = || CrmError::Unavailable("malformed marketing candidate history".into());
+    let version = int_of(row, &["version"]).ok_or_else(bad)?;
+    if version < 1 {
+        return Err(bad());
+    }
+    Ok(MarketingCandidateEvent {
+        id: text_of(row, &["id"]),
+        candidate_id: text_of(row, &["candidate_id", "candidateId"]),
+        version,
+        event_type: text_of(row, &["event_type", "eventType"]),
+        channel: text_of(row, &["channel"]),
+        evidence: text_of(row, &["evidence"]),
+        actor_id: text_of(row, &["actor_id", "actorId"]),
+        created_at: int_of(row, &["created_at", "createdAt"]).unwrap_or(0),
+    })
+}
+
+pub(crate) fn marketing_candidate_detail_of(root: &Value) -> Result<MarketingCandidateDetail, CrmError> {
+    let bad = || CrmError::Unavailable("malformed marketing candidate detail".into());
+    let data = root.get("data").filter(|value| value.is_object()).unwrap_or(root);
+    let row = data.get("candidate").filter(|value| value.is_object()).ok_or_else(bad)?;
+    let candidate = marketing_candidate_of(row)?;
+    let mut history = Vec::new();
+    if let Some(items) = data.get("history").and_then(Value::as_array) {
+        if items.len() > 500 {
+            return Err(bad());
+        }
+        for item in items {
+            let event = marketing_candidate_event_of(item)?;
+            if event.candidate_id != candidate.id {
+                return Err(bad());
+            }
+            history.push(event);
+        }
+    }
+    Ok(MarketingCandidateDetail {
+        candidate,
+        history,
+        can_write: data.get("canWrite").and_then(Value::as_bool),
+        can_handoff: data.get("canHandoff").and_then(Value::as_bool),
+    })
+}
+
+fn marketing_candidate_receipt_of(root: &Value) -> Result<MarketingCandidateReceipt, CrmError> {
+    let bad = || CrmError::Unavailable("malformed marketing candidate receipt".into());
+    let row = root.get("data").filter(|value| value.is_object()).unwrap_or(root);
+    let id = text_of(row, &["id"]);
+    let version = int_of(row, &["version"]).ok_or_else(bad)?;
+    if id.is_empty() || version < 1 {
+        return Err(bad());
+    }
+    Ok(MarketingCandidateReceipt {
+        id,
+        status: text_of(row, &["status"]),
+        version,
+        crm_lead_id: opt_text(row, &["crmLeadId", "crm_lead_id"]),
+    })
+}
+
+fn valid_candidate_intent(intent: &str) -> bool {
+    (8..=64).contains(&intent.len())
+        && intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+}
+
+fn valid_candidate_reason(reason: &str) -> bool {
+    (3..=3000).contains(&reason.chars().count()) && !reason.contains('\0')
+}
+
+fn validate_candidate_engagement(engagement: &CandidateEngagement) -> Result<(), CrmError> {
+    if !valid_candidate_intent(&engagement.intent) {
+        return Err(CrmError::Invalid("Use a valid qualification intent.".into()));
+    }
+    if engagement.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    let event_type = engagement.event_type.trim();
+    if !(2..=80).contains(&event_type.chars().count()) || event_type.contains('\0') {
+        return Err(CrmError::Invalid("Use a valid event type.".into()));
+    }
+    let channel = engagement.channel.trim();
+    if !(2..=80).contains(&channel.chars().count()) || channel.contains('\0') {
+        return Err(CrmError::Invalid("Use a valid channel.".into()));
+    }
+    if !valid_candidate_reason(engagement.reason.trim()) {
+        return Err(CrmError::Invalid("Use a bounded qualification evidence.".into()));
+    }
+    Ok(())
+}
+
+fn validate_candidate_handoff(handoff: &CandidateHandoff) -> Result<(), CrmError> {
+    if !valid_candidate_intent(&handoff.intent) {
+        return Err(CrmError::Invalid("Use a valid handoff intent.".into()));
+    }
+    if handoff.expected_version < 1 {
+        return Err(CrmError::Invalid("Use a positive expected version.".into()));
+    }
+    if !valid_candidate_reason(handoff.reason.trim()) {
+        return Err(CrmError::Invalid("Use a bounded handoff evidence.".into()));
+    }
+    if let Some(due_date) = &handoff.due_date
+        && !due_date.trim().is_empty()
+        && !valid_activity_date(due_date.trim())
+    {
+        return Err(CrmError::Invalid("Use a valid follow-up date.".into()));
+    }
+    Ok(())
+}
+
+pub fn candidate_engagement_key(candidate_id: &str, engagement: &CandidateEngagement) -> String {
+    let expected = engagement.expected_version.to_string();
+    shared_command_key(
+        "marketing-candidate-engagement",
+        &[
+            candidate_id,
+            engagement.event_type.trim(),
+            engagement.channel.trim(),
+            &expected,
+            engagement.reason.trim(),
+            &engagement.intent,
+        ],
+    )
+}
+
+pub fn candidate_handoff_key(candidate_id: &str, handoff: &CandidateHandoff) -> String {
+    let expected = handoff.expected_version.to_string();
+    let due_date = handoff.due_date.as_deref().unwrap_or("").trim();
+    shared_command_key(
+        "marketing-candidate-handoff",
+        &[
+            candidate_id,
+            &expected,
+            handoff.reason.trim(),
+            due_date,
+            &handoff.intent,
+        ],
+    )
+}
+
+pub(crate) fn candidate_engagement_receipt_matches(
+    receipt: &MarketingCandidateReceipt,
+    candidate_id: &str,
+    engagement: &CandidateEngagement,
+) -> bool {
+    receipt.id == candidate_id
+        && receipt.status == "pending"
+        && engagement.expected_version.checked_add(1) == Some(receipt.version)
+        && receipt.crm_lead_id.is_none()
+}
+
+pub(crate) fn candidate_handoff_receipt_matches(
+    receipt: &MarketingCandidateReceipt,
+    candidate_id: &str,
+    handoff: &CandidateHandoff,
+) -> bool {
+    receipt.id == candidate_id
+        && receipt.status == "handed_off"
+        && handoff.expected_version.checked_add(1) == Some(receipt.version)
+        && receipt
+            .crm_lead_id
+            .as_deref()
+            .is_some_and(|value| !value.is_empty() && value.chars().count() <= 200)
+}
+
+pub(crate) fn candidate_handoff_readback_matches(
+    receipt: &MarketingCandidateReceipt,
+    detail: &MarketingCandidateDetail,
+) -> bool {
+    detail.candidate.id == receipt.id
+        && detail.candidate.version == receipt.version
+        && detail.candidate.status == "handed_off"
+        && detail.candidate.crm_lead_id.is_some()
+        && detail.candidate.crm_lead_id == receipt.crm_lead_id
 }
 
 fn opportunity_of(row: &Value) -> Option<Opportunity> {
@@ -2386,6 +2796,52 @@ fn marketing_touch_of(row: &Value) -> Option<MarketingTouch> {
     })
 }
 
+fn provider_readiness_view_of(root: &Value) -> Result<ProviderReadinessView, CrmError> {
+    let bad = || CrmError::Unavailable("malformed CRM provider readiness".into());
+    let rows = root
+        .get("data")
+        .and_then(|data| data.get("providerReadiness"))
+        .or_else(|| root.get("providerReadiness"))
+        .and_then(Value::as_array)
+        .ok_or_else(bad)?;
+    let mut items = Vec::new();
+    for row in rows {
+        let text = |key: &str| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty() && value.chars().count() <= 200)
+                .map(str::to_owned)
+                .ok_or_else(bad)
+        };
+        let ready = row.get("ready").and_then(Value::as_bool).ok_or_else(bad)?;
+        let blockers = row
+            .get("blockers")
+            .and_then(Value::as_array)
+            .ok_or_else(bad)?
+            .iter()
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|text| !text.is_empty() && text.chars().count() <= 100)
+                    .map(str::to_owned)
+                    .ok_or_else(bad)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if ready != blockers.is_empty() {
+            return Err(bad());
+        }
+        items.push(ProviderReadiness {
+            id: text("id")?,
+            name: text("name")?,
+            status: text("status")?,
+            version: row.get("version").and_then(Value::as_i64).ok_or_else(bad)?,
+            ready,
+            blockers,
+        });
+    }
+    Ok(ProviderReadinessView { items })
+}
+
 fn marketing_report_view_of(
     root: &Value,
     wanted: &ReportFilters,
@@ -2938,6 +3394,172 @@ pub(crate) fn lead_create_receipt_matches(
     create: &LeadCreate,
 ) -> bool {
     receipt.id == format!("lead-{}", lead_create_key(create)) && receipt.version == 1
+}
+
+pub fn marketing_asset_key(create: &MarketingAssetCreate) -> String {
+    let version = create
+        .content_version
+        .map(|value| value.to_string())
+        .unwrap_or_default();
+    shared_command_key(
+        "crm-marketing-asset-create",
+        &[
+            create.kind.trim(),
+            create.name.trim(),
+            create.headline.trim(),
+            create.summary.trim(),
+            create.reference.trim(),
+            if create.consent_required { "true" } else { "false" },
+            create.content_asset_id.as_deref().unwrap_or("").trim(),
+            version.trim(),
+            create
+                .media_publication_id
+                .as_deref()
+                .unwrap_or("")
+                .trim(),
+            &create.intent,
+        ],
+    )
+}
+
+fn valid_marketing_ref(value: &Option<String>) -> bool {
+    match value {
+        None => true,
+        Some(text) => (1..=180).contains(&text_len(text)),
+    }
+}
+
+fn validate_marketing_asset_create(
+    create: &MarketingAssetCreate,
+) -> Result<(), CrmError> {
+    if !(8..=64).contains(&create.intent.len())
+        || !create
+            .intent
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b":_.-".contains(&byte))
+    {
+        return Err(CrmError::Invalid("Use a valid drafting intent.".into()));
+    }
+    let kind = create.kind.trim();
+    if !matches!(kind, "form" | "content" | "domain" | "provider") {
+        return Err(CrmError::Invalid("Choose a supported asset kind.".into()));
+    }
+    if !(2..=160).contains(&text_len(&create.name)) {
+        return Err(CrmError::Invalid("Use a bounded asset name.".into()));
+    }
+    if kind == "form" {
+        if !(2..=160).contains(&text_len(&create.headline)) {
+            return Err(CrmError::Invalid("Use a bounded public headline.".into()));
+        }
+        if text_len(&create.summary) > 500 {
+            return Err(CrmError::Invalid("Use bounded supporting text.".into()));
+        }
+        if !create.consent_required {
+            return Err(
+                CrmError::Invalid("Lead capture forms must require consent.".into()),
+            );
+        }
+        if create.content_asset_id.is_some() != create.content_version.is_some() {
+            return Err(CrmError::Invalid("Choose an exact content revision.".into()));
+        }
+        if create.media_publication_id.is_some() && create.content_asset_id.is_none() {
+            return Err(
+                CrmError::Invalid("Choose the content owner of the public creative.".into()),
+            );
+        }
+        if create.content_version.is_some_and(|value| value < 1) {
+            return Err(CrmError::Invalid("Choose an exact content revision.".into()));
+        }
+        if !valid_marketing_ref(&create.content_asset_id)
+            || !valid_marketing_ref(&create.media_publication_id)
+        {
+            return Err(CrmError::Invalid("Use valid supporting references.".into()));
+        }
+    } else {
+        if !(2..=160).contains(&text_len(&create.reference)) {
+            return Err(CrmError::Invalid("Use a bounded evidence reference.".into()));
+        }
+        if !(3..=500).contains(&text_len(&create.summary)) {
+            return Err(CrmError::Invalid("Use a bounded review summary.".into()));
+        }
+    }
+    Ok(())
+}
+
+pub fn marketing_asset_body(create: &MarketingAssetCreate) -> Value {
+    let (configuration, preview) = if create.kind.trim() == "form" {
+        let mut configuration = serde_json::json!({ "consentRequired": true });
+        let object = configuration.as_object_mut().expect("asset configuration");
+        if let Some(asset_id) = &create.content_asset_id {
+            object.insert(
+                "contentAssetId".to_owned(),
+                Value::String(asset_id.trim().to_owned()),
+            );
+            if let Some(version) = create.content_version {
+                object.insert("contentVersion".to_owned(), Value::from(version));
+            }
+        }
+        if let Some(publication_id) = &create.media_publication_id {
+            object.insert(
+                "mediaPublicationId".to_owned(),
+                Value::String(publication_id.trim().to_owned()),
+            );
+        }
+        (
+            configuration,
+            serde_json::json!({
+                "headline": create.headline.trim(),
+                "summary": create.summary.trim(),
+            }),
+        )
+    } else {
+        (
+            serde_json::json!({ "reference": create.reference.trim() }),
+            serde_json::json!({ "summary": create.summary.trim() }),
+        )
+    };
+    serde_json::json!({
+        "entity": "asset",
+        "action": "create",
+        "kind": create.kind.trim(),
+        "name": create.name.trim(),
+        "configuration": configuration,
+        "preview": preview,
+    })
+}
+
+fn marketing_asset_receipt_of(root: &Value) -> Result<MarketingAssetReceipt, CrmError> {
+    let row = root
+        .get("data")
+        .filter(|value| value.is_object())
+        .unwrap_or(root);
+    let id = row
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| CrmError::Unavailable("missing asset id in CRM response".into()))?;
+    let status = row
+        .get("status")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            CrmError::Unavailable("missing asset status in CRM response".into())
+        })?;
+    let version = int_of(row, &["version"]).ok_or_else(|| {
+        CrmError::Unavailable("missing asset version in CRM response".into())
+    })?;
+    Ok(MarketingAssetReceipt { id, status, version })
+}
+
+pub(crate) fn marketing_asset_receipt_matches(
+    receipt: &MarketingAssetReceipt,
+    create: &MarketingAssetCreate,
+) -> bool {
+    receipt.id == format!("marketing-{}-{}", create.kind.trim(), marketing_asset_key(create))
+        && receipt.status == "draft"
+        && receipt.version == 1
 }
 
 fn capture_context_of(data: &Value) -> Result<CaptureContext, CrmError> {
@@ -5627,6 +6249,156 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
         })
     }
 
+    fn get_marketing_candidate<'a>(
+        &'a self,
+        candidate_id: &'a str,
+    ) -> Fut<'a, Option<MarketingCandidateDetail>> {
+        Box::pin(async move { self.marketing_candidate_detail(candidate_id) })
+    }
+
+    fn record_candidate_engagement<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        engagement: &'a CandidateEngagement,
+    ) -> Fut<'a, MarketingCandidateReceipt> {
+        Box::pin(async move {
+            if candidate_id.is_empty() || candidate_id.chars().count() > 200 {
+                return Err(CrmError::Invalid("candidate id is required".into()));
+            }
+            validate_candidate_engagement(engagement)?;
+            let body = serde_json::json!({
+                "entity": "candidate",
+                "id": candidate_id,
+                "action": "record-engagement",
+                "expectedVersion": engagement.expected_version,
+                "eventType": engagement.event_type.trim(),
+                "channel": engagement.channel.trim(),
+                "reason": engagement.reason.trim(),
+            })
+            .to_string();
+            let key = candidate_engagement_key(candidate_id, engagement);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post_root("/marketing", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = marketing_candidate_receipt_of(&root)?;
+            if !candidate_engagement_receipt_matches(&receipt, candidate_id, engagement) {
+                return Err(CrmError::Unavailable(
+                    "mismatched marketing candidate engagement receipt in response".into(),
+                ));
+            }
+            let confirmed = self
+                .marketing_candidate_detail(candidate_id)
+                .ok()
+                .flatten()
+                .is_some_and(|detail| {
+                    detail.candidate.version == receipt.version
+                        && detail.candidate.status == "pending"
+                        && detail.history.iter().any(|event| {
+                            event.version == receipt.version
+                                && event.event_type == engagement.event_type.trim()
+                                && event.channel == engagement.channel.trim()
+                                && event.evidence == engagement.reason.trim()
+                        })
+                });
+            if !confirmed {
+                return Err(CrmError::Unavailable(
+                    "candidate qualification outcome is unknown; reload the candidate before retrying"
+                        .into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn handoff_marketing_candidate<'a>(
+        &'a self,
+        candidate_id: &'a str,
+        handoff: &'a CandidateHandoff,
+    ) -> Fut<'a, MarketingCandidateReceipt> {
+        Box::pin(async move {
+            if candidate_id.is_empty() || candidate_id.chars().count() > 200 {
+                return Err(CrmError::Invalid("candidate id is required".into()));
+            }
+            validate_candidate_handoff(handoff)?;
+            let due_date = handoff.due_date.as_deref().unwrap_or("").trim();
+            let mut body = serde_json::json!({
+                "entity": "candidate",
+                "id": candidate_id,
+                "action": "handoff",
+                "expectedVersion": handoff.expected_version,
+                "reason": handoff.reason.trim(),
+            });
+            if !due_date.is_empty() {
+                body["dueDate"] = Value::String(due_date.to_owned());
+            }
+            let body = body.to_string();
+            let key = candidate_handoff_key(candidate_id, handoff);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post_root("/marketing", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = marketing_candidate_receipt_of(&root)?;
+            if !candidate_handoff_receipt_matches(&receipt, candidate_id, handoff) {
+                return Err(CrmError::Unavailable(
+                    "mismatched marketing candidate handoff receipt in response".into(),
+                ));
+            }
+            let confirmed = self
+                .marketing_candidate_detail(candidate_id)
+                .ok()
+                .flatten()
+                .is_some_and(|detail| candidate_handoff_readback_matches(&receipt, &detail));
+            if !confirmed {
+                return Err(CrmError::Unavailable(
+                    "candidate handoff outcome is unknown; reload the candidate before retrying"
+                        .into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn get_provider_readiness<'a>(&'a self) -> Fut<'a, ProviderReadinessView> {
+        Box::pin(async move {
+            let reply = self.get_root("/marketing")?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            provider_readiness_view_of(&root)
+        })
+    }
+
+    fn create_marketing_asset<'a>(
+        &'a self,
+        create: &'a MarketingAssetCreate,
+    ) -> Fut<'a, MarketingAssetReceipt> {
+        Box::pin(async move {
+            validate_marketing_asset_create(create)?;
+            let body = marketing_asset_body(create).to_string();
+            let key = marketing_asset_key(create);
+            if !valid_command_key(&key) {
+                return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
+            }
+            let extra = vec![("idempotency-key".to_owned(), key)];
+            let reply = self.post_root("/marketing/assets", &body, &extra)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| CrmError::Unavailable(error.to_string()))?;
+            let receipt = marketing_asset_receipt_of(&root)?;
+            if !marketing_asset_receipt_matches(&receipt, create) {
+                return Err(CrmError::Unavailable(
+                    "mismatched asset receipt in CRM response".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
     fn get_capture_purchase<'a>(&'a self) -> Fut<'a, Option<PurchaseContext>> {
         Box::pin(async move {
             let reply = self.get("/workspace")?;
@@ -5839,6 +6611,9 @@ mod tests {
         validate_identity_contact, validate_identity_link_finance, validate_identity_link_guest,
         validate_lead_create, validate_lead_list, validate_qualify, validate_reassign,
         PurchaseControls, purchase_context_of,
+        MarketingAssetCreate, MarketingAssetReceipt, marketing_asset_body,
+        marketing_asset_key, marketing_asset_receipt_matches,
+        validate_marketing_asset_create,
         valid_lead_stage_filter, LEAD_SEARCH_LIMIT,
     };
 
@@ -8672,6 +9447,250 @@ mod tests {
         ));
     }
 
+    fn mkt_asset_form(intent: &str) -> MarketingAssetCreate {
+        MarketingAssetCreate {
+            kind: "form".to_owned(),
+            name: "Contact form".to_owned(),
+            headline: "Talk to us".to_owned(),
+            summary: "We reply within a day.".to_owned(),
+            reference: String::new(),
+            consent_required: true,
+            content_asset_id: None,
+            content_version: None,
+            media_publication_id: None,
+            intent: intent.to_owned(),
+        }
+    }
+
+    #[test]
+    fn marketing_asset_key_stable_per_intent_and_distinct_for_new_intent() {
+        let first = mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let replay = first.clone();
+        let repeat = mkt_asset_form("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+        assert_eq!(marketing_asset_key(&first), marketing_asset_key(&replay));
+        assert_ne!(marketing_asset_key(&first), marketing_asset_key(&repeat));
+        let key = marketing_asset_key(&first);
+        assert!(valid_command_key(&key));
+    }
+
+    #[test]
+    fn marketing_asset_body_mirrors_owner_draft_shape() {
+        let form = mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let body = marketing_asset_body(&form);
+        assert_eq!(body["entity"], "asset");
+        assert_eq!(body["action"], "create");
+        assert_eq!(body["kind"], "form");
+        assert_eq!(body["configuration"]["consentRequired"], true);
+        assert!(body["configuration"].get("contentAssetId").is_none());
+        assert_eq!(body["preview"]["headline"], "Talk to us");
+        assert_eq!(body["preview"]["summary"], "We reply within a day.");
+        let linked = MarketingAssetCreate {
+            content_asset_id: Some("content-1".to_owned()),
+            content_version: Some(2),
+            media_publication_id: Some("pub-9".to_owned()),
+            ..mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        };
+        let body = marketing_asset_body(&linked);
+        assert_eq!(body["configuration"]["contentAssetId"], "content-1");
+        assert_eq!(body["configuration"]["contentVersion"], 2);
+        assert_eq!(body["configuration"]["mediaPublicationId"], "pub-9");
+        let profile = MarketingAssetCreate {
+            kind: "provider".to_owned(),
+            headline: String::new(),
+            summary: "Reviewed delivery profile.".to_owned(),
+            reference: "vendor-review-7".to_owned(),
+            consent_required: false,
+            ..mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        };
+        let body = marketing_asset_body(&profile);
+        assert_eq!(body["kind"], "provider");
+        assert_eq!(body["configuration"]["reference"], "vendor-review-7");
+        assert_eq!(body["preview"]["summary"], "Reviewed delivery profile.");
+    }
+
+    #[test]
+    fn marketing_asset_validation_mirrors_editor_schema() {
+        let form = mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert!(validate_marketing_asset_create(&form).is_ok());
+        let no_consent = MarketingAssetCreate {
+            consent_required: false,
+            ..form.clone()
+        };
+        assert!(matches!(
+            validate_marketing_asset_create(&no_consent),
+            Err(CrmError::Invalid(_))
+        ));
+        let media_only = MarketingAssetCreate {
+            media_publication_id: Some("pub-9".to_owned()),
+            ..form.clone()
+        };
+        assert!(validate_marketing_asset_create(&media_only).is_err());
+        let unpaired = MarketingAssetCreate {
+            content_asset_id: Some("content-1".to_owned()),
+            ..form.clone()
+        };
+        assert!(validate_marketing_asset_create(&unpaired).is_err());
+        let short_summary = MarketingAssetCreate {
+            kind: "domain".to_owned(),
+            headline: String::new(),
+            summary: "no".to_owned(),
+            reference: "dns-review-3".to_owned(),
+            consent_required: false,
+            ..form.clone()
+        };
+        assert!(validate_marketing_asset_create(&short_summary).is_err());
+    }
+
+    #[test]
+    fn marketing_asset_receipt_matches_only_key_derived_draft() {
+        let form = mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let key = marketing_asset_key(&form);
+        let receipt = MarketingAssetReceipt {
+            id: format!("marketing-form-{key}"),
+            status: "draft".to_owned(),
+            version: 1,
+        };
+        assert!(marketing_asset_receipt_matches(&receipt, &form));
+        assert!(!marketing_asset_receipt_matches(
+            &MarketingAssetReceipt {
+                status: "active".to_owned(),
+                ..receipt.clone()
+            },
+            &form
+        ));
+        assert!(!marketing_asset_receipt_matches(
+            &MarketingAssetReceipt {
+                id: "marketing-form-other".to_owned(),
+                ..receipt
+            },
+            &form
+        ));
+    }
+
+    struct MktAssetRec {
+        calls: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+        reply: Result<(u16, String), String>,
+    }
+
+    impl Transport for MktAssetRec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                url.to_owned(),
+                body.to_owned(),
+                headers.to_vec(),
+            ));
+            match &self.reply {
+                Ok((status, reply_body)) => Ok(TransportResponse {
+                    status: *status,
+                    body: reply_body.clone(),
+                }),
+                Err(message) => Err(message.clone()),
+            }
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn mkt_asset_http(
+        reply: Result<(u16, String), String>,
+    ) -> (
+        HttpCrmPort<MktAssetRec>,
+        Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
+    ) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let transport = MktAssetRec {
+            calls: calls.clone(),
+            reply,
+        };
+        (
+            HttpCrmPort::new("https://host.test", "acme", Vec::new(), transport),
+            calls,
+        )
+    }
+
+    #[test]
+    fn http_marketing_asset_create_posts_scoped_draft_and_matches_receipt() {
+        let form = mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let key = marketing_asset_key(&form);
+        let reply_body = format!(
+            r#"{{"data":{{"id":"marketing-form-{key}","status":"draft","version":1}}}}"#
+        );
+        let (port, calls) = mkt_asset_http(Ok((200, reply_body)));
+        let receipt = run(port.create_marketing_asset(&form)).expect("asset draft");
+        assert_eq!(receipt.id, format!("marketing-form-{key}"));
+        assert_eq!(receipt.status, "draft");
+        assert_eq!(receipt.version, 1);
+        let calls = calls.lock().expect("calls lock").clone();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "https://host.test/api/v1/holdings/acme/marketing/assets"
+        );
+        assert_eq!(calls[0].1, marketing_asset_body(&form).to_string());
+        assert!(calls[0]
+            .2
+            .iter()
+            .any(|(name, value)| name == "idempotency-key" && value == &key));
+    }
+
+    #[test]
+    fn http_marketing_asset_create_mismatched_receipt_is_unavailable() {
+        let form = mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        let (port, _) = mkt_asset_http(Ok((
+            200,
+            r#"{"data":{"id":"marketing-form-other","status":"draft","version":1}}"#
+                .to_owned(),
+        )));
+        assert!(matches!(
+            run(port.create_marketing_asset(&form)),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn http_marketing_asset_create_validation_never_calls_transport() {
+        let (port, calls) = mkt_asset_http(Ok((200, "{}".to_owned())));
+        let invalid = MarketingAssetCreate {
+            consent_required: false,
+            ..mkt_asset_form("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        };
+        assert!(matches!(
+            run(port.create_marketing_asset(&invalid)),
+            Err(CrmError::Invalid(_))
+        ));
+        assert!(calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn default_port_marketing_asset_create_is_unavailable() {
+        assert!(matches!(
+            run(BarePort.create_marketing_asset(&mkt_asset_form(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            ))),
+            Err(CrmError::Unavailable(_))
+        ));
+    }
+
     fn attach_account_query() -> AttachmentAccountQuery {
         AttachmentAccountQuery {
             target_id: "account-1".to_owned(),
@@ -9911,5 +10930,203 @@ mod tests {
         let rec = HdrRec::new(r#"{"data":{},"context":{"companyId":"co1","branchSlug":"bkk"}}"#);
         let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec).with_context(ctx);
         port.post("/leads", "{}", &[]).expect("matching envelope");
+    }
+
+    struct CandidateRec {
+        log: Arc<Mutex<Vec<String>>>,
+        get_body: String,
+        post_body: String,
+    }
+
+    impl Transport for CandidateRec {
+        fn get(&self, url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            self.log.lock().expect("log lock").push(format!("GET {url}"));
+            Ok(TransportResponse { status: 200, body: self.get_body.clone() })
+        }
+        fn post(&self, url: &str, headers: &[(String, String)], body: &str) -> Result<TransportResponse, String> {
+            let key = headers.iter().find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key")).map(|(_, value)| value.clone()).unwrap_or_default();
+            self.log.lock().expect("log lock").push(format!("POST {url} key={key} body={body}"));
+            Ok(TransportResponse { status: 200, body: self.post_body.clone() })
+        }
+        fn patch(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            Err("unused".to_owned())
+        }
+    }
+
+    fn candidate_row(status: &str, version: i64) -> String {
+        format!(r#"{{"id":"cand-1","company_id":"co1","branch_id":"br1","department_id":null,"form_id":"form-1","form_version":1,"form_name":"Spring form","contact_name":"Ada","contact_detail":"ada@example.com","consent_evidence":"Signed consent","attribution_json":"{{}}","brief":"Needs follow-up","status":"{status}","crm_lead_id":null,"created_by":"creator-1","reviewed_by":null,"version":{version},"created_at":10,"updated_at":20}}"#)
+    }
+
+    fn candidate_detail_body(status: &str, version: i64, crm_lead_id: Option<&str>) -> String {
+        let crm = crm_lead_id.map(|value| format!(r#""{value}""#)).unwrap_or_else(|| "null".to_owned());
+        let row = candidate_row(status, version).replace(r#""crm_lead_id":null"#, &format!(r#""crm_lead_id":{crm}"#));
+        format!(r#"{{"data":{{"candidate":{row},"history":[{{"id":"ev-1","candidate_id":"cand-1","version":{version},"event_type":"call","channel":"phone","evidence":"Called the lead","actor_id":"reviewer-1","created_at":30}}],"canWrite":true,"canHandoff":true}}}}"#)
+    }
+
+    #[test]
+    fn marketing_candidate_detail_parses_and_rejects_wrong_history() {
+        let body = candidate_detail_body("pending", 1, None);
+        let root: Value = serde_json::from_str(&body).expect("json");
+        let detail = super::marketing_candidate_detail_of(&root).expect("detail");
+        assert_eq!(detail.candidate.id, "cand-1");
+        assert_eq!(detail.history.len(), 1);
+        assert_eq!(detail.can_handoff, Some(true));
+        let bad = body.replace(r#""candidate_id":"cand-1""#, r#""candidate_id":"cand-2""#);
+        let root: Value = serde_json::from_str(&bad).expect("json");
+        assert!(matches!(super::marketing_candidate_detail_of(&root), Err(CrmError::Unavailable(_))));
+    }
+
+    #[test]
+    fn marketing_candidate_validation_and_keys() {
+        let engagement = super::CandidateEngagement {
+            expected_version: 1,
+            event_type: "call".to_owned(),
+            channel: "phone".to_owned(),
+            reason: "Called the lead".to_owned(),
+            intent: "intent-12345".to_owned(),
+        };
+        assert!(super::validate_candidate_engagement(&engagement).is_ok());
+        let mut short = engagement.clone();
+        short.reason = "no".to_owned();
+        assert!(matches!(super::validate_candidate_engagement(&short), Err(CrmError::Invalid(_))));
+        let handoff = super::CandidateHandoff {
+            expected_version: 1,
+            reason: "Consent reviewed".to_owned(),
+            due_date: Some("2026-13-01".to_owned()),
+            intent: "intent-12345".to_owned(),
+        };
+        assert!(matches!(super::validate_candidate_handoff(&handoff), Err(CrmError::Invalid(_))));
+        let key_a = super::candidate_engagement_key("cand-1", &engagement);
+        let key_b = super::candidate_engagement_key("cand-1", &engagement);
+        assert_eq!(key_a, key_b);
+        assert!(valid_command_key(&key_a));
+        let receipt = super::MarketingCandidateReceipt {
+            id: "cand-1".to_owned(),
+            status: "pending".to_owned(),
+            version: 2,
+            crm_lead_id: None,
+        };
+        assert!(super::candidate_engagement_receipt_matches(&receipt, "cand-1", &engagement));
+        assert!(!super::candidate_engagement_receipt_matches(&receipt, "cand-9", &engagement));
+    }
+
+    #[test]
+    fn http_marketing_candidate_qualify_reads_back() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let rec = CandidateRec {
+            log: log.clone(),
+            get_body: candidate_detail_body("pending", 2, None),
+            post_body: r#"{"id":"cand-1","status":"pending","version":2,"crmLeadId":null}"#.to_owned(),
+        };
+        let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec);
+        let engagement = super::CandidateEngagement {
+            expected_version: 1,
+            event_type: "call".to_owned(),
+            channel: "phone".to_owned(),
+            reason: "Called the lead".to_owned(),
+            intent: "intent-12345".to_owned(),
+        };
+        let receipt = run(port.record_candidate_engagement("cand-1", &engagement)).expect("qualify");
+        assert_eq!(receipt.version, 2);
+        let seen = log.lock().expect("log").clone();
+        assert!(seen[0].contains("POST https://host.test/api/v1/holdings/acme/marketing "), "{seen:?}");
+        assert!(seen[0].contains(r#""action":"record-engagement""#), "{seen:?}");
+        assert!(seen[1].contains("GET https://host.test/api/v1/holdings/acme/marketing/leads/cand-1"), "{seen:?}");
+    }
+
+    #[test]
+    fn http_marketing_candidate_handoff_reads_back() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let rec = CandidateRec {
+            log: log.clone(),
+            get_body: candidate_detail_body("handed_off", 2, Some("lead-9")),
+            post_body: r#"{"id":"cand-1","status":"handed_off","version":2,"crmLeadId":"lead-9"}"#.to_owned(),
+        };
+        let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec);
+        let handoff = super::CandidateHandoff {
+            expected_version: 1,
+            reason: "Consent reviewed".to_owned(),
+            due_date: Some("2026-03-08".to_owned()),
+            intent: "intent-12345".to_owned(),
+        };
+        let receipt = run(port.handoff_marketing_candidate("cand-1", &handoff)).expect("handoff");
+        assert_eq!(receipt.crm_lead_id.as_deref(), Some("lead-9"));
+        let seen = log.lock().expect("log").clone();
+        assert!(seen[0].contains(r#""action":"handoff""#), "{seen:?}");
+        assert!(seen[0].contains(r#""dueDate":"2026-03-08""#), "{seen:?}");
+    }
+
+    #[test]
+    fn candidate_handoff_readback_matches_only_persisted_detail() {
+        let receipt = super::MarketingCandidateReceipt {
+            id: "cand-1".to_owned(),
+            status: "handed_off".to_owned(),
+            version: 2,
+            crm_lead_id: Some("lead-9".to_owned()),
+        };
+        let root: Value =
+            serde_json::from_str(&candidate_detail_body("handed_off", 2, Some("lead-9")))
+                .expect("json");
+        let detail = super::marketing_candidate_detail_of(&root).expect("detail");
+        assert!(super::candidate_handoff_readback_matches(&receipt, &detail));
+        let root: Value =
+            serde_json::from_str(&candidate_detail_body("handed_off", 2, Some("lead-2")))
+                .expect("json");
+        let foreign = super::marketing_candidate_detail_of(&root).expect("detail");
+        assert!(!super::candidate_handoff_readback_matches(&receipt, &foreign));
+        let root: Value =
+            serde_json::from_str(&candidate_detail_body("pending", 2, None)).expect("json");
+        let pending = super::marketing_candidate_detail_of(&root).expect("detail");
+        assert!(!super::candidate_handoff_readback_matches(&receipt, &pending));
+        let root: Value =
+            serde_json::from_str(&candidate_detail_body("handed_off", 3, Some("lead-9")))
+                .expect("json");
+        let stale = super::marketing_candidate_detail_of(&root).expect("detail");
+        assert!(!super::candidate_handoff_readback_matches(&receipt, &stale));
+    }
+
+    #[test]
+    fn http_marketing_candidate_get_and_default_unavailable() {
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let rec = CandidateRec {
+            log: log.clone(),
+            get_body: candidate_detail_body("pending", 1, None),
+            post_body: String::new(),
+        };
+        let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec);
+        let got = run(port.get_marketing_candidate("cand-1")).expect("get").expect("some");
+        assert_eq!(got.candidate.status, "pending");
+        assert!(matches!(run(BarePort.get_marketing_candidate("cand-1")), Err(CrmError::Unavailable(_))));
+    }
+
+}
+
+#[cfg(test)]
+mod provider_readiness_tests {
+    use super::*;
+
+    #[test]
+    fn provider_readiness_parses_stored_status_and_rejects_inconsistent_rows() {
+        let root: Value = serde_json::from_str(
+            r#"{"data":{"providerReadiness":[{"id":"provider-1","name":"Mail","status":"active","version":2,"ready":true,"blockers":[]},{"id":"provider-2","name":"Sms","status":"draft","version":1,"ready":false,"blockers":["provider_not_active"]}]}}"#,
+        )
+        .expect("fixture");
+        let view = provider_readiness_view_of(&root).expect("provider readiness");
+        assert_eq!(view.items.len(), 2);
+        assert!(view.items[0].ready);
+        assert_eq!(view.items[1].blockers, vec!["provider_not_active".to_owned()]);
+        let bad: Value = serde_json::from_str(
+            r#"{"data":{"providerReadiness":[{"id":"p","name":"Mail","status":"active","version":1,"ready":true,"blockers":["provider_not_active"]}]}}"#,
+        )
+        .expect("fixture");
+        assert!(matches!(
+            provider_readiness_view_of(&bad),
+            Err(CrmError::Unavailable(_))
+        ));
+        let missing: Value = serde_json::from_str(r#"{"data":{}}"#).expect("fixture");
+        assert!(matches!(
+            provider_readiness_view_of(&missing),
+            Err(CrmError::Unavailable(_))
+        ));
     }
 }

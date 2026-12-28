@@ -23,6 +23,7 @@ erpx-support-product-ui = { path = "../../products/support/ui" }
 erpx-manufacturing-product-ui = { path = "../../products/manufacturing/ui" }
 erpx-pms-product-ui = { path = "../../products/pms/ui" }
 erpx-crm-product-ui = { path = "../../products/crm/ui" }
+erpx-marketing-product-ui = { path = "../../products/marketing/ui-dioxus" }
 erpx-customer-product-ui = { path = "../../products/customer/ui" }
 erpx-legal-product-ui = { path = "../../products/legal/ui" }
 erpx-legal-portal-product-ui = { path = "../../products/legal-portal/ui-dioxus" }
