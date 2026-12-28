@@ -83,6 +83,117 @@ export function isSupportShellPath(url: string, holdingSlug: string | null | und
   return !!holdingSlug && supportPathSlug(url) === holdingSlug;
 }
 
+const ASSETS_REGISTER_ID = /^[A-Za-z0-9\-_.:]+$/;
+function assetsRegisterSlug(segment: string | undefined): boolean {
+  return !!segment && segment.length <= 128 && /^[a-z0-9_-]+$/.test(segment);
+}
+function assetsRegisterId(segment: string | undefined): boolean {
+  if (!segment || segment === "." || segment === "..") return false;
+  return [...segment].length <= 180 && ASSETS_REGISTER_ID.test(segment);
+}
+export function assetsRegisterPathSlug(url: string): string | null {
+  const parts = url.split("?", 1)[0]!.split("/").slice(1);
+  if (parts[0] !== "holdings" || !assetsRegisterSlug(parts[1])) return null;
+  let index = 2;
+  if (parts[index] === "@record") index += 1;
+  const tail = parts.slice(index);
+  const register = tail[0] === "services" && tail[1] === "assets" && tail[2] === "register";
+  if (!register) return null;
+  if (tail.length === 4 && assetsRegisterId(tail[3])) return parts[1]!;
+  return tail.length === 5 && tail[4] === "overview" && assetsRegisterId(tail[3]) ? parts[1]! : null;
+}
+export function isAssetsRegisterShellPath(url: string, holdingSlug: string | null | undefined): boolean {
+  return !!holdingSlug && assetsRegisterPathSlug(url) === holdingSlug;
+}
+
+const LEGAL_RECORD_KINDS = new Set(["request", "matter", "contract", "obligation", "compliance", "license", "corporate", "ip", "privacy", "counsel", "template", "rule"]);
+const LEGAL_RECORD_SECTIONS = new Set(["documents", "activity"]);
+const LEGAL_RECORD_SEGMENT_FORBIDDEN = /[\p{Cc}\p{White_Space}]/u;
+const LEGAL_RECORD_SEGMENT_EDGE = /[\p{White_Space}\u200e\u200f]/u;
+function legalHoldingSlug(segment: string | undefined): boolean {
+  return !!segment && segment.length <= 128 && /^[a-z0-9_-]+$/.test(segment);
+}
+function legalRecordSegment(segment: string | undefined, max: number): boolean {
+  if (!segment || segment === "." || segment === "..") return false;
+  const chars = [...segment];
+  return chars.length <= max
+    && !LEGAL_RECORD_SEGMENT_FORBIDDEN.test(segment)
+    && !LEGAL_RECORD_SEGMENT_EDGE.test(chars[0]!)
+    && !LEGAL_RECORD_SEGMENT_EDGE.test(chars[chars.length - 1]!)
+    && !segment.includes("/")
+    && !segment.includes("\\")
+    && !segment.includes("%");
+}
+function legalRecordQueryOk(query: string, section: string): boolean {
+  let found: string | null = null;
+  for (const pair of query.split("&")) {
+    if (pair === "") continue;
+    const separator = pair.indexOf("=");
+    const rawName = separator === -1 ? pair : pair.slice(0, separator);
+    let name: string;
+    try { name = decodeURIComponent(rawName); } catch { return false; }
+    if (name !== "section" && name !== "recordSection") continue;
+    if (found !== null) return false;
+    let value: string;
+    try { value = decodeURIComponent(separator === -1 ? "" : pair.slice(separator + 1)); } catch { return false; }
+    if (value === "") return false;
+    found = value;
+  }
+  return found === null || found === section;
+}
+export function legalRecordPathSlug(url: string): string | null {
+  const queryStart = url.indexOf("?");
+  const parts = (queryStart === -1 ? url : url.slice(0, queryStart)).split("/").slice(1);
+  let slug: string | undefined;
+  let kind: string | undefined;
+  let recordId: string | undefined;
+  let section: string | undefined;
+  if (parts[0] === "legal") {
+    if (parts.length !== 5) return null;
+    slug = parts[1];
+    kind = parts[2];
+    recordId = parts[3];
+    section = parts[4];
+  } else if (parts[0] === "holdings") {
+    slug = parts[1];
+    const rest = parts.slice(2);
+    const servicesAt = rest.findIndex((segment, index) => segment === "services" && rest[index + 1] === "legal");
+    if (servicesAt < 0) return null;
+    const scope = rest.slice(0, servicesAt);
+    const scopeCore = scope[scope.length - 1] === "@record" ? scope.slice(0, -1) : scope;
+    const scopeValid = scopeCore.length === 0
+      || (scopeCore.length === 2 && scopeCore[0] === "branches" && legalRecordSegment(scopeCore[1], 200))
+      || (scopeCore.length === 2 && scopeCore[0] === "departments" && legalRecordSegment(scopeCore[1], 200))
+      || (scopeCore.length === 4 && scopeCore[0] === "branches" && scopeCore[2] === "departments"
+        && legalRecordSegment(scopeCore[1], 200) && legalRecordSegment(scopeCore[3], 200));
+    if (!scopeValid) return null;
+    const tail = rest.slice(servicesAt + 2);
+    if (tail.length !== 3) return null;
+    kind = tail[0];
+    recordId = tail[1];
+    section = tail[2];
+  } else {
+    return null;
+  }
+  if (!legalHoldingSlug(slug) || !LEGAL_RECORD_KINDS.has(kind!) || !legalRecordSegment(recordId, 200) || !LEGAL_RECORD_SECTIONS.has(section!)) return null;
+  if (queryStart !== -1 && !legalRecordQueryOk(url.slice(queryStart + 1), section!)) return null;
+  return slug!;
+}
+export function isLegalRecordShellPath(url: string, holdingSlug: string | null | undefined): boolean {
+  return !!holdingSlug && legalRecordPathSlug(url) === holdingSlug;
+}
+
+function customerPortalSlug(segment: string | undefined): boolean {
+  return !!segment && segment !== "tickets" && segment !== "enroll" && segment.length <= 128 && /^[a-z0-9_-]+$/.test(segment);
+}
+export function customerPortalPathSlug(url: string): string | null {
+  const parts = url.split("?", 1)[0]!.split("/").slice(1);
+  return parts.length === 2 && parts[0] === "customer-portal" && customerPortalSlug(parts[1]) ? parts[1]! : null;
+}
+export function isCustomerPortalShellPath(url: string, holdingSlug: string | null | undefined): boolean {
+  return !!holdingSlug && customerPortalPathSlug(url) === holdingSlug;
+}
+
 export function respondToShellBundleMethod(res: ServerResponse, method: string | undefined): boolean {
   if (method === "GET" || method === "HEAD") return false;
   res.writeHead(405, { Allow: "GET, HEAD", "Cache-Control": "private, no-store" });
