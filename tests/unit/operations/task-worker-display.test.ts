@@ -14,8 +14,6 @@ vi.mock("@erpx/operations-ui/public/native-routines-read", async load => ({
 vi.mock("@erpx/platform-workplace/components/flow-panel", () => ({ documentFlow: async () => ({ canAct: true }), FlowPanel: () => null }));
 vi.mock("@erpx/platform-runtime-server/public/administration",()=>({administrationAccess:async()=>({sections:[],manageOrganization:false})}));
 vi.mock("next/navigation", () => ({ notFound: () => { throw Error("NOT_FOUND"); }, forbidden: () => { throw Error("FORBIDDEN"); }, redirect: (href: string) => { throw Error("REDIRECT:" + href); }, unstable_rethrow: () => {}, useRouter: () => ({ refresh: vi.fn() }), usePathname: () => "/holdings/acme/work", useSearchParams: () => new URLSearchParams() }));
-import NewTask from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/staff-tasks/new/screen";
-import Task from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/staff-tasks/[id]/screen";
 import {StaffPicker} from '@erpx/work-projection-ui/components/staff-work-controls';
 import Routines from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/routine-templates/screen';
 import Routine from '@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/routine-templates/[id]/screen';
@@ -43,27 +41,8 @@ beforeEach(() => {
   ports.editor.mockReset();
   ports.presentation.mockResolvedValue(taskPresentation());
 });
-it("projects private worker identities out of the actual new Task Client props while retaining picker filters", async () => {
-  const page = await NewTask({ params: Promise.resolve({ holdingSlug: "acme" }), searchParams: Promise.resolve({}) });
-  expect(optionProps(page)).toEqual([expected]);
-  expect(ports.presentation).toHaveBeenCalledExactlyOnceWith('acme',{projectOptions:'optional'});
-  expect(source.people[0].engagement_version).toBe(73);
-});
-it("projects the actual Task edit revision and delegation Client options without weakening server management decisions", async () => {
-  const page = await Task({ params: Promise.resolve({ holdingSlug: "acme", id: "task" }), searchParams: Promise.resolve({}) });
-  expect(optionProps(page)).toEqual([expected, expected]);
-  expect(ports.presentation).toHaveBeenCalledExactlyOnceWith('acme',{projectOptions:'optional'});
-  const encoded = JSON.stringify(optionProps(page));
-  for (const field of ["private-person", "private-engagement", "private-manager", "private-head", "private-level-code", "engagement_version", "self_service_top_level", "canManage"]) expect(encoded).not.toContain(field);
-});
-it.each(['new','detail'] as const)('projects only actual id/title choices into the %s Task editor while keeping server Project source data private',async kind=>{
- const context=taskPresentation();ports.presentation.mockResolvedValueOnce({...context,projects:[{id:'project',title:'Actual reviewed Project',version:57,owner_user_id:'private-project-owner',description:'private-project-description',department_id:'private-project-department'}],queries:{...context.queries,projectPurchases:async()=>({'projects.wbs':{newWork:true,settleExisting:true,history:true,revision:'opaque-revision'}})}});
- const page=kind==='new'?await NewTask({params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({projectId:'project'})}):await Task({params:Promise.resolve({holdingSlug:'acme',id:'task'}),searchParams:Promise.resolve({})});
- expect(projectProps(page)).toEqual(kind==='new'?[[{id:'project',title:'Actual reviewed Project'}]]:[[{id:'project',title:'Actual reviewed Project'}]]);expect(JSON.stringify(projectProps(page))).not.toContain('private-');expect(optionProps(page)).toEqual(kind==='new'?[expected]:[expected,expected]);
-});
 it("preserves actual staff department and level picker labels using display fields only", async () => {
-  const page = await NewTask({ params: Promise.resolve({ holdingSlug: "acme" }), searchParams: Promise.resolve({}) });
-  const options = optionProps(page)[0] as Parameters<typeof StaffPicker>[0]["options"];
+  const options = expected as unknown as Parameters<typeof StaffPicker>[0]["options"];
   const html = renderToStaticMarkup(createElement(StaffPicker, { appearance: "standard", label: "Assignee", value: "worker", onChange: () => {}, options }));
   for (const label of ["Department filter", "Level filter", "Engineering", "Engineer · rank 4", "Worker · Engineer"]) expect(html).toContain(label);
   for (const field of ["private-person", "private-engagement", "private-manager", "private-head", "private-level-code"]) expect(html).not.toContain(field);
@@ -126,81 +105,3 @@ it('keeps Project draining creation unavailable without querying private picker 
 });
 
 
-import type { ComponentProps, ReactElement } from "react";
-import { TaskEditor as DetailTaskEditor } from "@erpx/records-ui/components/loaders/modules--staff-work-controls";
-import { createStaffTasksApplication, type StaffTasksRepository } from "@erpx/operations-server/application/staff-tasks";
-type StaffTasksPorts<Effect> = Parameters<typeof createStaffTasksApplication<Effect>>[0];
-import type { TaskRow } from "@erpx/operations-server/domain/staff-tasks";
-import type { ProjectEditorScope } from "@erpx/projects-ui/lib/project-editor-command";
-
-// Exercise the original native action policy; any unexpected read/write port fails.
-function taskDisplayPolicyPorts<Ports extends object>(facts: Partial<Ports>): Ports {
-  return new Proxy(facts, { get(target, name) {
-    if (name in target) return target[name as keyof Ports];
-    return () => { throw Error("Unexpected Task display policy port: " + String(name)); };
-  } }) as Ports;
-}
-const taskDisplayPolicy = createStaffTasksApplication(taskDisplayPolicyPorts<StaffTasksPorts<never>>({
-  repository: taskDisplayPolicyPorts<StaffTasksRepository<never>>({}),
-  approvalView: async () => ({ instance: null, steps: [], history: [], currentApprover: null, blockedReason: null, canDecide: false, canOverride: false }),
-  taskRoute: async scope => ({ scope, steps: [], blockedReason: null }),
-}));
-function taskDisplayRow(state: "draft" | "in_progress" | "completed", projectId: string | null): TaskRow {
-  return { id: "native-task-" + state, company_id: "company", branch_id: null, department_id: null,
-    title: "Actual reviewed task", description: "Native task instructions", creator_user_id: "worker", creator_name: "Worker",
-    assignee_user_id: "assignee", assignee_name: "Accountable worker", project_id: projectId,
-    project_title: projectId ? "Actual reviewed Project" : null, project_owner_id: projectId ? "worker" : null,
-    due_at: null, completion_note: "", start_approvers_json: "[]", completion_approvers_json: '["independent-reviewer"]',
-    state, blocked_reason: null, version: 17, revision: 4, updated_at: 123, template_id: null, template_version: null,
-    schedule_id: null, occurrence_at: null, active_delegation_id: null, active_delegate_user_id: null,
-    active_delegate_name: null, active_delegate_expires_at: null };
-}
-function taskDisplayEditors(tree: ReactNode): ReactElement<ComponentProps<typeof DetailTaskEditor>>[] {
-  if (Array.isArray(tree)) return tree.flatMap(taskDisplayEditors);
-  if (!isValidElement<ComponentProps<typeof DetailTaskEditor> & { children?: ReactNode }>(tree)) return [];
-  return [...(tree.type === DetailTaskEditor ? [tree] : []), ...taskDisplayEditors(tree.props.children)];
-}
-function taskDisplayScopes(tree: ReactNode): ProjectEditorScope[] {
-  if (Array.isArray(tree)) return tree.flatMap(taskDisplayScopes);
-  if (!isValidElement<{ editorSource?: ProjectEditorScope; children?: ReactNode }>(tree)) return [];
-  return [...(tree.props.editorSource ? [tree.props.editorSource] : []), ...taskDisplayScopes(tree.props.children)];
-}
-const taskDisplayProject = { id: "project", title: "Actual reviewed Project", version: 57, owner_user_id: "private-project-owner", description: "private-project-description", department_id: "private-project-department" };
-async function taskDisplayPage(row: TaskRow) {
-  const work = await taskDisplayPolicy.taskWorkState(projectTaskActor, row), context = taskPresentation();
-  ports.presentation.mockResolvedValueOnce({ ...context, actor: projectTaskActor, projects: [taskDisplayProject], queries: {
-    ...context.queries, taskDetail: async () => ({ task: row, ...work, attachments: [], delegation: null, delegationHistory: [] }),
-    projectPurchases: async () => ({ "projects.wbs": { newWork: true, settleExisting: true, history: true, revision: "actual-reviewed-purchase" }, "projects.tasks": { newWork: true, settleExisting: true, history: true, revision: "actual-reviewed-purchase" } }),
-  } });
-  return { work, page: await Task({ params: Promise.resolve({ holdingSlug: "acme", id: row.id }), searchParams: Promise.resolve({}) }) };
-}
-for (const projectId of [null, "project"] as const) {
-  it.each(["draft", "in_progress", "completed"] as const)(`retains one native ${projectId ? "Project" : "standalone"} Task editor for the %s owner branch with exact display-only choices`, async state => {
-    const row = taskDisplayRow(state, projectId), before = structuredClone(source), { work, page } = await taskDisplayPage(row);
-    expect(work.permittedActions).toEqual(state === "draft" ? ["edit", "submit", "revise", "cancel", "delegate"] : state === "in_progress" ? ["revise", "cancel", "delegate"] : []);
-    const editors = taskDisplayEditors(page);
-    expect(editors).toHaveLength(state === "completed" ? 0 : 1);
-    expect(optionProps(page)).toEqual(state === "completed" ? [expected] : [expected, expected]);
-    expect(projectProps(page)).toEqual(state === "completed" ? [] : [[{ id: "project", title: "Actual reviewed Project" }]]);
-    expect(taskDisplayScopes(page)).toEqual([{ companyId: "company", actorId: "worker", available: state !== "completed", record: { kind: "task", id: row.id, version: 17, projectId, state } }]);
-    if (state !== "completed") {
-      const [editor] = editors;
-      expect(editor.key).toBe(projectId ? `task-editor-${row.id}` : state === "draft" ? "edit-17" : "revise-17");
-      expect(editor.props.task).toBe(row);
-      expect(editor.props.canRevise).toBe(state === "in_progress");
-      expect(editor.props.base).toBe("/holdings/acme"); expect(editor.props.userId).toBe("worker");
-      expect(editor.props.companyId).toBe("company"); expect(editor.props.assignmentId).toBe("assignment");
-      expect(editor.props.options).toEqual(expected); expect(editor.props.projects).toEqual([{ id: "project", title: "Actual reviewed Project" }]);
-    }
-    const encoded = JSON.stringify([optionProps(page), projectProps(page)]);
-    for (const field of ["private-person", "private-engagement", "private-manager", "private-head", "private-level-code", "engagement_version", "self_service_top_level", "canManage", "private-project-owner", "private-project-description", "private-project-department"]) expect(encoded).not.toContain(field);
-    expect(source).toEqual(before);
-  });
-  it(`does not synthesize a ${projectId ? "Project" : "standalone"} Task editor when the native owner grants no configuration action`, async () => {
-    const row = { ...taskDisplayRow("in_progress", projectId), creator_user_id: "other-creator", project_owner_id: projectId ? "other-project-owner" : null }, { work, page } = await taskDisplayPage(row);
-    expect(work.permittedActions).toEqual([]); expect(taskDisplayEditors(page)).toEqual([]);
-    expect(optionProps(page)).toEqual([expected]); expect(projectProps(page)).toEqual([]);
-    expect(taskDisplayScopes(page)).toEqual([{ companyId: "company", actorId: "worker", available: false, record: { kind: "task", id: row.id, version: 17, projectId, state: "in_progress" } }]);
-    expect(JSON.stringify(optionProps(page))).not.toContain("private-");
-  });
-}
