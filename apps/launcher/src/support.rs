@@ -2,10 +2,10 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 use erpx_support_product_ui::{
-    CaseList, CaseRecord, CaseRecordSection, CustomerPortalList, CustomerPortalRecord, DeskList,
-    DeskNew, DeskNewGuard, DeskRecord, DeskRecordSection, HttpSupportPort, IncidentList,
-    IncidentRecord, IncidentRecordSection, PortalList, PortalRecord, ServiceTeamList,
-    ServiceTeamRecord, ServiceTeamRecordSection, SessionList, SessionRecord,
+    BytesTransport, CaseList, CaseRecord, CaseRecordSection, CustomerPortalList,
+    CustomerPortalRecord, DeskList, DeskNew, DeskNewGuard, DeskRecord, DeskRecordSection,
+    HttpSupportPort, IncidentList, IncidentRecord, IncidentRecordSection, PortalList, PortalRecord,
+    ServiceTeamList, ServiceTeamRecord, ServiceTeamRecordSection, SessionList, SessionRecord,
     SessionRecordSection, SlaList, SlaRecord, SlaRecordSection, SupportHome, SupportPort,
     TicketList, TicketNewFromSource, TicketRecord, TicketRecordSection, desk_request_kind,
 };
@@ -307,6 +307,145 @@ fn port_scope(
         headers: headers.to_vec(),
         user: user.map(str::to_owned),
         context: context.clone(),
+    }
+}
+
+struct SupportBytes {
+    base: String,
+    slug: String,
+    #[cfg(not(target_arch = "wasm32"))]
+    inner: erpx_ui::Live,
+}
+
+fn upload_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = hex_value(*bytes.get(index + 1)?)?;
+            let lo = hex_value(*bytes.get(index + 2)?)?;
+            out.push(hi * 16 + lo);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn upload_segment_ok(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    let mut decoded = segment.to_owned();
+    for _ in 0..8 {
+        if decoded == "." || decoded == ".." {
+            return false;
+        }
+        if decoded.chars().any(|ch| {
+            ch.is_control() || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '@'
+        }) {
+            return false;
+        }
+        let Some(next) = upload_decode(&decoded) else {
+            return false;
+        };
+        if next == decoded {
+            return true;
+        }
+        decoded = next;
+    }
+    false
+}
+
+fn support_upload_ok(base: &str, slug: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if !erpx_client::slug(slug)
+        || url.is_empty()
+        || url
+            .bytes()
+            .any(|byte| byte <= b' ' || byte == b'\\' || byte == b'?' || byte == b'#')
+    {
+        return false;
+    }
+    let prefix = format!("{base}/api/v1/holdings/{slug}/support-attachments/uploads/");
+    let Some(intent) = url
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("/content"))
+    else {
+        return false;
+    };
+    upload_segment_ok(intent)
+}
+
+fn support_bytes(base: String, slug: String) -> Arc<dyn BytesTransport> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes: Arc<dyn BytesTransport> = Arc::new(SupportBytes {
+        base,
+        slug,
+        inner: erpx_ui::live_transport(),
+    });
+    #[cfg(target_arch = "wasm32")]
+    let bytes: Arc<dyn BytesTransport> = Arc::new(SupportBytes { base, slug });
+    bytes
+}
+
+#[cfg(target_arch = "wasm32")]
+fn support_xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| "browser request failed: network unavailable".to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BytesTransport for SupportBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !support_upload_ok(&self.base, &self.slug, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(support_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(support_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value)
+                    .map_err(support_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(support_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(support_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(support_xhr_text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BytesTransport for SupportBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !support_upload_ok(&self.base, &self.slug, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        self.inner.put_bytes(url, headers, body)
     }
 }
 
@@ -2048,7 +2187,8 @@ pub fn SupportStandalone() -> Element {
             scope.headers.clone(),
             erpx_ui::live_transport(),
         )
-        .with_context(scope.context.clone());
+        .with_context(scope.context.clone())
+        .with_upload_transport(support_bytes(scope.base.clone(), scope.slug.clone()));
         if let Some(user_id) = &scope.user {
             http = http.with_context_user(user_id.clone());
         }
@@ -2962,7 +3102,7 @@ mod tests {
         role_row_key, session_query_ok,
         service_team_query_ok, service_team_section_ok, sla_query_ok, sla_section_ok,
         ticket_query_ok, ticket_section_ok,
-        session_section_ok, tenant_key,
+        session_section_ok, support_upload_ok, tenant_key,
     };
 
     #[test]
@@ -3106,6 +3246,38 @@ mod tests {
             entry_for("acme", Some("/support/ACME/case/case-1".to_owned())),
             Entry::Unavailable
         );
+    }
+
+    #[test]
+    fn support_evidence_upload_guard_allows_only_same_base_support_content_paths() {
+        let base = "https://acme.example.test";
+        let good = "https://acme.example.test/api/v1/holdings/acme/support-attachments/uploads/intent-1/content";
+        assert!(support_upload_ok(base, "acme", good));
+        assert!(support_upload_ok(
+            "",
+            "acme",
+            "/api/v1/holdings/acme/support-attachments/uploads/intent-1/content"
+        ));
+        for denied in [
+            "https://evil.example.test/api/v1/holdings/acme/support-attachments/uploads/intent-1/content",
+            "https://acme.example.test/api/v1/holdings/acme/support-attachments/uploads/intent-1/content?x=1",
+            "https://acme.example.test/api/v1/holdings/acme/support-attachments/uploads/intent-1/content#x",
+            "https://acme.example.test/api/v1/holdings/acme/support-attachments/uploads/../content",
+            "https://acme.example.test/api/v1/holdings/acme/support-attachments/uploads/%2e%2e/content",
+            "https://acme.example.test/api/v1/holdings/acme/support/uploads/intent-1/content",
+            "https://acme.example.test/api/v1/holdings/northstar/support-attachments/uploads/intent-1/content",
+        ] {
+            assert!(!support_upload_ok(base, "acme", denied), "{denied}");
+        }
+        assert!(!support_upload_ok(base, "", good));
+        let source = include_str!("support.rs");
+        let start = source.find("pub fn SupportStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains(
+            ".with_upload_transport(support_bytes(scope.base.clone(), scope.slug.clone()))"
+        ));
     }
 
     #[test]
