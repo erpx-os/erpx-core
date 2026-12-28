@@ -122,10 +122,8 @@
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-assets.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-bank-automation.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-bank-ignore.ts";
-@source "../../../../modules/collaboration/server/src/adapters/native-finance-book-adjustments.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-books.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-commerce-facts.ts";
-@source "../../../../modules/collaboration/server/src/adapters/native-finance-due-drafts.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-engines.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-expansion-evidence.ts";
 @source "../../../../modules/collaboration/server/src/adapters/native-finance-group-editions.ts";
@@ -215,10 +213,8 @@
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-assets.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-bank-automation.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-bank-ignore.ts";
-@source "../../../../modules/collaboration/server/src/public/native/native-finance-book-adjustments.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-books.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-commerce-facts.ts";
-@source "../../../../modules/collaboration/server/src/public/native/native-finance-due-drafts.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-engines.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-expansion-evidence.ts";
 @source "../../../../modules/collaboration/server/src/public/native/native-finance-group-editions.ts";
@@ -697,13 +693,11 @@
 @source "../../../../modules/finance/server/src/adapters/finance-asset-policies.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-assets.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-bank-automation.ts";
-@source "../../../../modules/finance/server/src/adapters/finance-book-adjustments.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-books.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-business-contracts.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-collections.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-company-tools.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-consolidation.ts";
-@source "../../../../modules/finance/server/src/adapters/finance-due-drafts.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-engines.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-expansion-evidence.ts";
 @source "../../../../modules/finance/server/src/adapters/finance-expansion-records.ts";
@@ -827,7 +821,6 @@
 @source "../../../../modules/finance/server/src/application/assets.ts";
 @source "../../../../modules/finance/server/src/application/bank-automation.ts";
 @source "../../../../modules/finance/server/src/application/bank.ts";
-@source "../../../../modules/finance/server/src/application/book-adjustments.ts";
 @source "../../../../modules/finance/server/src/application/books.ts";
 @source "../../../../modules/finance/server/src/application/business-contracts.ts";
 @source "../../../../modules/finance/server/src/application/close.ts";
@@ -836,7 +829,6 @@
 @source "../../../../modules/finance/server/src/application/company-tools.ts";
 @source "../../../../modules/finance/server/src/application/configuration.ts";
 @source "../../../../modules/finance/server/src/application/document-posting-preview.ts";
-@source "../../../../modules/finance/server/src/application/due-drafts.ts";
 @source "../../../../modules/finance/server/src/application/engines.ts";
 @source "../../../../modules/finance/server/src/application/expansion-records.ts";
 @source "../../../../modules/finance/server/src/application/expansion-work.ts";
@@ -880,7 +872,6 @@
 @source "../../../../modules/finance/server/src/domain/assets-financial-entry.ts";
 @source "../../../../modules/finance/server/src/domain/assets.ts";
 @source "../../../../modules/finance/server/src/domain/bank-automation.ts";
-@source "../../../../modules/finance/server/src/domain/book-adjustments.ts";
 @source "../../../../modules/finance/server/src/domain/books.ts";
 @source "../../../../modules/finance/server/src/domain/business-billing-revision.ts";
 @source "../../../../modules/finance/server/src/domain/business-contracts.ts";
@@ -889,7 +880,6 @@
 @source "../../../../modules/finance/server/src/domain/company-tools.ts";
 @source "../../../../modules/finance/server/src/domain/document-entry.ts";
 @source "../../../../modules/finance/server/src/domain/document-posting-preview.ts";
-@source "../../../../modules/finance/server/src/domain/due-drafts.ts";
 @source "../../../../modules/finance/server/src/domain/due-inputs.ts";
 @source "../../../../modules/finance/server/src/domain/engines.ts";
 @source "../../../../modules/finance/server/src/domain/expense-posting-prerequisites-entry.ts";
@@ -975,13 +965,11 @@
 @source "../../../../modules/finance/server/src/public/finance-asset-policies.ts";
 @source "../../../../modules/finance/server/src/public/finance-assets.ts";
 @source "../../../../modules/finance/server/src/public/finance-bank-automation.ts";
-@source "../../../../modules/finance/server/src/public/finance-book-adjustments.ts";
 @source "../../../../modules/finance/server/src/public/finance-books.ts";
 @source "../../../../modules/finance/server/src/public/finance-business-contracts.ts";
 @source "../../../../modules/finance/server/src/public/finance-collections.ts";
 @source "../../../../modules/finance/server/src/public/finance-company-tools.ts";
 @source "../../../../modules/finance/server/src/public/finance-consolidation.ts";
-@source "../../../../modules/finance/server/src/public/finance-due-drafts.ts";
 @source "../../../../modules/finance/server/src/public/finance-engines.ts";
 @source "../../../../modules/finance/server/src/public/finance-expansion-evidence.ts";
 @source "../../../../modules/finance/server/src/public/finance-expansion-records.ts";
@@ -1109,14 +1097,12 @@
 @source "../../../../modules/finance/ui/src/components/finance-asset-policy-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-bank-automation-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-billing-revision.tsx";
-@source "../../../../modules/finance/ui/src/components/finance-book-adjustment-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-book-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-business-contract-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-chart-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-chrome.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-collection-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-draft-boundary.tsx";
-@source "../../../../modules/finance/ui/src/components/finance-due-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-engine-controls.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-evidence-documents.tsx";
 @source "../../../../modules/finance/ui/src/components/finance-expansion-decision.tsx";
@@ -1294,7 +1280,6 @@
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/reports/statement-packages/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/setup/thai-documents/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/@record/finance/setup/thai-documents/[id]/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/book-adjustments/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/close/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/close/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/close/page.tsx";
@@ -1304,7 +1289,6 @@
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/hotels/documents/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/hotels/documents/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/hotels/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/instruments/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/journals/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/journals/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/journals/page.tsx";
@@ -1383,7 +1367,6 @@
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/tax/packages/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/accounting/tax/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/bank/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/collections/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/payments/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/payments/[id]/page.tsx";
@@ -1407,7 +1390,6 @@
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/supplier-batches/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/cash/supplier-batches/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/contracts/page.tsx";
-@source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/due-drafts/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/expenses/[id]/[recordSection]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/expenses/[id]/page.tsx";
 @source "../../../../modules/finance/ui/src/routes/holdings/[holdingSlug]/finance/documents/expenses/new/page.tsx";
@@ -1486,7 +1468,6 @@
 @source "../../../../modules/identity-access/server/src/adapters/directory-lookup.ts";
 @source "../../../../modules/identity-access/server/src/adapters/executive-authority-source.ts";
 @source "../../../../modules/identity-access/server/src/adapters/executive-metric-projections.ts";
-@source "../../../../modules/identity-access/server/src/adapters/finance-delegation.ts";
 @source "../../../../modules/identity-access/server/src/adapters/finance-setup-sources.ts";
 @source "../../../../modules/identity-access/server/src/adapters/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/identity-access/server/src/adapters/iam-auth.ts";
@@ -1616,7 +1597,6 @@
 @source "../../../../modules/identity-access/server/src/public/directory-lookup.ts";
 @source "../../../../modules/identity-access/server/src/public/executive-authority-source.ts";
 @source "../../../../modules/identity-access/server/src/public/executive-metric-projections.ts";
-@source "../../../../modules/identity-access/server/src/public/finance-delegation.ts";
 @source "../../../../modules/identity-access/server/src/public/finance-setup-sources.ts";
 @source "../../../../modules/identity-access/server/src/public/hospitality-owner-projection-sources.ts";
 @source "../../../../modules/identity-access/server/src/public/iam-auth.ts";
@@ -3670,11 +3650,8 @@
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/expenses/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/accounting/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/bank/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/book-adjustments/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/close/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/collections/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/contracts/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/due-drafts/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/engines/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/expense-setup/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/group-editions/[id]/source/[journalId]/screen.tsx";
@@ -3685,7 +3662,6 @@
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/hotel-documents/[id]/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/hotel-import/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/hotels/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/instruments/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/invoices/[id]/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/invoices/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/finance/journals/[id]/screen.tsx";
