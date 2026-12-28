@@ -1,9 +1,8 @@
 import { afterEach,beforeEach,it,expect,vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { existsSync,readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { gwCount, gwExpand, gwIsNative, gwPlatform, gwPrefixes, gwTemplateMatches, gwTemplates, type GwFamily } from "@erpx/platform-runtime-server/public/gateway-native-templates";
 import { r3Direct, r3DirectIsNative, r3Pin, r3PinExpand, r3PinIsNative, r3Transport, r3TransportIsNative } from "@erpx/platform-runtime-server/public/r3-templates";
-import { proxy as accountProxy } from "../../../apps/account/src/proxy";
 import { appProxy } from "../../../scripts/local/app-proxy";
 import { NextRequest } from 'next/server';
 import { proxy } from "@erpx/platform-workplace/proxy";
@@ -362,16 +361,14 @@ it('preserves health and ready, rejects foreign hosts and cannot reopen retired 
  for(const path of ['/api/health','/api/ready'])for(const method of ['POST','PUT','PATCH','DELETE','OPTIONS'])expect(proxy(new NextRequest('http://127.0.0.1:3100'+path,{method,headers:{host:'console-dev-erpx.jesadakorn.com'}})).status).toBe(404);
  for(const path of ['/api/health','/api/ready'])for(const method of ['GET','HEAD']){
   const health=new NextRequest('http://127.0.0.1:3217'+path+'?probe=read-only',{method,headers:{host:'console-dev-erpx.jesadakorn.com'}});
-  const response=await accountProxy(health);expect(response.status).toBe(200);expect(response.headers.get('x-middleware-next')).toBe('1');expect(response.headers.get('x-erpx-app')).toBe('account');
+  expect(existsSync(new URL('../../../apps/account/src/proxy.ts',import.meta.url))).toBe(false);expect(readFileSync(new URL('../../../platform/contracts/src/console-retirement.ts',import.meta.url),'utf8')).toContain("pathname==='/api/health'||pathname==='/api/ready'");
   expect((await appProxy('finance')(health)).status).toBe(421);
  }
- for(const path of ['/api/health/','/api/ready/extra','/login','/api/auth/sign-in/email'])expect((await accountProxy(new NextRequest('http://127.0.0.1:3217'+path,{headers:{host:'console-dev-erpx.jesadakorn.com'}}))).status).toBe(421);
- for(const method of ['POST','PUT','PATCH','DELETE','OPTIONS'])expect((await accountProxy(new NextRequest('http://127.0.0.1:3217/api/health',{method,headers:{host:'console-dev-erpx.jesadakorn.com'}}))).status).toBe(421);
 
  expect(request('/','unknown.example').status).toBe(421);expect(request('/api/health','127.0.0.1:3100').status).toBe(200);
  expect(request('/','apps-dev-erpx.jesadakorn.com').status).toBe(200);
  for(const flag of ['ERPX_PRODUCT_ROUTING','ERPX_PRODUCT_SSO']){vi.stubEnv(flag,'disabled');expect(request('/login').status).toBe(404);vi.stubEnv(flag,'enabled');}
- for(const environment of ['staging','production']){vi.stubEnv('ERPX_ENVIRONMENT',environment);expect(request('/login').status).toBe(200);expect((await accountProxy(new NextRequest('http://127.0.0.1:3217/api/health',{headers:{host:'console-dev-erpx.jesadakorn.com'}}))).status).toBe(421);}
+ for(const environment of ['staging','production']){vi.stubEnv('ERPX_ENVIRONMENT',environment);expect(request('/login').status).toBe(200);}
  vi.stubEnv('ERPX_ENVIRONMENT','local');vi.stubEnv('ERPX_CONSOLE_RETIRED','disabled');expect(request('/login').status).toBe(200);
  for(const path of ['/_next/static/chunks/app.js','/_next/image?url=image','/vendor/file.js']){
   const response=request(path,'pos-dev-erpx.jesadakorn.com');expect(response.headers.get('cache-control')).toBeNull();expect(response.headers.get('x-middleware-next')).toBe('1');
