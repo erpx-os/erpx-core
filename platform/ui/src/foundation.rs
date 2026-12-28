@@ -6753,7 +6753,10 @@ fn assets_entry(slug: &str, raw: Option<String>) -> AssetsEntry {
         return AssetsEntry::Nav;
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
-    let parts: Vec<&str> = path.split('/').collect();
+    let mut parts: Vec<&str> = path.split('/').collect();
+    if matches!(parts.get(1), Some(&"dom") | Some(&"blitz")) && parts.get(2) == Some(&"assets") {
+        parts.remove(1);
+    }
     let (scope, path) = match parts.as_slice() {
         ["", "holdings", owner, rest @ ..] => (Some(*owner), rest),
         ["", rest @ ..] => (None, rest),
@@ -6765,6 +6768,16 @@ fn assets_entry(slug: &str, raw: Option<String>) -> AssetsEntry {
         ["services", "assets", rest @ ..] => (None, rest),
         ["maintenance", "plans", rest @ ..] => (Some("plans"), rest),
         ["maintenance", rest @ ..] => (Some("maintenance"), rest),
+        ["assets", "maintenance", rest @ ..] if scope.is_none() && rest.is_empty() => {
+            (Some("maintenance"), rest)
+        }
+        ["assets", "maintenance", ..] if scope.is_none() => {
+            return AssetsEntry::Unavailable;
+        }
+        ["assets", "accounting", ..] if scope.is_none() && path.len() > 3 => {
+            return AssetsEntry::Unavailable;
+        }
+        ["assets", "accounting", rest @ ..] if scope.is_none() => (Some("accounting"), rest),
         ["assets", rest @ ..] => (Some("register"), rest),
         _ => return AssetsEntry::Nav,
     };
@@ -7914,6 +7927,38 @@ fn assets_entry_opens_typed_records_and_tabs_in_the_matching_holding() {
         assets_entry("acme", Some("/services/assets/register/a1".to_owned())),
         AssetsEntry::Link(AssetsLink::Asset("a1".to_owned()))
     );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/maintenance".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::WorkOrders)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/maintenance?companyId=co-acme".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::WorkOrders)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/holdings/acme/assets/maintenance".to_owned())),
+        AssetsEntry::Link(AssetsLink::Asset("maintenance".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/accounting".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::FinancialAssets)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/accounting?companyId=co-acme".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::FinancialAssets)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/accounting/fin-1".to_owned())),
+        AssetsEntry::Link(AssetsLink::FinancialAsset("fin-1".to_owned()))
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/dom/assets/maintenance".to_owned())),
+        AssetsEntry::Tab(AssetsScreen::WorkOrders)
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/blitz/assets/accounting/fin-1".to_owned())),
+        AssetsEntry::Link(AssetsLink::FinancialAsset("fin-1".to_owned()))
+    );
 }
 
 #[cfg(test)]
@@ -8002,6 +8047,38 @@ fn assets_entry_fails_closed_on_unscoped_or_malformed_record_links() {
     );
     assert_eq!(
         assets_entry("acme", Some("/holdings//services/assets/register/a1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("", Some("/assets/maintenance".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/@record/assets/maintenance".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/maintenance/w1".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/maintenance/".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/maintenance/overview".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/accounting/fin-1/overview".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("acme", Some("/assets/accounting/".to_owned())),
+        AssetsEntry::Unavailable
+    );
+    assert_eq!(
+        assets_entry("", Some("/assets/accounting".to_owned())),
         AssetsEntry::Unavailable
     );
 }

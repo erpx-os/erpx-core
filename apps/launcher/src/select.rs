@@ -1229,6 +1229,30 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
             .is_some_and(|raw| admin_organization_index_path(path, raw))
     }) {
         Some(Product::Admin)
+    } else if path.is_some_and(|path| {
+        raw.as_deref().is_some_and(|raw| {
+            crate::assets::bare_maintenance_entry_path(raw)
+                && host.is_some_and(|host| slug_for_host(host).is_some())
+                && booking_stripped_path(path) == "/assets/maintenance"
+        })
+    }) {
+        Some(Product::Assets)
+    } else if path.is_some_and(|path| {
+        raw.as_deref().is_some_and(|raw| {
+            crate::assets::bare_accounting_entry_path(raw)
+                && host.is_some_and(|host| slug_for_host(host).is_some())
+                && booking_stripped_path(path) == "/assets/accounting"
+        })
+    }) {
+        Some(Product::Assets)
+    } else if path.is_some_and(|path| {
+        raw.as_deref().is_some_and(|raw| {
+            crate::assets::bare_accounting_entry_id(raw).is_some()
+                && host.is_some_and(|host| slug_for_host(host).is_some())
+                && booking_stripped_path(path).starts_with("/assets/accounting/")
+        })
+    }) {
+        Some(Product::Assets)
     } else if path.is_some_and(admin_manage_erpx_entry_path) {
         Some(Product::Admin)
     } else {
@@ -7675,6 +7699,202 @@ mod tests {
         }
         for name in ["", "Benefits", "benefits ", " benefits", "benefit", "bogus"] {
             assert_eq!(section_route(Product::People, name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn bare_assets_maintenance_path_selects_assets_only_on_authorized_hosts() {
+        let host = Some("acme.jesadakorn.com");
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/maintenance"), host),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=maintenance",
+                Some("/assets/maintenance"),
+                host
+            ),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=assets",
+                Some("/assets/maintenance"),
+                host
+            ),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=finance",
+                Some("/assets/maintenance"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/maintenance"), Some("evil.example")),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/maintenance"), None),
+            Selection::None
+        );
+        for path in [
+            "/assets/maintenance/",
+            "/assets/maintenance/work-1",
+            "/assets/maintenancex",
+            "/assets/other",
+            "/holdings/acme/services/assets/maintenance",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_assets_accounting_path_selects_assets_only_on_authorized_hosts() {
+        let host = Some("acme.jesadakorn.com");
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/accounting"), host),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=assets",
+                Some("/assets/accounting"),
+                host
+            ),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=finance",
+                Some("/assets/accounting"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "",
+                Some("/assets/accounting"),
+                Some("northstar.jesadakorn.com")
+            ),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "",
+                Some("/assets/accounting"),
+                Some("evil.example")
+            ),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/accounting"), None),
+            Selection::None
+        );
+        for path in [
+            "/assets/accounting/",
+            "/assets/accountingx",
+            "/assets/other",
+            "/holdings/acme/services/assets/accounting",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_assets_accounting_detail_path_selects_assets_only_on_authorized_hosts() {
+        let host = Some("acme.jesadakorn.com");
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/accounting/fin-1"), host),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=assets",
+                Some("/assets/accounting/fin-1"),
+                host
+            ),
+            Selection::Product(Product::Assets)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=finance",
+                Some("/assets/accounting/fin-1"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "",
+                Some("/assets/accounting/fin-1"),
+                Some("evil.example")
+            ),
+            Selection::None
+        );
+        assert_eq!(
+            selection_from_search_path("", Some("/assets/accounting/fin-1"), None),
+            Selection::None
+        );
+        for path in [
+            "/assets/accounting/",
+            "/assets/accounting/fin-1/overview",
+            "/assets/accounting/fin-1/",
+            "/assets/accountingx/fin-1",
+            "/assets/other/fin-1",
+            "/holdings/acme/services/assets/accounting/fin-1",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_assets_paths_select_assets_under_dom_and_blitz_prefixes() {
+        let host = Some("acme.jesadakorn.com");
+        for path in [
+            "/dom/assets/maintenance",
+            "/blitz/assets/maintenance",
+            "/dom/assets/accounting",
+            "/blitz/assets/accounting",
+            "/dom/assets/accounting/fin-1",
+            "/blitz/assets/accounting/fin-1",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::Product(Product::Assets),
+                "{path:?}"
+            );
+            assert_eq!(
+                selection_from_search_path("?product=finance", Some(path), host),
+                Selection::Invalid("?product="),
+                "{path:?}"
+            );
+        }
+        for path in [
+            "/dom/assets/maintenance/",
+            "/dom/assets/accounting/fin-1/overview",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path:?}"
+            );
         }
     }
 

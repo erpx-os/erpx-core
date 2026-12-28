@@ -403,6 +403,38 @@ fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
     Entry::Link(Link::RoleChoice(role))
 }
 
+fn bare_path(raw: &str) -> &str {
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = path.strip_prefix(base) {
+            if rest.starts_with('/') {
+                return rest;
+            }
+        }
+    }
+    path
+}
+
+#[allow(dead_code)]
+pub(crate) fn bare_maintenance_entry_path(raw: &str) -> bool {
+    bare_path(raw) == "/assets/maintenance"
+}
+
+#[allow(dead_code)]
+pub(crate) fn bare_accounting_entry_path(raw: &str) -> bool {
+    bare_path(raw) == "/assets/accounting"
+}
+
+#[allow(dead_code)]
+pub(crate) fn bare_accounting_entry_id(raw: &str) -> Option<String> {
+    let path = bare_path(raw);
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() != 4 || parts[0] != "" || parts[1] != "assets" || parts[2] != "accounting" {
+        return None;
+    }
+    segment_id(parts[3])
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -443,6 +475,44 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     }
     if path.starts_with("/holdings/") {
         return entry_for_register(path, slug, &raw);
+    }
+    if bare_maintenance_entry_path(&raw) {
+        if slug.is_empty() {
+            return Entry::Unavailable;
+        }
+        let synthesized =
+            format!("/holdings/{slug}/services/assets/maintenance{}", &raw[path.len()..]);
+        return entry_for_register(
+            &format!("/holdings/{slug}/services/assets/maintenance"),
+            slug,
+            &synthesized,
+        );
+    }
+    if bare_accounting_entry_path(&raw) {
+        if slug.is_empty() {
+            return Entry::Unavailable;
+        }
+        let synthesized =
+            format!("/holdings/{slug}/services/assets/accounting{}", &raw[path.len()..]);
+        return entry_for_register(
+            &format!("/holdings/{slug}/services/assets/accounting"),
+            slug,
+            &synthesized,
+        );
+    }
+    if let Some(id) = bare_accounting_entry_id(&raw) {
+        if slug.is_empty() {
+            return Entry::Unavailable;
+        }
+        let synthesized = format!(
+            "/holdings/{slug}/services/assets/accounting/{id}{}",
+            &raw[path.len()..]
+        );
+        return entry_for_register(
+            &format!("/holdings/{slug}/services/assets/accounting/{id}"),
+            slug,
+            &synthesized,
+        );
     }
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() > 2 && parts[1] == "services" && parts[2] == "assets" {
@@ -1832,7 +1902,10 @@ pub fn AssetsStandalone() -> Element {
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, Gate, Link, Screen, account_login_href, clean_id, entry_for, follow, gate, id_ok,
+        Entry, Gate, Link, Screen, account_login_href, bare_accounting_entry_id,
+        bare_accounting_entry_path,
+        bare_maintenance_entry_path, clean_id,
+        entry_for, follow, gate, id_ok,
         launch_company, launch_params, link_company_ok, login_expired, login_next,
         maintenance_product_route, pane_for,
         pct_decode, pct_decode_once,
@@ -1931,6 +2004,208 @@ mod tests {
                 "{raw:?}"
             );
         }
+    }
+
+    #[test]
+    fn bare_maintenance_path_opens_work_list_only_for_the_holding_slug() {
+        assert!(bare_maintenance_entry_path("/assets/maintenance"));
+        assert!(bare_maintenance_entry_path("/assets/maintenance?companyId=co-acme"));
+        assert!(!bare_maintenance_entry_path("/assets/maintenance/"));
+        assert!(!bare_maintenance_entry_path("/assets/maintenance/work-1"));
+        assert_eq!(
+            entry_for("acme", Some("/assets/maintenance".to_owned())),
+            Entry::Link(Link::WorkList)
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for("acme", Some("/assets/maintenance".to_owned()))
+            ),
+            Some((Screen::Work, Some(Link::WorkList)))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/assets/maintenance?companyId=co-acme".to_owned())
+            ),
+            Entry::Link(Link::WorkList)
+        );
+        assert_eq!(
+            entry_for("", Some("/assets/maintenance".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("ac/me", Some("/assets/maintenance".to_owned())),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/assets/maintenance/",
+            "/assets/maintenance/work-1",
+            "/assets/%6aintenance",
+            "/assets/maintenancex",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_accounting_path_opens_financial_list_only_for_the_holding_slug() {
+        assert!(bare_accounting_entry_path("/assets/accounting"));
+        assert!(bare_accounting_entry_path(
+            "/assets/accounting?companyId=co-acme"
+        ));
+        assert!(!bare_accounting_entry_path("/assets/accounting/"));
+        assert!(!bare_accounting_entry_path("/assets/accounting/fin-1"));
+        assert_eq!(
+            entry_for("acme", Some("/assets/accounting".to_owned())),
+            Entry::Link(Link::FinancialList)
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for("acme", Some("/assets/accounting".to_owned()))
+            ),
+            Some((Screen::Financial, Some(Link::FinancialList)))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/assets/accounting?companyId=co-acme".to_owned())
+            ),
+            Entry::Link(Link::FinancialList)
+        );
+        assert_eq!(
+            entry_for("", Some("/assets/accounting".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("ac/me", Some("/assets/accounting".to_owned())),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/assets/accounting/",
+            "/assets/accountingx",
+            "/assets/%61ccounting",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_accounting_detail_opens_financial_asset_only_for_the_holding_slug() {
+        assert_eq!(
+            bare_accounting_entry_id("/assets/accounting/fin-1"),
+            Some("fin-1".to_owned())
+        );
+        assert_eq!(
+            bare_accounting_entry_id("/assets/accounting/fin-1?companyId=co-acme"),
+            Some("fin-1".to_owned())
+        );
+        for raw in [
+            "/assets/accounting",
+            "/assets/accounting/",
+            "/assets/accounting/fin-1/overview",
+            "/assets/accounting/fin-1/",
+            "/assets/accountingx/fin-1",
+            "/assets/%61ccounting/fin-1",
+            "/assets/accounting/has space",
+            "/assets/accounting/%2e%2e",
+        ] {
+            assert_eq!(bare_accounting_entry_id(raw), None, "{raw:?}");
+        }
+        assert_eq!(
+            entry_for("acme", Some("/assets/accounting/fin-1".to_owned())),
+            Entry::Link(Link::FinancialAsset("fin-1".to_owned()))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Nav,
+                &entry_for("acme", Some("/assets/accounting/fin-1".to_owned()))
+            ),
+            Some((
+                Screen::FinancialAsset,
+                Some(Link::FinancialAsset("fin-1".to_owned()))
+            ))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/assets/accounting/fin-1?companyId=co-acme".to_owned())
+            ),
+            Entry::Link(Link::FinancialAsset("fin-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("", Some("/assets/accounting/fin-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("ac/me", Some("/assets/accounting/fin-1".to_owned())),
+            Entry::Unavailable
+        );
+        for raw in [
+            "/assets/accounting/",
+            "/assets/accounting/fin-1/",
+            "/assets/accounting/fin-1/overview",
+            "/assets/accounting/has space",
+            "/assets/accounting/%2e%2e",
+            "/assets/accountingx/fin-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!("/assets/accounting/{}", "x".repeat(181)))
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn bare_assets_paths_resolve_under_dom_and_blitz_prefixes() {
+        for raw in ["/dom/assets/maintenance", "/blitz/assets/maintenance"] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::WorkList),
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            "/dom/assets/accounting",
+            "/blitz/assets/accounting?companyId=co-acme",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::FinancialList),
+                "{raw:?}"
+            );
+        }
+        for raw in [
+            "/dom/assets/accounting/fin-1",
+            "/blitz/assets/accounting/fin-1?companyId=co-acme",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::FinancialAsset("fin-1".to_owned())),
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            entry_for("acme", Some("/domx/assets/maintenance".to_owned())),
+            Entry::Nav
+        );
     }
 
     #[test]
