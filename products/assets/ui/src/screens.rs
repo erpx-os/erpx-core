@@ -11,8 +11,9 @@ use crate::port::{
     DowntimeQuery,
     FinanceOption,
     FinancialAccountRequest, FinancialAsset, FinancialAssetOutcome, FinancialCancelOutcome,
-    FinancialChartRequest, FinancialCreateRequest, FinancialDecideRequest,
-    FinancialDecisionRequest, FinancialDepreciateOutcome, FinancialDepreciateRequest,
+    FinancialChartRequest, FinancialCreateRequest, FinancialDecideOutcome,
+    FinancialDecideRequest, FinancialDecisionRequest, FinancialDepreciateOutcome,
+    FinancialDepreciateRequest,
     FinancialDepreciation, FinancialDetailView, FinancialDisposal,
     FinancialDisposalRequest, FinancialEditRequest, FinancialEvent, FinancialLink, FinancialPage,
     FinancialPeriodRequest, FinancialPrepareOutcome, FinancialPrerequisites, FinancialRateRequest,
@@ -980,6 +981,44 @@ mod place_stale_tests {
             None
         );
     }
+}
+
+pub fn pending_retirement_request<'a>(view: &'a AssetDetailView) -> Option<&'a AssetEvent> {
+    if view.asset.state != "retirement_pending" {
+        return None;
+    }
+    view.history
+        .iter()
+        .rev()
+        .find(|event| event.action == "retire-request")
+}
+
+pub fn retirement_history_rows(view: &AssetDetailView) -> Vec<Row> {
+    view.history
+        .iter()
+        .filter(|event| matches!(event.action.as_str(), "retire-request" | "retire-approve"))
+        .map(|event| {
+            let actor = event.actor_id.trim();
+            let who = if actor.is_empty() {
+                String::new()
+            } else if event.action == "retire-approve" {
+                format!("Approved by {actor}")
+            } else {
+                format!("Requested by {actor}")
+            };
+            let at = if event.created_at > 0 {
+                scheduled_text(Some(event.created_at))
+            } else {
+                String::new()
+            };
+            Row {
+                id: event.id.clone(),
+                title: format!("Version {} · {}", event.version, event.action),
+                sub: join_bits(&[&who, &event.reason]),
+                amount: at,
+            }
+        })
+        .collect()
 }
 
 pub fn retire_renewable(view: &AssetDetailView) -> bool {
@@ -2533,12 +2572,80 @@ pub fn custody_row(asset: &Asset) -> Row {
 }
 
 pub fn asset_event_row(event: &AssetEvent) -> Row {
+    let custodian = match event.custodian_id.as_deref().map(str::trim) {
+        Some(id) if !id.is_empty() => format!("Custodian {id}"),
+        _ => String::new(),
+    };
     Row {
         id: event.id.clone(),
         title: format!("Version {} · {}", event.version, event.action),
-        sub: join_bits(&[&event.reason, &event.condition, &event.lifecycle_status]),
+        sub: join_bits(&[
+            &event.reason,
+            &event.condition,
+            &event.lifecycle_status,
+            event.placement.as_deref().unwrap_or(""),
+            &custodian,
+        ]),
         amount: String::new(),
     }
+}
+
+pub fn current_custody_event<'a>(view: &'a AssetDetailView) -> Option<&'a AssetEvent> {
+    let custodian_id = view.custodian_id.trim();
+    if custodian_id.is_empty() {
+        return None;
+    }
+    view.history.iter().rev().find(|event| {
+        event.action == "place"
+            && event.custodian_id.as_deref().unwrap_or("").trim() == custodian_id
+    })
+}
+
+pub fn custody_history_rows(view: &AssetDetailView) -> Vec<Row> {
+    let current_version = current_custody_event(view).map(|event| event.version);
+    view.history
+        .iter()
+        .filter(|event| event.action == "place")
+        .map(|event| {
+            let custodian_id = event.custodian_id.as_deref().unwrap_or("").trim();
+            let who = if custodian_id.is_empty() {
+                "No custodian named".to_owned()
+            } else {
+                view.people
+                    .iter()
+                    .find(|person| person.id == custodian_id)
+                    .map(|person| person.name.trim())
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| custodian_id.to_owned())
+            };
+            let recorded_by = if event.actor_id.trim().is_empty() {
+                String::new()
+            } else {
+                format!("Recorded by {}", event.actor_id.trim())
+            };
+            let at = if event.created_at > 0 {
+                scheduled_text(Some(event.created_at))
+            } else {
+                String::new()
+            };
+            let amount = if Some(event.version) == current_version {
+                join_bits(&["Current", &at])
+            } else {
+                at
+            };
+            Row {
+                id: event.id.clone(),
+                title: format!("Custodian · {who}"),
+                sub: join_bits(&[
+                    event.placement.as_deref().unwrap_or(""),
+                    &recorded_by,
+                    &event.reason,
+                ]),
+                amount,
+            }
+        })
+        .collect()
 }
 
 pub fn maintenance_reference_row(reference: &MaintenanceReference) -> Row {
@@ -2897,6 +3004,15 @@ fn custody_detail_view(view: &AssetDetailView) -> Element {
     } else {
         asset.placement.trim()
     };
+    let assignment = current_custody_event(view);
+    let assigned_by = assignment
+        .map(|event| event.actor_id.trim())
+        .filter(|actor| !actor.is_empty())
+        .unwrap_or("Not recorded");
+    let assigned_at = assignment
+        .filter(|event| event.created_at > 0)
+        .map(|event| scheduled_text(Some(event.created_at)))
+        .unwrap_or_else(|| "Not recorded".to_owned());
     rsx! {
         div { class: "ast-custody", aria_label: "Custody and assignment",
             h3 { class: "ast-h3", "Custody and assignment" }
@@ -2906,6 +3022,8 @@ fn custody_detail_view(view: &AssetDetailView) -> Element {
             }
             dl { class: "ast-fields",
                 div { class: "ast-field", dt { "Custodian" } dd { "{who}" } }
+                div { class: "ast-field", dt { "Assigned by" } dd { "{assigned_by}" } }
+                div { class: "ast-field", dt { "Assigned at" } dd { "{assigned_at}" } }
                 div { class: "ast-field", dt { "Placement" } dd { "{placed}" } }
                 div { class: "ast-field", dt { "State" } dd { "{asset.state}" } }
                 div { class: "ast-field", dt { "Finance asset" } dd { "{finance}" } }
@@ -2927,6 +3045,26 @@ fn asset_detail_view(view: &AssetDetailView, holding_slug: &str) -> Element {
         .map(maintenance_reference_row)
         .collect();
     let history_rows: Vec<Row> = view.history.iter().map(asset_event_row).collect();
+    let custody_rows: Vec<Row> = custody_history_rows(view);
+    let retirement_rows: Vec<Row> = retirement_history_rows(view);
+    let pending_request = pending_retirement_request(view);
+    let pending_by = pending_request
+        .map(|event| event.actor_id.trim())
+        .filter(|actor| !actor.is_empty())
+        .unwrap_or("Not recorded");
+    let pending_at = pending_request
+        .filter(|event| event.created_at > 0)
+        .map(|event| scheduled_text(Some(event.created_at)))
+        .unwrap_or_else(|| "Not recorded".to_owned());
+    let pending_reason = pending_request
+        .map(|event| event.reason.trim())
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("Not recorded");
+    let request_count = view
+        .history
+        .iter()
+        .filter(|event| event.action == "retire-request")
+        .count();
     rsx! {
         div {
             dl { class: "ast-fields",
@@ -2953,6 +3091,21 @@ fn asset_detail_view(view: &AssetDetailView, holding_slug: &str) -> Element {
                         div { class: "ast-field", dt { "Accumulated depreciation" } dd { "{finance.accumulated_depreciation_minor.map(|value| money(value, &finance.currency)).unwrap_or_else(|| \"Not recorded\".to_owned())}" } }
                     }
                     p { class: "ast-muted", "Acquisition cost and depreciation are recorded in the linked Finance asset." }
+                }
+            }
+            h3 { class: "ast-h3", "Custody history" }
+            if custody_rows.is_empty() {
+                p { class: "ast-muted", "No custody assignments yet." }
+            }
+            div { class: "ast-rows",
+                for row in custody_rows {
+                    div { key: "custody-event-{row.id}", class: "ast-row",
+                        span {
+                            span { class: "ast-row-title", "{row.title}" }
+                            span { class: "ast-row-sub", "{row.sub}" }
+                        }
+                        span { class: "ast-row-amount", "{row.amount}" }
+                    }
                 }
             }
             h3 { class: "ast-h3", "Maintenance history" }
@@ -2982,6 +3135,28 @@ fn asset_detail_view(view: &AssetDetailView, holding_slug: &str) -> Element {
                             span { class: "ast-row-sub", "{row.sub}" }
                         }
                         span { class: "ast-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+            if !retirement_rows.is_empty() {
+                h3 { class: "ast-h3", "Retirement review" }
+                if pending_request.is_some() {
+                    dl { class: "ast-fields",
+                        div { class: "ast-field", dt { "Requested by" } dd { "{pending_by}" } }
+                        div { class: "ast-field", dt { "Requested at" } dd { "{pending_at}" } }
+                        div { class: "ast-field", dt { "Reason" } dd { "{pending_reason}" } }
+                        div { class: "ast-field", dt { "Requests" } dd { "{request_count}" } }
+                    }
+                }
+                div { class: "ast-rows",
+                    for row in retirement_rows {
+                        div { key: "retirement-event-{row.id}", class: "ast-row",
+                            span {
+                                span { class: "ast-row-title", "{row.title}" }
+                                span { class: "ast-row-sub", "{row.sub}" }
+                            }
+                            span { class: "ast-row-amount", "{row.amount}" }
+                        }
                     }
                 }
             }
@@ -3414,6 +3589,18 @@ fn RetireCustody(
     } else {
         retire_blocker(&view)
     };
+    let pending_line = pending_retirement_request(&view).map(|event| {
+        let who = event.actor_id.trim();
+        let who = if who.is_empty() { "Not recorded" } else { who };
+        let at = if event.created_at > 0 {
+            scheduled_text(Some(event.created_at))
+        } else {
+            "Not recorded".to_owned()
+        };
+        let reason = event.reason.trim();
+        let reason = if reason.is_empty() { "Not recorded" } else { reason };
+        format!("Requested by {who} · {at}. {reason}")
+    });
     if let Some(blocker) = &blocker {
         return rsx! {
             div { class: "ast-assign", aria_label: "{title}",
@@ -3438,6 +3625,9 @@ fn RetireCustody(
                 }
             } else {
                 p { class: "ast-muted", "{intro}" }
+                if let Some(text) = &pending_line {
+                    p { class: "ast-muted", role: "status", "{text}" }
+                }
                 if let Some(error) = &submit_error {
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
@@ -7987,12 +8177,20 @@ fn disposal_sub(disposal: &FinancialDisposal, period_bit: &str, proceeds_bit: &s
         .as_deref()
         .map(|value| format!("Decided by {value}"))
         .unwrap_or_default();
+    let journal = disposal
+        .journal_id
+        .as_deref()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("Journal {value}"))
+        .unwrap_or_default();
     join_bits(&[
         period_bit,
         evidence,
         proceeds_bit,
         &prepared_by,
         &decided_by,
+        &journal,
     ])
 }
 
@@ -8058,6 +8256,33 @@ pub fn disposal_row(disposal: &FinancialDisposal) -> Row {
         sub: disposal_sub(disposal, &period_bit, &proceeds_bit),
         amount: money(disposal.proceeds_minor, ""),
     }
+}
+
+pub fn disposal_journal_receipt(done: &FinancialDecideOutcome) -> String {
+    let primary = done
+        .journal_id
+        .as_deref()
+        .map(|value| value.trim())
+        .filter(|value| !value.is_empty());
+    let mut bits: Vec<String> = Vec::new();
+    if let Some(journal) = primary {
+        bits.push(format!("Journal {journal}"));
+    }
+    let mut secondary: Vec<String> = Vec::new();
+    for value in &done.secondary_journal_ids {
+        let journal = value.trim();
+        if !journal.is_empty()
+            && Some(journal) != primary
+            && !secondary.iter().any(|id| id == journal)
+        {
+            secondary.push(journal.to_owned());
+        }
+    }
+    if !secondary.is_empty() {
+        bits.push(format!("Secondary journals {}", secondary.join(", ")));
+    }
+    let parts: Vec<&str> = bits.iter().map(String::as_str).collect();
+    join_bits(&parts)
 }
 
 pub fn depreciation_row(depreciation: &FinancialDepreciation) -> Row {
@@ -8302,16 +8527,50 @@ pub fn financial_recognize_input_error(
     }
 }
 
+pub fn financial_month_ordinal(date: &str) -> Option<i64> {
+    if !valid_date(date) {
+        return None;
+    }
+    let year: i64 = date[..4].parse().ok()?;
+    let month: i64 = date[5..7].parse().ok()?;
+    Some(year * 12 + month - 1)
+}
+
+pub fn financial_next_month(view: &FinancialDetailView) -> Option<String> {
+    let ordinal =
+        financial_month_ordinal(&view.detail.in_service_date)? + view.depreciations.len() as i64;
+    let year = ordinal.div_euclid(12);
+    let month = ordinal.rem_euclid(12) + 1;
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        _ if leap => 29,
+        _ => 28,
+    };
+    Some(format!("{year:04}-{month:02}-{last:02}"))
+}
+
 pub fn financial_depreciate_input_error(
     view: &FinancialDetailView,
     period_id: &str,
     entry_date: &str,
     dimensions: &BTreeMap<String, String>,
 ) -> Option<&'static str> {
+    let sequence_off = financial_month_ordinal(entry_date.trim()).is_some_and(|entry| {
+        financial_month_ordinal(&view.detail.in_service_date).is_some_and(|service| {
+            entry != service + view.depreciations.len() as i64
+                || entry_date.trim() < view.detail.in_service_date.as_str()
+        })
+    });
     if period_id.trim().is_empty() {
         Some("Choose an open period.")
     } else if !valid_date(entry_date.trim()) {
         Some("Enter a valid entry date.")
+    } else if sequence_off {
+        Some(
+            "Post each in-service calendar month once, in sequence. The next entry month follows the retained depreciation history.",
+        )
     } else if view.dimensions.iter().any(|dimension| {
         dimension.required
             && dimensions
@@ -9783,6 +10042,23 @@ fn FinancialDetailActions(
     let reason_now = reason.read().clone();
     let dimensions_now = dimension_values.read().clone();
     let validation_now = validation.read().clone();
+    let depreciate_preview = financial_next_month(&view).map(|next| {
+        format!(
+            "Next in sequence: {next} \u{2014} month {} of {}.",
+            view.depreciations.len() + 1,
+            view.detail.useful_life_months
+        )
+    });
+    let depreciate_receipt = match &receipt {
+        Some(FinancialDone::Depreciate(outcome)) => Some(format!(
+            "Depreciation posted {} \u{2014} journal {}. Reload to review the updated record.",
+            decimal_minor_exact(&outcome.amount)
+                .map(|minor| money(minor, &view.detail.currency))
+                .unwrap_or_else(|| outcome.amount.clone()),
+            outcome.journal_id
+        )),
+        _ => None,
+    };
     let open_periods: Vec<PeriodOption> = financial_open_periods(&view.periods)
         .into_iter()
         .cloned()
@@ -9878,6 +10154,9 @@ fn FinancialDetailActions(
                 div { class: "ast-done", role: "status",
                     p { class: "ast-empty-title", "Financial asset updated" }
                     p { class: "ast-muted", "Asset {done.id()} is now version {done.version()} ({done.status()}). Reload to review the updated record." }
+                    if let Some(text) = &depreciate_receipt {
+                        p { class: "ast-muted", role: "status", "{text}" }
+                    }
                     button {
                         class: "ast-btn ast-btn-ghost",
                         type: "button",
@@ -10050,6 +10329,11 @@ fn FinancialDetailActions(
                             value: "{entry_now}",
                             oninput: move |event| entry_date.set(event.value()),
                         }
+                    }
+                }
+                if action_now == "depreciate" {
+                    if let Some(text) = &depreciate_preview {
+                        p { class: "ast-muted", role: "status", "{text}" }
                     }
                 }
                 if action_now == "recognize" || action_now == "depreciate" {
@@ -10517,6 +10801,10 @@ fn FinancialDisposalActions(
     let blocked_text = disposal_blocker(&disposal, "post")
         .unwrap_or_else(|| "That action is not available for this disposal.".to_owned());
     let record_text = disposal_record_text(&view, &disposal);
+    let journal_receipt = receipt
+        .as_ref()
+        .map(disposal_journal_receipt)
+        .filter(|text| !text.is_empty());
     rsx! {
         div { class: "ast-assign", aria_label: "Disposal decisions",
             h3 { class: "ast-h3", "Disposal decisions" }
@@ -10540,6 +10828,9 @@ fn FinancialDisposalActions(
                 div { class: "ast-done", role: "status",
                     p { class: "ast-empty-title", "Disposal updated" }
                     p { class: "ast-muted", "Disposal {done.id} is now version {done.version} ({done.status}). Reload to review the updated record." }
+                    if let Some(text) = &journal_receipt {
+                        p { class: "ast-muted", role: "status", "{text}" }
+                    }
                     button {
                         class: "ast-btn ast-btn-ghost",
                         type: "button",
@@ -10723,12 +11014,13 @@ fn financial_detail_view(holding_slug: &str, prompt: bool, view: &FinancialDetai
                 div { class: "ast-field", dt { "Status" } dd { "{detail.status}" } }
                 div { class: "ast-field", dt { "Cost" } dd { "{money(detail.cost_minor, &detail.currency)}" } }
                 div { class: "ast-field", dt { "Book value" } dd { "{money(detail.book_value_minor, &detail.currency)}" } }
+                div { class: "ast-field", dt { "Accumulated depreciation" } dd { "{money(detail.accumulated_depreciation_minor, &detail.currency)}" } }
                 div { class: "ast-field", dt { "Residual" } dd { "{money(detail.residual_minor, &detail.currency)}" } }
                 div { class: "ast-field", dt { "Useful life" } dd { "{detail.useful_life_months} months" } }
                 div { class: "ast-field", dt { "In service" } dd { "{detail.in_service_date}" } }
                 div { class: "ast-field", dt { "Version" } dd { "{detail.version}" } }
             }
-            for action in ["edit", "cancel", "recognize", "prepare-disposal"] {
+            for action in ["edit", "cancel", "recognize", "depreciate", "prepare-disposal"] {
                 if let Some(blocker) = financial_action_blocker(view, action) {
                     p { key: "fin-block-{action}", class: "ast-muted", "{blocker}" }
                 }
@@ -11095,11 +11387,13 @@ fn FinancialListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element
                                 detail,
                             )}
                             FinancialDetailPanel {
+                                key: "financial-actions-{detail.detail.id}-v{detail.detail.version}",
                                 port: AssignPort(detail_port.clone()),
                                 view: detail.clone(),
                                 on_saved: refresh_all,
                             }
                             FinancialDisposalPanel {
+                                key: "financial-disposal-{detail.detail.id}-v{detail.detail.version}",
                                 port: AssignPort(detail_port.clone()),
                                 view: detail.clone(),
                                 prefix: "list",
@@ -11189,11 +11483,13 @@ fn FinancialRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: Stri
                     View::Ready(Some(detail)) if selected_financial_detail(&Some(id.clone()), (*got).as_ref()).is_some() => rsx! {
                         {financial_detail_view(&holding_slug, detail.detail.id == id && register_prompt_trusted(detail_page.as_ref(), detail), detail)}
                         FinancialDetailPanel {
+                            key: "financial-actions-{detail.detail.id}-v{detail.detail.version}",
                             port: AssignPort(detail_port.clone()),
                             view: detail.clone(),
                             on_saved: retry,
                         }
                         FinancialDisposalPanel {
+                            key: "financial-disposal-{detail.detail.id}-v{detail.detail.version}",
                             port: AssignPort(detail_port.clone()),
                             view: detail.clone(),
                             prefix: "record",
@@ -15302,6 +15598,47 @@ mod asset_maintenance_tests {
     }
 
     #[test]
+    fn retirement_review_reads_latest_pending_request_and_history() {
+        fn event(id: &str, version: i64, action: &str, actor: &str, reason: &str, at: i64) -> AssetEvent {
+            AssetEvent {
+                id: id.to_owned(),
+                asset_id: "ast1".to_owned(),
+                version,
+                action: action.to_owned(),
+                actor_id: actor.to_owned(),
+                reason: reason.to_owned(),
+                condition: "good".to_owned(),
+                lifecycle_status: "in_service".to_owned(),
+                placement: Some("Bay 2".to_owned()),
+                custodian_id: Some("u1".to_owned()),
+                created_at: at,
+            }
+        }
+        let mut view = asset_view(Vec::new());
+        assert!(pending_retirement_request(&view).is_none());
+        assert!(retirement_history_rows(&view).is_empty());
+        view.asset.state = "retirement_pending".to_owned();
+        view.history = vec![
+            event("e2", 2, "place", "u9", "Placed in bay", 1767139200000),
+            event("e3", 3, "retire-request", "u1", "Surplus to requirement", 1767225600000),
+            event("e4", 4, "retire-request", "u1", "Renewed after review", 1767312000000),
+        ];
+        let pending = pending_retirement_request(&view).expect("pending request");
+        assert_eq!(pending.version, 4);
+        assert_eq!(pending.actor_id, "u1");
+        assert_eq!(pending.reason, "Renewed after review");
+        let rows = retirement_history_rows(&view);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].sub.contains("Requested by u1"));
+        assert!(rows[0].sub.contains("Surplus to requirement"));
+        assert!(!rows[0].amount.is_empty());
+        assert!(rows[1].sub.contains("Renewed after review"));
+        view.asset.state = "retired".to_owned();
+        assert!(pending_retirement_request(&view).is_none());
+        assert_eq!(retirement_history_rows(&view).len(), 2);
+    }
+
+    #[test]
     fn blocked_reason_text_uses_latest_block_event_only_while_blocked() {
         let blocked = work_view(
             "blocked",
@@ -16107,6 +16444,37 @@ mod pick_screen_tests {
     }
 
     #[test]
+    fn financial_depreciate_sequence_preview_follows_history() {
+        let mut view = financial_detail("fa1");
+        view.detail.in_service_date = "2026-01-15".to_owned();
+        assert_eq!(financial_next_month(&view).as_deref(), Some("2026-01-31"));
+        assert_eq!(
+            financial_depreciate_input_error(&view, "per1", "2026-01-20", &BTreeMap::new()),
+            None
+        );
+        assert!(
+            financial_depreciate_input_error(&view, "per1", "2026-02-15", &BTreeMap::new())
+                .is_some()
+        );
+        assert!(
+            financial_depreciate_input_error(&view, "per1", "2026-01-01", &BTreeMap::new())
+                .is_some()
+        );
+        view.depreciations.push(FinancialDepreciation {
+            id: "dep1".to_owned(),
+            month: "2026-01".to_owned(),
+            entry_date: "2026-01-31".to_owned(),
+            amount_minor: 100,
+            journal_id: "j-dep-1".to_owned(),
+        });
+        assert_eq!(financial_next_month(&view).as_deref(), Some("2026-02-28"));
+        assert_eq!(
+            financial_depreciate_input_error(&view, "per1", "2026-02-15", &BTreeMap::new()),
+            None
+        );
+    }
+
+    #[test]
     fn financial_journal_links_use_canonical_href_and_skip_invalid() {
         let mut view = financial_detail("f1");
         view.detail.activation_journal_id = Some("j-act".to_owned());
@@ -16215,6 +16583,56 @@ mod pick_screen_tests {
         };
         assert_eq!(disposal_record_text(&view, &legacy), "");
         assert_eq!(disposal_row(&legacy).sub, "");
+    }
+
+    #[test]
+    fn disposal_journal_receipt_and_row_show_posted_journals() {
+        let mut done = FinancialDecideOutcome {
+            id: "d1".to_owned(),
+            asset_id: "fa1".to_owned(),
+            status: "posted".to_owned(),
+            version: 2,
+            journal_id: Some("j-disp".to_owned()),
+            asset_version: 3,
+            secondary_journal_ids: vec!["sj1".to_owned(), "sj2".to_owned()],
+        };
+        assert_eq!(
+            disposal_journal_receipt(&done),
+            "Journal j-disp · Secondary journals sj1, sj2"
+        );
+        done.secondary_journal_ids = vec![
+            " sj1 ".to_owned(),
+            String::new(),
+            "sj1".to_owned(),
+            "j-disp".to_owned(),
+        ];
+        assert_eq!(
+            disposal_journal_receipt(&done),
+            "Journal j-disp · Secondary journals sj1"
+        );
+        done.journal_id = None;
+        done.secondary_journal_ids = Vec::new();
+        assert_eq!(disposal_journal_receipt(&done), "");
+        let mut disposal = FinancialDisposal {
+            id: "d1".to_owned(),
+            asset_id: "fa1".to_owned(),
+            status: "posted".to_owned(),
+            version: 2,
+            asset_version: 3,
+            entry_date: "2026-02-01".to_owned(),
+            proceeds_minor: 50_000,
+            journal_id: Some(" j-disp ".to_owned()),
+            period_id: None,
+            proceeds_account_id: None,
+            evidence_ref: None,
+            created_by: None,
+            decided_by: None,
+            can_post: false,
+            can_cancel: false,
+        };
+        assert_eq!(disposal_row(&disposal).sub, "Journal j-disp");
+        disposal.journal_id = Some("  ".to_owned());
+        assert_eq!(disposal_row(&disposal).sub, "");
     }
 
     #[test]

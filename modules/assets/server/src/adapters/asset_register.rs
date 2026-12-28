@@ -420,7 +420,7 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                 .fetch_optional(&mut *self.connection)
                 .await?;
                 let source = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM finance_assets f WHERE f.id=$1 AND f.company_id=$2 AND f.version=$3 AND f.currency=$4 AND f.cost_minor=$5 AND f.activation_journal_id IS NOT NULL AND (f.status='in_service' OR (f.status='retired' AND $6='retirement_pending')))",
+                    "SELECT EXISTS(SELECT 1 FROM finance_assets f WHERE f.id=$1 AND f.company_id=$2 AND f.version=$3 AND f.currency=$4 AND f.cost_minor=$5 AND f.activation_journal_id IS NOT NULL AND (f.status='in_service' OR (f.status='retired' AND $6='retirement_pending')) AND NOT EXISTS(SELECT 1 FROM operational_assets linked WHERE linked.finance_asset_id=$1))",
                 )
                 .bind(finance_asset_id.as_str())
                 .bind(self.actor.company_id.as_str())
@@ -676,7 +676,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
             let items = self.rows().await?;
             let people = sqlx::query(
                 "SELECT DISTINCT p.user_id id,p.legal_name name FROM hr_people p \
-                 JOIN hr_engagements e ON e.person_id=p.id WHERE p.company_id=$1 AND p.user_id IS NOT NULL \
+                 JOIN hr_engagements e ON e.person_id=p.id AND e.company_id=p.company_id WHERE p.company_id=$1 AND p.user_id IS NOT NULL \
                  AND p.status='active' AND p.merged_into_id IS NULL AND e.status='active' ORDER BY p.legal_name LIMIT $2",
             )
             .bind(self.actor.company_id.as_str())
@@ -719,7 +719,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
             let finance_assets = if include_finance {
                 let rows = sqlx::query(
                     "SELECT f.id,f.asset_number,f.name,f.currency,f.cost_minor,f.version,f.status,f.activation_journal_id \
-                     FROM finance_assets f WHERE f.company_id=$1 AND f.status IN ('in_service','retired') \
+                     FROM finance_assets f WHERE f.company_id=$1 AND f.activation_journal_id IS NOT NULL AND f.status IN ('in_service','retired') \
                      AND NOT EXISTS(SELECT 1 FROM operational_assets a WHERE a.finance_asset_id=f.id) ORDER BY f.asset_number LIMIT $2",
                 )
                 .bind(self.actor.company_id.as_str())
@@ -961,7 +961,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                 .fetch_optional(&mut *self.connection)
                 .await?;
                 let source = sqlx::query_scalar::<_, bool>(
-                    "SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1 AND company_id=$2 AND version=$3 AND status='in_service' AND activation_journal_id IS NOT NULL AND cost_minor=$4 AND currency=$5)",
+                    "SELECT EXISTS(SELECT 1 FROM finance_assets WHERE id=$1 AND company_id=$2 AND version=$3 AND status='in_service' AND activation_journal_id IS NOT NULL AND cost_minor=$4 AND currency=$5 AND NOT EXISTS(SELECT 1 FROM operational_assets linked WHERE linked.finance_asset_id=$1))",
                 )
                 .bind(finance_asset_id.as_str())
                 .bind(self.actor.company_id.as_str())

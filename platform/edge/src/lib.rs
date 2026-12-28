@@ -1508,6 +1508,9 @@ fn assets_page_shape(holding: &Holding, path: &str) -> bool {
     }
     let segments: Vec<&str> = path.split('/').collect();
     match segments.as_slice() {
+        ["", "holdings", slug, "services", "assets", "register"] if *slug == holding.slug => {
+            true
+        }
         ["", "holdings", slug, "services", "assets", "register", asset_id]
             if *slug == holding.slug && assets_page_id(asset_id) =>
         {
@@ -1523,6 +1526,11 @@ fn assets_page_shape(holding: &Holding, path: &str) -> bool {
             asset_id,
             "overview",
         ] if *slug == holding.slug && assets_page_id(asset_id) => true,
+        ["", "holdings", slug, "services", "assets", "accounting", asset_id]
+            if *slug == holding.slug && assets_page_id(asset_id) =>
+        {
+            true
+        }
         ["", "holdings", slug, "@record", "services", "assets", "register", asset_id]
             if *slug == holding.slug && assets_page_id(asset_id) =>
         {
@@ -3858,6 +3866,14 @@ mod tests {
                 NativePageFamily::Assets,
             ),
             (
+                "/holdings/acme/services/assets/register",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/services/assets/accounting/f1",
+                NativePageFamily::Assets,
+            ),
+            (
                 "/holdings/acme/services/legal/contract/c1/documents",
                 NativePageFamily::Legal,
             ),
@@ -3883,7 +3899,11 @@ mod tests {
         }
         for path in [
             "/holdings/acme/customers-sales/sales/documents/sales",
-            "/holdings/acme/services/assets/register",
+            "/holdings/acme/@record/services/assets/register",
+            "/holdings/acme/services/assets/register/",
+            "/holdings/acme/branches/bkk/services/assets/register",
+            "/holdings/acme/services/assets/accounting",
+            "/holdings/acme/@record/services/assets/accounting/f1",
             "/holdings/acme/services/legal/contract/c1/overview",
             "/customer-portal/northstar",
             "/holdings/acme/knowledge/learning/settings/learners/person-1/extra",
@@ -4724,9 +4744,13 @@ mod tests {
         let holding = &HOLDINGS[0];
         let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
         for path in [
+            "/holdings/acme/services/assets/register",
+            "/holdings/acme/services/assets/register?q=pump",
             "/holdings/acme/services/assets/register/ast-1",
             "/holdings/acme/services/assets/register/ast-1/overview",
             "/holdings/acme/services/assets/register/ast-1?tab=pay",
+            "/holdings/acme/services/assets/accounting/f1",
+            "/holdings/acme/services/assets/accounting/f1?tab=pay",
             "/holdings/acme/@record/services/assets/register/ast-1",
             "/holdings/acme/@record/services/assets/register/ast-1/overview",
         ] {
@@ -4778,8 +4802,15 @@ mod tests {
                 "/holdings/acme/services/assets/register/ast-1/overview/extra",
             ),
             (holding.host, "/holdings/acme/services/assets/register/ast-1/"),
-            (holding.host, "/holdings/acme/services/assets/register"),
             (holding.host, "/holdings/acme/services/assets/register/"),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/assets/register",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/services/assets/register",
+            ),
             (holding.host, "/holdings/acme/services/assets/register/.."),
             (holding.host, "/holdings/acme/services/assets/register/%2e%2e"),
             (holding.host, "/holdings/acme/services/assets/register/ast%201"),
@@ -4811,8 +4842,17 @@ mod tests {
             (holding.host, "/holdings/acme/services/assets/plans/p1"),
             (
                 holding.host,
-                "/holdings/acme/services/assets/accounting/f1",
+                "/holdings/acme/services/assets/accounting",
             ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/accounting/f1/overview",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/assets/accounting/f1",
+            ),
+            (holding.host, "/holdings/acme/services/assets/accounting/f1/"),
             (holding.host, "/holdings/acme/services/assets/bogus/a1"),
         ] {
             assert_eq!(
@@ -4878,7 +4918,14 @@ mod tests {
         );
         let holding = HOLDINGS[0];
         let record = "/holdings/acme/services/assets/register/ast-1";
-        for path in [record, "/holdings/acme/services/assets/register/ast-1/overview"] {
+        let list = "/holdings/acme/services/assets/register";
+        let accounting = "/holdings/acme/services/assets/accounting/f1";
+        for path in [
+            list,
+            record,
+            "/holdings/acme/services/assets/register/ast-1/overview",
+            accounting,
+        ] {
             let (status, body) = call_cutover(
                 router.clone(),
                 Method::GET,
@@ -4889,11 +4936,13 @@ mod tests {
             .await;
             assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
         }
-        let (status, body) =
-            call_cutover(router.clone(), Method::GET, holding.host, record, None).await;
-        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
-        assert_eq!(native_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+        for path in [list, record, accounting] {
+            let (status, body) =
+                call_cutover(router.clone(), Method::GET, holding.host, path, None).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"), "{path}");
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 3);
     }
 
 

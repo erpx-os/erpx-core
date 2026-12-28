@@ -99,6 +99,7 @@ export function assetsRegisterPathSlug(url: string): string | null {
   const tail = parts.slice(index);
   const register = tail[0] === "services" && tail[1] === "assets" && tail[2] === "register";
   if (!register) return null;
+  if (tail.length === 3 && index === 2) return parts[1]!;
   if (tail.length === 4 && assetsRegisterId(tail[3])) return parts[1]!;
   return tail.length === 5 && tail[4] === "overview" && assetsRegisterId(tail[3]) ? parts[1]! : null;
 }

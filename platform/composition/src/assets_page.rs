@@ -34,8 +34,28 @@ async fn assets_register_file(
     assets_register_page(&state, headers, &slug, &id).await
 }
 
+async fn assets_register_list_file(
+    State(state): State<Arc<LocalWebBundleFormsState>>,
+    headers: HeaderMap,
+    Path(slug): Path<String>,
+) -> Response {
+    local_web_bundle_page_serve(&state, &headers, &slug, None, None, true).await
+}
+
+async fn assets_accounting_file(
+    State(state): State<Arc<LocalWebBundleFormsState>>,
+    headers: HeaderMap,
+    Path((slug, id)): Path<(String, String)>,
+) -> Response {
+    assets_register_page(&state, headers, &slug, &id).await
+}
+
 pub(crate) fn assets_register_page_router(dir: PathBuf, hosts: Vec<(String, String)>) -> Router {
     Router::new()
+        .route(
+            "/holdings/{holding_slug}/services/assets/register",
+            axum::routing::get(assets_register_list_file),
+        )
         .route(
             "/holdings/{holding_slug}/services/assets/register/{asset_id}",
             axum::routing::get(assets_register_file),
@@ -43,6 +63,10 @@ pub(crate) fn assets_register_page_router(dir: PathBuf, hosts: Vec<(String, Stri
         .route(
             "/holdings/{holding_slug}/services/assets/register/{asset_id}/overview",
             axum::routing::get(assets_register_file),
+        )
+        .route(
+            "/holdings/{holding_slug}/services/assets/accounting/{asset_id}",
+            axum::routing::get(assets_accounting_file),
         )
         .route(
             "/holdings/{holding_slug}/@record/services/assets/register/{asset_id}",
@@ -132,9 +156,13 @@ mod tests {
         let dir = test_dir();
         let router = assets_register_page_router(dir.clone(), test_hosts());
         for uri in [
+            "/holdings/acme/services/assets/register",
+            "/holdings/acme/services/assets/register?q=pump&unit=dept-1",
             "/holdings/acme/services/assets/register/ast-1",
             "/holdings/acme/services/assets/register/ast-1/overview",
             "/holdings/acme/services/assets/register/ast-1?x=1",
+            "/holdings/acme/services/assets/accounting/f1",
+            "/holdings/acme/services/assets/accounting/f1?x=1",
             "/holdings/acme/@record/services/assets/register/ast-1",
             "/holdings/acme/@record/services/assets/register/ast-1/overview",
         ] {
@@ -189,11 +217,31 @@ mod tests {
                 vec!["acme.jesadakorn.com"],
             ),
             (
-                "/holdings/acme/services/assets/accounting/f1".to_owned(),
+                "/holdings/acme/@record/services/assets/accounting/f1".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (
-                "/holdings/acme/services/assets/register".to_owned(),
+                "/holdings/acme/services/assets/accounting".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/accounting/f1/overview".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/accounting/f1/".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/@record/services/assets/register".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/register/".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/services/assets/register".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (
@@ -246,6 +294,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let list_response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/holdings/acme/services/assets/register")
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(list_response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let accounting_response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/holdings/acme/services/assets/accounting/f1")
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accounting_response.status(), StatusCode::METHOD_NOT_ALLOWED);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }
