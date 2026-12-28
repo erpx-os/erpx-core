@@ -25,7 +25,6 @@ import { createLegalKnowledgeApplication } from "@erpx/legal-server/application/
 import { createLegalCitationQuery } from "@erpx/legal-server/application/citations";
 import { validateLegalAiCitations, type LegalEvidenceSource } from "@erpx/legal-server/domain/knowledge";
 import type { LegalItem } from "@erpx/legal-server/domain/model";
-import { createNativeLegalClient, nativeLegalConfiguration, nativeLegalFailure, NativeLegalError, type NativeLegalPageContext } from "../../../modules/legal/ui/src/adapters/server/native-legal";
 import { ApiError } from '@erpx/platform-runtime-server/public/http';
 import { ZodError } from 'zod';
 
@@ -259,60 +258,13 @@ it('sends configured development document and central enrollment links separatel
 });
 
 
-const nativeActor: NativeLegalPageContext = {
-  userId: "user", holdingId: "holding", holdingSlug: "acme", companyId: "company",
-  branchId: null, departmentId: null, assignmentId: "assignment", role: "legal_manager",
-  assignmentScope: "holding", scope: {kind: "holding"},
-  authority: {revision: 4, assignmentVersion: 2}, modules: ["legal"],
-  iam: {permissions: ["legal.read", "legal.edit"]},
-};
-const nativeConfig = {
-  privateBaseUrl: "http://127.0.0.1:3199", timeoutMs: 5000,
-  holdings: [{origin: "https://acme.example.test", holdingSlug: "acme", holdingId: "holding"}],
-};
-const nativeHeaders = {get: (name: string) => ({host: "acme.example.test", cookie: "session=value", origin: "https://acme.example.test"})[name] ?? null};
-const nativeContext = {userId: "user", holdingId: "holding", companyId: "company", branchId: null, departmentId: null, assignmentId: "assignment", revision: 4, assignmentVersion: 2, expiresAt: 9007199254740991};
-const nativeRecord = {id: "item", company_id: "company", branch_id: null, department_id: null, kind: "contract", title: "Agreement", description: "", classification: "internal", country: "TH", jurisdiction: "Thailand", language: "th", currency: "THB", timezone: "Asia/Bangkok", priority: "normal", due_date: null, owner_id: "user", created_by: "user", state: "draft", version: 1, created_at: 0, updated_at: 0, data: {}};
-function nativeResponse(data: unknown) {
-  return new Response(JSON.stringify({data, context: nativeContext}), {status: 200, headers: {"content-type": "application/json"}});
-}
-function nativeTransport(response: (method: string, url: URL, headers: Headers, body: string | undefined) => Response = () => nativeResponse({})) {
-  const calls: {method: string; url: URL; headers: Headers; body: string | undefined}[] = [];
-  return {calls, transport: async (method: "GET" | "POST", url: URL, headers: Headers, body: string | undefined) => {
-    calls.push({method, url, headers, body});
-    return response(method, url, headers, body);
-  }};
-}
-
-it('native citation preserves the complete document and law response', async () => {
-  const document = {kind:'document',title:'Matter',name:'document.txt',item_id:'item',document_id:'doc',version:1,checksum:'abc',page:null,page_mapping:false,section:'',text:'Full text',notice:'Review'};
-  const law = {kind:'law',title:'Law',item_id:'rule',document_id:'doc',version:2,checksum:'def',page:1,page_mapping:true,section:'§ 1',text:'Quoted',notice:'Review',asOf:'2026-11-15',href:'/legal?record=rule',originalUrl:'https://example.test/law.pdf#page=1',revision_label:'v2',published_on:'2026-01-01',effective_from:'2026-02-01',effective_until:null,source_url:'https://example.test/law.pdf',sourceId:'law:one',id:'one',excerpt:'Quoted',revision_id:'rev'};
-  const captured = nativeTransport((_method, url) => new Response(JSON.stringify(url.searchParams.get('sourceId')?.startsWith('law:') ? law : document), {status:200,headers:{'content-type':'application/json'}}));
-  const client = createNativeLegalClient(nativeConfig, captured.transport);
-  expect(await client.citation(nativeHeaders,nativeActor,'document:one')).toEqual(document);
-  expect(await client.citation(nativeHeaders,nativeActor,'law:one','2026-11-15')).toEqual(law);
-  expect(captured.calls[1]!.url.pathname).toBe('/api/v1/holdings/acme/legal/citations');
-  expect(captured.calls[1]!.url.searchParams.get('sourceId')).toBe('law:one');
-  expect(captured.calls[1]!.url.searchParams.get('asOf')).toBe('2026-11-15');
-  await client.citation(nativeHeaders,nativeActor,'law:one',['2024-01-01','2024-02-01']);
-  expect(captured.calls[2]!.url.searchParams.get('asOf')).toBe('');
-  const malformed = createNativeLegalClient(nativeConfig,nativeTransport(() => new Response(JSON.stringify({...document,text:42}),{status:200})).transport);
-  await expect(malformed.citation(nativeHeaders,nativeActor,'document:one')).rejects.toMatchObject({code:'NATIVE_LEGAL_RESPONSE_INVALID'});
-  const denied = createNativeLegalClient(nativeConfig,nativeTransport(() => new Response(JSON.stringify({error:{code:'LEGAL_CITATION_UNAVAILABLE',message:'Unavailable'}}),{status:404})).transport);
-  await expect(denied.citation(nativeHeaders,nativeActor,'document:one')).rejects.toMatchObject({code:'LEGAL_CITATION_UNAVAILABLE',status:404});
+it('retires the TS native-legal adapter; the Dioxus legal surface owns the transport', async () => {
+  const { existsSync } = await import("node:fs");
+  expect(existsSync(new URL("../../../modules/legal/ui/src/adapters/server/native-legal.ts", import.meta.url))).toBe(false);
+  expect(existsSync(new URL("../../../apps/legal", import.meta.url))).toBe(false);
+  expect(existsSync(new URL("../../../products/legal/ui/src/lib.rs", import.meta.url))).toBe(true);
 });
 
-it('native citation transports opaque document IDs without a synthetic size or asOf bound', async () => {
-  const document = {kind:'document',title:'Matter',name:'document.txt',item_id:'item',document_id:'doc',version:1,checksum:'abc',page:null,page_mapping:false,section:'',text:'Full text',notice:'Review'};
-  const captured = nativeTransport(() => new Response(JSON.stringify(document), {status:200,headers:{'content-type':'application/json'}}));
-  const client = createNativeLegalClient(nativeConfig, captured.transport);
-  for (const id of ['เอกสาร'.repeat(40), '.', '..', 'document:a/b%2Fc']) {
-    await expect(client.citation(nativeHeaders,nativeActor,id,'x'.repeat(300))).resolves.toEqual(document);
-    const url = captured.calls.at(-1)!.url;
-    expect(url.searchParams.get('sourceId')).toBe(id);
-    expect(url.searchParams.has('asOf')).toBe(false);
-  }
-});
 
 it('legacy law citation validates the complete UTF-16 ID after its exact date', async () => {
   const seen: string[] = [];
@@ -334,75 +286,6 @@ it('legacy document citation ignores repeated asOf values', async () => {
 });
 
 
-
-it("native Legal accepts a bounded contributor Holding port and prefers the forwarded host", async () => {
-  const contributorConfig = {...nativeConfig, holdings: [{...nativeConfig.holdings[0], origin: "https://acme.example.test:3443"}]};
-  expect(() => nativeLegalConfiguration(JSON.stringify(contributorConfig))).not.toThrow();
-  const captured = nativeTransport(() => nativeResponse({records: [], total: 0, page: 1, counts: [], enabled: true, can_edit: true, can_hold: true, can_release_hold: true, can_share: true}));
-  const client = createNativeLegalClient(contributorConfig, captured.transport);
-  await client.register({get: (name: string) => ({host: "127.0.0.1:3209", "x-forwarded-host": "acme.example.test:3443", cookie: "session=value"})[name] ?? null}, nativeActor, new URLSearchParams());
-  expect(captured.calls[0]!.headers.get("host")).toBe("acme.example.test:3443");
-});
-
-it("native Legal configuration rejects reserved, non-loopback and duplicate targets", () => {
-  expect(() => nativeLegalConfiguration(JSON.stringify({...nativeConfig, privateBaseUrl: "http://127.0.0.1:3101"}))).toThrow(NativeLegalError);
-  expect(() => nativeLegalConfiguration(JSON.stringify({...nativeConfig, privateBaseUrl: "http://192.168.1.1:3199"}))).toThrow(NativeLegalError);
-  expect(() => nativeLegalConfiguration(JSON.stringify({...nativeConfig, holdings: [...nativeConfig.holdings, ...nativeConfig.holdings]}))).toThrow(NativeLegalError);
-  expect(() => nativeLegalConfiguration(JSON.stringify({...nativeConfig, holdings: [{...nativeConfig.holdings[0], origin: "http://acme.example.test"}]}))).toThrow(NativeLegalError);
-});
-
-it("native Legal register forwards the actual session, scope and query and validates the reply", async () => {
-  const captured = nativeTransport(() => nativeResponse({records: [nativeRecord], total: 1, page: 1, counts: [{state: "draft", count: 1}], enabled: true, can_edit: true, can_hold: true, can_release_hold: true, can_share: true}));
-  const client = createNativeLegalClient(nativeConfig, captured.transport);
-  const register = await client.register(nativeHeaders, nativeActor, new URLSearchParams({kind: "contract", page: "2"}));
-  expect(register).toMatchObject({total: 1, page: 1, records: [{id: "item"}], enabled: true});
-  const call = captured.calls[0]!;
-  expect(call.method).toBe("GET");
-  expect(call.url.pathname).toBe("/api/v1/holdings/acme/legal/records");
-  expect(call.url.searchParams.get("kind")).toBe("contract");
-  expect(call.url.searchParams.get("page")).toBe("2");
-  expect(call.headers.get("host")).toBe("acme.example.test");
-  expect(call.headers.get("cookie")).toBe("session=value");
-  expect(call.headers.get("x-erpx-context-company")).toBe("company");
-  expect(call.headers.get("x-erpx-context-revision")).toBe("4");
-});
-
-it("native Legal rejects malformed, over-broad and foreign-context replies", async () => {
-  const malformed = createNativeLegalClient(nativeConfig, nativeTransport(() => nativeResponse({records: [{...nativeRecord, extra: true}], total: 1, page: 1, counts: [], enabled: true, can_edit: true, can_hold: true, can_release_hold: true, can_share: true})).transport);
-  await expect(malformed.register(nativeHeaders, nativeActor, new URLSearchParams())).rejects.toMatchObject({code: "NATIVE_LEGAL_RESPONSE_INVALID"});
-  const foreign = createNativeLegalClient(nativeConfig, nativeTransport(() => new Response(JSON.stringify({data: {}, context: {...nativeContext, companyId: "foreign"}}), {status: 200})).transport);
-  await expect(foreign.register(nativeHeaders, nativeActor, new URLSearchParams())).rejects.toMatchObject({code: "NATIVE_LEGAL_RESPONSE_INVALID"});
-  const missingAuthority = createNativeLegalClient(nativeConfig, nativeTransport().transport);
-  await expect(missingAuthority.register(nativeHeaders, {...nativeActor, authority: undefined}, new URLSearchParams())).rejects.toMatchObject({code: "NATIVE_LEGAL_CONTEXT_CHANGED"});
-});
-
-it("native Legal command requires the exact origin and key and returns the persisted receipt", async () => {
-  const captured = nativeTransport(() => nativeResponse({id: "item", version: 2, state: "draft", documentId: "doc"}));
-  const client = createNativeLegalClient(nativeConfig, captured.transport);
-  await expect(client.command({get: () => "acme.example.test"}, nativeActor, {action: "document", id: "item"}, "legal-command-key-0001")).rejects.toMatchObject({code: "NATIVE_LEGAL_REQUEST_INVALID"});
-  const result = await client.command(nativeHeaders, nativeActor, {action: "document", id: "item"}, "legal-command-key-0001");
-  expect(result).toEqual({id: "item", version: 2, state: "draft", documentId: "doc"});
-  const call = captured.calls[0]!;
-  expect(call.method).toBe("POST");
-  expect(call.url.pathname).toBe("/api/v1/holdings/acme/legal/commands");
-  expect(call.headers.get("origin")).toBe("https://acme.example.test");
-  expect(call.headers.get("idempotency-key")).toBe("legal-command-key-0001");
-  expect(call.headers.get("content-type")).toBe("application/json");
-  const purchase = nativeTransport(() => nativeResponse({id: "item", version: 2, requestId: "request-finance-0001"}));
-  const purchaseClient = createNativeLegalClient(nativeConfig, purchase.transport);
-  expect(await purchaseClient.command(nativeHeaders, nativeActor, {action: "finance.prepare", id: "item", expectedVersion: 1, summary: "Fictional legal research", estimatedCost: "10.00"}, "legal-purchase-key-0001")).toEqual({id: "item", version: 2, requestId: "request-finance-0001"});
-  const invalid = createNativeLegalClient(nativeConfig, nativeTransport(() => nativeResponse({id: "item", version: 2})).transport);
-  await expect(invalid.command(nativeHeaders, nativeActor, {action: "finance.prepare"}, "legal-purchase-key-0002")).rejects.toMatchObject({code: "NATIVE_LEGAL_RESPONSE_INVALID"});
-});
-
-
-it("native Legal failures retain verified status codes without inventing success", () => {
-  expect(nativeLegalFailure(new NativeLegalError("LEGAL_VERSION_CONFLICT", 409, "changed"))).toMatchObject({status: 409, code: "LEGAL_VERSION_CONFLICT"});
-  expect(nativeLegalFailure(new NativeLegalError("LEGAL_NOT_FOUND", 404, "missing"))).toMatchObject({status: 404, code: "LEGAL_NOT_FOUND"});
-  expect(nativeLegalFailure(new NativeLegalError("NATIVE_LEGAL_RESPONSE_LIMIT"))).toMatchObject({status: 502, code: "NATIVE_LEGAL_RESPONSE_INVALID"});
-  expect(nativeLegalFailure(new NativeLegalError("NATIVE_LEGAL_CONFIGURATION_INVALID"))).toMatchObject({status: 503, code: "NATIVE_LEGAL_UNAVAILABLE"});
-  expect(nativeLegalFailure(new Error("plain"))).toBeUndefined();
-});
 
 it("native Legal reports adapter keeps the exact native response, auth, errors and fails closed", async () => {
   const { legalReports } = await import("@erpx/legal-server/public/legal/reports");

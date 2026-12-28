@@ -2,12 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// idx171 retirement (packet r12w78, rehearsal r13w09): TS handler, portal app
-// shim and package export deleted; native preview router owns the wire.
-// Mirrors the booking shape in
-// tests/unit/pms/native-public-booking-route-gone.test.ts (commit 9ce91db1c9).
-// Active asserts encode decision D-gw(a): gatewayEntries stays [] and the
-// code branches in both gateway runtimes are the pin (retired idx172 shape).
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const routes = [
@@ -23,13 +17,8 @@ describe('portal ticket-file preview routes gone (native-owned)', () => {
     for (const file of routes) expect(existsSync(resolve(root, file)), file).toBe(false);
   });
 
-  it('removes the product package export for the deleted handler', () => {
-    const pkg = JSON.parse(read('products/portal/ui/package.json')) as {
-      exports: Record<string, string>;
-    };
-    expect(pkg.exports).not.toHaveProperty(
-      './routes/api/customer-portal/[holdingSlug]/tickets/[bindingId]/files/[linkId]/content/route',
-    );
+  it('removes the product package for the deleted handler', () => {
+    expect(existsSync(resolve(root, 'products/portal/ui/package.json'))).toBe(false);
   });
 
   it('keeps the native preview router, composition mount/unit and gateway code branches', () => {
@@ -52,26 +41,4 @@ describe('portal ticket-file preview routes gone (native-owned)', () => {
       'portalTicketFilePreviewSlug(actionPath)',
     );
   });
-
-  // D-gw(b) only (booking idx139 style): enable this case only if the lead
-  // flips idx171 with four native-api-paths.json pins plus matching
-  // gatewayEntries instead of the recommended D-gw(a) empty list. Under
-  // D-gw(a) the pin is the code branches asserted above; do not enable.
-  // it('keeps the four paths-file pins for the preview path', () => {
-  //   const gateway = JSON.parse(read('scripts/local/native-api-paths.json')) as {
-  //     platform: { host: string; method: string; path: string }[];
-  //   };
-  //   for (const host of [
-  //     'acme.jesadakorn.com',
-  //     'northstar.jesadakorn.com',
-  //     'admin.jesadakorn.com',
-  //     'ezze-dev.jesadakorn.com',
-  //   ]) {
-  //     expect(gateway.platform).toContainEqual({
-  //       host,
-  //       method: 'GET',
-  //       path: '/api/customer-portal/{holdingSlug}/tickets/{bindingId}/files/{linkId}/content',
-  //     });
-  //   }
-  // });
 });

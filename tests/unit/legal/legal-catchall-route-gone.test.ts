@@ -339,25 +339,23 @@ describe('legal catch-all composition and gateway pins today', () => {
 });
 
 describe('legal catch-all TS handler deleted', () => {
-  it('has no holdings handler, app re-export, lib gate, or css source', () => {
+  it('has no holdings handler, app re-export, lib gate, or adapter source', () => {
     for (const file of [
       HOLDINGS_HANDLER,
       HOLDINGS_REEXPORT,
       'modules/legal/ui/src/lib/native-legal.ts',
+      'apps/legal/src/app/globals.css',
+      'apps/legal',
     ]) {
       expect(existsSync(resolve(root, file)), file).toBe(false);
     }
     expect(existsSync(resolve(root, PORTAL_HANDLER)), PORTAL_HANDLER).toBe(
       false,
     );
-    expect(read('apps/legal/src/app/globals.css')).not.toContain(
-      '[holdingSlug]/legal/[[...path]]/route.ts',
-    );
     const pkg = JSON.parse(read('modules/legal/ui/package.json')) as {
       exports?: Record<string, string>;
     };
     expect(pkg.exports).not.toHaveProperty('./lib/native-legal');
-    // Retained TS adapters stay (server-side transport + presenters).
     expect(
       existsSync(
         resolve(
@@ -365,7 +363,8 @@ describe('legal catch-all TS handler deleted', () => {
           'modules/legal/ui/src/adapters/server/native-legal.ts',
         ),
       ),
-    ).toBe(true);
+    ).toBe(false);
+    expect(existsSync(resolve(root, 'products/legal/ui/src/lib.rs'))).toBe(true);
   });
 
   it('keeps retained TS source preservation and settings/create/update', () => {

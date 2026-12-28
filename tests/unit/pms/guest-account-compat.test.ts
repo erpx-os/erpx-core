@@ -56,7 +56,6 @@ it("replays a historical receipt after the migration changes context revision, w
 import {createElement,isValidElement,type ComponentProps,type ReactNode} from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import NextLink from 'next/link';
-import BookingDirectory from '@erpx/product-booking-ui/routes/book/[holdingSlug]/page';
 import FrontCompanyPicker from '@erpx/platform-workplace/routes/front-access/page';
 import {FrontError} from '@erpx/platform-front/components/front-error';
 import {MainContent} from '@erpx/platform-ui/components/main';
@@ -91,13 +90,13 @@ function observeLocalLinks(owner:string,paths:string[]){
  // original Next default). Every observed URL is local; neither is an SSO GET.
  console.info('LOCAL_OWNER_LINK_DEFAULTS',JSON.stringify({owner,links:links.map(link=>({href:link.href,prefetch:link.prefetch??'Next default'}))}));
 }
-it('renders the actual Booking directory from one original catalog read with two published local hotel destinations',async()=>{
- const node=await BookingDirectory({params:Promise.resolve({holdingSlug:'acme'}),searchParams:Promise.resolve({})}),html=renderToStaticMarkup(localProductSurface('booking',node));
- expect(html).toContain('Original north hotel');expect(html).toContain('Original south hotel');
- expect(html).toContain('href="/book/acme/hotel-north"');expect(html).toContain('href="/book/acme/hotel-south"');
- expect(localOwners.catalog.mock.calls).toHaveLength(1);expect(localOwners.catalog.mock.calls[0][1]).toBe('acme');expect(localOwners.catalog.mock.calls[0][0].get('cookie')).toBeNull();
- expect(localOwners.session).not.toHaveBeenCalled();expect(localOwners.choices).not.toHaveBeenCalled();
- observeLocalLinks('Booking directory',['/book/acme/hotel-north','/book/acme/hotel-south']);
+it('retires the TypeScript Booking directory page; the Dioxus booking crate and launcher standalone entry remain',async()=>{
+ const {existsSync,readFileSync}=await import('node:fs'),{resolve}=await import('node:path'),root=resolve(__dirname,'../../..');
+ for(const retired of ['products/booking/ui/src/routes/book/[holdingSlug]/page.tsx','products/booking/ui/src/routes/book/[holdingSlug]/[propertyId]/page.tsx','apps/booking/src/app/book/[holdingSlug]/page.tsx','products/booking/ui/package.json'])
+  expect(existsSync(resolve(root,retired)),retired).toBe(false);
+ expect(existsSync(resolve(root,'products/booking/ui/src/lib.rs'))).toBe(true);
+ expect(readFileSync(resolve(root,'apps/launcher/src/booking.rs'),'utf8')).toContain('pub fn BookingStandalone');
+ expect(localOwners.catalog).not.toHaveBeenCalled();expect(localOwners.session).not.toHaveBeenCalled();expect(localOwners.choices).not.toHaveBeenCalled();
 });
 it('renders actual Front Company choices from the current account and original scoped choice reader without auto-selecting a role',async()=>{
  const node=await FrontCompanyPicker({searchParams:Promise.resolve({choose:'1'})}),html=renderToStaticMarkup(localProductSurface('pms',node));

@@ -2,11 +2,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-// Landed with the idx174 deletion commit (post-pin gateway smoke):
-// the TS customer-portal transport handler is gone; native Rust
-// portal_http owns GET+POST /api/customer-portal/{holding_slug}.
-// Href audit: the projection emits no href/*Href/*_href keys, so the
-// retired canonicalDestinationLinks wrap was a no-op on this payload.
 const root = resolve(__dirname, '../../..');
 const read = (path: string) => readFileSync(resolve(root, path), 'utf8');
 const gone = [
@@ -19,11 +14,8 @@ describe('customer-portal route gone (native-owned)', () => {
     for (const file of gone) expect(existsSync(resolve(root, file)), file).toBe(false);
   });
 
-  it('removes the portal-ui package export for the handler', () => {
-    const pkg = JSON.parse(read('products/portal/ui/package.json')) as {
-      exports: Record<string, string>;
-    };
-    expect(pkg.exports).not.toHaveProperty('./routes/api/customer-portal/[holdingSlug]/route');
+  it('removes the portal-ui package for the handler', () => {
+    expect(existsSync(resolve(root, 'products/portal/ui/package.json'))).toBe(false);
   });
 
   it('keeps the native router, composition mount and gateway pins', () => {
@@ -45,7 +37,9 @@ describe('customer-portal route gone (native-owned)', () => {
   });
 
   it('keeps retained boundaries intact', () => {
-    expect(existsSync(resolve(root, 'products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx'))).toBe(true);
+    expect(existsSync(resolve(root, 'products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx'))).toBe(false);
+    expect(existsSync(resolve(root, 'products/portal/ui-dioxus/src/lib.rs'))).toBe(true);
+    expect(read('apps/launcher/src/customer.rs')).toContain('pub fn CustomerStandalone');
     expect(read('platform/composition/src/private_development_api.rs')).toContain('customer_portal_targets');
   });
 });
