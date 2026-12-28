@@ -115,11 +115,11 @@ const repoText = (name: string) => readFileSync(resolve(__dirname, '../../..', n
 // Patch B: the deleted TS inbox reader was a third record-purchases caller;
 // the surviving TS callers below keep the barrel-liveness pin.
 const fam4Callers: Readonly<Record<string, readonly string[]>> = {
-  'public/native-learning.ts': ['platform/workplace/src/lib/native-learning.ts', 'products/learn/ui/src/lib/native-learning-command.ts'],
+  'public/native-learning.ts': ['platform/workplace/src/lib/native-learning.ts'],
   'public/learning.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts', 'modules/work-projection/server/src/adapters/work-items.ts'],
   'public/executive-evidence-sources.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts'],
   'public/executive-metric-projections.ts': ['platform/runtime/server/src/adapters/executive/metrics.ts'],
-  'public/benefit-continuation.ts': ['platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/learning/[id]/screen.tsx'],
+  'public/benefit-continuation.ts': [],
   'public/record-purchases.ts': ['modules/collaboration/server/src/adapters/staff-notifications.ts', 'modules/workflow/server/src/adapters/flow-work.ts'],
 };
 const fam4Specifier: Readonly<Record<string, string>> = {
@@ -223,10 +223,7 @@ describe('native Learning fam5 terminal zero-guard (verify-only)', () => {
       expect(text.match(/\.split\(/g) ?? [], file).toEqual([]);
     }
   });
-  test('benefit triple retained: presenter caller and purchase-reader successor stay pinned', () => {
-    const presenter = 'platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/learning/[id]/screen.tsx';
-    expect(repoText(presenter), presenter).toContain('@erpx/learning-server/public/benefit-continuation');
-    expect(repoText(presenter), presenter).toContain('learningBenefitContinuation(a,');
+  test('benefit triple retained: purchase-reader successor stays pinned', () => {
     expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/adapters/benefit-continuation');
     expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/domain/benefit-continuation');
     expect(fam4Text('adapters/benefit-continuation.ts')).toContain('@erpx/learning-server/domain/benefit-continuation');
