@@ -2610,10 +2610,6 @@
 @source "../../../../modules/projects/server/src/public/task-purchases.ts";
 @source "../../../../modules/projects/ui/src/adapters/server/next-native-project-handoffs.ts";
 @source "../../../../modules/projects/ui/src/adapters/server/next-native-project-wbs.ts";
-@source "../../../../modules/projects/ui/src/components/project-editor-boundary.tsx";
-@source "../../../../modules/projects/ui/src/components/purchase-context.tsx";
-@source "../../../../modules/projects/ui/src/components/task-source-record-backdrop.tsx";
-@source "../../../../modules/projects/ui/src/components/use-project-editor-command.ts";
 @source "../../../../modules/projects/ui/src/lib/project-editor-command.ts";
 @source "../../../../modules/projects/ui/src/lib/purchase-controls.ts";
 @source "../../../../modules/projects/ui/src/public/native-project-handoffs.ts";
@@ -3443,8 +3439,6 @@
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/routine-templates/[id]/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/routine-templates/routine-read-request.ts";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/routine-templates/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/[id]/screen.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/new/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/staff-tasks/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/tasks/people_payroll/[id]/screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/work/create.tsx";
@@ -3496,8 +3490,6 @@
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/projects-routines/operations/[id]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/projects-routines/routines/[id]/[recordSection]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/projects-routines/routines/[id]/page.tsx";
-@source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/projects-routines/tasks/[id]/[recordSection]/page.tsx";
-@source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/projects-routines/tasks/[id]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/tasks/people_payroll/[id]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/work/department-approvals/[kind]/[id]/[recordSection]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/@record/work/routing/[kind]/[id]/[recordSection]/page.tsx";
@@ -3538,9 +3530,6 @@
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/routines/[id]/[recordSection]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/routines/[id]/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/routines/page.tsx";
-@source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]/page.tsx";
-@source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/tasks/[id]/page.tsx";
-@source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/tasks/new/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/projects-routines/tasks/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/requests/page.tsx";
 @source "../../../../products/apps/ui/src/routes/holdings/[holdingSlug]/staff-tasks/page.tsx";
