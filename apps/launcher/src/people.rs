@@ -472,6 +472,10 @@ fn evaluation_cycles_query_ok(raw: &str) -> bool {
     record_section_query_ok(raw, &["overview"])
 }
 
+fn evaluation_graph_query_ok(raw: &str) -> bool {
+    record_section_query_ok(raw, &["overview"])
+}
+
 fn move_review_ok(kind: &str, id: &str, target_kind: &str, target_id: &str) -> bool {
     id_ok(kind)
         && id_ok(id)
@@ -1195,6 +1199,10 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if cycles != Entry::Nav {
             return cycles;
         }
+        let graph = entry_for_holding_evaluation_graph(path, slug, &raw);
+        if graph != Entry::Nav {
+            return graph;
+        }
         let review = entry_for_holding_move_review(path, slug, &raw);
         if review != Entry::Nav {
             return review;
@@ -1866,6 +1874,32 @@ fn entry_for_holding_evaluation_cycles(path: &str, slug: &str, raw: &str) -> Ent
         return Entry::Unavailable;
     }
     Entry::List(Screen::EvaluationCycles)
+}
+
+fn entry_for_holding_evaluation_graph(path: &str, slug: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let org = parts
+        .iter()
+        .rposition(|part| *part == "people-organization");
+    let Some(org) = org.filter(|org| *org >= 3) else {
+        return Entry::Nav;
+    };
+    if parts.get(org + 1) != Some(&"people")
+        || parts.get(org + 2) != Some(&"evaluation")
+        || parts.get(org + 3) != Some(&"graph")
+    {
+        return Entry::Nav;
+    }
+    if parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if !roster_scope_ok(&parts[3..org]) {
+        return Entry::Unavailable;
+    }
+    if parts.len() != org + 4 || !evaluation_graph_query_ok(raw) {
+        return Entry::Unavailable;
+    }
+    Entry::List(Screen::EvaluationGraph)
 }
 
 fn entry_for_holding_move_review(path: &str, slug: &str, raw: &str) -> Entry {
@@ -3993,7 +4027,7 @@ mod tests {
         PersonPage, Run, RunPage, Screen, benefit_plan_section, benefit_plan_section_ok,
         benefit_plan_segment_id, benefit_query_ok, benefit_segment_id,
         benefit_section, benefit_section_ok, clean_id,
-        clearance_query_ok, drafts_query_ok, entry_for, evaluation_cycles_query_ok, follow, gate,
+        clearance_query_ok, drafts_query_ok, entry_for, evaluation_cycles_query_ok, evaluation_graph_query_ok, follow, gate,
         hire_handoff_query_ok, hr_settings_query_ok, id_ok,
         leave_query_ok, level_query_ok, level_section_ok, level_segment_id, lifecycle_query_ok,
         overtime_query_ok,
@@ -4292,7 +4326,7 @@ mod tests {
         assert!(production.contains("fn clearance_query_ok(raw: &str) -> bool"));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            23
+            24
         );
         assert!(production.contains("Entry::List(Screen::Clearances)"));
         assert!(production.contains("ClearanceRecord(port.0, slug, id)"));
@@ -7057,7 +7091,6 @@ mod tests {
             "/holdings/acme/people-organization/people/roster",
             "/holdings/acme/people-organization/people/users-access",
             "/holdings/acme/people-organization/talent/app-1/overview",
-            "/holdings/other/people-organization/people/evaluation/graph",
             "/holdings/acme/people-organization/benefits",
             "/people/acme/person/person-1",
         ] {
@@ -7120,6 +7153,183 @@ mod tests {
         assert!(mount.contains(".with_context_user(user_id)"));
     }
 
+    #[test]
+    fn holding_evaluation_graph_route_opens_typed_graph_screen_and_fails_closed() {
+        assert_eq!(Screen::EvaluationGraph.key(), "people-evaluation-graph");
+        assert_eq!(Screen::EvaluationGraph.label(), "Evaluation graph");
+        assert_ne!(Screen::EvaluationGraph.key(), Screen::EvaluationCycles.key());
+        assert_ne!(Screen::EvaluationGraph.label(), Screen::EvaluationCycles.label());
+        assert_ne!(Screen::EvaluationGraph.key(), Screen::People.key());
+        assert_ne!(Screen::EvaluationGraph.key(), Screen::Roster.key());
+        let graph = entry_for(
+            "acme",
+            Some("/holdings/acme/people-organization/people/evaluation/graph".to_owned()),
+        );
+        assert_eq!(graph, Entry::List(Screen::EvaluationGraph));
+        let pane = entry_for(
+            "acme",
+            Some("/holdings/acme/@record/people-organization/people/evaluation/graph".to_owned()),
+        );
+        assert_eq!(pane, Entry::List(Screen::EvaluationGraph));
+        assert_eq!(follow(&graph, &pane), None);
+        assert_eq!(follow(&pane, &graph), None);
+        for raw in [
+            "/holdings/acme/branches/main/people-organization/people/evaluation/graph",
+            "/holdings/acme/departments/ops/people-organization/people/evaluation/graph",
+            "/holdings/acme/branches/main/departments/ops/people-organization/people/evaluation/graph",
+            "/holdings/acme/branches/main/@record/people-organization/people/evaluation/graph",
+            "/holdings/acme/departments/ops/@record/people-organization/people/evaluation/graph?recordSection=overview",
+        ] {
+            let scoped = entry_for("acme", Some(raw.to_owned()));
+            assert_eq!(scoped, Entry::List(Screen::EvaluationGraph), "{raw}");
+            assert_eq!(follow(&graph, &scoped), None, "{raw}");
+            assert_eq!(follow(&scoped, &graph), None, "{raw}");
+        }
+        assert_eq!(
+            follow(&Entry::Nav, &graph),
+            Some((Screen::EvaluationGraph, None))
+        );
+        assert_eq!(follow(&graph, &graph), None);
+        assert_eq!(
+            follow(&Entry::List(Screen::EvaluationCycles), &graph),
+            Some((Screen::EvaluationGraph, None))
+        );
+        assert_eq!(
+            follow(&graph, &Entry::List(Screen::EvaluationCycles)),
+            Some((Screen::EvaluationCycles, None))
+        );
+        let root = entry_for("acme", Some("/people/acme".to_owned()));
+        assert_eq!(follow(&graph, &root), Some((Screen::Home, None)));
+        for raw in [
+            "/holdings/acme/people-organization/people/evaluation/graph?view=graph",
+            "/holdings/acme/people-organization/people/evaluation/graph?view=table",
+            "/holdings/acme/people-organization/people/evaluation/graph?view=graph&year=2026",
+            "/holdings/acme/people-organization/people/evaluation/graph?recordSection=overview",
+            "/holdings/acme/people-organization/people/evaluation/graph?%72ecordSection=%6fverview",
+            "/holdings/acme/@record/people-organization/people/evaluation/graph?section=overview#top",
+            "/holdings/acme/people-organization/people/evaluation/graph?tab=pay",
+        ] {
+            assert!(evaluation_graph_query_ok(raw), "{raw}");
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::List(Screen::EvaluationGraph),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/people-organization/people/evaluation/graph",
+            "/holdings/other/@record/people-organization/people/evaluation/graph",
+            "/holdings/ACME/people-organization/people/evaluation/graph",
+            "/holdings/acme/people-organization/people/evaluation/graph/",
+            "/holdings/acme/people-organization/people/evaluation/graph/extra",
+            "/holdings/acme/@record/people-organization/people/evaluation/graph/extra",
+            "/holdings/acme/people-organization/people/evaluation/graph?recordSection=history",
+            "/holdings/acme/people-organization/people/evaluation/graph?%72ecordSection=history",
+            "/holdings/acme/people-organization/people/evaluation/graph?section=%68istory",
+            "/holdings/acme/people-organization/people/evaluation/graph?recordSection=%zz",
+            "/holdings/acme/people-organization/people/evaluation/graph?section=",
+            "/holdings/acme/people-organization/people/evaluation/graph?recordSection=overview&section=overview",
+            "/holdings/acme/@record/people-organization/people/evaluation/graph?recordSection=history",
+            "/holdings/other/branches/main/people-organization/people/evaluation/graph",
+            "/holdings/ACME/branches/main/people-organization/people/evaluation/graph",
+            "/holdings/acme/branches//people-organization/people/evaluation/graph",
+            "/holdings/acme/branches/main%2Fevil/people-organization/people/evaluation/graph",
+            "/holdings/acme/departments/ops/branches/main/people-organization/people/evaluation/graph",
+            "/holdings/acme/branches/main/branches/other/people-organization/people/evaluation/graph",
+            "/holdings/acme/foo/main/people-organization/people/evaluation/graph",
+            "/holdings/acme/branches/../people-organization/people/evaluation/graph",
+            "/holdings/acme/branches/main/people-organization/people/evaluation/graph?recordSection=history",
+            "/holdings/acme/branches/main/people-organization/people/evaluation/graph/extra",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert!(!evaluation_graph_query_ok(
+            "/holdings/acme/people-organization/people/evaluation/graph?recordSection=history"
+        ));
+        for raw in [
+            "/holdings/acme/people-organization/people/evaluation",
+            "/holdings/acme/people-organization/people/evaluation/table",
+            "/holdings/acme/people-organization/people/evaluation/criteria",
+            "/holdings/acme/people-organization/people/evaluation/individual",
+            "/holdings/acme/people-organization/people/evaluation/graphx",
+            "/holdings/acme/people-organization/people/evaluation/cyclesx",
+            "/holdings/acme/people-organization/people/roster",
+            "/holdings/acme/people-organization/people/users-access",
+            "/holdings/acme/people-organization/talent/app-1/overview",
+            "/holdings/acme/people-organization/benefits",
+            "/people/acme/person/person-1",
+        ] {
+            assert_ne!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/people-organization/people/evaluation/cycles".to_owned())
+            ),
+            Entry::List(Screen::EvaluationCycles)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/people-organization/people/roster".to_owned())
+            ),
+            Entry::List(Screen::Roster)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/people-organization/people/users-access".to_owned())
+            ),
+            Entry::List(Screen::AccessLanding)
+        );
+        let foreign = entry_for(
+            "acme",
+            Some("/holdings/other/people-organization/people/evaluation/graph".to_owned()),
+        );
+        assert_eq!(foreign, Entry::Unavailable);
+        assert_eq!(follow(&graph, &foreign), None);
+        assert_eq!(
+            follow(&foreign, &graph),
+            Some((Screen::EvaluationGraph, None))
+        );
+        assert_eq!(follow(&graph, &Entry::Unavailable), None);
+        let source = include_str!("people.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("fn evaluation_graph_query_ok(raw: &str) -> bool"));
+        assert!(production.contains("fn entry_for_holding_evaluation_graph(path: &str, slug: &str, raw: &str) -> Entry"));
+        assert!(production.contains("entry_for_holding_evaluation_graph(path, slug, &raw)"));
+        assert_eq!(production.matches("Entry::List(Screen::EvaluationGraph)").count(), 1);
+        assert!(production.contains("EvaluationGraph(port.0, slug)"));
+        assert_eq!(production.matches("EvaluationGraph(port.0, slug)").count(), 1);
+        assert_eq!(
+            production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
+            24
+        );
+        assert!(production.contains("people-evaluation-graph"));
+        assert!(production.contains("\"Evaluation graph\""));
+        assert!(production.contains("\"graph\""));
+        let start = source.find("pub fn PeopleStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount.find("HttpPeoplePort::new").expect("port");
+        let entry_at = mount
+            .find("entry_for(&stand.slug, raw_route(&stand.slug))")
+            .expect("entry");
+        let graph_at = mount.find("EvaluationGraphView").expect("graph view");
+        assert!(gate_at < port_at && port_at < entry_at && entry_at < graph_at);
+        assert!(mount.contains("resolve_context(held_context, fallback, denied)"));
+        assert!(mount.contains(".with_context(context)"));
+        assert!(mount.contains(".with_context_user(user_id)"));
+    }
     #[test]
     fn holding_move_review_route_opens_typed_screen_and_fails_closed() {
         assert_eq!(Screen::MoveReview.key(), "people-move-review");
@@ -7314,7 +7524,7 @@ mod tests {
         assert!(production.contains("\"review\""));
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            23
+            24
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];
@@ -7547,7 +7757,7 @@ mod tests {
         );
         assert_eq!(
             production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
-            23
+            24
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
         let mount = &source[start..tests_at];

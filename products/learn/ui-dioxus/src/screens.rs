@@ -7023,6 +7023,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let cert_from_now = cert_from_text.read().clone();
     let cert_until_now = cert_until_text.read().clone();
     let refresh_both = Callback::new(move |_: ()| {
+        queue_cursor.set(None);
+        queue_seen.set(Vec::<Assignment>::new());
+        queue_seen_key.set(String::new());
         let mut r = record;
         r.restart();
         let mut l = list;
@@ -7138,6 +7141,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         retry: retry_write,
         dismiss: {
             let write_for_dismiss = write;
+            let record_for_dismiss = record;
+            let list_for_dismiss = list;
+            let queue_for_dismiss = queue;
             Callback::new(move |_: ()| {
                 draft.set(None);
                 reason.set(String::new());
@@ -7146,8 +7152,17 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                 attach_text.set(String::new());
                 cert_from_text.set(String::new());
                 cert_until_text.set(String::new());
-                let mut r = write_for_dismiss;
+                queue_cursor.set(None);
+                queue_seen.set(Vec::<Assignment>::new());
+                queue_seen_key.set(String::new());
+                let mut r = record_for_dismiss;
                 r.restart();
+                let mut l = list_for_dismiss;
+                l.restart();
+                let mut q = queue_for_dismiss;
+                q.restart();
+                let mut w = write_for_dismiss;
+                w.restart();
             })
         },
     };
