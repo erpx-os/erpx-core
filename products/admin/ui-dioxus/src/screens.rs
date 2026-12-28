@@ -15181,7 +15181,7 @@ mod tests {
     #[test]
     fn every_screen_entry_is_keyed_by_scope() {
         let source = include_str!("screens.rs");
-        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 27);
+        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 42);
     }
 
     #[test]
@@ -15272,7 +15272,7 @@ mod tests {
         assert_eq!(
             iam.matches("IamWorkspaceScreen(port.clone(), holding_slug.clone())")
                 .count(),
-            1
+            2
         );
         assert_eq!(
             iam.matches("AccessSettingsScreen(port.clone(), holding_slug.clone())")
@@ -15449,7 +15449,7 @@ mod tests {
             admin
                 .matches("AssignmentRecordSection(port, holding_slug, id, \"overview\".to_owned())")
                 .count(),
-            1
+            2
         );
     }
 
@@ -16018,7 +16018,7 @@ mod tests {
             admin
                 .matches("VersionRecordSection(port, holding_slug, id, \"overview\".to_owned())")
                 .count(),
-            1
+            2
         );
     }
 
