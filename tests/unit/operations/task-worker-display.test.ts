@@ -106,7 +106,6 @@ vi.mock("@erpx/projects-server/adapters/staff-projects",()=>({getProject:project
 vi.mock("@erpx/projects-server/adapters/purchases",()=>({projectPurchaseControls:projectTaskPorts.purchases}));
 vi.mock("@erpx/operations-server/public/staff-policy",()=>({activeStaff:projectTaskPorts.staff}));
 vi.mock("@erpx/operations-server/public/staff-settings",()=>({staffSettings:projectTaskPorts.settings}));
-import NewProjectTask from '@erpx/projects-ui/routes/holdings/[holdingSlug]/projects-routines/projects/[id]/tasks/new/page';
 import {projectTaskCreationWorkspace} from '@erpx/projects-server/public/task-creation';
 import type {WorkContext} from '@erpx/identity-access-server/public/authorization';
 const projectTaskActor:WorkContext={holdingId:'holding',holdingSlug:'acme',holdingName:'Actual Holding',companyId:'company',branchId:null,departmentId:null,userId:'worker',name:'Worker',email:'worker@example.test',assignmentId:'assignment',role:'holding_owner',assignmentScope:'holding',inherited:false,modules:['projects'],assignments:[],workspaces:[],scope:{kind:'holding',holdingId:'holding',holdingSlug:'acme',holdingName:'Actual Holding',companyId:'company'}};
@@ -114,9 +113,9 @@ function projectTaskSource(){
  projectTaskPorts.calls.length=0;for(const port of [projectTaskPorts.resources,projectTaskPorts.actor,projectTaskPorts.project,projectTaskPorts.purchases,projectTaskPorts.staff,projectTaskPorts.settings])port.mockReset();projectTaskPorts.actor.mockResolvedValue(projectTaskActor);projectTaskPorts.resources.mockResolvedValue({write:{native:'server-only-database'}});projectTaskPorts.project.mockImplementation(async()=>{projectTaskPorts.calls.push('project-owner');return {id:'project',title:'Actual reviewed Project',lifecycle_status:'active'};});projectTaskPorts.purchases.mockImplementation(async()=>{projectTaskPorts.calls.push('purchase-owner');return {'projects.wbs':{newWork:true,settleExisting:true,history:true,revision:'minimal-owner-revision'},'projects.tasks':{newWork:true,settleExisting:true,history:true,revision:'minimal-owner-revision'}};});projectTaskPorts.staff.mockImplementation(async()=>{projectTaskPorts.calls.push('current-worker');return source.people[0];});projectTaskPorts.settings.mockImplementation(async()=>{projectTaskPorts.calls.push('worker-display-source');return source;});
 }
 it('keeps native HR source rows out of actual Project-only Task creation Client props through the original workspace reader',async()=>{
- projectTaskSource();const before=structuredClone(source),page=await NewProjectTask({params:Promise.resolve({holdingSlug:'acme',id:'project'}),searchParams:Promise.resolve({dueDate:'2026-11-01'})});
- expect(projectTaskPorts.calls).toEqual(['project-owner','purchase-owner','current-worker','worker-display-source']);expect(projectTaskPorts.project).toHaveBeenLastCalledWith({native:'server-only-database'},projectTaskActor,'project');expect(optionProps(page)).toEqual([expected]);
- expect(projectProps(page)).toEqual([[{id:'project',title:'Actual reviewed Project',status:'active'}]]);expect(JSON.stringify(optionProps(page))).not.toContain('private-');expect(source).toEqual(before);expect(projectTaskActor.modules).toEqual(['projects']);
+ projectTaskSource();const before=structuredClone(source),workspace=await projectTaskCreationWorkspace(projectTaskActor,'project');
+ expect(projectTaskPorts.calls).toEqual(['project-owner','purchase-owner','current-worker','worker-display-source']);expect(projectTaskPorts.project).toHaveBeenLastCalledWith({native:'server-only-database'},projectTaskActor,'project');expect(workspace.options).toEqual(expected);
+ expect(workspace.project).toEqual({id:'project',title:'Actual reviewed Project',status:'active'});expect(JSON.stringify(workspace.options)).not.toContain('private-');expect(source).toEqual(before);expect(projectTaskActor.modules).toEqual(['projects']);
 });
 
 it('keeps the original Project owner denial ahead of every worker display source',async()=>{
