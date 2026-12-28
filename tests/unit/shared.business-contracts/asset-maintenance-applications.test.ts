@@ -43,30 +43,16 @@ it('sends Asset commands with caller-validated acknowledgement and the exact ori
  await sendAssetCommand("/holdings/test",attempt,send);expect(calls[0]).toEqual(["/api/v1/holdings/test/maintenance/plans",{method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":"original-key"},body:attempt.body},undefined,"caller"]);
 });
 
-it('renders original Assets and Work creation controls disabled for draining purchases without opening add-on work',async()=>{
- const {createElement}=await import("react"),{renderToStaticMarkup}=await import("react-dom/server"),{AssetConsole,MaintenanceConsole}=await import("@erpx/assets-ui/components/asset-maintenance-console"),{MaintenancePreventiveConsole}=await import("@erpx/maintenance-ui/components/maintenance-preventive-console"),draining={newWork:false,settleExisting:true,history:true,revision:"retained"},purchases={"assets.register":draining,"assets.maintenance":draining,"assets.preventive":draining};
- const assets={items:[],people:[],nodes:[],financeAssets:[],canLinkFinance:false,canCreate:true,actorId:"owner",purchases},work={items:[],assets:[],people:[],nodes:[],canCreate:true,purchases};
- for(const [markup,label] of [[renderToStaticMarkup(createElement(AssetConsole,{base:"/holdings/test",data:assets})),"Register asset"],[renderToStaticMarkup(createElement(MaintenanceConsole,{base:"/holdings/test",data:work})),"Open work order"],[renderToStaticMarkup(createElement(MaintenancePreventiveConsole,{base:"/holdings/test",data:work})),"Create preventive plan"]])expect(markup).toMatch(new RegExp('disabled=""[^>]*>'+label));
- expect(renderToStaticMarkup(createElement(AssetConsole,{base:"/holdings/test",data:{...assets,canCreate:false}}))).not.toContain("Register asset");
+it('renders preventive creation control disabled for draining purchases without opening add-on work',async()=>{
+ const {createElement}=await import("react"),{renderToStaticMarkup}=await import("react-dom/server"),{MaintenancePreventiveConsole}=await import("@erpx/maintenance-ui/components/maintenance-preventive-console"),draining={newWork:false,settleExisting:true,history:true,revision:"retained"},purchases={"assets.register":draining,"assets.maintenance":draining,"assets.preventive":draining};
+ const work={items:[],assets:[],people:[],nodes:[],canCreate:true,purchases};
+ expect(renderToStaticMarkup(createElement(MaintenancePreventiveConsole,{base:"/holdings/test",data:work}))).toMatch(new RegExp('disabled=""[^>]*>Create preventive plan'));
 });
 
 
-it('offers an explicit current-source retirement review drawer only to its original requester',async()=>{
- const {createElement}=await import('react'),{renderToStaticMarkup}=await import('react-dom/server'),{AssetConsole}=await import('@erpx/assets-ui/components/asset-maintenance-console');
- const detail:NonNullable<Parameters<typeof AssetConsole>[0]['detail']>={items:[asset],people:[],nodes:[],financeAssets:[],canLinkFinance:false,canCreate:true,actorId:'requester',asset:{...asset,version:3,can_review:1},finance:null,history:[{action:'retire-request',actor_id:'requester',version:2},{action:'link-finance',actor_id:'finance-writer',version:3}],maintenance:[],purchases:undefined},render=(value:typeof detail)=>renderToStaticMarkup(createElement(AssetConsole,{base:'/holdings/test',detail:value}));
- expect(render(detail)).toContain('Review updated retirement request');expect(render({...detail,actorId:'another-writer'})).not.toContain('Review updated retirement request');expect(render({...detail,history:[]})).not.toContain('Review updated retirement request');expect(render({...detail,asset:{...detail.asset,lifecycle_status:'retired'}})).not.toContain('Review updated retirement request');expect(render({...detail,asset:{...detail.asset,lifecycle_status:'registered'}})).toContain('Request retirement');
-});
 
 
-it.each(['en','th'] as const)('renders the new retirement review control from the pure current Account language %s',async language=>{
- const {createElement}=await import('react'),{renderToStaticMarkup}=await import('react-dom/server'),{AssetConsole}=await import('@erpx/assets-ui/components/asset-maintenance-console'),{AccountPreferencesContext}=await import('@erpx/identity-access-ui/components/account-preferences-context');
- const detail:NonNullable<Parameters<typeof AssetConsole>[0]['detail']>={items:[asset],people:[],nodes:[],financeAssets:[],canLinkFinance:false,canCreate:true,actorId:'requester',asset:{...asset,version:3,can_review:1},finance:null,history:[{action:'retire-request',actor_id:'requester',version:2},{action:'link-finance',actor_id:'finance-writer',version:3}],maintenance:[],purchases:undefined},state={key:'a'.repeat(64),preference:{language,appearance:'system' as const,version:1},revision:0,pending:false,error:''},render=(value:typeof detail)=>renderToStaticMarkup(createElement(AccountPreferencesContext.Provider,{value:state},createElement(AssetConsole,{base:'/holdings/test',detail:value}))),title=language==='th'?'ทบทวนคำขอเลิกใช้':'Review updated retirement request';
- expect(render(detail)).toContain(title);expect(render({...detail,actorId:'another-writer'})).not.toContain(title);expect(render({...detail,asset:{...detail.asset,lifecycle_status:'retired'}})).not.toContain(title);expect(render({...detail,asset:{...detail.asset,lifecycle_status:'registered'}})).toContain('Request retirement');
-});
 
-it.each(['en','th'] as const)('offers the normal Assets financial preparation handoff from the real register only for its current Finance writer (%s)',async language=>{
- const {createElement}=await import('react'),{renderToStaticMarkup}=await import('react-dom/server'),{AssetConsole}=await import('@erpx/assets-ui/components/asset-maintenance-console'),{AccountPreferencesContext}=await import('@erpx/identity-access-ui/components/account-preferences-context'),data:NonNullable<Parameters<typeof AssetConsole>[0]['data']>={items:[],people:[],nodes:[],financeAssets:[],canCreate:false,canLinkFinance:true,actorId:'owner',purchases:undefined},state={key:'a'.repeat(64),preference:{language,appearance:'system' as const,version:1},revision:0,pending:false,error:''},render=(canLinkFinance:boolean)=>renderToStaticMarkup(createElement(AccountPreferencesContext.Provider,{value:state},createElement(AssetConsole,{base:'/holdings/test',data:{...data,canLinkFinance}}))),html=render(true);expect(html).toContain('href="/holdings/test/services/assets/accounting"');expect(html).toContain(language==='th'?'เตรียมและตรวจสอบการรับรู้หรือจำหน่ายทรัพย์สิน':'Prepare and review asset acquisition or disposal');expect(render(false)).not.toContain('/services/assets/accounting');
-});
 
 // Exact production caller body with real Work context inputs and native delayed
 // JSON. Explicit ports do not simulate React mounting or server authorization.

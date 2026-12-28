@@ -11,7 +11,6 @@
     "./adapters/server/native-maintenance-owned": "./src/adapters/server/native-maintenance-owned.ts",
     "./components/asset-accounting": "./src/components/asset-accounting.tsx",
     "./components/asset-editor": "./src/components/asset-editor.tsx",
-    "./components/asset-maintenance-console": "./src/components/asset-maintenance-console.tsx",
     "./components/use-asset-command": "./src/components/use-asset-command.ts",
     "./lib/accounting-command": "./src/lib/accounting-command.ts",
     "./lib/asset-view": "./src/lib/asset-view.ts",
