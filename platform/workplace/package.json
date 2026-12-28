@@ -373,7 +373,6 @@
     "./routes/holdings/[holdingSlug]/pms/reports/_entry": "./src/routes/holdings/[holdingSlug]/pms/reports/_entry.tsx",
     "./routes/holdings/[holdingSlug]/pms/front-desk/_entry": "./src/routes/holdings/[holdingSlug]/pms/front-desk/_entry.tsx",
     "./routes/holdings/[holdingSlug]/pms/guests/_entry": "./src/routes/holdings/[holdingSlug]/pms/guests/_entry.tsx",
-    "./routes/holdings/[holdingSlug]/knowledge/learning/mine/_screen": "./src/routes/holdings/[holdingSlug]/knowledge/learning/mine/_screen.tsx",
     "./routes/holdings/[holdingSlug]/knowledge/handbook/drafts/_screen": "./src/routes/holdings/[holdingSlug]/knowledge/handbook/drafts/_screen.tsx",
     "./routes/holdings/[holdingSlug]/knowledge/handbook/editors/_screen": "./src/routes/holdings/[holdingSlug]/knowledge/handbook/editors/_screen.tsx",
     "./routes/holdings/[holdingSlug]/knowledge/handbook/published/_screen": "./src/routes/holdings/[holdingSlug]/knowledge/handbook/published/_screen.tsx",
