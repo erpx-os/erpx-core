@@ -18,7 +18,8 @@ use crate::port::{
     CreatedStarter, DecidedAccrual,
     ExpenseCreateInput, ExpensePage, ExpenseRow,
     DecidedBookAdjustment,
-    DecidedBookRule, DecidedDueDraft, DecidedFixedAsset, DecidedFixedDisposal, DecidedPayment,
+    DecidedBookRule, DecidedDueDraft, DecidedExpense, DecidedFixedAsset, DecidedFixedDisposal,
+    DecidedPayment,
     DecidedYearClosing, DimensionCreateInput,
     DecidedAccountingProfile, DimensionValueInput, DueDraft, DueDraftPage, DueDraftScheduleInput,
     EditedJournal, DepreciatedFixedAsset, FinancialReport, FixedAsset, FixedAssetActivateInput,
@@ -88,7 +89,8 @@ use crate::port::{
     validate_calc_decision,
     group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
-    validate_expense_create, validate_payment_allocate, validate_payment_create, validate_payment_reverse,
+    expense_decide_key, validate_expense_create, validate_payment_allocate, validate_payment_create,
+    validate_payment_reverse,
     validate_starter_create,
     collection_decision_key,
     collection_prepare_key, collection_revise_key,
@@ -20934,6 +20936,319 @@ pub fn expense_total_text(row: &ExpenseRow) -> String {
         .unwrap_or_else(|| "—".to_owned())
 }
 
+pub fn can_decide_expense(row: &ExpenseRow) -> bool {
+    row.can_decide && (1..=9_007_199_254_740_990).contains(&row.version)
+}
+
+pub fn expense_decide_denied_note(row: &ExpenseRow) -> Option<String> {
+    if row.can_decide && row.version < 1 {
+        Some(
+            "This expense is at your decision step, but its loaded version is missing \u{2014} reload the expense before deciding."
+                .to_owned(),
+        )
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseDecideDraft {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub approve: bool,
+}
+
+pub fn build_expense_decide(
+    row: &ExpenseRow,
+    reason: &str,
+    approve: bool,
+) -> Result<ExpenseDecideDraft, String> {
+    if !can_decide_expense(row) {
+        return Err(expense_decide_denied_note(row).unwrap_or_else(|| {
+            "Refresh the expense, then decide it again.".to_owned()
+        }));
+    }
+    crate::port::validate_expense_decide(row.version, reason)?;
+    Ok(ExpenseDecideDraft {
+        id: row.id.clone(),
+        expected_version: row.version,
+        reason: reason.trim().to_owned(),
+        approve,
+    })
+}
+
+pub const EXPENSE_DECIDE_UNAVAILABLE: &str =
+    "expense decision is not available on this connection";
+
+pub const EXPENSE_DECIDE_NOT_SUBMITTED: &str = "Expense decision is not available on this connection. Nothing was submitted \u{2014} keep this reason and decide from the workspace app.";
+
+pub fn expense_decide_not_submitted(message: &str) -> bool {
+    message.trim() == EXPENSE_DECIDE_UNAVAILABLE
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedExpenseDecide {
+    draft: ExpenseDecideDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ExpenseDecideAttempt {
+    key: String,
+    draft: ExpenseDecideDraft,
+}
+
+fn expense_decide_latched_after_error(error: &FinanceError) -> bool {
+    matches!(error, FinanceError::Unavailable(message) if !expense_decide_not_submitted(message))
+}
+
+fn held_expense_decide_uncertain(
+    held: Option<&PreparedExpenseDecide>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, error)) = failed else {
+        return false;
+    };
+    expense_decide_latched_after_error(error)
+        && held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_expense_decide_line(held: &PreparedExpenseDecide) -> String {
+    format!(
+        "Result unknown: this expense decision may already have been recorded ({} {}). Sending again resends exactly this decision under the same reference, so it cannot decide twice. Terms are locked until this resolves \u{2014} reload to check whether it landed before changing anything.",
+        held.draft.id,
+        if held.draft.approve {
+            "approve"
+        } else {
+            "reject"
+        }
+    )
+}
+
+fn ExpenseDecideForm(port: Arc<dyn FinancePort>, row: ExpenseRow, done: Callback<()>) -> Element {
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedExpenseDecide>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<ExpenseDecideAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<DecidedExpense>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.decide_expense(
+                        &a.draft.id,
+                        a.draft.expected_version,
+                        &a.draft.reason,
+                        a.draft.approve,
+                        &a.key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(decided));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                latched_uncertain.set(expense_decide_latched_after_error(&error));
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let row_prepare = row.clone();
+    let prepare_cb = Callback::new(move |approve: bool| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.read()
+            || held_expense_decide_uncertain(held.as_ref(), failed_now.as_ref())
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_expense_decide_line(held_item)));
+            }
+            return;
+        }
+        match build_expense_decide(&row_prepare, &reason_in.read().clone(), approve) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(draft) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| expense_decide_key(approve, &nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedExpenseDecide { draft, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable \u{2014} reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(ExpenseDecideAttempt {
+            key: current.key.clone(),
+            draft: current.draft.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.read()
+            || held_expense_decide_uncertain(held.as_ref(), failed_now.as_ref())
+        {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if *latched_uncertain.read()
+            || held_expense_decide_uncertain(held.as_ref(), failed_now.as_ref())
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_expense_decide_line(held_item)));
+            }
+            return;
+        }
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_expense_decide_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let fields_disabled = busy || locked;
+    let failed_line = failed_now.as_ref().map(|(_, error)| match error {
+        FinanceError::Unavailable(message) if expense_decide_not_submitted(message) => {
+            EXPENSE_DECIDE_NOT_SUBMITTED.to_owned()
+        }
+        FinanceError::Unavailable(_) if uncertain => match &prepared_now {
+            Some(held_item) => uncertain_expense_decide_line(held_item),
+            None => error_line(error),
+        },
+        other => error_line(other),
+    });
+    let send_label = if uncertain {
+        "Send again with same reference"
+    } else {
+        "Send decision"
+    };
+    rsx! {
+        section { class: "fin-card", aria_label: "Expense decision",
+            h3 { class: "fin-h2", "Decide this expense" }
+            p { class: "fin-muted", "This expense is at your approval step. Record a decision reason, then review before sending. The server re-checks your step and the loaded version, and refuses if either changed \u{2014} approving advances to the next step shown above." }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &failed_line {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(decided) = &receipt_now {
+                p { class: "fin-muted", role: "status", "Expense decision recorded \u{2014} {decided.id} is now {decided.status} (version {decided.version})." }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-expense-decide-reason", "Decision reason" }
+                textarea { id: "fin-expense-decide-reason", class: "fin-input", value: "{reason_now}", placeholder: "Required for approval or rejection (at least 3 characters)", disabled: fields_disabled,
+                    oninput: move |event| { reason_in.set(event.value()); reset_prepared.call(()); } }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: fields_disabled, onclick: move |_| prepare_cb.call(true), "Approve expense" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: fields_disabled, onclick: move |_| prepare_cb.call(false), "Reject expense" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending decision\u{2026}" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared expense decision" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Action" } dd { if current.draft.approve { "Approve" } else { "Reject" } } }
+                            div { class: "fin-field", dt { "Expense" } dd { "{current.draft.id}" } }
+                            div { class: "fin-field", dt { "Version" } dd { "{current.draft.expected_version}" } }
+                            div { class: "fin-field", dt { "Reason" } dd { "{current.draft.reason}" } }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                "{send_label}" }
+                        }
+                    }
+                }
+                if failed_now.is_some() && !uncertain {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Start again" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 fn expense_detail(row: &ExpenseRow) -> Element {
     let merchant = row.merchant.clone().unwrap_or_default();
@@ -21023,6 +21338,10 @@ fn ExpenseRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
         let mut r = record;
         r.restart();
     });
+    let reload = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -21037,8 +21356,13 @@ fn ExpenseRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                         },
                         None => match found {
                             Some(row) => rsx! {
-                                div { key: "{row.id}",
+                                div { key: "{row.id}-{row.version}",
                                     {expense_detail(row)}
+                                    if can_decide_expense(row) {
+                                        {ExpenseDecideForm(port.clone(), row.clone(), reload)}
+                                    } else if let Some(note) = expense_decide_denied_note(row) {
+                                        p { class: "fin-muted", "{note}" }
+                                    }
                                 }
                             },
                             None => not_found("Expense not found"),
@@ -65595,6 +65919,7 @@ mod expense_new_tests {
             tax_minor: 70,
             currency: Some("THB".to_owned()),
             status: "submitted".to_owned(),
+            version: 3,
             current_approver_id: None,
             current_approver_name: None,
             approval_blocked_reason: None,
@@ -65644,6 +65969,71 @@ mod expense_new_tests {
             ..created
         };
         assert_eq!(expense_new_receipt(posted), None);
+    }
+
+    #[test]
+    fn expense_decide_gates_on_server_flag_and_version() {
+        let mut row = ExpenseRow {
+            id: "exp-1".to_owned(),
+            claimant_name: "Ada".to_owned(),
+            merchant: Some("Taxi".to_owned()),
+            receipt_reference: Some("R-1".to_owned()),
+            business_purpose: "Site visit".to_owned(),
+            expense_date: Some("2026-01-02".to_owned()),
+            amount_minor: Some(1000),
+            tax_minor: 70,
+            currency: Some("THB".to_owned()),
+            status: "in_review".to_owned(),
+            version: 4,
+            current_approver_id: Some("user-2".to_owned()),
+            current_approver_name: Some("Manager One".to_owned()),
+            approval_blocked_reason: None,
+            can_decide: true,
+        };
+        assert!(can_decide_expense(&row));
+        assert_eq!(expense_decide_denied_note(&row), None);
+        row.can_decide = false;
+        assert!(!can_decide_expense(&row));
+        assert_eq!(expense_decide_denied_note(&row), None);
+        row.can_decide = true;
+        row.version = 0;
+        assert!(!can_decide_expense(&row));
+        assert!(expense_decide_denied_note(&row).is_some());
+    }
+
+    #[test]
+    fn build_expense_decide_trims_reason_and_requires_gate() {
+        let row = ExpenseRow {
+            id: "exp-1".to_owned(),
+            claimant_name: "Ada".to_owned(),
+            merchant: Some("Taxi".to_owned()),
+            receipt_reference: Some("R-1".to_owned()),
+            business_purpose: "Site visit".to_owned(),
+            expense_date: Some("2026-01-02".to_owned()),
+            amount_minor: Some(1000),
+            tax_minor: 70,
+            currency: Some("THB".to_owned()),
+            status: "in_review".to_owned(),
+            version: 4,
+            current_approver_id: Some("user-2".to_owned()),
+            current_approver_name: Some("Manager One".to_owned()),
+            approval_blocked_reason: None,
+            can_decide: true,
+        };
+        let draft = build_expense_decide(&row, "  Verified receipts  ", true).expect("draft");
+        assert_eq!(draft.id, "exp-1");
+        assert_eq!(draft.expected_version, 4);
+        assert_eq!(draft.reason, "Verified receipts");
+        assert!(draft.approve);
+        let rejected = build_expense_decide(&row, "Verified receipts", false).expect("draft");
+        assert!(!rejected.approve);
+        assert!(build_expense_decide(&row, "ab", true).is_err());
+        let mut blocked = row.clone();
+        blocked.can_decide = false;
+        assert!(build_expense_decide(&blocked, "Verified receipts", true).is_err());
+        let mut stale = row;
+        stale.version = 0;
+        assert!(build_expense_decide(&stale, "Verified receipts", true).is_err());
     }
 
     #[test]
@@ -67908,6 +68298,7 @@ mod expense_record_section_tests {
             tax_minor: 70,
             currency: Some("THB".to_owned()),
             status: "submitted".to_owned(),
+            version: 3,
             current_approver_id: None,
             current_approver_name: None,
             approval_blocked_reason: None,
@@ -67967,6 +68358,32 @@ mod expense_record_section_tests {
             assert!(has(&texts, "10.70 THB"), "{texts:?}");
             assert!(!has(&texts, "cannot view this expense"), "{texts:?}");
         }
+    }
+
+    #[test]
+    fn expense_record_decidable_shows_decision_form() {
+        let mut decidable = row(Some(1000));
+        decidable.status = "in_review".to_owned();
+        decidable.current_approver_name = Some("Manager One".to_owned());
+        decidable.can_decide = true;
+        decidable.version = 4;
+        let (texts, seen) = render(
+            "exp-1",
+            page(true, vec![decidable]),
+            Some("overview".to_owned()),
+        );
+        assert_eq!(seen, vec!["list".to_owned()]);
+        assert!(has(&texts, "Decision reason"), "{texts:?}");
+        assert!(has(&texts, "Approve expense"), "{texts:?}");
+        assert!(has(&texts, "Reject expense"), "{texts:?}");
+        let (texts, _) = render(
+            "exp-1",
+            page(true, vec![row(Some(1000))]),
+            Some("overview".to_owned()),
+        );
+        assert!(!has(&texts, "Decision reason"), "{texts:?}");
+        assert!(!has(&texts, "Approve expense"), "{texts:?}");
+        assert!(!has(&texts, "Reject expense"), "{texts:?}");
     }
 
     #[test]

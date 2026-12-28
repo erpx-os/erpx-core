@@ -2801,7 +2801,7 @@ fn http_open_shift_posts_and_receipts() {
 fn http_close_shift_posts_and_receipts() {
     let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
     let port = cmd_http(rec.clone());
-    run(port.close_shift("sh1", 2, 9_900)).expect("closed");
+    run(port.close_shift("sh1", 2, 9_900, &[])).expect("closed");
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -2821,23 +2821,64 @@ fn http_close_shift_posts_and_receipts() {
     ] {
         let port = cmd_http(CmdRec::new(200, body));
         assert_eq!(
-            run(port.close_shift("sh1", 2, 9_900)).expect_err("mismatched close receipt must fail"),
+            run(port.close_shift("sh1", 2, 9_900, &[])).expect_err("mismatched close receipt must fail"),
             PosError::Unavailable("sale receipt mismatch".to_owned())
         );
     }
     let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
     let port = cmd_http(rec.clone());
     assert_eq!(
-        run(port.close_shift("", 2, 0)).expect_err("empty shift must fail"),
+        run(port.close_shift("", 2, 0, &[])).expect_err("empty shift must fail"),
         PosError::Invalid("shift id is required".to_owned())
     );
     assert_eq!(
-        run(port.close_shift("sh1", 0, 0)).expect_err("zero version must fail"),
+        run(port.close_shift("sh1", 0, 0, &[])).expect_err("zero version must fail"),
         PosError::Invalid("shift version is required".to_owned())
     );
     assert_eq!(
-        run(port.close_shift("sh1", 2, -5)).expect_err("negative counted must fail"),
+        run(port.close_shift("sh1", 2, -5, &[])).expect_err("negative counted must fail"),
         PosError::Invalid("Review the counted cash.".to_owned())
+    );
+    assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn http_close_shift_with_denominations_posts_counts_and_receipts() {
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    run(port.close_shift("sh1", 2, 9_900, &[(5_000, 1), (200, 2), (500, 1), (2_000, 2)]))
+        .expect("closed");
+    let calls = rec.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains(r#""countedMinor":9900"#));
+    assert!(calls[0].0.contains(r#""denominations":{""#));
+    assert!(calls[0].0.contains(r#""200":2"#));
+    assert!(calls[0].0.contains(r#""500":1"#));
+    assert!(calls[0].0.contains(r#""2000":2"#));
+    assert!(calls[0].0.contains(r#""5000":1"#));
+    assert_eq!(
+        header(&calls[0].2, "idempotency-key"),
+        Some(
+            command_key("pos.shift.close", &["sh1", "2", "9900", "200:2,500:1,2000:2,5000:1"])
+                .as_str()
+        )
+    );
+    let rec = CmdRec::new(200, r#"{"data":{"id":"sh1","version":3},"context":{}}"#);
+    let port = cmd_http(rec.clone());
+    assert_eq!(
+        run(port.close_shift("sh1", 2, 9_900, &[(5_000, 1)]))
+            .expect_err("short counts must fail"),
+        PosError::Invalid("Denomination counts must match the counted amount.".to_owned())
+    );
+    assert_eq!(
+        run(port.close_shift("sh1", 2, 30, &[(30, 1)]))
+            .expect_err("unknown denomination must fail"),
+        PosError::Invalid("Review the counted denominations.".to_owned())
+    );
+    assert_eq!(
+        run(port.close_shift("sh1", 2, 25, &[(25, 100_001)]))
+            .expect_err("over-limit count must fail"),
+        PosError::Invalid("Review the counted denominations.".to_owned())
     );
     assert!(rec.calls().is_empty());
 }
@@ -2988,7 +3029,7 @@ fn mock_default_shift_port_fails_closed() {
         )
     );
     assert_eq!(
-        run(mock.close_shift("sh1", 1, 0)).expect_err("fabricated close must fail"),
+        run(mock.close_shift("sh1", 1, 0, &[])).expect_err("fabricated close must fail"),
         PosError::Unavailable(
             "Closing the cash session is not available on this connection.".to_owned()
         )

@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
@@ -38,6 +39,10 @@ pub struct ShiftTender {
     pub received_minor: i64,
     pub returned_minor: i64,
 }
+
+pub const SHIFT_DENOMINATIONS: [i64; 11] = [
+    100_000, 50_000, 10_000, 5_000, 2_000, 1_000, 500, 200, 100, 50, 25,
+];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Register {
@@ -1900,8 +1905,14 @@ pub trait PosPort: Send + Sync {
             ))
         })
     }
-    fn close_shift<'a>(&'a self, id: &'a str, version: i64, counted_minor: i64) -> Fut<'a, ()> {
-        let _ = (id, version, counted_minor);
+    fn close_shift<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        counted_minor: i64,
+        denominations: &'a [(i64, i64)],
+    ) -> Fut<'a, ()> {
+        let _ = (id, version, counted_minor, denominations);
         Box::pin(async move {
             Err(PosError::Unavailable(
                 "Closing the cash session is not available on this connection.".to_owned(),
@@ -8290,7 +8301,13 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
         })
     }
 
-    fn close_shift<'a>(&'a self, id: &'a str, version: i64, counted_minor: i64) -> Fut<'a, ()> {
+    fn close_shift<'a>(
+        &'a self,
+        id: &'a str,
+        version: i64,
+        counted_minor: i64,
+        denominations: &'a [(i64, i64)],
+    ) -> Fut<'a, ()> {
         Box::pin(async move {
             if id.is_empty() {
                 return Err(PosError::Invalid("shift id is required".into()));
@@ -8301,14 +8318,61 @@ impl<T: Transport + Send + Sync> PosPort for HttpPosPort<T> {
             if !(0..=99_999_999_999).contains(&counted_minor) {
                 return Err(PosError::Invalid("Review the counted cash.".into()));
             }
-            let body = serde_json::json!({
+            let invalid = || PosError::Invalid("Review the counted denominations.".into());
+            let mut merged: BTreeMap<i64, i64> = BTreeMap::new();
+            let mut counted_total = 0i64;
+            for (denomination, quantity) in denominations {
+                if !SHIFT_DENOMINATIONS.contains(denomination)
+                    || !(0..=100_000).contains(quantity)
+                {
+                    return Err(invalid());
+                }
+                let line = denomination
+                    .checked_mul(*quantity)
+                    .ok_or_else(invalid)?;
+                counted_total = counted_total.checked_add(line).ok_or_else(invalid)?;
+                let total = merged.entry(*denomination).or_insert(0);
+                *total = total.checked_add(*quantity).ok_or_else(invalid)?;
+                if *total > 100_000 {
+                    return Err(invalid());
+                }
+            }
+            if !denominations.is_empty() && counted_total != counted_minor {
+                return Err(PosError::Invalid(
+                    "Denomination counts must match the counted amount.".into(),
+                ));
+            }
+            let mut body = serde_json::json!({
                 "id": id,
                 "expectedVersion": version,
                 "countedMinor": counted_minor
             });
+            if !merged.is_empty() {
+                let counts: serde_json::Map<String, Value> = merged
+                    .iter()
+                    .map(|(denomination, quantity)| {
+                        (denomination.to_string(), serde_json::json!(quantity))
+                    })
+                    .collect();
+                if let Some(object) = body.as_object_mut() {
+                    object.insert("denominations".to_owned(), Value::Object(counts));
+                }
+            }
             let version_text = version.to_string();
             let counted_text = counted_minor.to_string();
-            let key = command_key("pos.shift.close", &[id, &version_text, &counted_text]);
+            let key = if merged.is_empty() {
+                command_key("pos.shift.close", &[id, &version_text, &counted_text])
+            } else {
+                let canonical = merged
+                    .iter()
+                    .map(|(denomination, quantity)| format!("{denomination}:{quantity}"))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                command_key(
+                    "pos.shift.close",
+                    &[id, &version_text, &counted_text, &canonical],
+                )
+            };
             let reply = self.post_cmd("shift.close", &body, &key)?;
             sale_receipt(&reply.body, id, version)?;
             Ok(())

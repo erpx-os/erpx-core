@@ -14,7 +14,7 @@ use crate::port::{
     RoomChargeSubmitReply, Sale, SalePage, SeatTable, ServicePolicy, SettlementPage, SettlementRow,
     SettingsPage, SettingsRegister, SettingsSave, Shift, ShiftPage, ShiftTender, StartupPage,
     Ticket,
-    SETTINGS_ACCOUNT_KEYS, customer_email_ok,
+    SETTINGS_ACCOUNT_KEYS, SHIFT_DENOMINATIONS, customer_email_ok,
 };
 
 const CSS: &str = include_str!("pos.css");
@@ -1325,6 +1325,33 @@ pub fn shift_discrepancy_label(variance_minor_value: i64) -> &'static str {
 
 pub fn tender_net_minor(tender: &ShiftTender) -> i64 {
     tender.received_minor.saturating_sub(tender.returned_minor)
+}
+
+pub fn denomination_counts(texts: &[String]) -> Option<Vec<(i64, i64)>> {
+    if texts.len() != SHIFT_DENOMINATIONS.len() {
+        return None;
+    }
+    let mut counts = Vec::new();
+    for (denomination, text) in SHIFT_DENOMINATIONS.iter().zip(texts.iter()) {
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let quantity: i64 = text.parse().ok()?;
+        if !(0..=100_000).contains(&quantity) {
+            return None;
+        }
+        if quantity > 0 {
+            counts.push((*denomination, quantity));
+        }
+    }
+    Some(counts)
+}
+
+pub fn denomination_total(counts: &[(i64, i64)]) -> Option<i64> {
+    counts.iter().try_fold(0i64, |total, (denomination, quantity)| {
+        total.checked_add(denomination.checked_mul(*quantity)?)
+    })
 }
 
 pub fn movement_can_approve(page: &ShiftPage, shift: &Shift, movement: &CashMovement) -> bool {
@@ -6449,14 +6476,14 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             }
         }
     });
-    let mut close_act = use_signal(|| None::<(ShiftAct, i64)>);
+    let mut close_act = use_signal(|| None::<(ShiftAct, i64, Vec<(i64, i64)>)>);
     let third = port.clone();
     let closed = use_resource(move || {
         let p = third.clone();
         async move {
             match close_act.read().clone() {
-                Some(((id, version), counted)) => {
-                    p.close_shift(&id, version, counted).await?;
+                Some(((id, version), counted, denominations)) => {
+                    p.close_shift(&id, version, counted, &denominations).await?;
                     Ok(Some(()))
                 }
                 None => Ok(None),
@@ -6506,6 +6533,8 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         }
     });
     let mut counted_text = use_signal(String::new);
+    let mut denom_on = use_signal(|| false);
+    let mut denom_texts = use_signal(|| vec![String::new(); SHIFT_DENOMINATIONS.len()]);
     let mut register_pick = use_signal(|| None::<String>);
     let mut opening_text = use_signal(|| "0".to_owned());
     let mut move_amount_text = use_signal(String::new);
@@ -6605,7 +6634,21 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
             .map(|shift| shift_movements(page, &shift.id))
     });
     let counted_value = counted_text.read().clone();
-    let counted_minor = minor_from_text(&counted_value);
+    let by_denomination = denom_on.read().clone();
+    let denom_values = denom_texts.read().clone();
+    let denom_counts = if by_denomination {
+        denomination_counts(&denom_values)
+    } else {
+        None
+    };
+    let counted_minor = if by_denomination {
+        denom_counts
+            .as_ref()
+            .and_then(|counts| denomination_total(counts))
+    } else {
+        minor_from_text(&counted_value)
+    };
+    let close_denominations = denom_counts.clone().unwrap_or_default();
     let can_close_now = page_ready.as_ref().zip(selected.as_ref()).is_some_and(|(page, shift)| {
         shift_can_close(page, shift) && cash_count_ok(counted_minor)
     });
@@ -6667,7 +6710,7 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
     let move_shift_id = selected_id.clone();
     let review_shift_id = selected_id.clone();
     let selected_version = selected.as_ref().map(|shift| shift.version).unwrap_or(0);
-    let close_held_id = close_act.read().clone().map(|(held, _)| held.0);
+    let close_held_id = close_act.read().clone().map(|(held, _, _)| held.0);
     let review_held_id = review_act.read().clone().map(|(held, _)| held.0);
     let move_held_id = move_act.read().clone().map(|held| held.0);
     let retry_list = Callback::new(move |_: ()| {
@@ -6715,15 +6758,26 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
         r.restart();
     });
     use_effect(move || {
+        if matches!((*closed.read()).as_ref(), Some(Ok(Some(()))))
+            && close_act.read().is_some()
+        {
+            close_act.set(None);
+            counted_text.set(String::new());
+            denom_texts.set(vec![String::new(); SHIFT_DENOMINATIONS.len()]);
+            recovered.set(Some(shift_done_text("close").to_owned()));
+            let mut r = list;
+            r.restart();
+        }
         let fresh = match (*list.read()).as_ref() {
             Some(Ok(page)) => page.clone(),
             _ => return,
         };
         let close_held = (*close_act.read()).clone();
-        if let Some((held, _counted)) = close_held {
+        if let Some((held, _counted, _denominations)) = close_held {
             if shift_act_landed(&fresh, &held) {
                 close_act.set(None);
                 counted_text.set(String::new());
+                denom_texts.set(vec![String::new(); SHIFT_DENOMINATIONS.len()]);
                 recovered.set(Some(shift_done_text("close").to_owned()));
             }
         }
@@ -6883,18 +6937,63 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                             }
                             div { class: "pos-field",
                                 span { "Counted cash" }
-                                input {
-                                    class: "pos-input",
-                                    type: "text",
-                                    value: "{counted_value}",
-                                    placeholder: "0.00",
-                                    aria_label: "Counted cash",
-                                    disabled: busy_any || close_uncertain_now,
-                                    oninput: move |evt| counted_text.set(evt.value()),
+                                label { class: "pos-check",
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: by_denomination,
+                                        disabled: busy_any || close_uncertain_now,
+                                        aria_label: "Count by denomination",
+                                        onclick: move |_| {
+                                            let now = *denom_on.read();
+                                            denom_on.set(!now);
+                                        },
+                                    }
+                                    "Count by denomination"
                                 }
                             }
-                            if counted_minor.is_none() && !counted_value.trim().is_empty() {
-                                p { class: "pos-muted", "Enter an amount with at most two decimal places." }
+                            if by_denomination {
+                                div { class: "pos-rows",
+                                    for (index, denomination) in SHIFT_DENOMINATIONS.iter().enumerate() {
+                                        div { class: "pos-field", key: "denom-{denomination}",
+                                            span { "{money(*denomination, \"\")}" }
+                                            input {
+                                                class: "pos-input",
+                                                type: "text",
+                                                value: "{denom_values[index]}",
+                                                placeholder: "0",
+                                                aria_label: "Count {money(*denomination, \"\")}",
+                                                disabled: busy_any || close_uncertain_now,
+                                                oninput: move |evt| {
+                                                    let mut texts = denom_texts.read().clone();
+                                                    texts[index] = evt.value();
+                                                    denom_texts.set(texts);
+                                                },
+                                            }
+                                        }
+                                    }
+                                }
+                                if counted_minor.is_some() {
+                                    p { class: "pos-muted", "Counted total {money(counted_minor.unwrap_or(0), \"\")}" }
+                                }
+                                if denom_counts.is_none() {
+                                    p { class: "pos-muted", "Review the denomination counts." }
+                                }
+                            }
+                            if !by_denomination {
+                                div { class: "pos-field",
+                                    input {
+                                        class: "pos-input",
+                                        type: "text",
+                                        value: "{counted_value}",
+                                        placeholder: "0.00",
+                                        aria_label: "Counted cash",
+                                        disabled: busy_any || close_uncertain_now,
+                                        oninput: move |evt| counted_text.set(evt.value()),
+                                    }
+                                }
+                                if counted_minor.is_none() && !counted_value.trim().is_empty() {
+                                    p { class: "pos-muted", "Enter an amount with at most two decimal places." }
+                                }
                             }
                             button {
                                 class: "pos-btn",
@@ -6904,7 +7003,11 @@ fn ShiftListBody(port: Arc<dyn PosPort>, holding_slug: String) -> Element {
                                 onclick: move |_| {
                                     if let (Some(shift_id), Some(counted)) = (close_shift_id.clone(), counted_minor) {
                                         recovered.set(None);
-                                        close_act.set(Some(((shift_id, selected_version), counted)));
+                                        close_act.set(Some((
+                                            (shift_id, selected_version),
+                                            counted,
+                                            close_denominations.clone(),
+                                        )));
                                     }
                                 },
                                 "Close cash session"
@@ -15088,6 +15191,30 @@ mod tests {
         shift.expected_minor = None;
         shift.cash_expected_minor = None;
         assert_eq!(shift_cash_expected(&shift), 10_000);
+    }
+
+    #[test]
+    fn denomination_counts_follow_server_count_rules() {
+        let texts: Vec<String> = ["", "", "", "1", "2", "", "1", "2", "", "", ""]
+            .iter()
+            .map(|text| text.to_string())
+            .collect();
+        let counts = denomination_counts(&texts).expect("counts parse");
+        assert_eq!(counts, vec![(5_000, 1), (2_000, 2), (500, 1), (200, 2)]);
+        assert_eq!(denomination_total(&counts), Some(9_900));
+        let blank: Vec<String> = vec![String::new(); SHIFT_DENOMINATIONS.len()];
+        assert_eq!(denomination_counts(&blank), Some(Vec::new()));
+        assert_eq!(denomination_total(&[]), Some(0));
+        let mut over = texts.clone();
+        over[0] = "100001".to_owned();
+        assert_eq!(denomination_counts(&over), None);
+        let mut negative = texts.clone();
+        negative[0] = "-1".to_owned();
+        assert_eq!(denomination_counts(&negative), None);
+        let mut fractional = texts.clone();
+        fractional[0] = "1.5".to_owned();
+        assert_eq!(denomination_counts(&fractional), None);
+        assert_eq!(denomination_counts(&texts[..10]), None);
     }
 
     #[test]

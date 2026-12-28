@@ -1858,6 +1858,7 @@ impl Fake {
                 tax_minor: 70,
                 currency: Some("THB".to_owned()),
                 status: "submitted".to_owned(),
+                version: 3,
                 current_approver_id: Some("approver-1".to_owned()),
                 current_approver_name: Some("ManagerZara".to_owned()),
                 approval_blocked_reason: None,

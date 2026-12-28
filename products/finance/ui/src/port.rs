@@ -1567,6 +1567,14 @@ pub struct CreatedExpense {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedExpense {
+    pub id: String,
+    pub status: String,
+    pub stage: Option<String>,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExpenseRow {
     pub id: String,
     pub claimant_name: String,
@@ -1578,6 +1586,7 @@ pub struct ExpenseRow {
     pub tax_minor: i64,
     pub currency: Option<String>,
     pub status: String,
+    pub version: i64,
     pub current_approver_id: Option<String>,
     pub current_approver_name: Option<String>,
     pub approval_blocked_reason: Option<String>,
@@ -5337,6 +5346,21 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn decide_expense<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        approve: bool,
+        key: &'a str,
+    ) -> Fut<'a, DecidedExpense> {
+        let _ = (id, expected_version, reason, approve, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense decision is not available on this connection".into(),
+            ))
+        })
+    }
     fn list_fixed_assets<'a>(&'a self) -> Fut<'a, FixedAssetPage> {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
@@ -8070,6 +8094,54 @@ impl<T: Transport> HttpFinancePort<T> {
         created_expense_of(
             &data_of(&reply.body).map_err(|error| unknown(error))?,
             key,
+        )
+        .map_err(|error| unknown(error))
+    }
+
+    fn decide_expense_record(
+        &self,
+        id: &str,
+        expected_version: i64,
+        reason: &str,
+        approve: bool,
+        key: &str,
+    ) -> Result<DecidedExpense, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("expense id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body =
+            expense_decide_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        if !self.expense_context_ready() {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let unknown = |error: FinanceError| match error {
+            FinanceError::Unavailable(message) => FinanceError::Unavailable(format!(
+                "{message}; expense decision outcome unknown; retry with the same idempotency key"
+            )),
+            other => other,
+        };
+        let suffix = format!(
+            "/{}/{}",
+            escape(id),
+            if approve { "approve" } else { "reject" }
+        );
+        let reply = match self.post_expenses(&suffix, &body, &extra) {
+            Ok(reply) => reply,
+            Err(error) => return Err(unknown(error)),
+        };
+        decided_expense_of(
+            &data_of(&reply.body).map_err(|error| unknown(error))?,
+            id,
+            expected_version,
+            approve,
         )
         .map_err(|error| unknown(error))
     }
@@ -12351,6 +12423,71 @@ fn created_expense_of(data: &Value, key: &str) -> Result<CreatedExpense, Finance
         return Err(malformed());
     }
     Ok(created)
+}
+
+pub fn validate_expense_decide(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the expense, then decide it again.".into());
+    }
+    if !(3..=2000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a decision reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn expense_decide_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_expense_decide(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn expense_decide_key(approve: bool, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(
+        if approve {
+            "finance-expense-approve"
+        } else {
+            "finance-expense-reject"
+        },
+        &[nonce],
+    ))
+}
+
+fn decided_expense_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    approve: bool,
+) -> Result<DecidedExpense, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed expense decision".into());
+    let stage = opt_present_text(data, "stage").map_err(|_| malformed())?;
+    let decided = DecidedExpense {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        stage,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let status_ok = if approve {
+        matches!(decided.status.as_str(), "in_review" | "approved")
+    } else {
+        decided.status == "rejected"
+    };
+    if decided.id != id || decided.version != wanted || !status_ok {
+        return Err(malformed());
+    }
+    Ok(decided)
 }
 
 fn refund_of(row: &Value) -> Option<Refund> {
@@ -22308,6 +22445,10 @@ fn expense_row_of(row: &Value) -> Option<ExpenseRow> {
             _ => return None,
         },
     };
+    let version = match row.get("version") {
+        None | Some(Value::Null) => 0,
+        Some(value) => value.as_i64().filter(|value| *value >= 0)?,
+    };
     let amount_minor = match row.get("amount_minor") {
         None | Some(Value::Null) => None,
         Some(_) => Some(
@@ -22325,6 +22466,7 @@ fn expense_row_of(row: &Value) -> Option<ExpenseRow> {
         tax_minor: req_minor(row, "tax_minor").filter(|value| *value >= 0)?,
         currency: opt_text(row, "currency")?,
         status: req_text(row, "status").filter(|value| !value.is_empty())?,
+        version,
         current_approver_id: opt_text(row, "current_approver_id")?,
         current_approver_name: opt_text(row, "current_approver_name")?,
         approval_blocked_reason: opt_text(row, "approval_blocked_reason")?,
@@ -23094,6 +23236,19 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, CreatedExpense> {
         Box::pin(async move { self.create_expense_record(input, key) })
+    }
+
+    fn decide_expense<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        approve: bool,
+        key: &'a str,
+    ) -> Fut<'a, DecidedExpense> {
+        Box::pin(async move {
+            self.decide_expense_record(id, expected_version, reason, approve, key)
+        })
     }
 
     fn list_fixed_assets<'a>(&'a self) -> Fut<'a, FixedAssetPage> {
@@ -25271,6 +25426,7 @@ mod detail_tests {
             "amount_minor": 1000,
             "tax_minor": 70,
             "status": "in_review",
+            "version": 3,
             "current_approver_id": "user-2",
             "current_approver_name": "Manager One",
             "can_decide": 1
@@ -25280,6 +25436,7 @@ mod detail_tests {
         assert_eq!(row.current_approver_name.as_deref(), Some("Manager One"));
         assert_eq!(row.approval_blocked_reason, None);
         assert!(row.can_decide);
+        assert_eq!(row.version, 3);
         let plain = expense_row_of(&serde_json::json!({
             "id": "exp-1",
             "legal_name": "Ada",
@@ -25291,6 +25448,7 @@ mod detail_tests {
         assert_eq!(plain.current_approver_name, None);
         assert_eq!(plain.approval_blocked_reason, None);
         assert!(!plain.can_decide);
+        assert_eq!(plain.version, 0);
         let blocked = expense_row_of(&serde_json::json!({
             "id": "exp-1",
             "legal_name": "Ada",
@@ -25322,6 +25480,27 @@ mod detail_tests {
                 "tax_minor": 70,
                 "status": "in_review",
                 "current_approver_name": 7
+            })),
+            None
+        );
+        assert_eq!(
+            expense_row_of(&serde_json::json!({
+                "id": "exp-1",
+                "legal_name": "Ada",
+                "tax_minor": 70,
+                "status": "in_review",
+                "version": "3"
+            })),
+            None
+        );
+        assert_eq!(
+            expense_row_of(&serde_json::json!({
+                "id": "exp-1",
+                "legal_name": "Ada",
+                "tax_minor": 70,
+                "status": "in_review",
+                "can_decide": 1,
+                "version": -1
             })),
             None
         );
@@ -25517,6 +25696,122 @@ mod detail_tests {
         assert!(
             matches!(&err, FinanceError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn decide_expense_posts_exact_shape_with_key() {
+        for (approve, path, status) in [
+            (true, "/holdings/acme/expenses/exp-1/approve", "in_review"),
+            (false, "/holdings/acme/expenses/exp-1/reject", "rejected"),
+        ] {
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 200,
+                    body: format!(
+                        r#"{{"data":{{"id":"exp-1","status":"{status}","stage":"accounts_approval","version":8}},"context":{{}}}}"#
+                    ),
+                    seen: seen.clone(),
+                },
+            )
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+            let key = if approve {
+                "expense-approve-0123456789abcdef"
+            } else {
+                "expense-reject-0123456789abcdef"
+            };
+            let decided = run(port.decide_expense("exp-1", 7, "Verified receipts", approve, key))
+                .expect("decided");
+            assert_eq!(decided.id, "exp-1");
+            assert_eq!(decided.status, status);
+            assert_eq!(decided.version, 8);
+            let calls = seen.lock().expect("lock");
+            assert_eq!(calls.len(), 1);
+            assert!(calls[0].0.ends_with(path), "{}", calls[0].0);
+            assert_eq!(
+                calls[0].1,
+                r#"{"expectedVersion":7,"reason":"Verified receipts"}"#
+            );
+            assert_eq!(calls[0].2, key);
+        }
+    }
+
+    #[test]
+    fn decide_expense_rejects_bad_key_reason_and_version_without_posting() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"exp-1","status":"in_review","version":8},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        for (version, reason, key) in [
+            (7, "Verified receipts", "short"),
+            (7, "ab", "expense-approve-0123456789abcdef"),
+            (0, "Verified receipts", "expense-approve-0123456789abcdef"),
+        ] {
+            let err = run(port.decide_expense("exp-1", version, reason, true, key))
+                .expect_err("invalid decide");
+            assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+        }
+        assert!(seen.lock().expect("lock").is_empty());
+    }
+
+    #[test]
+    fn decide_expense_transport_failure_is_unknown_outcome() {
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            GetFake {
+                status: 200,
+                body: String::new(),
+            },
+        )
+        .with_context(
+            Context::new("co-a", "asg-a", 1, 1, Some("bkk".to_owned()), None).expect("context"),
+        )
+        .with_context_user("u-1");
+        let err = run(port.decide_expense(
+            "exp-1",
+            7,
+            "Verified receipts",
+            true,
+            "expense-approve-0123456789abcdef",
+        ))
+        .expect_err("transport failure");
+        assert!(
+            matches!(&err, FinanceError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn expense_decide_helpers_validate_body_and_key() {
+        assert_eq!(
+            expense_decide_body(7, "  Verified receipts ").expect("body"),
+            r#"{"expectedVersion":7,"reason":"Verified receipts"}"#
+        );
+        assert!(expense_decide_body(0, "Verified receipts").is_err());
+        assert!(expense_decide_body(7, "ab").is_err());
+        assert!(expense_decide_key(true, "0123456789abcdef0123456789abcdef").is_some());
+        assert!(expense_decide_key(false, "0123456789abcdef0123456789abcdef").is_some());
+        assert_eq!(
+            expense_decide_key(true, "0123456789abcdef0123456789abcde"),
+            None
         );
     }
 
