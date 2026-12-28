@@ -89,6 +89,18 @@ const SCRAP_CAPABILITIES: &[&str] = &[
     "manufacturing.costs",
     "finance.production-costing",
 ];
+const CANCEL_REVERSAL_CAPABILITIES: &[&str] = &[
+    "manufacturing.costs",
+    "finance.production-costing",
+];
+
+fn cancel_reversal_capabilities(status: &str, total: i64) -> Option<&'static [&'static str]> {
+    if status == "in_progress" && total > 0 {
+        Some(CANCEL_REVERSAL_CAPABILITIES)
+    } else {
+        None
+    }
+}
 
 fn conflict(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Conflict, code, message)
@@ -556,6 +568,52 @@ struct IssueLinePlan {
     value_minor: i64,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ReturnLinePlan {
+    product_id: String,
+    quantity_milli: i64,
+    value_minor: i64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct LotReturnPlan {
+    product_id: String,
+    lot_id: String,
+    quantity_milli: i64,
+    value_minor: i64,
+}
+
+fn plan_cancel_return(
+    issue_moves: &[(String, i64, i64)],
+    material_cost_minor: i64,
+) -> Result<Vec<ReturnLinePlan>, Error> {
+    let changed = || {
+        conflict(
+            "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+            "Issued material changed. Reload and retry.",
+        )
+    };
+    let mut plans = Vec::with_capacity(issue_moves.len());
+    let mut total = 0_i64;
+    for (product_id, quantity_milli, value_minor) in issue_moves {
+        if product_id.is_empty() || *quantity_milli >= 0 || *value_minor > 0 {
+            return Err(changed().into());
+        }
+        let quantity = quantity_milli.checked_neg().ok_or_else(changed)?;
+        let value = value_minor.checked_neg().ok_or_else(changed)?;
+        total = total.checked_add(value).ok_or_else(changed)?;
+        plans.push(ReturnLinePlan {
+            product_id: product_id.clone(),
+            quantity_milli: quantity,
+            value_minor: value,
+        });
+    }
+    if total != material_cost_minor {
+        return Err(changed().into());
+    }
+    Ok(plans)
+}
+
 fn issue_stock_version(prepared: i64, current: i64) -> Option<i64> {
     if current == prepared || prepared.checked_add(1) == Some(current) {
         Some(current)
@@ -829,8 +887,6 @@ fn journal_lines(
                 "WIP relieved at independent disposition",
             );
         }
-        // Cancellation releases reservations and capacity only; it posts no
-        // accounting journal, matching the retained TS transition.
         ManufacturingOrderAction::Scrap => {
             add(
                 &mut lines,
@@ -847,9 +903,22 @@ fn journal_lines(
                 "WIP relieved at independent disposition",
             );
         }
-        // Cancellation releases reservations and capacity only; it posts no
-        // accounting journal, matching the retained TS transition.
-        ManufacturingOrderAction::Cancel => {}
+        ManufacturingOrderAction::Cancel => {
+            add(
+                &mut lines,
+                &profile.inventory_account_id,
+                total,
+                0,
+                "Materials returned from cancelled run",
+            );
+            add(
+                &mut lines,
+                &profile.wip_account_id,
+                0,
+                material,
+                "WIP relieved at cancelled run",
+            );
+        }
     }
     lines
 }
@@ -865,6 +934,8 @@ struct OrderEffects<'a, C> {
     order: Option<OrderFacts>,
     lines: Vec<LineFacts>,
     issue_plan: Vec<IssueLinePlan>,
+    returns: Vec<ReturnLinePlan>,
+    lot_returns: Vec<LotReturnPlan>,
     profile: Option<ApprovedProfile>,
     entry_date: String,
     journal: Option<erpx_finance_server::public::JournalPreparation>,
@@ -1024,25 +1095,178 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
                 })
             }
             ManufacturingOrderAction::Cancel => {
-                if !["planned", "reserved"].contains(&order.status.as_str()) {
+                if !["planned", "reserved", "in_progress"].contains(&order.status.as_str()) {
                     return Err(conflict(
                         "INVALID_MANUFACTURING_TRANSITION",
-                        "Only an unissued order can be cancelled.",
+                        "Only an unissued order or a released in-progress order can be cancelled.",
                     )
                     .into());
                 }
-                // The released reservation rows and the Planning capacity rows
-                // are taken in `apply` inside the same owner transaction. No
-                // journal, lot profile or evidence binding is required here.
+                if order.status == "in_progress" {
+                    if order.reported_output_milli.unwrap_or(0) != 0
+                        || order.labor_cost_minor != 0
+                        || order.overhead_cost_minor != 0
+                    {
+                        return Err(conflict(
+                            "INVALID_MANUFACTURING_TRANSITION",
+                            "Only a released order without reported output can be cancelled with materials returned.",
+                        )
+                        .into());
+                    }
+                    let returned: bool = sqlx::query_scalar(
+                        "SELECT EXISTS(SELECT 1 FROM manufacturing_inventory_moves \
+                         WHERE order_id=$1 AND phase='return')",
+                    )
+                    .bind(self.id)
+                    .fetch_one(&mut *c)
+                    .await?;
+                    if returned {
+                        return Err(conflict(
+                            "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+                            "Issued material changed. Reload and retry.",
+                        )
+                        .into());
+                    }
+                    let rows = sqlx::query(
+                        "SELECT product_id,quantity_milli,value_minor \
+                         FROM manufacturing_inventory_moves \
+                         WHERE order_id=$1 AND phase='issue' ORDER BY product_id",
+                    )
+                    .bind(self.id)
+                    .fetch_all(&mut *c)
+                    .await?;
+                    let issue_moves: Vec<(String, i64, i64)> = rows
+                        .into_iter()
+                        .map(|row| {
+                            Ok::<_, Error>((
+                                row.try_get("product_id")?,
+                                row.try_get("quantity_milli")?,
+                                row.try_get("value_minor")?,
+                            ))
+                        })
+                        .collect::<Result<_, _>>()?;
+                    let returns = plan_cancel_return(&issue_moves, order.material_cost_minor)?;
+                    let total: i64 = returns.iter().map(|line| line.value_minor).sum();
+                    if let Some(capabilities) = cancel_reversal_capabilities(&order.status, total) {
+                        let mode = manufacturing_purchase_mode()?;
+                        if mode != PackageEnforcementMode::Disabled {
+                            let catalogue = current_package_catalogue()?;
+                            let mut reader = PgCompanyPurchaseReader::new(
+                                self.current.holding_id().clone(),
+                                self.company.clone(),
+                                &mut *c,
+                                &catalogue,
+                            );
+                            reader
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: capabilities
+                                            .iter()
+                                            .map(|capability| (*capability).to_owned())
+                                            .collect(),
+                                        purpose: CapabilityPurpose::SettleExisting,
+                                        mode,
+                                    },
+                                    self.clock.now(),
+                                )
+                                .await?
+                                .require_allowed()?;
+                        }
+                    }
+                    let lot_rows = sqlx::query(
+                        "SELECT product_id,lot_id,quantity_milli,value_minor \
+                         FROM manufacturing_material_lot_issues WHERE order_id=$1 \
+                         ORDER BY product_id,lot_id",
+                    )
+                    .bind(self.id)
+                    .fetch_all(&mut *c)
+                    .await?;
+                    let lot_returns: Vec<LotReturnPlan> = lot_rows
+                        .into_iter()
+                        .map(|row| {
+                            Ok::<_, Error>(LotReturnPlan {
+                                product_id: row.try_get("product_id")?,
+                                lot_id: row.try_get("lot_id")?,
+                                quantity_milli: row.try_get("quantity_milli")?,
+                                value_minor: row.try_get("value_minor")?,
+                            })
+                        })
+                        .collect::<Result<_, _>>()?;
+                    for lot_return in &lot_returns {
+                        let returnable: bool = sqlx::query_scalar(
+                            "SELECT EXISTS(SELECT 1 FROM inventory_lots \
+                             WHERE id=$1 AND status IN ('active', 'depleted'))",
+                        )
+                        .bind(&lot_return.lot_id)
+                        .fetch_one(&mut *c)
+                        .await?;
+                        if !returnable {
+                            return Err(conflict(
+                                "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+                                "Issued material changed. Reload and retry.",
+                            )
+                            .into());
+                        }
+                    }
+                    if total > 0 {
+                        let profile = read_approved_profile(c, self.company.as_str()).await?;
+                        functional_currency_guard(
+                            c,
+                            self.company.as_str(),
+                            &profile.chart_id,
+                            &profile.inventory_account_id,
+                        )
+                        .await?;
+                        let period = read_period(c, self.company.as_str(), &entry_date).await?;
+                        let lines =
+                            journal_lines(&profile, ManufacturingOrderAction::Cancel, total, total);
+                        journal = Some(
+                            prepare_order_journal(
+                                c,
+                                &finance_actor(self.current),
+                                self.clock,
+                                self.request,
+                                &entry_date,
+                                &period,
+                                &profile,
+                                "cancel",
+                                next,
+                                lines,
+                            )
+                            .await?,
+                        );
+                        self.money.push(
+                            prepare_money_snapshot(
+                                c,
+                                self.company,
+                                MoneySnapshotInput {
+                                    source_type: "manufacturing_cost_movement".into(),
+                                    source_id: format!("mfg-movement-{}-0", self.request.key),
+                                    amount_kind: "material_return".into(),
+                                    transaction_date: entry_date.clone(),
+                                    currency: profile.currency.clone(),
+                                    currency_scale: Some(2),
+                                    amount_units: total,
+                                },
+                                self.clock,
+                            )
+                            .await?,
+                        );
+                        self.profile = Some(profile);
+                    }
+                    self.returns = returns;
+                    self.lot_returns = lot_returns;
+                }
                 let result = ManufacturingOrderResult {
                     id: order.id.clone(),
                     status: self.action.status().into(),
                     version: next,
-                    journal_id: None,
+                    journal_id: journal.as_ref().map(|plan| plan.journal_id().to_owned()),
                 };
                 self.order = Some(order);
                 self.lines = lines;
                 self.entry_date = entry_date;
+                self.journal = journal;
                 let result = CommandJson::from_serializable(&result)?;
                 Ok(WorkflowOutput {
                     version: next,
@@ -1413,9 +1637,99 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
             // consumed by Issue. It only releases Planning capacity below.
             ManufacturingOrderAction::Scrap => {}
             ManufacturingOrderAction::Cancel => {
+                if order.status == "in_progress" {
+                    for (index, line) in self.returns.iter().enumerate() {
+                        sqlx::query(
+                            "INSERT INTO commerce_stock(warehouse_id,product_id,quantity_milli,\
+                             value_minor,version) VALUES($1,$2,$3,$4,1) \
+                             ON CONFLICT(warehouse_id,product_id) DO UPDATE SET \
+                             quantity_milli=commerce_stock.quantity_milli+excluded.quantity_milli,\
+                             value_minor=commerce_stock.value_minor+excluded.value_minor,\
+                             version=commerce_stock.version+1",
+                        )
+                        .bind(&order.warehouse_id)
+                        .bind(&line.product_id)
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .execute(&mut *c)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO manufacturing_inventory_moves(id,order_id,warehouse_id,\
+                             product_id,phase,source_order_version,quantity_milli,value_minor,\
+                             movement_date,created_by,created_at) \
+                             VALUES($1,$2,$3,$4,'return',$5,$6,$7,$8,$9,$10)",
+                        )
+                        .bind(format!("mfg-stock-return-{}-{index}", self.request.key))
+                        .bind(self.id)
+                        .bind(&order.warehouse_id)
+                        .bind(&line.product_id)
+                        .bind(next)
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .bind(&self.entry_date)
+                        .bind(&actor)
+                        .bind(now)
+                        .execute(&mut *c)
+                        .await?;
+                    }
+                    for line in &self.lot_returns {
+                        let balance = sqlx::query(
+                            "UPDATE inventory_lot_balances SET \
+                             quantity_milli=quantity_milli+$1,value_minor=value_minor+$2,\
+                             version=version+1 WHERE lot_id=$3 AND warehouse_id=$4",
+                        )
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .bind(&line.lot_id)
+                        .bind(&order.warehouse_id)
+                        .execute(&mut *c)
+                        .await?;
+                        if balance.rows_affected() != 1 {
+                            return Err(conflict(
+                                "MANUFACTURING_ORDER_CONTEXT_CHANGED",
+                                "Issued material changed. Reload and retry.",
+                            )
+                            .into());
+                        }
+                        sqlx::query(
+                            "UPDATE inventory_lots SET status='active' \
+                             WHERE id=$1 AND status='depleted'",
+                        )
+                        .bind(&line.lot_id)
+                        .execute(&mut *c)
+                        .await?;
+                        sqlx::query(
+                            "INSERT INTO inventory_lot_moves(id,lot_id,warehouse_id,source_type,\
+                             source_id,quantity_milli,value_minor,movement_date,created_by,created_at) \
+                             VALUES($1,$2,$3,'manufacturing_return',$4,$5,$6,$7,$8,$9)",
+                        )
+                        .bind(format!("mfg-lot-return-{}-{}", self.request.key, line.lot_id))
+                        .bind(&line.lot_id)
+                        .bind(&order.warehouse_id)
+                        .bind(format!("{}:v{}:{}", self.id, next, line.product_id))
+                        .bind(line.quantity_milli)
+                        .bind(line.value_minor)
+                        .bind(&self.entry_date)
+                        .bind(&actor)
+                        .bind(now)
+                        .execute(&mut *c)
+                        .await?;
+                    }
+                    let returned_total: i64 =
+                        self.returns.iter().map(|line| line.value_minor).sum();
+                    sqlx::query(
+                        "UPDATE manufacturing_orders SET \
+                         material_cost_minor=material_cost_minor-$1 WHERE id=$2",
+                    )
+                    .bind(returned_total)
+                    .bind(self.id)
+                    .execute(&mut *c)
+                    .await?;
+                }
                 let released = sqlx::query(
                     "UPDATE manufacturing_material_reservations \
-                     SET released_milli=quantity_milli-consumed_milli WHERE order_id=$1",
+                     SET released_milli=quantity_milli-consumed_milli \
+                     WHERE order_id=$1 AND released_milli<>(quantity_milli-consumed_milli)",
                 )
                 .bind(self.id)
                 .execute(&mut *c)
@@ -1721,7 +2035,10 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for OrderEffects<'_, C> {
             }
         }
         let (phase, amount, quantity) = match self.action {
-            ManufacturingOrderAction::Cancel => ("cancel", 0_i64, 0_i64),
+            ManufacturingOrderAction::Cancel => {
+                let returned: i64 = self.returns.iter().map(|line| line.value_minor).sum();
+                ("cancel", returned, 0_i64)
+            }
             ManufacturingOrderAction::Scrap => (
                 "scrap",
                 order
@@ -1921,6 +2238,7 @@ async fn persist_journal_and_posting(
         })?;
         let movement_kind = match phase {
             "issue" => "material_issue",
+            "cancel" => "material_return",
             "scrap" => "abnormal_scrap",
             other => other,
         };
@@ -2444,6 +2762,8 @@ impl<C: Clock + Send + Sync + 'static> ManufacturingOrderCommand<C> {
                             order: None,
                             lines: Vec::new(),
                             issue_plan: Vec::new(),
+                            returns: Vec::new(),
+                            lot_returns: Vec::new(),
                             profile: None,
                             entry_date: String::new(),
                             journal: None,
@@ -2486,6 +2806,8 @@ mod tests {
         assert_eq!(action.permission(), "records.write");
         assert!(action.capabilities().contains(&"manufacturing.execution"));
         assert!(action.capabilities().contains(&"inventory.stock-core"));
+        assert!(!action.capabilities().contains(&"manufacturing.costs"));
+        assert!(!action.capabilities().contains(&"finance.production-costing"));
         let scrap = ManufacturingOrderAction::parse("scrap").expect("scrap is native");
         assert_eq!(scrap.as_str(), "scrap");
         assert_eq!(scrap.status(), "cancelled");
@@ -2497,6 +2819,81 @@ mod tests {
     fn utc_date_derives_the_retained_iso_day() {
         assert_eq!(utc_date(0), "1970-01-01");
         assert_eq!(utc_date(1_700_000_000_000), "2023-11-14");
+    }
+
+    #[test]
+    fn cancel_return_plan_reverses_issue_moves() {
+        use super::{plan_cancel_return, ReturnLinePlan};
+        let moves = vec![
+            ("mat-1".to_owned(), -2_000_i64, -1_000_i64),
+            ("mat-2".to_owned(), -500_i64, -250_i64),
+        ];
+        assert_eq!(
+            plan_cancel_return(&moves, 1_250).expect("return plan"),
+            vec![
+                ReturnLinePlan {
+                    product_id: "mat-1".to_owned(),
+                    quantity_milli: 2_000,
+                    value_minor: 1_000,
+                },
+                ReturnLinePlan {
+                    product_id: "mat-2".to_owned(),
+                    quantity_milli: 500,
+                    value_minor: 250,
+                },
+            ]
+        );
+        assert!(plan_cancel_return(&moves, 1_000).is_err());
+        assert!(plan_cancel_return(&moves, 0).is_err());
+        assert!(plan_cancel_return(&[], 0).expect("empty return").is_empty());
+        assert!(plan_cancel_return(&[], 1).is_err());
+        assert!(plan_cancel_return(&[("mat-1".to_owned(), 2_000, -1_000)], 1_000).is_err());
+        assert!(plan_cancel_return(&[("".to_owned(), -2_000, -1_000)], 1_000).is_err());
+        assert!(plan_cancel_return(&[("mat-1".to_owned(), -2_000, 1_000)], 0).is_err());
+    }
+
+    #[test]
+    fn cancel_journal_returns_materials_from_wip() {
+        use super::{journal_lines, ApprovedProfile, ManufacturingOrderAction};
+        let profile = ApprovedProfile {
+            id: "profile-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            inventory_account_id: "acct-inv".to_owned(),
+            wip_account_id: "acct-wip".to_owned(),
+            labor_account_id: "acct-lab".to_owned(),
+            overhead_account_id: "acct-ovh".to_owned(),
+            scrap_account_id: "acct-scr".to_owned(),
+            version: 2,
+            currency: "THB".to_owned(),
+            account_snapshot: "{}".to_owned(),
+        };
+        let lines = journal_lines(&profile, ManufacturingOrderAction::Cancel, 700, 700);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].account_id, "acct-inv");
+        assert_eq!(lines[0].debit, "7.00");
+        assert_eq!(lines[0].credit, "0.00");
+        assert_eq!(lines[1].account_id, "acct-wip");
+        assert_eq!(lines[1].debit, "0.00");
+        assert_eq!(lines[1].credit, "7.00");
+        assert!(journal_lines(&profile, ManufacturingOrderAction::Cancel, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn cancel_reversal_requires_finance_capabilities_only_for_released_reversal() {
+        use super::{CANCEL_REVERSAL_CAPABILITIES, cancel_reversal_capabilities};
+        assert_eq!(cancel_reversal_capabilities("planned", 1), None);
+        assert_eq!(cancel_reversal_capabilities("reserved", 1), None);
+        assert_eq!(cancel_reversal_capabilities("planned", 0), None);
+        assert_eq!(cancel_reversal_capabilities("reserved", 0), None);
+        assert_eq!(cancel_reversal_capabilities("in_progress", 0), None);
+        assert_eq!(cancel_reversal_capabilities("in_progress", -1), None);
+        assert_eq!(
+            cancel_reversal_capabilities("in_progress", 1),
+            Some(CANCEL_REVERSAL_CAPABILITIES)
+        );
+        assert_eq!(CANCEL_REVERSAL_CAPABILITIES.len(), 2);
+        assert!(CANCEL_REVERSAL_CAPABILITIES.contains(&"manufacturing.costs"));
+        assert!(CANCEL_REVERSAL_CAPABILITIES.contains(&"finance.production-costing"));
     }
 
     #[test]

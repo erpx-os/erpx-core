@@ -692,7 +692,7 @@ pub fn order_access_failure(
 }
 
 pub fn can_cancel_order(status: &str) -> bool {
-    matches!(status, "planned" | "reserved")
+    matches!(status, "planned" | "reserved" | "in_progress")
 }
 
 pub fn can_scrap_order(status: &str) -> bool {
@@ -703,7 +703,7 @@ pub fn order_actions(status: &str) -> Vec<&'static str> {
     match status {
         "planned" => vec!["reserve", "cancel"],
         "reserved" => vec!["issue", "cancel"],
-        "in_progress" => vec!["complete-operation", "report"],
+        "in_progress" => vec!["complete-operation", "report", "cancel"],
         "awaiting_qc" => vec!["pass-qc", "fail-qc"],
         "qc_failed" => vec!["rework", "scrap"],
         _ => Vec::new(),
@@ -5148,7 +5148,6 @@ pub fn OrderPanel(
                     done.id == intent.id
                         && intent.version.checked_add(1) == Some(done.version)
                         && done.status == "cancelled"
-                        && done.journal_id.is_none()
                 })
             }),
         ) || held_scope_uncertain(
@@ -5263,7 +5262,6 @@ pub fn OrderPanel(
                     done.id == intent.id
                         && intent.version.checked_add(1) == Some(done.version)
                         && done.status == "cancelled"
-                        && done.journal_id.is_none()
                 }) =>
             {
                 (Some(done.clone()), None)
@@ -6476,7 +6474,7 @@ pub fn OrderPanel(
                                 }
                             }
                             p { class: "mfg-muted",
-                                "Cancelling version {current_event.version}. Only an unissued order (planned or reserved) can be cancelled here."
+                                "Cancelling version {current_event.version}. An unissued order releases its reservations; a released in-progress order returns its issued materials to inventory."
                             }
                             if let Some(message) = &o_c_problem_now {
                                 p { class: "mfg-error", role: "alert", "{message}" }

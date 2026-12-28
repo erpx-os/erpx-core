@@ -2269,6 +2269,8 @@ fn state_gating_helpers_match_server_transitions() {
     assert!(!can_cancel("cancelled"));
     assert!(can_cancel_order("planned"));
     assert!(can_cancel_order("reserved"));
+    assert!(can_cancel_order("in_progress"));
+    assert!(!can_cancel_order("awaiting_qc"));
     assert!(!can_cancel_order("in_production"));
     assert!(can_scrap_order("qc_failed"));
     assert!(!can_scrap_order("planned"));
@@ -3435,7 +3437,7 @@ fn order_actions_labels_and_statuses_match_server() {
     assert_eq!(order_actions("reserved"), vec!["issue", "cancel"]);
     assert_eq!(
         order_actions("in_progress"),
-        vec!["complete-operation", "report"]
+        vec!["complete-operation", "report", "cancel"]
     );
     assert_eq!(order_actions("awaiting_qc"), vec!["pass-qc", "fail-qc"]);
     assert_eq!(order_actions("qc_failed"), vec!["rework", "scrap"]);
@@ -3459,7 +3461,8 @@ fn order_actions_labels_and_statuses_match_server() {
     assert_eq!(order_expected_status("scrap"), Some("cancelled"));
     assert_eq!(order_expected_status("bogus"), None);
     assert!(can_cancel_order("planned"));
-    assert!(!can_cancel_order("in_progress"));
+    assert!(can_cancel_order("in_progress"));
+    assert!(!can_cancel_order("awaiting_qc"));
     assert!(can_scrap_order("qc_failed"));
     assert!(!can_scrap_order("awaiting_qc"));
 }
@@ -3717,7 +3720,7 @@ fn access_gating_helpers_follow_server_permissions() {
     };
     assert_eq!(
         allowed_order_actions(&full, "in_progress"),
-        vec!["complete-operation", "report"]
+        vec!["complete-operation", "report", "cancel"]
     );
     assert!(order_note(&full, "scrap").is_none());
     assert!(scenario_cancel_note(&full, "calculated").is_none());
@@ -4338,6 +4341,16 @@ fn http_cancel_order_write_paths() {
         ManufacturingError::Invalid("work order id is required".to_owned())
     );
     assert!(rec.calls().is_empty());
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"ord1","status":"cancelled","version":4,"journalId":"jr7"},"context":{}}"#,
+    );
+    let done = run(port.cancel_order("ord1", 3, "released run abandoned", "key-ocancel-1006"))
+        .expect("released cancel order");
+    assert_eq!(done.id, "ord1");
+    assert_eq!(done.status, "cancelled");
+    assert_eq!(done.version, 4);
+    assert_eq!(done.journal_id.as_deref(), Some("jr7"));
+    assert_eq!(rec.calls().len(), 1);
 }
 
 #[test]

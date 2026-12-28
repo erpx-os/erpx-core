@@ -5403,7 +5403,7 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             });
             let suffix = format!("/manufacturing/orders/{}/cancel", escape(id));
             let reply = self.post(&suffix, key, &body)?;
-            bound_order_command(&reply.body, id, expected_version, false)
+            bound_order_status(&reply.body, id, expected_version, "cancelled")
         })
     }
 

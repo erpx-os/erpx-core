@@ -164,6 +164,25 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
     .unwrap();
 }
 
+async fn package_grant(p: &review::Prepared, event_id: &str) {
+    let pool = p.system.holdings[0].raw();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) VALUES('company','manufacturing',1,'active',0,9000000000000,1,'Synthetic Manufacturing purchase','Public synthetic evidence',0) ON CONFLICT DO NOTHING",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) SELECT $1,company_id,package_id,'fixture-a','synthetic-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),0 FROM company_package_grants WHERE company_id='company' AND package_id='manufacturing'",
+    )
+    .bind(event_id)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+}
+
 async fn seed(p: &review::Prepared) {
     sqlx::raw_sql(
         "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) \
@@ -200,6 +219,7 @@ async fn seed(p: &review::Prepared) {
     .execute(p.system.holdings[0].raw())
     .await
     .unwrap();
+    package_grant(p, "mfg04-manufacturing-grant").await;
 }
 
 const CREATE_BODY: &str = r#"{"name":"Drive assembly","mode":"bom","outputProductId":"output","batchQuantity":"10","expectedYieldBps":9800,"lines":[{"productId":"material-a","quantity":"1.5","substitutionGroup":"secondary"},{"productId":"material-b","quantity":"2.5"}],"operations":[{"resourceId":"resource","name":"Assemble","setupMinutes":5,"runMinutesPerBatch":30}]}"#;
@@ -2325,6 +2345,166 @@ async fn manufacturing_live_order_drive_reserve_issue_complete_report_pass_qc() 
             order_costs(pool, &same_id).await,
             (400, 1000, 500, Some(2000), Some(0))
         );
+        let (cancel_id, cancel_v) = extra_order(&p, addr, &spec_id, &operation_id, "cancel").await;
+        assert_eq!(order_row(pool, &cancel_id).await, ("in_progress".to_owned(), cancel_v + 3));
+        assert_eq!(order_costs(pool, &cancel_id).await, (400, 0, 0, None, None));
+        let cancel_stock_a = stock_row(pool, "material-a").await;
+        let cancel_stock_b = stock_row(pool, "material-b").await;
+        let cancel_issue_a: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(sum(-quantity_milli),0)::bigint,COALESCE(sum(-value_minor),0)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='issue' AND product_id='material-a'",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        let cancel_issue_b: (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(sum(-quantity_milli),0)::bigint,COALESCE(sum(-value_minor),0)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='issue' AND product_id='material-b'",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!((cancel_issue_a.1, cancel_issue_b.1), (150, 250));
+        let cancel_before: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='return'),\
+             (SELECT count(*)::bigint FROM manufacturing_order_postings WHERE order_id=$1 AND phase='cancel'),\
+             (SELECT count(*)::bigint FROM manufacturing_cost_movements WHERE order_id=$1 AND movement_kind='material_return'),\
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='manufacturing_cancel'),\
+             (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='manufacturing_cost_movement' AND source_id='mfg-movement-mfgcase-cancel-1-0')",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_before, (0, 0, 0, 0, 0));
+        let cancel_body = format!(
+            r#"{{"expectedVersion":{},"reason":"Cancel released order and return issued materials.","entryDate":"2027-01-15"}}"#,
+            cancel_v + 3
+        );
+        let cancel_path = format!("/api/v1/holdings/acme/manufacturing/orders/{cancel_id}/cancel");
+        if std::env::var("ERPX_MANUFACTURING_PACKAGE_ENFORCEMENT").as_deref() == Ok("enforced")
+            && std::env::var("ERPX_ENVIRONMENT").as_deref() == Ok("local")
+        {
+            let revoked = sqlx::query(
+                "DELETE FROM company_package_grants WHERE company_id='company' AND package_id='manufacturing'",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            assert_eq!(revoked.rows_affected(), 1);
+            let (status, denied) = call(
+                addr,
+                "POST",
+                &cancel_path,
+                maker("mfgcase-cancel-deny-1"),
+                Some(cancel_body.clone()),
+            )
+            .await;
+            assert_eq!(status, 403, "{denied}");
+            assert_eq!(denied["error"]["code"], "PACKAGE_REQUIRED", "{denied}");
+            assert_eq!(order_row(pool, &cancel_id).await, ("in_progress".to_owned(), cancel_v + 3));
+            assert_eq!(order_costs(pool, &cancel_id).await, (400, 0, 0, None, None));
+            assert_eq!(stock_row(pool, "material-a").await, cancel_stock_a);
+            assert_eq!(stock_row(pool, "material-b").await, cancel_stock_b);
+            let cancel_denied: (i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='mfgcase-cancel-deny-1'),\
+                 (SELECT count(*)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='return')",
+            )
+            .bind(&cancel_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(cancel_denied, (0, 0));
+            package_grant(&p, "mfg04-manufacturing-grant-restore").await;
+        }
+        let (status, cancelled) = call(
+            addr,
+            "POST",
+            &cancel_path,
+            maker("mfgcase-cancel-1"),
+            Some(cancel_body.clone()),
+        )
+        .await;
+        assert_eq!(status, 200, "{cancelled}");
+        assert_eq!(cancelled["data"]["status"], "cancelled", "{cancelled}");
+        assert_eq!(cancelled["data"]["version"], cancel_v + 4, "{cancelled}");
+        let cancel_journal = cancelled["data"]["journalId"].as_str().expect("cancel journal").to_owned();
+        assert_eq!(order_row(pool, &cancel_id).await, ("cancelled".to_owned(), cancel_v + 4));
+        assert_eq!(order_costs(pool, &cancel_id).await, (0, 0, 0, None, None));
+        assert_eq!(
+            stock_row(pool, "material-a").await,
+            (cancel_stock_a.0 + cancel_issue_a.0, cancel_stock_a.1 + cancel_issue_a.1, cancel_stock_a.2 + 1)
+        );
+        assert_eq!(
+            stock_row(pool, "material-b").await,
+            (cancel_stock_b.0 + cancel_issue_b.0, cancel_stock_b.1 + cancel_issue_b.1, cancel_stock_b.2 + 1)
+        );
+        let cancel_return: (i64, i64) = sqlx::query_as(
+            "SELECT count(*)::bigint,COALESCE(sum(value_minor),0)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='return'",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_return, (2, 400));
+        assert_eq!(debit_sum(pool, &cancel_journal, "acct04-inv").await, 400);
+        assert_eq!(credit_sum(pool, &cancel_journal, "acct04-wip").await, 400);
+        let cancel_posting: (i64, String) = sqlx::query_as(
+            "SELECT amount_minor,journal_id FROM manufacturing_order_postings WHERE order_id=$1 AND phase='cancel'",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_posting, (400, cancel_journal.clone()));
+        let cancel_movement: i64 = sqlx::query_scalar(
+            "SELECT amount_minor FROM manufacturing_cost_movements WHERE order_id=$1 AND movement_kind='material_return'",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_movement, 400);
+        let cancel_after_stock_a = stock_row(pool, "material-a").await;
+        let cancel_after_stock_b = stock_row(pool, "material-b").await;
+        let cancel_after: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='return'),\
+             (SELECT count(*)::bigint FROM manufacturing_order_postings WHERE order_id=$1 AND phase='cancel'),\
+             (SELECT count(*)::bigint FROM manufacturing_cost_movements WHERE order_id=$1 AND movement_kind='material_return'),\
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='manufacturing_cancel'),\
+             (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='manufacturing_cost_movement' AND source_id='mfg-movement-mfgcase-cancel-1-0')",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_after, (2, 1, 1, 1, 1));
+        let (status, replay) = call(
+            addr,
+            "POST",
+            &cancel_path,
+            maker("mfgcase-cancel-1"),
+            Some(cancel_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{replay}");
+        assert_eq!(replay["data"], cancelled["data"], "{replay}");
+        assert_eq!(order_row(pool, &cancel_id).await, ("cancelled".to_owned(), cancel_v + 4));
+        assert_eq!(order_costs(pool, &cancel_id).await, (0, 0, 0, None, None));
+        assert_eq!(stock_row(pool, "material-a").await, cancel_after_stock_a);
+        assert_eq!(stock_row(pool, "material-b").await, cancel_after_stock_b);
+        let cancel_replay: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM manufacturing_inventory_moves WHERE order_id=$1 AND phase='return'),\
+             (SELECT count(*)::bigint FROM manufacturing_order_postings WHERE order_id=$1 AND phase='cancel'),\
+             (SELECT count(*)::bigint FROM manufacturing_cost_movements WHERE order_id=$1 AND movement_kind='material_return'),\
+             (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='manufacturing_cancel'),\
+             (SELECT count(*)::bigint FROM money_transaction_snapshots WHERE company_id='company' AND source_type='manufacturing_cost_movement' AND source_id='mfg-movement-mfgcase-cancel-1-0')",
+        )
+        .bind(&cancel_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(cancel_replay, cancel_after);
     })
     .await;
 }
