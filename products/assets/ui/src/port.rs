@@ -2396,17 +2396,7 @@ impl<T: Transport> HttpAssetsPort<T> {
         let suffix = format!("/finance/assets/{}/depreciate", escape(id));
         let reply = self.financial_post(&suffix, &request.idempotency_key, &body)?;
         let data = data_of(&reply.body)?;
-        let company_bad = match data.get("companyId") {
-            None => false,
-            Some(company) => match company.as_str() {
-                Some(company) if !company.is_empty() => self
-                    .context
-                    .as_ref()
-                    .is_some_and(|context| company != context.company()),
-                _ => true,
-            },
-        };
-        if company_bad {
+        if !self.fin_company_ok(&data) {
             return Err(AssetsError::Unavailable(
                 "financial asset command receipt mismatch".into(),
             ));

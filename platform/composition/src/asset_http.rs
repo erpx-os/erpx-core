@@ -797,7 +797,8 @@ impl<C: Clock + Send + Sync + 'static> AssetHttpService<C> {
             purchase: catalogue.is_some(),
             retirement: matches!(
                 &parsed,
-                AssetHttpCommand::Change { operation, .. } if operation == "asset.retire-request"
+                AssetHttpCommand::Change { operation, .. }
+                    if operation == "asset.retire-request" || operation == "asset.retire-approve"
             ),
             locks: Default::default(),
         };

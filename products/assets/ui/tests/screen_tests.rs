@@ -8351,7 +8351,7 @@ fn http_depreciate_financial_posts_real_command() {
     request.dimensions = dimensions;
     let rec = CmdRec::new(
         200,
-        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn-dep-1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"posted","version":2,"journalId":"jrn-dep-1","amount":"31.07"},"context":{}}"#,
     );
     let port = cmd_http(rec.clone());
     let outcome =
@@ -8430,13 +8430,14 @@ fn http_depreciate_financial_residual_validation_and_receipts() {
     let mismatch =
         AssetsError::Unavailable("financial asset command receipt mismatch".to_owned());
     for reply in [
-        r#"{"data":{"id":"fa1","status":"in_service","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"","amount":"31.07"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"0.00"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"abc"},"context":{}}"#,
-        r#"{"data":{"id":"fa1","status":"posted","version":9,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
-        r#"{"data":{"id":"other","status":"posted","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"in_service","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"posted","version":2,"journalId":"","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"0.00"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"abc"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"posted","version":9,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"other","status":"posted","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
         r#"{"data":{"companyId":"co2","id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
+        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1","amount":"31.07"},"context":{}}"#,
     ] {
         let port = cmd_http(CmdRec::new(200, reply));
         assert_eq!(
@@ -8447,7 +8448,7 @@ fn http_depreciate_financial_residual_validation_and_receipts() {
     }
     let port = cmd_http(CmdRec::new(
         200,
-        r#"{"data":{"id":"fa1","status":"posted","version":2,"journalId":"jrn1"},"context":{}}"#,
+        r#"{"data":{"companyId":"co1","id":"fa1","status":"posted","version":2,"journalId":"jrn1"},"context":{}}"#,
     ));
     assert_eq!(
         run(port.depreciate_financial("fa1", &fin_depreciate_req()))

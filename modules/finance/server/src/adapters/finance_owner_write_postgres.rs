@@ -1982,7 +1982,7 @@ impl OwnerWriteRepository for PgFinanceOwnerWriteRepository<'_> {
             let actor_user = quote(&self.actor_user)?;
             let actor_assignment = quote(&self.actor_assignment)?;
             let attribution = format!("{}::jsonb", quote(&result_text)?);
-            let authority = format!("{}::jsonb", quote(&authority_text)?);
+            let authority = quote(&authority_text)?;
             sqlx::query(AssertSqlSafe(format!(
                 "INSERT INTO command_receipts(command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
                  VALUES({key_literal},{operation},{actor_user},{request_hash},{record_literal},{attribution},{now},{authority}) \

@@ -4754,6 +4754,251 @@ async fn assets_live_financial_command_requires_finance_write_and_approve_with_r
     .await;
 }
 
+fn deny_reviewer_hdrs(p: &review::Prepared, key: Option<&str>) -> Vec<(String, String)> {
+    let mut headers = vec![
+        ("origin".to_owned(), "https://acme.example.test".to_owned()),
+        (
+            "cookie".to_owned(),
+            format!("__Host-erpx-product={}", p.reviewer_token.expose()),
+        ),
+        ("x-erpx-context-company".to_owned(), "company".to_owned()),
+        (
+            "x-erpx-context-assignment".to_owned(),
+            "finance-fixture-b".to_owned(),
+        ),
+        ("x-erpx-context-revision".to_owned(), "7".to_owned()),
+        ("x-erpx-context-assignment-version".to_owned(), "3".to_owned()),
+    ];
+    if let Some(key) = key {
+        headers.push(("idempotency-key".to_owned(), key.to_owned()));
+    }
+    headers
+}
+
+#[tokio::test]
+async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ASSETS_FRESH_DISPOSAL_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-{run}");
+        let expense = format!("expense-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Disposal Loss','expense',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(deny_financial_command_router(&p)).await;
+        for (suffix, post_disposal) in [("post", true), ("cancel", false)] {
+            let create_key = format!("disp-{suffix}-create-{run}");
+            let asset_id = format!("asset-{create_key}");
+            let create_body = serde_json::json!({
+                "assetNumber": format!("FA-DISP-{suffix}-{run}"),
+                "name": "Fresh Disposal Asset",
+                "accountId": "cash",
+                "depreciationAccountId": accum.clone(),
+                "depreciationExpenseAccountId": expense.clone(),
+                "currency": "THB",
+                "cost": "1000.00",
+                "residual": "0",
+                "usefulLifeMonths": 12,
+                "inServiceDate": "2026-01-15"
+            })
+            .to_string();
+            let mut ch = hdrs(&p, "4", Some(&create_key));
+            ch.push(("content-type".to_owned(), "application/json".to_owned()));
+            let (status, created) = call(
+                addr,
+                "POST",
+                "/api/v1/holdings/acme/assets/financial-assets",
+                ch,
+                Some(create_body),
+            )
+            .await;
+            assert_eq!(status, 201, "{created}");
+            assert_eq!(created["data"]["id"], asset_id.as_str(), "{created}");
+            assert_eq!(created["data"]["status"], "draft", "{created}");
+            let recognize_key = format!("disp-{suffix}-recognize-{run}");
+            let recognize_body = serde_json::json!({
+                "expectedVersion": 1,
+                "periodId": "period",
+                "entryDate": "2026-01-15",
+                "offsetAccountId": "sales",
+                "evidenceRef": format!("EV-{suffix}-{run}")
+            })
+            .to_string();
+            let mut rh = deny_reviewer_hdrs(&p, Some(&recognize_key));
+            rh.push(("content-type".to_owned(), "application/json".to_owned()));
+            let (status, recognized) = call(
+                addr,
+                "POST",
+                &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/recognize"),
+                rh,
+                Some(recognize_body),
+            )
+            .await;
+            assert_eq!(status, 201, "{recognized}");
+            assert_eq!(recognized["data"]["status"], "in_service", "{recognized}");
+            assert_eq!(recognized["data"]["version"], 2, "{recognized}");
+            assert!(
+                recognized["data"]["journalId"]
+                    .as_str()
+                    .is_some_and(|value| !value.is_empty()),
+                "{recognized}"
+            );
+            let prepare_key = format!("disp-{suffix}-prepare-{run}");
+            let disposal_id = format!("asset-disposal-{prepare_key}");
+            let prepare_body = serde_json::json!({
+                "expectedVersion": 2,
+                "periodId": "period",
+                "entryDate": "2026-01-20",
+                "proceeds": "0",
+                "gainAccountId": "sales",
+                "lossAccountId": expense.clone(),
+                "evidenceRef": format!("EV-DISP-{suffix}-{run}")
+            })
+            .to_string();
+            let mut ph = hdrs(&p, "4", Some(&prepare_key));
+            ph.push(("content-type".to_owned(), "application/json".to_owned()));
+            let (status, prepared) = call(
+                addr,
+                "POST",
+                &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/disposals"),
+                ph,
+                Some(prepare_body),
+            )
+            .await;
+            assert_eq!(status, 201, "{prepared}");
+            assert_eq!(prepared["data"]["id"], disposal_id.as_str(), "{prepared}");
+            assert_eq!(prepared["data"]["assetId"], asset_id.as_str(), "{prepared}");
+            assert_eq!(prepared["data"]["status"], "draft", "{prepared}");
+            assert_eq!(prepared["data"]["version"], 1, "{prepared}");
+            let decide_key = format!("disp-{suffix}-decide-{run}");
+            let decide_body = serde_json::json!({
+                "expectedVersion": 1,
+                "reason": format!("Fresh disposal {suffix} receipt case")
+            })
+            .to_string();
+            let (decide_headers, decide_path) = if post_disposal {
+                let mut headers = deny_reviewer_hdrs(&p, Some(&decide_key));
+                headers.push(("content-type".to_owned(), "application/json".to_owned()));
+                (
+                    headers,
+                    format!("/api/v1/holdings/acme/assets/financial-assets/disposals/{disposal_id}/post"),
+                )
+            } else {
+                let mut headers = hdrs(&p, "4", Some(&decide_key));
+                headers.push(("content-type".to_owned(), "application/json".to_owned()));
+                (
+                    headers,
+                    format!("/api/v1/holdings/acme/assets/financial-assets/disposals/{disposal_id}/cancel"),
+                )
+            };
+            let (status, decided) = call(addr, "POST", &decide_path, decide_headers, Some(decide_body.clone())).await;
+            assert_eq!(status, 201, "{decided}");
+            assert_eq!(decided["data"]["id"], disposal_id.as_str(), "{decided}");
+            assert_eq!(decided["data"]["assetId"], asset_id.as_str(), "{decided}");
+            assert_eq!(decided["data"]["companyId"], "company", "{decided}");
+            assert_eq!(decided["data"]["version"], 2, "{decided}");
+            if post_disposal {
+                assert_eq!(decided["data"]["status"], "posted", "{decided}");
+                assert_eq!(decided["data"]["assetVersion"], 3, "{decided}");
+                assert!(
+                    decided["data"]["journalId"]
+                        .as_str()
+                        .is_some_and(|value| !value.is_empty()),
+                    "{decided}"
+                );
+            } else {
+                assert_eq!(decided["data"]["status"], "cancelled", "{decided}");
+                assert_eq!(decided["data"]["assetVersion"], 2, "{decided}");
+                assert!(decided["data"]["journalId"].is_null(), "{decided}");
+            }
+            let authority_text: String = sqlx::query_scalar(
+                "SELECT authority_json::text FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(&decide_key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let authority: serde_json::Value =
+                serde_json::from_str(&authority_text).unwrap_or_else(|_| panic!("{authority_text}"));
+            assert_eq!(authority["companyId"], "company", "{authority}");
+            assert_eq!(
+                authority["userId"],
+                if post_disposal { "fixture-b" } else { "fixture-a" },
+                "{authority}"
+            );
+            let decisions: i64 = sqlx::query_scalar(
+                "SELECT count(*)::bigint FROM decision_evidence WHERE command_id=$1 AND record_id=$2",
+            )
+            .bind(&decide_key)
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(decisions, 1);
+            let (disposal_status, disposal_version, asset_version): (String, i64, i64) =
+                sqlx::query_as(
+                    "SELECT d.status,d.version,a.version FROM finance_asset_disposals d JOIN finance_assets a ON a.id=d.asset_id WHERE d.id=$1",
+                )
+                .bind(&disposal_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+            assert_eq!(disposal_status, if post_disposal { "posted" } else { "cancelled" });
+            assert_eq!(disposal_version, 2);
+            assert_eq!(asset_version, if post_disposal { 3 } else { 2 });
+            if post_disposal {
+                let mut rh = deny_reviewer_hdrs(&p, Some(&decide_key));
+                rh.push(("content-type".to_owned(), "application/json".to_owned()));
+                let (status, replayed) = call(addr, "POST", &decide_path, rh, Some(decide_body)).await;
+                assert_eq!(status, 201, "{replayed}");
+                assert_eq!(replayed["data"], decided["data"], "{replayed}");
+                let receipts: i64 = sqlx::query_scalar(
+                    "SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1",
+                )
+                .bind(&decide_key)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(receipts, 1);
+                let disposal_version: i64 = sqlx::query_scalar(
+                    "SELECT version FROM finance_asset_disposals WHERE id=$1",
+                )
+                .bind(&disposal_id)
+                .fetch_one(pool)
+                .await
+                .unwrap();
+                assert_eq!(disposal_version, 2);
+            }
+        }
+    })
+    .await;
+}
+
 mod s2_lease {
     use super::*;
     use erpx_identity_access_server::public::PasswordHashing;
@@ -5157,4 +5402,286 @@ mod s2_lease {
         .await;
     }
 
+}
+
+#[tokio::test]
+async fn assets_live_retirement_request_independent_approval_and_readback() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "finance.read",
+                "finance.write",
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.assets.read",
+                "module.finance.read",
+            ],
+            4,
+        )
+        .await;
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+        let create_key = format!("assets-live-retire-create-{run}");
+        let place_key = format!("assets-live-retire-place-{run}");
+        let request_key = format!("assets-live-retire-request-{run}");
+        let self_key = format!("assets-live-retire-self-{run}");
+        let approve_key = format!("assets-live-retire-approve-{run}");
+
+        let mut ch = hdrs(&p, "4", Some(&create_key));
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            ch,
+            Some(
+                serde_json::json!({
+                    "branchId": "branch",
+                    "departmentId": "department",
+                    "code": format!("RET-{run}"),
+                    "name": "Retirement Asset",
+                    "category": "equipment",
+                    "currency": "THB",
+                    "costMinor": 0,
+                    "acquiredDate": "2026-01-15"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{created}");
+        let id = created["data"]["id"].as_str().expect("asset id").to_owned();
+        assert_eq!(id, format!("asset-{create_key}"), "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+
+        let mut ph = hdrs(&p, "4", Some(&place_key));
+        ph.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, placed) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            ph,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "place",
+                    "expectedVersion": 1,
+                    "placement": "Retirement desk",
+                    "custodianId": "fixture-a",
+                    "reason": "Assign the live custodian"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{placed}");
+        assert_eq!(placed["data"]["version"], 2, "{placed}");
+        assert_eq!(placed["data"]["status"], "in_service", "{placed}");
+
+        let mut rh = hdrs(&p, "4", Some(&request_key));
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, requested) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            rh,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "retire-request",
+                    "expectedVersion": 2,
+                    "reason": "End of service life"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{requested}");
+        assert_eq!(requested["data"]["id"], id, "{requested}");
+        assert_eq!(requested["data"]["version"], 3, "{requested}");
+        assert_eq!(requested["data"]["status"], "retirement_pending", "{requested}");
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["asset"]["version"], 3, "{detail}");
+        assert_eq!(
+            detail["data"]["asset"]["lifecycle_status"], "retirement_pending",
+            "{detail}"
+        );
+        let history = detail["data"]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 3, "{detail}");
+        let actions: Vec<&str> = history
+            .iter()
+            .map(|row| row["action"].as_str().expect("history action"))
+            .collect();
+        assert_eq!(actions, vec!["register", "place", "retire-request"], "{detail}");
+
+        let mut sh = hdrs(&p, "4", Some(&self_key));
+        sh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, self_review) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            sh,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "retire-approve",
+                    "expectedVersion": 3,
+                    "reason": "Approve my own request"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 403, "{self_review}");
+        assert_eq!(
+            self_review["error"]["code"], "ASSET_RETIREMENT_REVIEW_INDEPENDENT",
+            "{self_review}"
+        );
+        let refused: (i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT version FROM operational_assets WHERE id=$1),\
+             (SELECT count(*) FROM command_receipts WHERE command_id=$2)",
+        )
+        .bind(&id)
+        .bind(&self_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(refused, (3, 0));
+
+        let mut ah = deny_reviewer_hdrs(&p, Some(&approve_key));
+        ah.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, retired) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            ah,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "retire-approve",
+                    "expectedVersion": 3,
+                    "reason": "Independent disposal approval"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{retired}");
+        assert_eq!(retired["data"]["id"], id, "{retired}");
+        assert_eq!(retired["data"]["version"], 4, "{retired}");
+        assert_eq!(retired["data"]["status"], "retired", "{retired}");
+
+        let (status, detail) = call(
+            addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={id}"),
+            deny_reviewer_hdrs(&p, None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["data"]["asset"]["version"], 4, "{detail}");
+        assert_eq!(
+            detail["data"]["asset"]["lifecycle_status"], "retired",
+            "{detail}"
+        );
+        assert!(detail["data"]["asset"]["placement"].is_null(), "{detail}");
+        assert!(detail["data"]["asset"]["custodian_id"].is_null(), "{detail}");
+        let history = detail["data"]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 4, "{detail}");
+        let actions: Vec<&str> = history
+            .iter()
+            .map(|row| row["action"].as_str().expect("history action"))
+            .collect();
+        assert_eq!(
+            actions,
+            vec!["register", "place", "retire-request", "retire-approve"],
+            "{detail}"
+        );
+        assert_eq!(history[3]["lifecycle_status"], "retired", "{detail}");
+
+        let mut coh = deny_reviewer_hdrs(&p, Some(&format!("assets-live-retired-condition-{run}")));
+        coh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, refused_condition) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            coh,
+            Some(
+                serde_json::json!({
+                    "id": id,
+                    "action": "condition",
+                    "expectedVersion": 4,
+                    "condition": "good",
+                    "reason": "Should be refused"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 409, "{refused_condition}");
+        assert_eq!(
+            refused_condition["error"]["code"], "ASSET_RETIRED",
+            "{refused_condition}"
+        );
+
+        let row: (String, Option<String>, Option<String>, i64) = sqlx::query_as(
+            "SELECT lifecycle_status,placement,custodian_id,version FROM operational_assets WHERE id=$1",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(row, ("retired".into(), None, None, 4));
+        let events: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT action,version FROM operational_asset_events WHERE asset_id=$1 ORDER BY version",
+        )
+        .bind(&id)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            events,
+            vec![
+                ("register".to_owned(), 1),
+                ("place".to_owned(), 2),
+                ("retire-request".to_owned(), 3),
+                ("retire-approve".to_owned(), 4),
+            ]
+        );
+        let retained: (i64, i64, i64) = sqlx::query_as(
+            "SELECT \
+             (SELECT count(*) FROM command_receipts WHERE command_id IN ($1,$2,$3,$4)),\
+             (SELECT count(*) FROM audit_events WHERE command_id IN ($1,$2,$3,$4)),\
+             (SELECT count(*) FROM outbox_events WHERE command_id IN ($1,$2,$3,$4))",
+        )
+        .bind(&create_key)
+        .bind(&place_key)
+        .bind(&request_key)
+        .bind(&approve_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retained, (4, 4, 4));
+    })
+    .await;
 }

@@ -883,6 +883,108 @@ async fn retirement_requires_independent_review_and_a_posted_disposal() {
 }
 
 #[tokio::test]
+async fn retirement_approve_requires_clear_work() {
+    fixture::with_database(4, |pool| async move {
+        setup(&pool).await;
+        insert_asset(&pool, "asset-free", "company", "branch", None, 0, None).await;
+        command(&pool, |c| {
+            Box::pin(async move {
+                let actor = actor("user-1", "company", None, None);
+                let mut ledger = NoCommandLedger::<Error>::default();
+                let mut repository = register_retirement!(c, actor.clone());
+                change_asset(
+                    &actor,
+                    &mut repository,
+                    &mut ledger,
+                    "asset-free",
+                    &json!({"action":"retire-request","expectedVersion":1,"reason":" End of life "}),
+                    "free-request-key",
+                    100,
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at) \
+             VALUES('work-free','company','branch','asset-free','Late work','normal','in_progress','user-1','fixture',0,0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let result = command(&pool, |c| {
+            Box::pin(async move {
+                let reviewer = actor("user-2", "company", None, None);
+                let mut ledger = NoCommandLedger::<Error>::default();
+                let mut repository = register_retirement!(c, reviewer.clone());
+                change_asset(
+                    &reviewer,
+                    &mut repository,
+                    &mut ledger,
+                    "asset-free",
+                    &json!({"action":"retire-approve","expectedVersion":2,"reason":" Approve "}),
+                    "free-blocked-key",
+                    200,
+                )
+                .await?;
+                Ok(())
+            })
+        })
+        .await;
+        assert!(matches!(
+            result,
+            Err(PgTransactionError::Business(ref error)) if error.code == "CONFLICT"
+        ));
+        assert_eq!(
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT lifecycle_status,version FROM operational_assets WHERE id='asset-free'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            ("retirement_pending".into(), 2)
+        );
+        sqlx::query("UPDATE maintenance_work_orders SET status='completed',completion_evidence='done',resulting_condition='good' WHERE id='work-free'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        command(&pool, |c| {
+            Box::pin(async move {
+                let reviewer = actor("user-2", "company", None, None);
+                let mut ledger = NoCommandLedger::<Error>::default();
+                let mut repository = register_retirement!(c, reviewer.clone());
+                let retired = change_asset(
+                    &reviewer,
+                    &mut repository,
+                    &mut ledger,
+                    "asset-free",
+                    &json!({"action":"retire-approve","expectedVersion":2,"reason":" Approve "}),
+                    "free-approve-key",
+                    300,
+                )
+                .await?;
+                assert_eq!(retired.result.status, "retired");
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT lifecycle_status FROM operational_assets WHERE id='asset-free'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            "retired"
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn retirement_refresh_is_limited_to_the_original_requester() {
     fixture::with_database(4, |pool| async move {
         setup(&pool).await;

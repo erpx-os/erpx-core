@@ -115,10 +115,18 @@ pub(crate) fn replay_decision(
     stored_hash: Option<String>,
     stored_result: Option<Value>,
     expected_hash: &str,
+    stored_company: Option<String>,
+    company_id: &str,
 ) -> Result<Option<Value>, BusinessError> {
     match (stored_hash, stored_result) {
         (None, _) => Ok(None),
-        (Some(hash), Some(result)) if hash == expected_hash => Ok(Some(result)),
+        (Some(hash), Some(result))
+            if hash == expected_hash
+                && !company_id.is_empty()
+                && stored_company.as_deref() == Some(company_id) =>
+        {
+            Ok(Some(result))
+        }
         _ => Err(conflict()),
     }
 }
@@ -537,7 +545,7 @@ impl PgAssetAccountingPorts {
         actor: &AssetAccountingActor,
         asset: &Asset,
     ) -> Result<(), BusinessError> {
-        let current: Option<(i64, String)> = sqlx::query_scalar(
+        let current: Option<(i64, String)> = sqlx::query_as(
             "SELECT version,status FROM finance_assets WHERE id=$1 AND company_id=$2 FOR UPDATE",
         )
         .bind(&asset.id)
@@ -557,7 +565,7 @@ impl PgAssetAccountingPorts {
         actor: &AssetAccountingActor,
         disposal: &Disposal,
     ) -> Result<(), BusinessError> {
-        let current: Option<(i64, String)> = sqlx::query_scalar(
+        let current: Option<(i64, String)> = sqlx::query_as(
             "SELECT version,status FROM finance_asset_disposals WHERE id=$1 AND company_id=$2 FOR UPDATE",
         )
         .bind(&disposal.id)
@@ -706,8 +714,8 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             let Some(connection) = slot.as_mut() else {
                 return Err(unavailable());
             };
-            let row: Option<(String, Option<String>)> = sqlx::query_as(
-                "SELECT request_hash, result_json::text FROM command_receipts \
+            let row: Option<(String, Option<String>, Option<String>)> = sqlx::query_as(
+                "SELECT request_hash, result_json::text, authority_json FROM command_receipts \
                  WHERE command_id=$1 AND operation=$2 AND record_id=$3",
             )
             .bind(key)
@@ -716,16 +724,30 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
             .fetch_optional(&mut **connection)
             .await
             .map_err(|_| unavailable())?;
-            let _ = actor;
             match row {
                 None => Ok(None),
-                Some((hash, result)) => {
+                Some((hash, result, authority)) => {
+                    let stored_company = authority
+                        .as_deref()
+                        .and_then(|value| serde_json::from_str::<Value>(value).ok())
+                        .and_then(|value| {
+                            value
+                                .get("companyId")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        });
                     let result = result
                         .map(|value| {
                             serde_json::from_str::<Value>(&value).map_err(|_| unavailable())
                         })
                         .transpose()?;
-                    replay_decision(Some(hash), result, &expected)
+                    replay_decision(
+                        Some(hash),
+                        result,
+                        &expected,
+                        stored_company,
+                        &actor.company_id,
+                    )
                 }
             }
         })
@@ -1153,6 +1175,20 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 };
                 Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
             }
+            let input = input_json(&facts.input);
+            let result = self
+                .execute_plan(
+                    "collab_asset_activate",
+                    activate_plan(&facts),
+                    &facts.key,
+                    facts.now,
+                    &facts.actor,
+                    "finance.asset.activate",
+                    &facts.id.clone(),
+                    &input,
+                    facts.result,
+                )
+                .await?;
             self.record_decision(
                 &facts.actor,
                 AssetDecisionRecord {
@@ -1166,19 +1202,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 },
             )
             .await?;
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_activate",
-                activate_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                "finance.asset.activate",
-                &facts.id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            Ok(result)
         })
     }
 
@@ -1282,6 +1306,20 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 Self::guard_asset(connection, &facts.actor, &facts.asset).await?;
                 Self::guard_disposal(connection, &facts.actor, &facts.disposal).await?;
             }
+            let input = input_json(&facts.input);
+            let result = self
+                .execute_plan(
+                    "collab_asset_disposal_decide",
+                    disposal_decide_plan(&facts),
+                    &facts.key,
+                    facts.now,
+                    &facts.actor,
+                    facts.operation,
+                    &facts.id.clone(),
+                    &input,
+                    facts.result,
+                )
+                .await?;
             self.record_decision(
                 &facts.actor,
                 AssetDecisionRecord {
@@ -1295,19 +1333,7 @@ impl AssetAccountingPorts for PgAssetAccountingPorts {
                 },
             )
             .await?;
-            let input = input_json(&facts.input);
-            self.execute_plan(
-                "collab_asset_disposal_decide",
-                disposal_decide_plan(&facts),
-                &facts.key,
-                facts.now,
-                &facts.actor,
-                facts.operation,
-                &facts.id.clone(),
-                &input,
-                facts.result,
-            )
-            .await
+            Ok(result)
         })
     }
 }
@@ -1571,13 +1597,148 @@ mod tests {
         let input = json!({"a": 1});
         let hash = preflight_hash("k", "finance.asset.create", "asset-k", &input);
         assert_eq!(hash.len(), 64);
-        let hit = replay_decision(Some(hash.clone()), Some(json!({"id": "x"})), &hash).unwrap();
+        let hit = replay_decision(
+            Some(hash.clone()),
+            Some(json!({"id": "x"})),
+            &hash,
+            Some("company-1".to_owned()),
+            "company-1",
+        )
+        .unwrap();
         assert_eq!(hit, Some(json!({"id": "x"})));
-        assert_eq!(replay_decision(None, None, &hash).unwrap(), None);
-        let err = replay_decision(Some("0".repeat(64)), Some(json!({})), &hash).unwrap_err();
+        assert_eq!(
+            replay_decision(None, None, &hash, None, "company-1").unwrap(),
+            None
+        );
+        let err = replay_decision(
+            Some("0".repeat(64)),
+            Some(json!({})),
+            &hash,
+            Some("company-1".to_owned()),
+            "company-1",
+        )
+        .unwrap_err();
         assert_eq!(err.code, "IDEMPOTENCY_CONFLICT");
+        let foreign = replay_decision(
+            Some(hash.clone()),
+            Some(json!({"id": "x"})),
+            &hash,
+            Some("company-2".to_owned()),
+            "company-1",
+        )
+        .unwrap_err();
+        assert_eq!(foreign.code, "IDEMPOTENCY_CONFLICT");
+        let missing = replay_decision(
+            Some(hash.clone()),
+            Some(json!({"id": "x"})),
+            &hash,
+            None,
+            "company-1",
+        )
+        .unwrap_err();
+        assert_eq!(missing.code, "IDEMPOTENCY_CONFLICT");
+        let empty = replay_decision(
+            Some(hash.clone()),
+            Some(json!({"id": "x"})),
+            &hash,
+            Some(String::new()),
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(empty.code, "IDEMPOTENCY_CONFLICT");
+        let disposal_input = json!({"expectedVersion": 1, "reason": "sold to buyer"});
+        let disposal_hash = preflight_hash(
+            "key-000014",
+            "finance.asset.disposal.post",
+            "disposal-1",
+            &disposal_input,
+        );
+        let disposal_result = json!({
+            "id": "disposal-1",
+            "assetId": "asset-key-000001",
+            "status": "posted",
+            "version": 2,
+            "journalId": "journal-key-000014",
+            "secondaryJournalIds": ["secondary-1"],
+            "assetVersion": 6,
+        });
+        assert_eq!(
+            replay_decision(
+                Some(disposal_hash.clone()),
+                Some(disposal_result.clone()),
+                &disposal_hash,
+                Some("acme:co".to_owned()),
+                "acme:co",
+            )
+            .unwrap(),
+            Some(disposal_result)
+        );
+        let foreign_disposal = replay_decision(
+            Some(disposal_hash.clone()),
+            Some(json!({"id": "disposal-1", "journalId": "journal-key-000014"})),
+            &disposal_hash,
+            Some("other:co".to_owned()),
+            "acme:co",
+        )
+        .unwrap_err();
+        assert_eq!(foreign_disposal.code, "IDEMPOTENCY_CONFLICT");
+        let empty_stored = replay_decision(
+            Some(disposal_hash.clone()),
+            Some(json!({"id": "disposal-1", "journalId": "journal-key-000014"})),
+            &disposal_hash,
+            Some(String::new()),
+            "acme:co",
+        )
+        .unwrap_err();
+        assert_eq!(empty_stored.code, "IDEMPOTENCY_CONFLICT");
+        let empty_current = replay_decision(
+            Some(disposal_hash.clone()),
+            Some(json!({"id": "disposal-1", "journalId": "journal-key-000014"})),
+            &disposal_hash,
+            Some("acme:co".to_owned()),
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(empty_current.code, "IDEMPOTENCY_CONFLICT");
         let other = preflight_hash("k", "finance.asset.create", "asset-k", &json!({"a": 2}));
         assert_ne!(other, hash);
+    }
+
+    #[test]
+    fn replay_decision_depreciation_tenant_guard() {
+        let input = json!({"entryDate": "2026-01-31", "expectedVersion": 2, "periodId": "period-1"});
+        let hash = preflight_hash("dep-key", "finance.asset.depreciate", "asset-1", &input);
+        let stored = json!({"amount": "100.00", "id": "asset-1", "journalId": "journal-1", "status": "posted", "version": 3});
+        let hit = replay_decision(
+            Some(hash.clone()),
+            Some(stored.clone()),
+            &hash,
+            Some("company-1".to_owned()),
+            "company-1",
+        )
+        .unwrap();
+        assert_eq!(hit, Some(stored.clone()));
+        let foreign = replay_decision(
+            Some(hash.clone()),
+            Some(stored.clone()),
+            &hash,
+            Some("company-2".to_owned()),
+            "company-1",
+        )
+        .unwrap_err();
+        assert_eq!(foreign.code, "IDEMPOTENCY_CONFLICT");
+        let missing = replay_decision(Some(hash.clone()), Some(stored.clone()), &hash, None, "company-1")
+            .unwrap_err();
+        assert_eq!(missing.code, "IDEMPOTENCY_CONFLICT");
+        let empty_current = replay_decision(
+            Some(hash.clone()),
+            Some(stored),
+            &hash,
+            Some("company-1".to_owned()),
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(empty_current.code, "IDEMPOTENCY_CONFLICT");
     }
 
     #[test]

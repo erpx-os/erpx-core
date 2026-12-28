@@ -27,6 +27,9 @@ use crate::domain::assets_accounting::{
     validate_asset_input, validate_decision_input, validate_depreciation_input,
     validate_disposal_input,
 };
+use erpx_assets_server::public::asset_accounting_http::{
+    ASSETS_ACCOUNTING_UNAVAILABLE_CODE, ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde::Deserialize;
 use serde_json::Value;
@@ -315,9 +318,25 @@ pub async fn depreciate_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports)
+    let mut result = service(ports)
         .depreciate_asset(actor, asset_id, &validated, key)
-        .await
+        .await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 /// Prepare an asset disposal. Retained order: purchase (accounting or
@@ -393,5 +412,64 @@ mod tests {
             .into_validated()
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn depreciate_financial_asset_binds_actor_company() {
+        use crate::adapters::asset_accounting_memory::InMemoryAssetAccountingPorts;
+        use crate::domain::assets_accounting::{Asset, AssetAccount};
+
+        let memory = Arc::new(InMemoryAssetAccountingPorts::new());
+        for (id, category) in [
+            ("cost-acct", "asset"),
+            ("acc-acct", "asset"),
+            ("exp-acct", "expense"),
+        ] {
+            memory.add_account(AssetAccount {
+                id: id.to_owned(),
+                chart_id: "chart-1".to_owned(),
+                category: category.to_owned(),
+            });
+        }
+        memory.add_asset(Asset {
+            id: "asset-live".to_owned(),
+            company_id: "acme:co".to_owned(),
+            asset_number: "A-1".to_owned(),
+            name: "Pump".to_owned(),
+            account_id: "cost-acct".to_owned(),
+            depreciation_account_id: Some("acc-acct".to_owned()),
+            depreciation_expense_account_id: Some("exp-acct".to_owned()),
+            currency: "USD".to_owned(),
+            cost_minor: 120_000,
+            residual_minor: 0,
+            useful_life_months: 12,
+            in_service_date: "2026-01-15".to_owned(),
+            accumulated_depreciation_minor: 0,
+            activation_journal_id: Some("journal-0".to_owned()),
+            status: "in_service".to_owned(),
+            created_by: "user-creator".to_owned(),
+            version: 3,
+        });
+        let ports: Arc<dyn AssetAccountingPorts> = memory;
+        let actor = AssetAccountingActor::new("user-creator", "acme:co");
+        let result = depreciate_financial_asset(
+            &ports,
+            &actor,
+            &AssetCommandFacts {
+                purchased: true,
+                enforcement_disabled: false,
+            },
+            "asset-live",
+            "key-dep-company",
+            AssetDepreciateInput {
+                expected_version: 3,
+                period_id: "period-1".to_owned(),
+                entry_date: "2026-01-20".to_owned(),
+                dimensions: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["companyId"].as_str(), Some(actor.company_id.as_str()));
     }
 }

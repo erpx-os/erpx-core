@@ -1107,6 +1107,104 @@ pub fn retire_key() -> Option<String> {
     }
 }
 
+pub fn retire_stale_blocker(
+    view: &AssetDetailView,
+    held: Option<&RetireRequest>,
+    done_version: Option<i64>,
+) -> Option<String> {
+    let held = held?;
+    if let Some(done) = done_version {
+        if view.version > done {
+            return Some(format!(
+                "This record changed since this retirement change was recorded (version {done}). Reload the record to review the current detail."
+            ));
+        }
+        return None;
+    }
+    if held.expected_version != view.version {
+        return Some(format!(
+            "This record changed since you prepared this retirement change (version {}). Refresh the record to start again.",
+            held.expected_version
+        ));
+    }
+    None
+}
+
+#[cfg(test)]
+mod retire_stale_tests {
+    use super::*;
+
+    fn view(version: i64, retire_requester: &str) -> AssetDetailView {
+        AssetDetailView {
+            asset: Asset {
+                id: "ast1".to_owned(),
+                code: "AST-1".to_owned(),
+                name: "Pump".to_owned(),
+                category: "pump".to_owned(),
+                cost_minor: 0,
+                currency: "THB".to_owned(),
+                condition: "good".to_owned(),
+                state: "retirement_pending".to_owned(),
+                placement: "Bay 2".to_owned(),
+                custodian: "Nok".to_owned(),
+            },
+            version,
+            custodian_id: "u1".to_owned(),
+            can_create: true,
+            register_settle_existing: None,
+            can_review: true,
+            can_link_finance: false,
+            finance_asset_id: String::new(),
+            finance_asset_version: None,
+            finance_options: Vec::new(),
+            people: Vec::new(),
+            actor_id: "u9".to_owned(),
+            retire_requester: retire_requester.to_owned(),
+            history: Vec::new(),
+            maintenance: Vec::new(),
+            linked_finance: None,
+        }
+    }
+
+    fn held(version: i64) -> RetireRequest {
+        RetireRequest {
+            expected_version: version,
+            reason: "Surplus to requirement".to_owned(),
+            idempotency_key: "assets-retire-test".to_owned(),
+        }
+    }
+
+    #[test]
+    fn stale_intent_after_requester_change_needs_refresh() {
+        let held = held(3);
+        let changed = view(4, "u9");
+        let message = retire_stale_blocker(&changed, Some(&held), None).expect("stale intent");
+        assert!(message.contains("Refresh the record"));
+        assert!(message.contains("start again"));
+    }
+
+    #[test]
+    fn stale_receipt_after_later_change_needs_reload() {
+        let held = held(3);
+        let later = view(5, "u2");
+        let message = retire_stale_blocker(&later, Some(&held), Some(4)).expect("stale receipt");
+        assert!(message.contains("Reload the record"));
+    }
+
+    #[test]
+    fn current_intent_and_receipt_are_not_stale() {
+        let held = held(3);
+        assert_eq!(
+            retire_stale_blocker(&view(3, "u2"), Some(&held), None),
+            None
+        );
+        assert_eq!(
+            retire_stale_blocker(&view(4, "u2"), Some(&held), Some(4)),
+            None
+        );
+    }
+}
+
 pub fn condition_blocker(view: &AssetDetailView) -> Option<String> {
     if !view.can_create {
         return Some("You don't have permission to record condition in this workspace.".to_owned());
@@ -3601,6 +3699,40 @@ fn RetireCustody(
         let reason = if reason.is_empty() { "Not recorded" } else { reason };
         format!("Requested by {who} · {at}. {reason}")
     });
+    let held_intent = intent.read().clone();
+    let stale_blocker = if (*got_submit).is_some() {
+        retire_stale_blocker(
+            &view,
+            held_intent.as_ref(),
+            receipt.as_ref().map(|done| done.version),
+        )
+    } else {
+        None
+    };
+    if let Some(message) = &stale_blocker {
+        let reload_receipt = receipt.is_some();
+        return rsx! {
+            div { class: "ast-assign", aria_label: "{title}",
+                h3 { class: "ast-h3", "{title}" }
+                p { class: "ast-muted", role: "status", "{message}" }
+                if reload_receipt {
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                } else {
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Refresh record"
+                    }
+                }
+            }
+        };
+    }
     if let Some(blocker) = &blocker {
         return rsx! {
             div { class: "ast-assign", aria_label: "{title}",

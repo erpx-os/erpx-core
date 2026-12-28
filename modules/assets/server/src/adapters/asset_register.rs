@@ -471,6 +471,10 @@ impl<'c, 's> PgAssetRegister<'c, 's> {
                     )
                     .into());
                 }
+                let source = self.retirement_source.as_deref_mut().ok_or_else(||
+                    PersistenceError::new("ASSET_RETIREMENT_WORK_SOURCE_REQUIRED"))?;
+                let effect = prepare_asset_retirement_work(source, &mut *self.connection, id).await?;
+                self.retirement_effect = Some(effect);
             }
             crate::domain::asset::AssetAction::Condition { .. } => {}
         }

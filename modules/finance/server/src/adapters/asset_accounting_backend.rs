@@ -189,9 +189,19 @@ async fn dispatch_asset_command(
                 DisposalDecision::Post => DisposalAction::Post,
                 DisposalDecision::Cancel => DisposalAction::Cancel,
             };
-            service
+            let mut result = service
                 .decide_asset_disposal(actor, disposal_id, action, &input, key)
-                .await
+                .await?;
+            match result.as_object_mut() {
+                Some(object) => {
+                    object.insert(
+                        "companyId".to_owned(),
+                        Value::String(actor.company_id.clone()),
+                    );
+                }
+                None => return Err(unavailable()),
+            }
+            Ok(result)
         }
         AccountingCommand::CreateChart
         | AccountingCommand::CreateAccount
@@ -848,6 +858,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(posted["status"], json!("posted"));
+        assert_eq!(posted["companyId"], json!("acme:co"));
         assert_eq!(posted["assetVersion"], json!(6));
         assert_eq!(posted["secondaryJournalIds"], json!(["secondary-1"]));
         let asset = memory.asset("asset-key-000001").unwrap();
@@ -878,6 +889,15 @@ mod tests {
                 ("gain-acct".to_owned(), "0".to_owned(), "500.00".to_owned()),
             ]
         );
+        let journal_count = memory.journals().len();
+        let decision_count = memory.decisions().len();
+        let replayed = call(&reviewer, &decide_command, &decide, "key-000014")
+            .await
+            .unwrap();
+        assert_eq!(replayed, posted);
+        assert_eq!(memory.journals().len(), journal_count);
+        assert_eq!(memory.decisions().len(), decision_count);
+        assert_eq!(memory.asset("asset-key-000001").unwrap().version, 6);
         // A decided disposal is final (version check passes first).
         let decide_final = json!({"expectedVersion": 2, "reason": "sold to buyer"}).to_string();
         let error = call(&reviewer, &decide_command, &decide_final, "key-000015")
@@ -1182,6 +1202,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(cancelled["status"], json!("cancelled"));
+        assert_eq!(cancelled["companyId"], json!("acme:co"));
         assert_eq!(cancelled["assetVersion"], json!(4));
         assert_eq!(memory.asset("asset-live").unwrap().status, "in_service");
 
