@@ -708,7 +708,7 @@ fn admin_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[
             || tiles.iter().any(|tile| area_term(tile) == "admin"))
 }
 fn admin_operations_route(row: &Row, slug: &str) -> bool {
-    if slug.is_empty() {
+    if slug != "erpx" {
         return false;
     }
     let Some(href) = row.href.as_deref() else {
@@ -728,8 +728,35 @@ fn admin_operations_route(row: &Row, slug: &str) -> bool {
         ["@record", rest @ ..] => rest,
         rest => rest,
     };
-    matches!(scoped, ["erpx-management", "operations"])
-        || (slug == "erpx" && matches!(scoped, ["erpx-management"]))
+    if !matches!(scoped, ["erpx-management", "operations"] | ["erpx-management"]) {
+        return false;
+    }
+    let query = href
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, query)| query)
+        .unwrap_or_default();
+    let mut product: Option<&str> = None;
+    for pair in query.split('&') {
+        let key = pair.split('=').next().unwrap_or_default();
+        if key != "product" && pct_decode(key).as_deref() == Some("product") {
+            return false;
+        }
+        if key != "product" {
+            continue;
+        }
+        if product.is_some() {
+            return false;
+        }
+        product = Some(pair.strip_prefix("product=").unwrap_or_default());
+    }
+    match product {
+        None | Some("manage_erpx") => true,
+        Some("operations") => matches!(scoped, ["erpx-management", "operations"]),
+        Some(_) => false,
+    }
 }
 
 fn it_active(area: Option<&str>, sections: &[erpx_client::Section], tiles: &[AreaTile]) -> bool {
@@ -41070,14 +41097,14 @@ mod tests {
                 1,
                 "Platform operations",
                 "admin · operations",
-                Some("/holdings/acme/erpx-management/operations"),
+                Some("/holdings/erpx/erpx-management/operations"),
                 None,
             ),
             fin_item(
                 2,
                 "Platform operations query",
                 "admin · operations",
-                Some("/holdings/acme/erpx-management/operations?from=2026-01-01#top"),
+                Some("/holdings/erpx/erpx-management/operations?from=2026-01-01#top"),
                 None,
             ),
             fin_item(
@@ -41091,7 +41118,7 @@ mod tests {
                 4,
                 "Platform operations drawer",
                 "admin · operations",
-                Some("/holdings/acme/@record/erpx-management/operations"),
+                Some("/holdings/erpx/@record/erpx-management/operations"),
                 None,
             ),
             fin_item(
@@ -41151,11 +41178,84 @@ mod tests {
                 Some("/holdings/erpx/erpx-management?from=2026-01-01#top"),
                 None,
             ),
+            fin_item(
+                14,
+                "Operations trailing slash",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations/"),
+                None,
+            ),
+            fin_item(
+                15,
+                "Management trailing slash",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/"),
+                None,
+            ),
+            fin_item(
+                16,
+                "Holding operations record",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations/records/r-1"),
+                Some("r-1"),
+            ),
+            fin_item(
+                17,
+                "Operations invalid product query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations?product=finance"),
+                None,
+            ),
+            fin_item(
+                18,
+                "Operations duplicate product query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations?product=operations&product=operations"),
+                None,
+            ),
+            fin_item(
+                19,
+                "Management operations product query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management?product=operations"),
+                None,
+            ),
+            fin_item(
+                20,
+                "Operations manage product query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations?product=manage_erpx"),
+                None,
+            ),
+            fin_item(
+                21,
+                "Operations product query with context",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations?product=operations&company=erpx&role=platform_admin"),
+                None,
+            ),
+            fin_item(
+                22,
+                "Management manage product query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management?product=manage_erpx"),
+                None,
+            ),
+            fin_item(
+                23,
+                "Operations empty product query",
+                "admin · operations",
+                Some("/holdings/erpx/erpx-management/operations?product"),
+                None,
+            ),
         ]);
-        assert!(admin_operations_route(&rows[0], "acme"));
-        assert!(admin_operations_route(&rows[1], "acme"));
-        assert!(admin_operations_route(&rows[2], "acme"));
-        assert!(admin_operations_route(&rows[3], "acme"));
+        assert!(admin_operations_route(&rows[0], "erpx"));
+        assert!(!admin_operations_route(&rows[0], "acme"));
+        assert!(admin_operations_route(&rows[1], "erpx"));
+        assert!(admin_operations_route(&rows[2], "erpx"));
+        assert!(!admin_operations_route(&rows[2], "acme"));
+        assert!(admin_operations_route(&rows[3], "erpx"));
+        assert!(!admin_operations_route(&rows[3], "acme"));
         assert!(!admin_operations_route(&rows[4], "acme"));
         assert!(!admin_operations_route(&rows[5], "acme"));
         assert!(!admin_operations_route(&rows[6], "acme"));
@@ -41169,14 +41269,25 @@ mod tests {
         assert!(admin_operations_route(&rows[12], "erpx"));
         assert!(!admin_operations_route(&rows[0], ""));
         assert!(!admin_operations_route(&rows[0], "other"));
+        assert!(!admin_operations_route(&rows[13], "erpx"));
+        assert!(!admin_operations_route(&rows[14], "erpx"));
+        assert!(!admin_operations_route(&rows[15], "erpx"));
+        assert!(!admin_operations_route(&rows[16], "erpx"));
+        assert!(!admin_operations_route(&rows[17], "erpx"));
+        assert!(!admin_operations_route(&rows[18], "erpx"));
+        assert!(admin_operations_route(&rows[19], "erpx"));
+        assert!(admin_operations_route(&rows[20], "erpx"));
+        assert!(admin_operations_route(&rows[21], "erpx"));
+        assert!(!admin_operations_route(&rows[22], "erpx"));
     }
 
     #[test]
     fn admin_panel_mounts_platform_operations_behind_the_route_gate() {
         let source = include_str!("foundation.rs");
         assert!(source.contains("fn admin_operations_route(row: &Row, slug: &str) -> bool"));
-        assert!(source.contains("matches!(scoped, [\"erpx-management\", \"operations\"])"));
-        assert!(source.contains("(slug == \"erpx\" && matches!(scoped, [\"erpx-management\"]))"));
+        assert!(source.contains("if slug != \"erpx\""));
+        assert!(source.contains("matches!(scoped, [\"erpx-management\", \"operations\"] | [\"erpx-management\"])"));
+        assert!(source.contains("Some(\"operations\") => matches!(scoped, [\"erpx-management\", \"operations\"])"));
         assert!(source.contains(".is_some_and(|row| admin_operations_route(row, &panel_slug))"));
         assert!(source.contains("fn AdminPanel(port: AdminShellPort, slug: String, operations: bool)"));
         assert!(source.contains("erpx_admin_product_ui::OperationsSection("));
