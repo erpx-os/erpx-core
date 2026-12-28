@@ -130,8 +130,8 @@ async fn write_receipt(c: &mut PgConnection, w: ReceiptWrite<'_>) -> Result<(), 
     .bind(actor_id)
     .bind(request_hash)
     .bind(record_id)
-    .bind(result)
-    .bind(&authority)
+    .bind(result.to_string())
+    .bind(authority.to_string())
     .bind(now)
     .execute(&mut *c)
     .await

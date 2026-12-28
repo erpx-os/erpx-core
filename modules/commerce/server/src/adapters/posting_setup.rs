@@ -279,8 +279,8 @@ async fn initialize(c: &mut PgConnection, init: Initialize<'_>) -> Result<Value,
     .bind(actor_id)
     .bind(&request_hash)
     .bind(company_id)
-    .bind(&result)
-    .bind(&authority)
+    .bind(result.to_string())
+    .bind(authority.to_string())
     .bind(now)
     .execute(&mut *c)
     .await
