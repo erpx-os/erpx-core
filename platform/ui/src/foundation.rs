@@ -15436,6 +15436,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
     let form_value = form_text.read().clone();
     let form = form_pick.read().clone();
     let refresh_now = *refresh.read();
+    let notes_stamp = port.scope_stamp();
     let token_ready = erpx_customer_product_ui::token_ok(token_value.trim());
     rsx! {
         section { class: "fx-card", aria_label: "Customer",
@@ -15845,7 +15846,7 @@ fn CustomerPanel(port: CustomerPort, slug: String) -> Element {
                         }
                     }
                     if let Some(id) = &customer {
-                        div { key: "customer-notes-{id}-{refresh_now}",
+                        div { key: "customer-notes-{id}-{refresh_now}-{notes_stamp}",
                             CusNotesView { port: CustomerPort(port.clone()), id: id.clone() }
                         }
                     } else {
@@ -40561,6 +40562,17 @@ mod tests {
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn customer_panel_notes_route_keys_on_port_scope_stamp() {
+        let source = include_str!("foundation.rs");
+        let start = source.find("fn CustomerPanel(").expect("customer panel");
+        let rest = &source[start..];
+        let end = rest.find("CustomerScreen::Legal =>").expect("notes arm end");
+        let body = &rest[..end];
+        assert!(body.contains("let notes_stamp = port.scope_stamp();"));
+        assert!(body.contains("customer-notes-{id}-{refresh_now}-{notes_stamp}"));
     }
 
     #[test]
