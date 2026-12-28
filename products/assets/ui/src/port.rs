@@ -295,9 +295,14 @@ pub struct WorkDetail {
     pub owner: String,
     pub owner_id: String,
     pub scheduled_at: Option<i64>,
+    pub downtime_started_at: Option<i64>,
+    pub downtime_ended_at: Option<i64>,
     pub version: i64,
     pub owner_eligible: bool,
     pub can_review: bool,
+    pub blocked_reason: String,
+    pub completion_evidence: String,
+    pub resulting_condition: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -315,6 +320,8 @@ pub struct WorkAssetOption {
     pub code: String,
     pub name: String,
     pub version: i64,
+    pub condition: String,
+    pub lifecycle_status: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -642,6 +649,11 @@ pub struct FinancialDisposal {
     pub entry_date: String,
     pub proceeds_minor: i64,
     pub journal_id: Option<String>,
+    pub period_id: Option<String>,
+    pub proceeds_account_id: Option<String>,
+    pub evidence_ref: Option<String>,
+    pub created_by: Option<String>,
+    pub decided_by: Option<String>,
     pub can_post: bool,
     pub can_cancel: bool,
 }
@@ -2801,6 +2813,11 @@ impl<T: Transport> HttpAssetsPort<T> {
         if !valid_date(start) || !valid_date(end) {
             return Err(AssetsError::Invalid("Enter valid period dates.".into()));
         }
+        if end < start {
+            return Err(AssetsError::Invalid(
+                "Period end must be on or after its start.".into(),
+            ));
+        }
         let body = serde_json::json!({
             "expectedVersion": 0,
             "contextKey": request.context_key.trim(),
@@ -3764,6 +3781,21 @@ fn flag_of(row: &Value, key: &str, kind: &str) -> Result<bool, AssetsError> {
     }
 }
 
+fn field_text(row: &Value, key: &str, kind: &str) -> Result<String, AssetsError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(String::new()),
+        Some(Value::String(value)) => Ok(value.clone()),
+        Some(_) => Err(malformed(kind)),
+    }
+}
+
+fn field_minor(row: &Value, key: &str, kind: &str) -> Result<Option<i64>, AssetsError> {
+    match row.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_i64().map(Some).ok_or_else(|| malformed(kind)),
+    }
+}
+
 fn work_detail_of(row: &Value) -> Result<WorkDetail, AssetsError> {
     let id = req_text(row, "id", "work")?;
     if id.is_empty() {
@@ -3784,9 +3816,14 @@ fn work_detail_of(row: &Value) -> Result<WorkDetail, AssetsError> {
         owner: opt_text(row, "owner_name", "work")?,
         owner_id: req_text(row, "owner_id", "work")?,
         scheduled_at: opt_minor(row, "scheduled_at", "work")?,
+        downtime_started_at: field_minor(row, "downtime_started_at", "work")?,
+        downtime_ended_at: field_minor(row, "downtime_ended_at", "work")?,
         version,
         owner_eligible: flag_of(row, "owner_eligible", "work")?,
         can_review: flag_of(row, "can_review", "work")?,
+        blocked_reason: field_text(row, "blocked_reason", "work")?,
+        completion_evidence: field_text(row, "completion_evidence", "work")?,
+        resulting_condition: field_text(row, "resulting_condition", "work")?,
     })
 }
 
@@ -3801,6 +3838,8 @@ fn work_asset_of(row: &Value) -> Result<WorkAssetOption, AssetsError> {
         code: req_text(row, "code", "work asset")?,
         name: req_text(row, "name", "work asset")?,
         version,
+        condition: field_text(row, "condition", "work asset")?,
+        lifecycle_status: field_text(row, "lifecycle_status", "work asset")?,
     })
 }
 
@@ -4443,6 +4482,14 @@ fn disposal_of(row: &Value) -> Result<FinancialDisposal, AssetsError> {
     let entry_date = req_text(row, "entryDate", "disposal")?;
     let proceeds_minor = req_minor(row, "proceedsMinor", "disposal")?;
     let journal_id = opt_field(row, "journalId", "disposal")?;
+    let period_id = opt_field_maybe(row, "periodId", "disposal")?;
+    let proceeds_account_id = opt_field_maybe(row, "proceedsAccountId", "disposal")?;
+    let evidence_ref = opt_field_maybe(row, "evidenceRef", "disposal")?;
+    let created_by = opt_field_maybe(row, "createdBy", "disposal")?;
+    let decided_by = opt_field_maybe(row, "decidedBy", "disposal")?;
+    let evidence_len = evidence_ref
+        .as_deref()
+        .map(|value| value.trim().chars().count());
     if id.is_empty()
         || asset_id.trim().is_empty()
         || status.trim().is_empty()
@@ -4452,6 +4499,16 @@ fn disposal_of(row: &Value) -> Result<FinancialDisposal, AssetsError> {
         || proceeds_minor < 0
         || (status == "posted" && journal_missing(&journal_id))
         || journal_id.as_deref().is_some_and(|value| value.trim().is_empty())
+        || period_id.as_deref().is_some_and(|value| value.trim().is_empty())
+        || proceeds_account_id
+            .as_deref()
+            .is_some_and(|value| value.trim().is_empty())
+        || evidence_len.is_some_and(|len| !(3..=2000).contains(&len))
+        || created_by.as_deref().is_some_and(|value| value.trim().is_empty())
+        || decided_by.as_deref().is_some_and(|value| value.trim().is_empty())
+        || (row.get("proceedsAccountId").is_some()
+            && proceeds_minor > 0
+            && proceeds_account_id.is_none())
     {
         return Err(malformed("disposal"));
     }
@@ -4464,6 +4521,11 @@ fn disposal_of(row: &Value) -> Result<FinancialDisposal, AssetsError> {
         entry_date,
         proceeds_minor,
         journal_id,
+        period_id,
+        proceeds_account_id,
+        evidence_ref,
+        created_by,
+        decided_by,
         can_post: bool_of(row, "canPost", "disposal")?,
         can_cancel: bool_of(row, "canCancel", "disposal")?,
     })
@@ -5215,13 +5277,53 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
 
     fn list_work<'a>(&'a self) -> Fut<'a, WorkPage> {
         Box::pin(async move {
-            let reply = self.get("/maintenance")?;
-            let data = data_of(&reply.body)?;
-            let items = rows_of(&data, "work")?
-                .iter()
-                .map(work_of)
-                .collect::<Result<Vec<Work>, AssetsError>>()?;
-            Ok(WorkPage { items })
+            let mut items: Vec<Work> = Vec::new();
+            let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut cursor: Option<String> = None;
+            for _ in 0..ASSET_PAGE_LIMIT {
+                let suffix = match &cursor {
+                    Some(value) => format!("/maintenance?cursor={}", escape(value)),
+                    None => "/maintenance".to_owned(),
+                };
+                let reply = self.get(&suffix)?;
+                let data = data_of(&reply.body)?;
+                let page = rows_of(&data, "work")?
+                    .iter()
+                    .map(work_of)
+                    .collect::<Result<Vec<Work>, AssetsError>>()?;
+                for work in page {
+                    if !items.iter().any(|existing| existing.id == work.id) {
+                        items.push(work);
+                    }
+                }
+                let next = match data.get("nextCursor") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+                    _ => return Err(malformed("work page")),
+                };
+                let has_more = match data.get("hasMore") {
+                    None | Some(Value::Null) => None,
+                    Some(Value::Bool(value)) => Some(*value),
+                    _ => return Err(malformed("work page")),
+                };
+                if has_more == Some(true) && next.is_none() {
+                    return Err(malformed("work page"));
+                }
+                match next {
+                    None => return Ok(WorkPage { items }),
+                    Some(value) => {
+                        if !seen.insert(value.clone()) {
+                            return Err(AssetsError::Unavailable(
+                                "work list pagination cycle".into(),
+                            ));
+                        }
+                        cursor = Some(value);
+                    }
+                }
+            }
+            Err(AssetsError::Unavailable(
+                "work list pagination limit".into(),
+            ))
         })
     }
 
@@ -7076,6 +7178,40 @@ mod downtime_tests {
     }
 
     #[test]
+    fn work_detail_completed_outcome_and_linked_asset_parse() {
+        let body = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"completed","owner_id":"u2","scheduled_at":1700000000000,"blocked_reason":null,"completion_evidence":"Replaced seal and pressure tested","resulting_condition":"degraded","version":5,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[{"id":"ast1","code":"AST-1","name":"Pump","version":7,"condition":"degraded","lifecycle_status":"in_service"}],"history":[],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let detail = run(port(Fake::new(200, body)).get_work_detail("w1"))
+            .expect("work detail")
+            .expect("work present");
+        assert_eq!(detail.work.resulting_condition, "degraded");
+        assert_eq!(detail.work.completion_evidence, "Replaced seal and pressure tested");
+        assert_eq!(detail.work.blocked_reason, "");
+        assert_eq!(detail.assets.len(), 1);
+        assert_eq!(detail.assets[0].condition, "degraded");
+        assert_eq!(detail.assets[0].lifecycle_status, "in_service");
+    }
+
+    #[test]
+    fn work_detail_downtime_window_parses_and_fails_closed() {
+        let body = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"completed","owner_id":"u2","scheduled_at":1735689600000,"downtime_started_at":1735689600000,"downtime_ended_at":1735776000000,"version":5,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[],"history":[],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let detail = run(port(Fake::new(200, body)).get_work_detail("w1"))
+            .expect("work detail")
+            .expect("work present");
+        assert_eq!(detail.work.downtime_started_at, Some(1_735_689_600_000));
+        assert_eq!(detail.work.downtime_ended_at, Some(1_735_776_000_000));
+        let open_body = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"open","owner_id":"u2","scheduled_at":null,"version":1,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[],"history":[],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let open = run(port(Fake::new(200, open_body)).get_work_detail("w1"))
+            .expect("work detail")
+            .expect("work present");
+        assert_eq!(open.work.downtime_started_at, None);
+        assert_eq!(open.work.downtime_ended_at, None);
+        let bad_body = r#"{"data":{"work":{"id":"w1","title":"Fix pump","asset_id":"ast1","asset_code":"AST-1","asset_name":"Pump","priority":"high","status":"in_progress","owner_id":"u2","scheduled_at":null,"downtime_started_at":"soon","downtime_ended_at":null,"version":2,"owner_name":"Sam","owner_eligible":1,"can_review":0},"canCreate":true,"people":[],"assets":[],"history":[],"spares":{"stock":[],"lots":[]},"consumptions":[]},"context":{"userId":"u2"}}"#;
+        let err = run(port(Fake::new(200, bad_body)).get_work_detail("w1"))
+            .expect_err("malformed downtime");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
+    }
+
+    #[test]
     fn asset_detail_mismatch_and_denied_fail_closed() {
         let body = r#"{"data":{"asset":{"id":"ast9","code":"AST-9","name":"Other","category":"pump","cost_minor":100,"currency":"THB","condition":"good","lifecycle_status":"in_service","placement":"Bangkok","custodian_name":"Sam"}},"context":{}}"#;
         let err = run(port(Fake::new(200, body)).get_asset_detail("ast1"))
@@ -7126,6 +7262,50 @@ mod downtime_tests {
         assert_eq!(view.disposals[0].journal_id, None);
         assert!(view.disposals[0].can_post);
         assert!(!view.disposals[0].can_cancel);
+    }
+
+    #[test]
+    fn financial_disposal_reads_record_evidence() {
+        let row: Value = serde_json::from_str(
+            r#"{"id":"d1","assetId":"fa1","status":"draft","version":1,"assetVersion":2,"entryDate":"2026-02-01","proceedsMinor":50000,"journalId":null,"periodId":"p1","proceedsAccountId":"bank-1","evidenceRef":"Scrap certificate 7","createdBy":"u-prep","decidedBy":null,"canPost":true,"canCancel":true}"#,
+        )
+        .expect("disposal row");
+        let disposal = disposal_of(&row).expect("disposal with record evidence");
+        assert_eq!(disposal.period_id.as_deref(), Some("p1"));
+        assert_eq!(disposal.proceeds_account_id.as_deref(), Some("bank-1"));
+        assert_eq!(disposal.evidence_ref.as_deref(), Some("Scrap certificate 7"));
+        assert_eq!(disposal.created_by.as_deref(), Some("u-prep"));
+        assert_eq!(disposal.decided_by, None);
+        let legacy: Value = serde_json::from_str(
+            r#"{"id":"d1","assetId":"fa1","status":"draft","version":1,"assetVersion":2,"entryDate":"2026-02-01","proceedsMinor":50000,"journalId":null,"canPost":true,"canCancel":true}"#,
+        )
+        .expect("legacy disposal row");
+        let legacy = disposal_of(&legacy).expect("legacy disposal without record keys");
+        assert_eq!(legacy.period_id, None);
+        assert_eq!(legacy.proceeds_account_id, None);
+        assert_eq!(legacy.evidence_ref, None);
+        assert_eq!(legacy.created_by, None);
+        assert_eq!(legacy.decided_by, None);
+    }
+
+    #[test]
+    fn financial_disposal_record_evidence_rejects_inconsistent() {
+        let base = r#"{"id":"d1","assetId":"fa1","status":"draft","version":1,"assetVersion":2,"entryDate":"2026-02-01","proceedsMinor":50000,"journalId":null,"periodId":"p1","proceedsAccountId":"bank-1","evidenceRef":"Scrap certificate 7","createdBy":"u-prep","decidedBy":null,"canPost":true,"canCancel":true}"#;
+        let malformed_row = AssetsError::Unavailable("malformed disposal row".to_owned());
+        let variants = [
+            base.replace(r#""periodId":"p1""#, r#""periodId":" ""#),
+            base.replace(r#""proceedsAccountId":"bank-1""#, r#""proceedsAccountId":" ""#),
+            base.replace(r#""proceedsAccountId":"bank-1""#, r#""proceedsAccountId":null"#),
+            base.replace("Scrap certificate 7", "ab"),
+            base.replace("Scrap certificate 7", &"x".repeat(2001)),
+            base.replace(r#""createdBy":"u-prep""#, r#""createdBy":" ""#),
+            base.replace(r#""decidedBy":null"#, r#""decidedBy":" ""#),
+        ];
+        for variant in &variants {
+            assert_ne!(variant.as_str(), base);
+            let row: Value = serde_json::from_str(variant).expect("variant row");
+            assert_eq!(disposal_of(&row), Err(malformed_row.clone()), "row: {variant}");
+        }
     }
 
     #[test]
@@ -8378,6 +8558,69 @@ mod asset_filter_tests {
         assert_eq!(fake.urls().len(), 1);
     }
 
+    fn work_row(id: &str) -> String {
+        format!(
+            "{{\"id\":\"{id}\",\"title\":\"Inspection\",\"asset_code\":\"AST-1\",\"asset_name\":\"Pump\",\"priority\":\"normal\",\"status\":\"open\",\"owner_name\":\"Owner\",\"scheduled_at\":null}}"
+        )
+    }
+
+    fn work_paged_body(rows: &[String], next: Option<&str>, has_more: bool) -> String {
+        let next = next.map_or_else(|| "null".to_owned(), |value| format!("\"{value}\""));
+        format!(
+            "{{\"data\":{{\"items\":[{}],\"canCreate\":false,\"nextCursor\":{},\"hasMore\":{}}},\"context\":{{}}}}",
+            rows.join(","),
+            next,
+            has_more
+        )
+    }
+
+    #[test]
+    fn http_list_work_follows_cursor_and_dedups() {
+        let first = work_paged_body(&[work_row("work-1")], Some("c2"), true);
+        let rest = work_paged_body(
+            &[work_row("work-1"), work_row("work-2")],
+            None,
+            false,
+        );
+        let fake = PagedFake::new(&first, &rest);
+        let page = run(paged_port(fake.clone()).list_work()).expect("work page");
+        assert_eq!(
+            page.items
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<&str>>(),
+            vec!["work-1", "work-2"]
+        );
+        assert_eq!(
+            fake.urls(),
+            vec![
+                "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance".to_owned(),
+                "http://127.0.0.1:4100/api/v1/holdings/acme/maintenance?cursor=c2".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn http_list_work_rejects_cyclic_next_cursor() {
+        let body = work_paged_body(&[work_row("work-1")], Some("c1"), true);
+        let fake = Fake::new(&body);
+        let err = run(port(fake.clone()).list_work()).expect_err("cycle must fail");
+        assert_eq!(
+            err,
+            AssetsError::Unavailable("work list pagination cycle".to_owned())
+        );
+        assert_eq!(fake.urls().len(), 2);
+    }
+
+    #[test]
+    fn http_list_work_rejects_has_more_without_cursor() {
+        let body = work_paged_body(&[work_row("work-1")], None, true);
+        let fake = Fake::new(&body);
+        let err = run(port(fake.clone()).list_work()).expect_err("cursorless page must fail");
+        assert!(matches!(err, AssetsError::Unavailable(_)));
+        assert_eq!(fake.urls().len(), 1);
+    }
+
     #[test]
     fn asset_matches_query_searches_fields_and_requires_exact_category_status() {
         let item = asset("ast1", "Water Pump", "machinery", "in_service");
@@ -8769,5 +9012,125 @@ mod plan_contract_tests {
             Some("maintenance-assets-test-key-0001:work")
         );
         assert_eq!(outcome.next_due_at, Some(1_767_836_400_000));
+    }
+}
+
+#[cfg(test)]
+mod financial_period_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context as TaskContext, Poll, Waker};
+
+    fn run<T>(future: impl Future<Output = T>) -> T {
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        body: String,
+        posts: Arc<Mutex<usize>>,
+    }
+
+    impl Transport for Rec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            *self.posts.lock().expect("posts lock") += 1;
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used by period commands".to_owned())
+        }
+    }
+
+    fn port(body: &str) -> (HttpAssetsPort<Rec>, Arc<Mutex<usize>>) {
+        let posts = Arc::new(Mutex::new(0));
+        let context =
+            Context::new("co1", "asg1", 7, 3, Some("bkk".to_owned()), None).expect("context");
+        let port = HttpAssetsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+            Rec {
+                body: body.to_owned(),
+                posts: posts.clone(),
+            },
+        )
+        .with_context(context);
+        (port, posts)
+    }
+
+    fn request(start: &str, end: &str) -> FinancialPeriodRequest {
+        FinancialPeriodRequest {
+            context_key: "a".repeat(64),
+            name: "2026-02".to_owned(),
+            start_date: start.to_owned(),
+            end_date: end.to_owned(),
+            idempotency_key: "assets-test-key-0001".to_owned(),
+        }
+    }
+
+    fn receipt(start: &str, end: &str) -> String {
+        format!(
+            r#"{{"data":{{"id":"period-assets-test-key-0001","companyId":"co1","name":"2026-02","startDate":"{start}","endDate":"{end}","state":"open","version":0}},"context":{{}}}}"#
+        )
+    }
+
+    #[test]
+    fn backwards_period_is_rejected_before_any_post() {
+        let (port, posts) = port(&receipt("2026-02-01", "2026-01-01"));
+        let error = run(port.create_financial_period(&request("2026-02-01", "2026-01-01")))
+            .expect_err("backwards period");
+        assert_eq!(
+            error,
+            AssetsError::Invalid("Period end must be on or after its start.".to_owned())
+        );
+        assert_eq!(*posts.lock().expect("posts lock"), 0);
+    }
+
+    #[test]
+    fn forward_and_single_day_periods_post_and_read_back() {
+        for (start, end) in [("2026-01-01", "2026-01-31"), ("2026-01-01", "2026-01-01")] {
+            let (port, posts) = port(&receipt(start, end));
+            let outcome = run(port.create_financial_period(&request(start, end)))
+                .expect("period receipt");
+            assert_eq!(outcome.id, "period-assets-test-key-0001");
+            assert_eq!(outcome.start_date, start);
+            assert_eq!(outcome.end_date, end);
+            assert_eq!(outcome.state, "open");
+            assert_eq!(outcome.version, 0);
+            assert_eq!(*posts.lock().expect("posts lock"), 1);
+        }
     }
 }

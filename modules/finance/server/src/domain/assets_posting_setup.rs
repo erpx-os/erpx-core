@@ -169,6 +169,12 @@ fn normalize_period(mut input: PeriodInput) -> Result<serde_json::Value, Busines
     if !valid_date(&input.start_date) || !valid_date(&input.end_date) {
         return Err(invalid());
     }
+    if input.end_date < input.start_date {
+        return Err(BusinessError::invalid(
+            "INVALID_PERIOD",
+            "Period end must be on or after its start.",
+        ));
+    }
     serde_json::to_value(input).map_err(|_| invalid())
 }
 
@@ -346,5 +352,26 @@ mod tests {
             &wrap(json!({"name":"P","startDate":"2026-13-01","endDate":"2026-01-31"}))
         )
         .is_err());
+    }
+
+    #[test]
+    fn backwards_period_is_invalid_and_single_day_period_is_valid() {
+        let backwards = validate_setup_request(
+            AssetPostingSetupKind::Period,
+            &wrap(json!({"name":"P","startDate":"2026-02-01","endDate":"2026-01-01"})),
+        )
+        .unwrap_err();
+        assert_eq!(backwards.code, "INVALID_PERIOD");
+        assert_eq!(
+            backwards.message,
+            "Period end must be on or after its start."
+        );
+        let single = validate_setup_request(
+            AssetPostingSetupKind::Period,
+            &wrap(json!({"name":"P","startDate":"2026-01-01","endDate":"2026-01-01"})),
+        )
+        .unwrap();
+        assert_eq!(single.input["startDate"], json!("2026-01-01"));
+        assert_eq!(single.input["endDate"], json!("2026-01-01"));
     }
 }

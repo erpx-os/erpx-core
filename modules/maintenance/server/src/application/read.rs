@@ -32,11 +32,79 @@ pub struct MaintenanceDowntimeCursor {
     pub id: String,
 }
 
+pub struct MaintenanceWorkPage {
+    pub items: Vec<MaintenanceWorkRow>,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct MaintenanceWorkFilter {
+    pub cursor: Option<String>,
+    pub paged: bool,
+}
+
+const MAINTENANCE_WORK_FILTER_MAX_LEN: usize = 200;
+
+fn work_cursor_invalid() -> BusinessError {
+    BusinessError::invalid(
+        "MAINTENANCE_WORK_FILTER_INVALID",
+        "Use a current Maintenance work page cursor.",
+    )
+}
+
+fn work_cursor_point(raw: &str) -> Result<(i64, String), BusinessError> {
+    if raw.is_empty()
+        || raw.trim() != raw
+        || raw.chars().count() > MAINTENANCE_WORK_FILTER_MAX_LEN
+        || raw.chars().any(char::is_control)
+    {
+        return Err(work_cursor_invalid());
+    }
+    let (stamp, id) = raw.split_once(':').ok_or_else(work_cursor_invalid)?;
+    let updated_at = stamp.parse::<i64>().map_err(|_| work_cursor_invalid())?;
+    if id.is_empty() {
+        return Err(work_cursor_invalid());
+    }
+    Ok((updated_at, id.to_owned()))
+}
+
+pub fn encode_work_cursor(updated_at: i64, id: &str) -> String {
+    format!("{updated_at}:{id}")
+}
+
+impl MaintenanceWorkFilter {
+    pub fn with_cursor(mut self, cursor: Option<&str>) -> Result<Self, BusinessError> {
+        self.paged = true;
+        self.cursor = match cursor {
+            None => None,
+            Some(raw) => {
+                work_cursor_point(raw)?;
+                Some(raw.to_owned())
+            }
+        };
+        Ok(self)
+    }
+
+    pub fn cursor_point(&self) -> Option<(i64, String)> {
+        self.cursor
+            .as_deref()
+            .and_then(|raw| work_cursor_point(raw).ok())
+    }
+}
+
 /// Repository queries stay on the caller's retained serializable transaction.
 /// Source eligibility is a current People/IAM read, never a submitted label.
 pub trait MaintenanceReadRepository: Send {
     type Error: From<BusinessError> + Send;
     fn works(&mut self) -> MaintenanceReadFuture<'_, Vec<MaintenanceWorkRow>, Self::Error>;
+    fn works_filtered<'a>(
+        &'a mut self,
+        filter: &'a MaintenanceWorkFilter,
+    ) -> MaintenanceReadFuture<'a, MaintenanceWorkPage, Self::Error>;
+    fn occupied_asset_ids(
+        &mut self,
+    ) -> MaintenanceReadFuture<'_, Vec<String>, Self::Error>;
     fn work<'a>(
         &'a mut self,
         id: &'a str,
@@ -180,6 +248,48 @@ pub async fn maintenance_workspace<R: MaintenanceReadRepository>(
         people,
         nodes,
         can_create: actor.can_write(),
+        next_cursor: None,
+        has_more: false,
+    })
+}
+
+pub async fn maintenance_workspace_filtered<R: MaintenanceReadRepository>(
+    actor: &MaintenanceReadActor,
+    repository: &mut R,
+    filter: &MaintenanceWorkFilter,
+    now: TimestampMillis,
+) -> Result<MaintenanceWorkspace, R::Error> {
+    actor.require_read(now)?;
+    let page = repository.works_filtered(filter).await?;
+    let assets = repository.assets().await?;
+    let people = repository.people().await?;
+    let nodes = repository.nodes().await?;
+    let occupied: std::collections::HashSet<String> =
+        repository.occupied_asset_ids().await?.into_iter().collect();
+    let assets_by_id = asset_map(&assets);
+    let mut works = page.items;
+    for work in &mut works {
+        if let Some((code, name)) = assets_by_id.get(work.asset_id.as_str()) {
+            work.asset_code = (*code).to_owned();
+            work.asset_name = (*name).to_owned();
+        }
+    }
+    let mut items = Vec::with_capacity(works.len());
+    for work in works {
+        items.push(fill_work(repository, actor, work, &people).await?);
+    }
+    let assets = assets
+        .into_iter()
+        .filter(|asset| !occupied.contains(asset.id.as_str()))
+        .collect();
+    Ok(MaintenanceWorkspace {
+        items,
+        assets,
+        people,
+        nodes,
+        can_create: actor.can_write(),
+        next_cursor: page.next_cursor,
+        has_more: page.has_more,
     })
 }
 
@@ -191,7 +301,13 @@ pub async fn maintenance_detail<R: MaintenanceReadRepository>(
 ) -> Result<MaintenanceDetail, R::Error> {
     actor.require_read(now)?;
     let mut work = repository.work(id).await?.ok_or_else(not_found)?;
-    let workspace = maintenance_workspace(actor, repository, now).await?;
+    let workspace = maintenance_workspace_filtered(
+        actor,
+        repository,
+        &MaintenanceWorkFilter::default().with_cursor(None)?,
+        now,
+    )
+    .await?;
     work = fill_work(repository, actor, work, &workspace.people).await?;
     let branch_id = work.branch_id.clone();
     let spares = repository.spares(&branch_id).await?;
@@ -301,6 +417,9 @@ mod tests {
         consumptions: Vec<Value>,
         spares: Value,
         spares_branch: Option<String>,
+        page_cursor: Option<String>,
+        page_has_more: bool,
+        occupied: Vec<String>,
     }
 
     fn work(id: &str, asset_id: &str, status: &str) -> MaintenanceWorkRow {
@@ -360,6 +479,33 @@ mod tests {
 
         fn works(&mut self) -> MaintenanceReadFuture<'_, Vec<MaintenanceWorkRow>, Self::Error> {
             Box::pin(async move { Ok(self.works.clone()) })
+        }
+        fn works_filtered<'a>(
+            &'a mut self,
+            _filter: &'a MaintenanceWorkFilter,
+        ) -> MaintenanceReadFuture<'a, MaintenanceWorkPage, Self::Error> {
+            Box::pin(async move {
+                Ok(MaintenanceWorkPage {
+                    items: self.works.clone(),
+                    next_cursor: self.page_cursor.clone(),
+                    has_more: self.page_has_more,
+                })
+            })
+        }
+        fn occupied_asset_ids(
+            &mut self,
+        ) -> MaintenanceReadFuture<'_, Vec<String>, Self::Error> {
+            Box::pin(async move {
+                if self.occupied.is_empty() {
+                    return Ok(self
+                        .works
+                        .iter()
+                        .filter(|work| !matches!(work.status.as_str(), "completed" | "cancelled"))
+                        .map(|work| work.asset_id.clone())
+                        .collect());
+                }
+                Ok(self.occupied.clone())
+            })
         }
         fn work<'a>(
             &'a mut self,
@@ -450,6 +596,9 @@ mod tests {
             consumptions: vec![json!({"id": "consumption-1", "quantity_milli": 1000})],
             spares: json!({"stock": [{"product_id": "p1"}], "lots": [{"lot_id": "l1"}]}),
             spares_branch: None,
+            page_cursor: None,
+            page_has_more: false,
+            occupied: Vec::new(),
         }
     }
 
@@ -467,6 +616,78 @@ mod tests {
         assert_eq!(ids, vec!["asset-b", "asset-c"]);
         assert_eq!(workspace.items[0].asset_code, "asset-a-code");
         assert_eq!(workspace.items[0].asset_name, "asset-a-name");
+    }
+
+    #[test]
+    fn work_cursor_roundtrips_and_validates() {
+        assert_eq!(encode_work_cursor(2, "work:1"), "2:work:1");
+        let filter = MaintenanceWorkFilter::default()
+            .with_cursor(Some("2:work:1"))
+            .expect("minted cursor");
+        assert!(filter.paged);
+        assert_eq!(filter.cursor_point(), Some((2, "work:1".to_owned())));
+        let first = MaintenanceWorkFilter::default()
+            .with_cursor(None)
+            .expect("first page");
+        assert!(first.paged);
+        assert_eq!(first.cursor_point(), None);
+        let long = format!("2:{}", "x".repeat(200));
+        for raw in ["", " x", "x", ":work-1", "2:", "99999999999999999999999:work-1", "2:a\nb"] {
+            let err = MaintenanceWorkFilter::default()
+                .with_cursor(Some(raw))
+                .expect_err("malformed cursor must fail");
+            assert_eq!(err.code, "MAINTENANCE_WORK_FILTER_INVALID", "{raw:?}");
+        }
+        let err = MaintenanceWorkFilter::default()
+            .with_cursor(Some(&long))
+            .expect_err("overlong cursor must fail");
+        assert_eq!(err.code, "MAINTENANCE_WORK_FILTER_INVALID");
+    }
+
+    #[tokio::test]
+    async fn workspace_filtered_propagates_page_and_occupied_beyond_page() {
+        let mut repository = fake();
+        repository.works = vec![work("open-work", "asset-a", "in_progress")];
+        repository.works.push(work("done-work", "asset-b", "completed"));
+        repository.assets = vec![asset("asset-a"), asset("asset-b"), asset("asset-c")];
+        repository.page_cursor = Some("1:open-work".to_owned());
+        repository.page_has_more = true;
+        repository.occupied = vec!["asset-a".to_owned(), "asset-b".to_owned()];
+        let workspace = maintenance_workspace_filtered(
+            &actor(),
+            &mut repository,
+            &MaintenanceWorkFilter::default()
+                .with_cursor(None)
+                .expect("first page"),
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(workspace.next_cursor.as_deref(), Some("1:open-work"));
+        assert!(workspace.has_more);
+        let ids: Vec<&str> = workspace.assets.iter().map(|asset| asset.id.as_str()).collect();
+        assert_eq!(ids, vec!["asset-c"]);
+        let value = workspace.value();
+        assert_eq!(value["nextCursor"], json!("1:open-work"));
+        assert_eq!(value["hasMore"], json!(true));
+        assert_eq!(workspace.items[0].asset_code, "asset-a-code");
+    }
+
+    #[tokio::test]
+    async fn workspace_value_omits_cursor_fields_when_not_paged() {
+        let mut repository = fake();
+        let workspace = maintenance_workspace(
+            &actor(),
+            &mut repository,
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(workspace.next_cursor, None);
+        assert!(!workspace.has_more);
+        let value = workspace.value();
+        assert!(value.get("nextCursor").is_none());
+        assert!(value.get("hasMore").is_none());
     }
 
     #[tokio::test]
@@ -519,5 +740,37 @@ mod tests {
             json!([{"id": "consumption-1", "quantity_milli": 1000}])
         );
         assert_eq!(repository.spares_branch.as_deref(), Some("branch"));
+    }
+
+    #[tokio::test]
+    async fn detail_reads_work_by_id_when_workspace_page_has_more() {
+        let mut repository = fake();
+        repository.works = vec![work("open-work", "asset-a", "in_progress")];
+        repository.assets = vec![asset("asset-a"), asset("asset-b"), asset("asset-c")];
+        repository.page_cursor = Some("1:open-work".to_owned());
+        repository.page_has_more = true;
+        repository.occupied = vec!["asset-a".to_owned(), "asset-b".to_owned()];
+        let detail = maintenance_detail(
+            &actor(),
+            &mut repository,
+            "open-work",
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.work.id, "open-work");
+        assert_eq!(detail.workspace.items.len(), 1);
+        assert_eq!(detail.workspace.next_cursor.as_deref(), Some("1:open-work"));
+        assert!(detail.workspace.has_more);
+        let ids: Vec<&str> = detail
+            .workspace
+            .assets
+            .iter()
+            .map(|asset| asset.id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["asset-c"]);
+        let value = detail.value();
+        assert_eq!(value["nextCursor"], json!("1:open-work"));
+        assert_eq!(value["hasMore"], json!(true));
     }
 }

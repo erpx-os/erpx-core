@@ -1,6 +1,9 @@
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 use erpx_assets_server::public::asset_register::*;
+use erpx_assets_server::public::financial_assets_http::{
+    FinancialAssetsBackend, FinancialAssetsReadRequest, PgFinancialAssetsBackend,
+};
 use erpx_assets_server::public::retirement_work::{AssetRetirementWorkEffect, AssetRetirementWorkSource};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
@@ -789,8 +792,8 @@ async fn retirement_requires_independent_review_and_a_posted_disposal() {
 
         sqlx::raw_sql(
             "UPDATE finance_assets SET status='retired' WHERE id='finance-1';\
-             INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,gain_account_id,loss_account_id,evidence_ref,status,journal_id,created_by,decided_by,created_at,updated_at) \
-             VALUES('disposal-1','finance-1','company',2,'period-1','2026-06-01',0,'account-3','account-4','evidence','posted','journal-1','fixture','fixture',0,0);",
+             INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,proceeds_account_id,gain_account_id,loss_account_id,evidence_ref,status,journal_id,created_by,decided_by,created_at,updated_at) \
+             VALUES('disposal-1','finance-1','company',2,'period-1','2026-06-01',0,'account-2','account-3','account-4','evidence','posted','journal-1','fixture','fixture',0,0);",
         )
         .execute(pool.raw())
         .await
@@ -825,6 +828,56 @@ async fn retirement_requires_independent_review_and_a_posted_disposal() {
             .unwrap(),
             "retired"
         );
+        let headers = erpx_platform_runtime_server::public::http_support::HeaderMap::new();
+        let backend = PgFinancialAssetsBackend::new(pool.clone(), "company", "user-2");
+        let workspace = backend
+            .workspace(
+                FinancialAssetsReadRequest {
+                    host: "acme.example.test",
+                    holding_slug: "acme",
+                    company: "company",
+                    headers: &headers,
+                },
+                Some("finance-1"),
+            )
+            .await
+            .unwrap();
+        let disposals = workspace["detail"]["disposals"].as_array().unwrap();
+        assert_eq!(disposals.len(), 1);
+        let disposal = &disposals[0];
+        assert_eq!(disposal["id"].as_str(), Some("disposal-1"));
+        assert_eq!(disposal["status"].as_str(), Some("posted"));
+        assert_eq!(disposal["periodId"].as_str(), Some("period-1"));
+        assert_eq!(disposal["proceedsAccountId"].as_str(), Some("account-2"));
+        assert_eq!(disposal["evidenceRef"].as_str(), Some("evidence"));
+        assert_eq!(disposal["decidedBy"].as_str(), Some("fixture"));
+        sqlx::query(
+            "INSERT INTO finance_asset_disposals(id,asset_id,company_id,asset_version,period_id,entry_date,proceeds_minor,gain_account_id,loss_account_id,evidence_ref,status,created_by,created_at,updated_at) \
+             VALUES('disposal-legacy','finance-2','company',1,'period-1','2026-06-01',0,'account-3','account-4','evidence-legacy','draft','fixture',0,0)",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let workspace = backend
+            .workspace(
+                FinancialAssetsReadRequest {
+                    host: "acme.example.test",
+                    holding_slug: "acme",
+                    company: "company",
+                    headers: &headers,
+                },
+                Some("finance-2"),
+            )
+            .await
+            .unwrap();
+        let disposals = workspace["detail"]["disposals"].as_array().unwrap();
+        assert_eq!(disposals.len(), 1);
+        let disposal = &disposals[0];
+        assert_eq!(disposal["id"].as_str(), Some("disposal-legacy"));
+        assert_eq!(disposal["periodId"].as_str(), Some("period-1"));
+        assert!(disposal["proceedsAccountId"].is_null());
+        assert_eq!(disposal["evidenceRef"].as_str(), Some("evidence-legacy"));
+        assert!(disposal["decidedBy"].is_null());
     })
     .await;
 }

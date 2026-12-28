@@ -528,7 +528,8 @@ async fn setup_readiness_requires_current_finance_read_authority() {
 async fn period_create_and_http_setup_routes() {
     account::with_system(|system| async move {
         let p = setup(system).await;
-        seed(&p.system.holdings[0]).await;
+        let pool = &p.system.holdings[0];
+        seed(pool).await;
         let created = service(&p)
             .create_period(
                 "acme.example.test",
@@ -565,6 +566,19 @@ async fn period_create_and_http_setup_routes() {
             }
             other => panic!("duplicate period must conflict: {other:?}"),
         }
+        let periods_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_periods WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        let invalid_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_periods WHERE id='period-setup-period-0003'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(invalid_before, 0);
         match service(&p)
             .create_period(
                 "acme.example.test",
@@ -583,6 +597,29 @@ async fn period_create_and_http_setup_routes() {
                 assert_eq!(error.code, "INVALID_PERIOD");
             }
             other => panic!("invalid period must fail: {other:?}"),
+        }
+        let periods_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_periods WHERE company_id='company'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(periods_after, periods_before);
+        let invalid_after: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_periods WHERE id='period-setup-period-0003'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(invalid_after, invalid_before);
+        for table in ["command_receipts", "audit_events", "outbox_events"] {
+            let recorded: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE command_id='setup-period-0003'"
+            )))
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+            assert_eq!(recorded, 0, "{table} must not record the invalid period command");
         }
 
         let app = finance_journal_read_router(

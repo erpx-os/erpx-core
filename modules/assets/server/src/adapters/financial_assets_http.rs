@@ -38,7 +38,7 @@ pub const ASSET_DETAIL_SQL: &str = concat!(
     "WHERE a.id=$1 AND a.company_id=$2"
 );
 pub const DISPOSALS_SQL: &str = concat!(
-    "SELECT id,status,version,asset_version,left(entry_date,10) AS entry_date,proceeds_minor,journal_id,created_by ",
+    "SELECT id,status,version,asset_version,left(entry_date,10) AS entry_date,proceeds_minor,period_id,proceeds_account_id,evidence_ref,journal_id,created_by,decided_by ",
     "FROM finance_asset_disposals WHERE asset_id=$1 AND company_id=$2 ORDER BY created_at,id"
 );
 pub const EVENTS_SQL: &str = concat!(
@@ -456,6 +456,11 @@ impl PgFinancialAssetsBackend {
                     "assetVersion": int(item, "asset_version"),
                     "entryDate": text(item, "entry_date"),
                     "proceedsMinor": int(item, "proceeds_minor"),
+                    "periodId": text(item, "period_id"),
+                    "proceedsAccountId": opt_text(item, "proceeds_account_id"),
+                    "evidenceRef": text(item, "evidence_ref"),
+                    "createdBy": text(item, "created_by"),
+                    "decidedBy": opt_text(item, "decided_by"),
                     "journalId": opt_text(item, "journal_id"),
                     "canPost": is_draft && self.can_approve && self.disposal_settled
                         && !self.same_person(&text(item, "created_by")),
@@ -962,6 +967,15 @@ mod tests {
         );
         assert_eq!(parse_subpath("charts"), None);
         assert_eq!(parse_subpath("asset-1/edit"), None);
+    }
+
+    #[test]
+    fn disposal_sql_binds_record_evidence_columns() {
+        for column in ["period_id", "proceeds_account_id", "evidence_ref", "decided_by"] {
+            assert!(DISPOSALS_SQL.contains(column), "column: {column}");
+        }
+        assert!(DISPOSALS_SQL.contains("asset_id=$1 AND company_id=$2"));
+        assert!(DISPOSALS_SQL.contains("ORDER BY created_at,id"));
     }
 
     #[test]

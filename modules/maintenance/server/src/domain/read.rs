@@ -324,16 +324,31 @@ pub struct MaintenanceWorkspace {
     pub people: Vec<MaintenancePersonOption>,
     pub nodes: Vec<MaintenanceNodeOption>,
     pub can_create: bool,
+    pub next_cursor: Option<String>,
+    pub has_more: bool,
 }
 impl MaintenanceWorkspace {
     pub fn value(&self) -> Value {
-        json!({
+        let mut value = json!({
             "items": self.items.iter().map(MaintenanceWorkRow::value).collect::<Vec<_>>(),
             "assets": self.assets.iter().map(MaintenanceAssetOption::value).collect::<Vec<_>>(),
             "people": self.people.iter().map(MaintenancePersonOption::value).collect::<Vec<_>>(),
             "nodes": self.nodes.iter().map(MaintenanceNodeOption::value).collect::<Vec<_>>(),
             "canCreate": self.can_create,
-        })
+        });
+        if let Some(cursor) = &self.next_cursor {
+            value
+                .as_object_mut()
+                .expect("workspace object")
+                .insert("nextCursor".into(), Value::String(cursor.clone()));
+        }
+        if self.has_more {
+            value
+                .as_object_mut()
+                .expect("workspace object")
+                .insert("hasMore".into(), Value::Bool(true));
+        }
+        value
     }
 }
 

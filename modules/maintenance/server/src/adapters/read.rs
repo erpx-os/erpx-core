@@ -7,6 +7,7 @@
 //! created here.
 use crate::application::read::{
     MaintenanceDowntimeQuery, MaintenanceReadFuture, MaintenanceReadRepository,
+    MaintenanceWorkFilter, MaintenanceWorkPage, encode_work_cursor,
 };
 use crate::domain::read::{
     MaintenanceAssetOption, MaintenanceDowntimeEvidenceRow, MaintenanceNodeOption,
@@ -218,6 +219,111 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
                 return Err(read_limit("MAINTENANCE_READ_LIMIT").into());
             }
             rows.iter().map(|row| self.work_row(row)).collect()
+        })
+    }
+
+    fn works_filtered<'a>(
+        &'a mut self,
+        filter: &'a MaintenanceWorkFilter,
+    ) -> MaintenanceReadFuture<'a, MaintenanceWorkPage, Self::Error> {
+        Box::pin(async move {
+            let (company, branch, department) = self.scope();
+            if !filter.paged {
+                let rows = sqlx::query(
+                    "SELECT w.id,w.company_id,w.branch_id,w.department_id,w.asset_id,w.title,w.priority,\
+                     w.status,w.owner_id,w.scheduled_at,w.downtime_started_at,w.downtime_ended_at,\
+                     w.blocked_reason,w.completion_evidence,w.resulting_condition,w.version,w.created_by,\
+                     w.created_at,w.updated_at,a.code asset_code,a.name asset_name \
+                     FROM maintenance_work_orders w \
+                     LEFT JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
+                     WHERE w.company_id=$1 \
+                     AND ($2::text IS NULL OR w.branch_id=$2) AND ($3::text IS NULL OR w.department_id=$3) \
+                     ORDER BY w.updated_at DESC,w.id LIMIT $4",
+                )
+                .bind(&company)
+                .bind(&branch)
+                .bind(&department)
+                .bind(WORK_LIMIT + 1)
+                .fetch_all(&mut *self.connection)
+                .await?;
+                if i64::try_from(rows.len()).unwrap_or(i64::MAX) > WORK_LIMIT {
+                    return Err(read_limit("MAINTENANCE_READ_LIMIT").into());
+                }
+                return Ok(MaintenanceWorkPage {
+                    items: rows.iter().map(|row| self.work_row(row)).collect::<Result<Vec<_>, _>>()?,
+                    next_cursor: None,
+                    has_more: false,
+                });
+            }
+            let (cursor_at, cursor_id): (Option<i64>, Option<String>) = match filter.cursor_point() {
+                Some((at, id)) => (Some(at), Some(id)),
+                None => (None, None),
+            };
+            let rows = sqlx::query(
+                "SELECT w.id,w.company_id,w.branch_id,w.department_id,w.asset_id,w.title,w.priority,\
+                 w.status,w.owner_id,w.scheduled_at,w.downtime_started_at,w.downtime_ended_at,\
+                 w.blocked_reason,w.completion_evidence,w.resulting_condition,w.version,w.created_by,\
+                 w.created_at,w.updated_at,a.code asset_code,a.name asset_name \
+                 FROM maintenance_work_orders w \
+                 LEFT JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
+                 WHERE w.company_id=$1 \
+                 AND ($2::text IS NULL OR w.branch_id=$2) AND ($3::text IS NULL OR w.department_id=$3) \
+                 AND ($5::bigint IS NULL OR w.updated_at<$5 OR (w.updated_at=$5 AND w.id>$6)) \
+                 ORDER BY w.updated_at DESC,w.id LIMIT $4",
+            )
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
+            .bind(WORK_LIMIT + 1)
+            .bind(cursor_at)
+            .bind(cursor_id)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            let has_more = i64::try_from(rows.len()).unwrap_or(i64::MAX) > WORK_LIMIT;
+            let mut items = rows
+                .iter()
+                .map(|row| self.work_row(row))
+                .collect::<Result<Vec<_>, _>>()?;
+            let next_cursor = if has_more {
+                items.truncate(WORK_LIMIT as usize);
+                match items.last() {
+                    Some(row) => {
+                        let cursor = encode_work_cursor(row.updated_at, &row.id);
+                        if cursor.chars().count() > 200 {
+                            return Err(read_limit("MAINTENANCE_READ_LIMIT").into());
+                        }
+                        Some(cursor)
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+            Ok(MaintenanceWorkPage {
+                items,
+                next_cursor,
+                has_more,
+            })
+        })
+    }
+
+    fn occupied_asset_ids(
+        &mut self,
+    ) -> MaintenanceReadFuture<'_, Vec<String>, Self::Error> {
+        Box::pin(async move {
+            let (company, branch, department) = self.scope();
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT DISTINCT w.asset_id FROM maintenance_work_orders w \
+                 WHERE w.company_id=$1 \
+                 AND ($2::text IS NULL OR w.branch_id=$2) AND ($3::text IS NULL OR w.department_id=$3) \
+                 AND w.status NOT IN ('completed','cancelled')",
+            )
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
+            .fetch_all(&mut *self.connection)
+            .await?;
+            Ok(rows)
         })
     }
 
@@ -658,6 +764,35 @@ pub async fn read_maintenance_workspace(
             expires_at: current.expires_at(),
         },
         &mut repository,
+        now,
+    )
+    .await
+}
+
+pub async fn read_maintenance_workspace_page(
+    c: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    now: TimestampMillis,
+    cursor: Option<&str>,
+) -> Result<crate::domain::read::MaintenanceWorkspace, Error> {
+    serializable(c).await?;
+    if now.get() >= current.expires_at() {
+        return Err(changed().into());
+    }
+    let filter = MaintenanceWorkFilter::default().with_cursor(cursor)?;
+    let mut repository = PgMaintenanceRead::new(&mut *c, current, now);
+    crate::application::read::maintenance_workspace_filtered(
+        &crate::domain::read::MaintenanceReadActor {
+            user_id: current.user_id().clone(),
+            company_id: current.selection().workspace().company_id.clone(),
+            branch_id: current.selection().workspace().branch_id.clone(),
+            department_id: current.selection().workspace().department_id.clone(),
+            permissions: current.command_iam_metadata().permissions.clone(),
+            modules: current.modules().to_vec(),
+            expires_at: current.expires_at(),
+        },
+        &mut repository,
+        &filter,
         now,
     )
     .await

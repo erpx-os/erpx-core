@@ -324,6 +324,8 @@ fn sample_work_assets() -> Vec<WorkAssetOption> {
         code: "AST-1".to_owned(),
         name: "Pump".to_owned(),
         version: 4,
+        condition: String::new(),
+        lifecycle_status: String::new(),
     }]
 }
 
@@ -341,9 +343,14 @@ fn sample_work_detail() -> WorkDetailView {
             owner: "Sam".to_owned(),
             owner_id: "u2".to_owned(),
             scheduled_at: Some(1_735_689_600_000),
+            downtime_started_at: Some(1_735_689_600_000),
+            downtime_ended_at: Some(1_735_776_000_000),
             version: 3,
             owner_eligible: true,
             can_review: true,
+            blocked_reason: String::new(),
+            completion_evidence: String::new(),
+            resulting_condition: String::new(),
         },
         can_create: true,
         people: sample_people(),
@@ -584,6 +591,11 @@ fn sample_financial_detail() -> FinancialDetailView {
             entry_date: "2026-02-01".to_owned(),
             proceeds_minor: 5_000,
             journal_id: None,
+            period_id: None,
+            proceeds_account_id: None,
+            evidence_ref: None,
+            created_by: None,
+            decided_by: None,
             can_post: false,
             can_cancel: true,
         }],
@@ -1298,7 +1310,7 @@ fn work_list_renders_rows() {
     assert_has(&rendered, "Assets · acme");
     assert_has(&rendered, "Maintenance");
     assert_has(&rendered, "Fix pump");
-    assert_has(&rendered, "AST-1 · Pump · high · open");
+    assert_has(&rendered, "AST-1 · Pump · high · open · 2025-01-01 00:00 UTC");
     assert!(rendered.tags.iter().any(|tag| tag == "button"));
 }
 
@@ -1318,6 +1330,7 @@ fn work_record_renders_detail_history_and_spares() {
     assert_has(&rendered, "in_progress");
     assert_has(&rendered, "Sam");
     assert_has(&rendered, "2025-01-01 00:00 UTC");
+    assert_has(&rendered, "2025-01-01 00:00 UTC to 2025-01-02 00:00 UTC");
     assert_has(&rendered, "History");
     assert_has(&rendered, "Opened from register");
     assert_has(&rendered, "Spare parts issued");

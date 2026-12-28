@@ -136,6 +136,11 @@ pub fn asset_row(asset: &Asset) -> Row {
 }
 
 pub fn work_row(work: &Work) -> Row {
+    let scheduled = if work.scheduled_at.is_some() {
+        scheduled_label(work)
+    } else {
+        String::new()
+    };
     Row {
         id: work.id.clone(),
         title: work.title.clone(),
@@ -144,6 +149,7 @@ pub fn work_row(work: &Work) -> Row {
             &work.asset_name,
             &work.priority,
             &work.state,
+            &scheduled,
         ]),
         amount: String::new(),
     }
@@ -1269,6 +1275,10 @@ pub fn blocked_reason_text(view: &WorkDetailView) -> Option<String> {
     if view.work.state != "blocked" {
         return None;
     }
+    let field = view.work.blocked_reason.trim();
+    if !field.is_empty() {
+        return Some(field.to_owned());
+    }
     view.history
         .iter()
         .rev()
@@ -1276,6 +1286,39 @@ pub fn blocked_reason_text(view: &WorkDetailView) -> Option<String> {
         .map(|event| event.reason.trim())
         .filter(|reason| !reason.is_empty())
         .map(str::to_owned)
+}
+
+pub fn completion_outcome(view: &WorkDetailView) -> Option<(String, String)> {
+    let condition = view.work.resulting_condition.trim();
+    if condition.is_empty() {
+        return None;
+    }
+    Some((
+        condition.to_owned(),
+        view.work.completion_evidence.trim().to_owned(),
+    ))
+}
+
+pub fn downtime_window(view: &WorkDetailView) -> Option<String> {
+    let started = view.work.downtime_started_at?;
+    let start = scheduled_text(Some(started));
+    Some(match view.work.downtime_ended_at {
+        Some(ended) => format!("{start} to {}", scheduled_text(Some(ended))),
+        None => format!("{start} · ongoing"),
+    })
+}
+
+pub fn linked_asset_status(view: &WorkDetailView) -> Option<(String, String)> {
+    let asset = view
+        .assets
+        .iter()
+        .find(|asset| asset.id == view.work.asset_id)?;
+    let condition = asset.condition.trim();
+    let lifecycle = asset.lifecycle_status.trim();
+    if condition.is_empty() && lifecycle.is_empty() {
+        return None;
+    }
+    Some((condition.to_owned(), lifecycle.to_owned()))
 }
 
 pub fn work_is_owner(view: &WorkDetailView) -> bool {
@@ -4393,6 +4436,23 @@ fn work_detail_view(view: &WorkDetailView) -> Element {
             }
             if let Some(reason) = blocked_reason_text(view) {
                 p { class: "ast-muted", "Blocked: {reason}" }
+            }
+            if let Some((condition, evidence)) = completion_outcome(view) {
+                p { class: "ast-muted", "Resulting condition: {condition}" }
+                if !evidence.is_empty() {
+                    p { class: "ast-muted", "Completion evidence: {evidence}" }
+                }
+            }
+            if let Some(window) = downtime_window(view) {
+                p { class: "ast-muted", "Downtime: {window}" }
+            }
+            if let Some((condition, lifecycle)) = linked_asset_status(view) {
+                if !condition.is_empty() {
+                    p { class: "ast-muted", "Equipment condition: {condition}" }
+                }
+                if !lifecycle.is_empty() {
+                    p { class: "ast-muted", "Equipment status: {lifecycle}" }
+                }
             }
             h3 { class: "ast-h3", "History" }
             if view.history.is_empty() {
@@ -7777,6 +7837,11 @@ mod disposal_stale_tests {
             entry_date: "2026-02-01".to_owned(),
             proceeds_minor: 50000,
             journal_id: None,
+            period_id: None,
+            proceeds_account_id: None,
+            evidence_ref: None,
+            created_by: None,
+            decided_by: None,
             can_post: true,
             can_cancel: true,
         }
@@ -7902,11 +7967,72 @@ pub fn rate_row(rate: &RateOption) -> Row {
     }
 }
 
+fn disposal_sub(disposal: &FinancialDisposal, period_bit: &str) -> String {
+    let evidence = disposal.evidence_ref.as_deref().unwrap_or("").trim();
+    let proceeds_account = disposal
+        .proceeds_account_id
+        .as_deref()
+        .map(|value| format!("Proceeds account {value}"))
+        .unwrap_or_default();
+    let prepared_by = disposal
+        .created_by
+        .as_deref()
+        .map(|value| format!("Prepared by {value}"))
+        .unwrap_or_default();
+    let decided_by = disposal
+        .decided_by
+        .as_deref()
+        .map(|value| format!("Decided by {value}"))
+        .unwrap_or_default();
+    join_bits(&[
+        period_bit,
+        evidence,
+        &proceeds_account,
+        &prepared_by,
+        &decided_by,
+    ])
+}
+
+pub fn disposal_record_text(view: &FinancialDetailView, disposal: &FinancialDisposal) -> String {
+    let period_bit = disposal
+        .period_id
+        .as_deref()
+        .map(|id| {
+            let label = view
+                .periods
+                .iter()
+                .chain(view.prerequisites.periods.iter())
+                .find(|period| period.id == id)
+                .map(|period| period.name.as_str())
+                .unwrap_or(id);
+            format!("Period {label}")
+        })
+        .unwrap_or_default();
+    disposal_sub(disposal, &period_bit)
+}
+
+pub fn disposal_rows(view: &FinancialDetailView) -> Vec<Row> {
+    view.disposals
+        .iter()
+        .map(|disposal| Row {
+            id: disposal.id.clone(),
+            title: join_bits(&[&disposal.status, &disposal.entry_date]),
+            sub: disposal_record_text(view, disposal),
+            amount: money(disposal.proceeds_minor, ""),
+        })
+        .collect()
+}
+
 pub fn disposal_row(disposal: &FinancialDisposal) -> Row {
+    let period_bit = disposal
+        .period_id
+        .as_deref()
+        .map(|id| format!("Period {id}"))
+        .unwrap_or_default();
     Row {
         id: disposal.id.clone(),
         title: join_bits(&[&disposal.status, &disposal.entry_date]),
-        sub: String::new(),
+        sub: disposal_sub(disposal, &period_bit),
         amount: money(disposal.proceeds_minor, ""),
     }
 }
@@ -8272,6 +8398,8 @@ pub fn financial_period_input_error(
         Some("Enter a period name between 1 and 100 characters.")
     } else if !valid_date(start_date.trim()) || !valid_date(end_date.trim()) {
         Some("Enter valid period dates.")
+    } else if end_date.trim() < start_date.trim() {
+        Some("Period end must be on or after its start.")
     } else {
         None
     }
@@ -10365,6 +10493,7 @@ fn FinancialDisposalActions(
     let reason_id = format!("{prefix}-reason");
     let blocked_text = disposal_blocker(&disposal, "post")
         .unwrap_or_else(|| "That action is not available for this disposal.".to_owned());
+    let record_text = disposal_record_text(&view, &disposal);
     rsx! {
         div { class: "ast-assign", aria_label: "Disposal decisions",
             h3 { class: "ast-h3", "Disposal decisions" }
@@ -10379,6 +10508,9 @@ fn FinancialDisposalActions(
                         option { key: "{item.id}", value: "{item.id}", "{join_bits(&[&item.id, &item.status, &item.entry_date])} v{item.version}" }
                     }
                 }
+            }
+            if !record_text.is_empty() {
+                p { class: "ast-muted", "{record_text}" }
             }
             if let Some(done) = &receipt {
                 div { class: "ast-done", role: "status",
@@ -10577,11 +10709,7 @@ fn financial_detail_view(holding_slug: &str, prompt: bool, view: &FinancialDetai
                     p { key: "fin-block-{action}", class: "ast-muted", "{blocker}" }
                 }
             }
-            {rows_view(
-                "Disposals",
-                view.disposals.iter().map(disposal_row).collect(),
-                "No disposals yet.",
-            )}
+            {rows_view("Disposals", disposal_rows(&view), "No disposals yet.")}
             div { class: "ast-rows",
                 for disposal in view.disposals.clone() {
                     if let Some(blocker) = disposal_blocker(&disposal, "post") {
@@ -15092,9 +15220,14 @@ mod asset_maintenance_tests {
                 owner: "Sam".to_owned(),
                 owner_id: "u2".to_owned(),
                 scheduled_at: None,
+                downtime_started_at: None,
+                downtime_ended_at: None,
                 version: 3,
                 owner_eligible: true,
                 can_review: false,
+                blocked_reason: String::new(),
+                completion_evidence: String::new(),
+                resulting_condition: String::new(),
             },
             can_create: true,
             maintenance_settle_existing: None,
@@ -15166,6 +15299,74 @@ mod asset_maintenance_tests {
         assert_eq!(blocked_reason_text(&blank), None);
         let no_history = work_view("blocked", Vec::new());
         assert_eq!(blocked_reason_text(&no_history), None);
+    }
+
+    #[test]
+    fn completion_outcome_reads_resulting_condition_and_evidence() {
+        let mut done = work_view("completed", Vec::new());
+        assert_eq!(completion_outcome(&done), None);
+        done.work.resulting_condition = "degraded".to_owned();
+        done.work.completion_evidence = "  Replaced seal and pressure tested  ".to_owned();
+        assert_eq!(
+            completion_outcome(&done),
+            Some((
+                "degraded".to_owned(),
+                "Replaced seal and pressure tested".to_owned()
+            ))
+        );
+        done.work.resulting_condition = "  ".to_owned();
+        assert_eq!(completion_outcome(&done), None);
+    }
+
+    #[test]
+    fn linked_asset_status_matches_linked_asset_option_only() {
+        let mut view = work_view("completed", Vec::new());
+        assert_eq!(linked_asset_status(&view), None);
+        view.assets = vec![WorkAssetOption {
+            id: "ast2".to_owned(),
+            code: "AST-2".to_owned(),
+            name: "Valve".to_owned(),
+            version: 2,
+            condition: "good".to_owned(),
+            lifecycle_status: "in_service".to_owned(),
+        }];
+        assert_eq!(linked_asset_status(&view), None);
+        view.assets[0].id = "ast1".to_owned();
+        assert_eq!(
+            linked_asset_status(&view),
+            Some(("good".to_owned(), "in_service".to_owned()))
+        );
+        view.assets[0].condition = String::new();
+        view.assets[0].lifecycle_status = "maintenance".to_owned();
+        assert_eq!(
+            linked_asset_status(&view),
+            Some((String::new(), "maintenance".to_owned()))
+        );
+    }
+
+    #[test]
+    fn downtime_window_shows_started_ended_and_ongoing() {
+        let mut view = work_view("completed", Vec::new());
+        assert_eq!(downtime_window(&view), None);
+        view.work.downtime_started_at = Some(1_735_689_600_000);
+        assert_eq!(
+            downtime_window(&view),
+            Some("2025-01-01 00:00 UTC · ongoing".to_owned())
+        );
+        view.work.downtime_ended_at = Some(1_735_776_000_000);
+        assert_eq!(
+            downtime_window(&view),
+            Some("2025-01-01 00:00 UTC to 2025-01-02 00:00 UTC".to_owned())
+        );
+        view.work.downtime_started_at = None;
+        assert_eq!(downtime_window(&view), None);
+    }
+
+    #[test]
+    fn blocked_reason_text_prefers_work_field_over_history() {
+        let mut blocked = work_view("blocked", vec![event("block", "History reason", 3)]);
+        blocked.work.blocked_reason = "  Field reason  ".to_owned();
+        assert_eq!(blocked_reason_text(&blocked), Some("Field reason".to_owned()));
     }
 
     fn evidence(id: &str) -> DowntimeEvidence {
@@ -15704,9 +15905,14 @@ mod pick_screen_tests {
                 owner: String::new(),
                 owner_id: String::new(),
                 scheduled_at: None,
+                downtime_started_at: None,
+                downtime_ended_at: None,
                 version: 1,
                 owner_eligible: false,
                 can_review: false,
+                blocked_reason: String::new(),
+                completion_evidence: String::new(),
+                resulting_condition: String::new(),
             },
             can_create: false,
             maintenance_settle_existing: None,
@@ -15815,6 +16021,11 @@ mod pick_screen_tests {
             entry_date: "2026-02-01".to_owned(),
             proceeds_minor: 0,
             journal_id: None,
+            period_id: None,
+            proceeds_account_id: None,
+            evidence_ref: None,
+            created_by: None,
+            decided_by: None,
             can_post: false,
             can_cancel: false,
         });
@@ -15881,6 +16092,11 @@ mod pick_screen_tests {
             entry_date: "2026-02-01".to_owned(),
             proceeds_minor: 500,
             journal_id: Some("j-disp".to_owned()),
+            period_id: Some("p1".to_owned()),
+            proceeds_account_id: Some("bank-1".to_owned()),
+            evidence_ref: Some("Scrap certificate 7".to_owned()),
+            created_by: Some("u-prep".to_owned()),
+            decided_by: None,
             can_post: false,
             can_cancel: false,
         });
@@ -15904,6 +16120,56 @@ mod pick_screen_tests {
         view.depreciations[0].journal_id = "x?y".to_owned();
         assert!(financial_journal_links("acme", &view).is_empty());
         assert!(financial_journal_links("a/b", &financial_detail("f1")).is_empty());
+    }
+
+    #[test]
+    fn disposal_record_text_shows_period_evidence_and_actors() {
+        let mut view = financial_detail("f1");
+        view.periods.push(PeriodOption {
+            id: "p1".to_owned(),
+            name: "Jan 2026".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-01-31".to_owned(),
+            state: "closed".to_owned(),
+            version: None,
+        });
+        let disposal = FinancialDisposal {
+            id: "d1".to_owned(),
+            asset_id: "f1".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            asset_version: 1,
+            entry_date: "2026-02-01".to_owned(),
+            proceeds_minor: 50_000,
+            journal_id: None,
+            period_id: Some("p1".to_owned()),
+            proceeds_account_id: Some("bank-1".to_owned()),
+            evidence_ref: Some("Scrap certificate 7".to_owned()),
+            created_by: Some("u-prep".to_owned()),
+            decided_by: None,
+            can_post: true,
+            can_cancel: true,
+        };
+        assert_eq!(
+            disposal_record_text(&view, &disposal),
+            "Period Jan 2026 · Scrap certificate 7 · Proceeds account bank-1 · Prepared by u-prep"
+        );
+        assert_eq!(
+            disposal_row(&disposal).sub,
+            "Period p1 · Scrap certificate 7 · Proceeds account bank-1 · Prepared by u-prep"
+        );
+        view.disposals.push(disposal);
+        assert_eq!(disposal_rows(&view)[0].sub, disposal_row(&view.disposals[0]).sub.replace("Period p1", "Period Jan 2026"));
+        let legacy = FinancialDisposal {
+            period_id: None,
+            proceeds_account_id: None,
+            evidence_ref: None,
+            created_by: None,
+            decided_by: None,
+            ..view.disposals[0].clone()
+        };
+        assert_eq!(disposal_record_text(&view, &legacy), "");
+        assert_eq!(disposal_row(&legacy).sub, "");
     }
 
     #[test]
@@ -16378,5 +16644,46 @@ mod plan_close_guard_tests {
         assert_eq!(finance_asset_href("acme/x", "fin-1"), None);
         assert_eq!(finance_asset_href("acme", "../x"), None);
         assert_eq!(finance_asset_href("acme", "a/b"), None);
+    }
+}
+
+#[cfg(test)]
+mod financial_period_input_tests {
+    use super::*;
+
+    #[test]
+    fn backwards_period_end_before_start_is_actionable() {
+        assert_eq!(
+            financial_period_input_error("2026-02", "2026-02-01", "2026-01-01"),
+            Some("Period end must be on or after its start.")
+        );
+        assert_eq!(
+            financial_period_input_error("2026-02", " 2026-02-01 ", " 2026-01-01 "),
+            Some("Period end must be on or after its start.")
+        );
+    }
+
+    #[test]
+    fn forward_and_single_day_periods_pass() {
+        assert_eq!(
+            financial_period_input_error("2026-01", "2026-01-01", "2026-01-31"),
+            None
+        );
+        assert_eq!(
+            financial_period_input_error("2026-01", "2026-01-01", "2026-01-01"),
+            None
+        );
+    }
+
+    #[test]
+    fn invalid_dates_and_name_keep_prior_errors() {
+        assert_eq!(
+            financial_period_input_error("2026-01", "2026-13-01", "2026-01-01"),
+            Some("Enter valid period dates.")
+        );
+        assert_eq!(
+            financial_period_input_error("", "2026-02-01", "2026-01-01"),
+            Some("Enter a period name between 1 and 100 characters.")
+        );
     }
 }

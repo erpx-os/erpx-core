@@ -3426,8 +3426,8 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
         let work_id = format!("deny-work-{run}");
         let plan_id = format!("deny-plan-{run}");
         sqlx::query(
-            "INSERT INTO maintenance_work_orders(id,company_id,branch_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at,version) \
-             VALUES($1,'company','branch',$2,'Denied Matrix Work','normal','open','fixture-a','fixture-a',0,0,1)",
+            "INSERT INTO maintenance_work_orders(id,company_id,branch_id,department_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at,version) \
+             VALUES($1,'company','branch','department',$2,'Denied Matrix Work','normal','open','fixture-a','fixture-a',0,0,1)",
         )
         .bind(&work_id)
         .bind(&op_id)
@@ -3967,6 +3967,22 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
         deny_seed_purchase(&p, &run).await;
 
         deny_clear_purchase(&p, &run).await;
+        let other_work_id = format!("deny-work-foreign-{run}");
+        sqlx::query(
+            "UPDATE maintenance_work_orders SET status='completed',downtime_started_at=3000,downtime_ended_at=4000,completion_evidence='Synthetic completed inspection',resulting_condition='good' WHERE id=$1",
+        )
+        .bind(&work_id)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO maintenance_work_orders(id,company_id,branch_id,department_id,asset_id,title,priority,status,owner_id,created_by,created_at,updated_at,version,downtime_started_at,downtime_ended_at,completion_evidence,resulting_condition) VALUES($1,'foreign','branch','department',$2,'Foreign Downtime Work','normal','completed','fixture-a','fixture-a',0,0,1,1000,9000,'Synthetic completed inspection','good')",
+        )
+        .bind(&other_work_id)
+        .bind(&op_id)
+        .execute(pool)
+        .await
+        .unwrap();
         let (status, value) = call(
             fin_addr,
             "GET",
@@ -4149,6 +4165,23 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
                 &value,
             );
             deny_assert_no_tokens(&value, &all_tokens);
+            let (status, value) = call(
+                maint_addr,
+                "GET",
+                &format!("/api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=10000&query=&limit=50&recordId={work_id}"),
+                deny_maint_hdrs(&p, "8"),
+                None,
+            )
+            .await;
+            deny_expect(
+                &denied_fixtures,
+                "purchase_required_enforced_maintenance",
+                status,
+                &value,
+            );
+            deny_assert_no_tokens(&value, &all_tokens);
+            assert!(!value.to_string().contains(other_work_id.as_str()), "{value}");
+            assert!(!value.to_string().contains("Foreign Downtime Work"), "{value}");
             let (status, value) = call(
                 native_addr,
                 "GET",
@@ -4428,6 +4461,42 @@ async fn assets_live_denied_matrix_no_records_read_assets_without_maintenance_an
         .await;
         assert_eq!(status, 200, "{value}");
         assert!(value.to_string().contains(plan_id.as_str()), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=10000&query=&limit=50&recordId={work_id}"),
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"].as_array().unwrap().len(), 1, "{value}");
+        assert_eq!(value["data"][0]["id"], work_id.as_str(), "{value}");
+        assert_eq!(value["data"][0]["status"], "completed", "{value}");
+        assert_eq!(value["data"][0]["downtime_started_at"], "3000", "{value}");
+        assert_eq!(value["data"][0]["downtime_ended_at"], "4000", "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            "/api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=10000&query=&limit=50",
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert!(value.to_string().contains(work_id.as_str()), "{value}");
+        assert!(!value.to_string().contains(other_work_id.as_str()), "{value}");
+        assert!(!value.to_string().contains("Foreign Downtime Work"), "{value}");
+        let (status, value) = call(
+            maint_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=10000&query=&limit=50&recordId={other_work_id}"),
+            deny_maint_hdrs(&p, "8"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{value}");
+        assert_eq!(value["data"].as_array().unwrap().len(), 0, "{value}");
         let (status, value) = call(
             fin_addr,
             "GET",

@@ -44,7 +44,7 @@ pub type MaintenanceHttpFuture<'a, T> =
 
 #[derive(Clone, Debug)]
 pub enum MaintenanceHttpReadKind {
-    Workspace,
+    Workspace(Option<String>),
     Detail(String),
     Plans,
     PlanDetail(String),
@@ -406,6 +406,25 @@ fn query_id(request: &Request) -> Result<Option<String>, BusinessError> {
     }
     Ok(id)
 }
+fn query_cursor(request: &Request) -> Result<Option<String>, BusinessError> {
+    let Some(query) = request.uri().query() else {
+        return Ok(None);
+    };
+    let mut cursor = None;
+    for pair in query.split('&') {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name == "cursor" {
+            if cursor.is_some() {
+                return Err(BusinessError::invalid(
+                    "MAINTENANCE_REQUEST_INVALID",
+                    "Use one Maintenance work page cursor.",
+                ));
+            }
+            cursor = Some(percent_decode(value)?);
+        }
+    }
+    Ok(cursor)
+}
 fn percent_decode(value: &str) -> Result<String, BusinessError> {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -486,7 +505,11 @@ async fn read_work(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
-    read_response(&state, &slug, request, MaintenanceHttpReadKind::Workspace, MaintenanceHttpReadKind::Detail).await
+    let cursor = match query_cursor(&request) {
+        Ok(value) => value,
+        Err(error) => return error_response(error),
+    };
+    read_response(&state, &slug, request, MaintenanceHttpReadKind::Workspace(cursor), MaintenanceHttpReadKind::Detail).await
 }
 
 async fn read_plans(
@@ -735,6 +758,10 @@ async fn read_downtime_evidence(
     Path(slug): Path<String>,
     request: Request,
 ) -> Response {
+    let public = match public_transport(request.headers()) {
+        Ok(value) => value,
+        Err(error) => return error_response(error),
+    };
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
         let query = downtime_query(&request)?;
@@ -750,7 +777,9 @@ async fn read_downtime_evidence(
     }
     .await;
     match result {
+        Ok(reply) if public => bounded(serde_json::json!({"data": reply.data})),
         Ok(reply) => bounded(reply.value()),
+        Err(error) if public => error_response(public_maintenance_error(error)),
         Err(error) => error_response(error),
     }
 }
@@ -1801,6 +1830,15 @@ mod tests {
         assert_eq!(status, 200);
         let (status, _) = http(addr, get("/api/v1/holdings/acme/maintenance/plans?id=plan")).await;
         assert_eq!(status, 200);
+        let (status, _) = http(addr, get("/api/v1/holdings/acme/maintenance?cursor=2%3Awork-1")).await;
+        assert_eq!(status, 200);
+        let (status, body) = http(
+            addr,
+            get("/api/v1/holdings/acme/maintenance?cursor=2%3Awork-1&cursor=3%3Awork-2"),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_REQUEST_INVALID");
         let (status, body) = http(
             addr,
             get("/api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=1800000000000&query=Bearing&limit=2"),
@@ -1808,6 +1846,21 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert_eq!(body["data"]["rows"], serde_json::json!([]));
+        let (status, body) = http(
+            addr,
+            "GET /api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=1800000000000&query=Bearing&limit=2 HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-api-transport: public\r\nConnection: close\r\n\r\n".into(),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["rows"], serde_json::json!([]));
+        assert!(body.get("context").is_none());
+        let (status, body) = http(
+            addr,
+            "GET /api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=1&query=&limit=99 HTTP/1.1\r\nHost: acme.example.test\r\nx-erpx-api-transport: public\r\nConnection: close\r\n\r\n".into(),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(body["error"]["code"], "MAINTENANCE_DOWNTIME_QUERY_INVALID");
         let (status, body) = http(
             addr,
             get("/api/v1/holdings/acme/maintenance/downtime-evidence?from=0&to=1&query=&limit=99"),
@@ -1910,7 +1963,8 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert!(seen.iter().any(|value| value == "preventive:plan-key-1:maintenance.plan.create:maintenance-plan-plan-key-1"));
         assert!(seen.iter().any(|value| value == "preventive:plan-key-2:maintenance.plan.activate:plan"));
-        assert!(seen.iter().any(|value| value == "read:Workspace"));
+        assert!(seen.iter().any(|value| value == "read:Workspace(None)"));
+        assert!(seen.iter().any(|value| value == "read:Workspace(Some(\"2:work-1\"))"));
         assert!(seen.iter().any(|value| value == "read:Detail(\"work\")"));
         assert!(seen.iter().any(|value| value == "read:PlanDetail(\"plan\")"));
         assert!(seen.iter().any(|value| value == "downtime:0:1800000000000:Bearing:2"));
@@ -2079,7 +2133,7 @@ mod tests {
                 host: "acme.example.test",
                 holding_slug: "acme",
                 headers: &headers,
-                kind: MaintenanceHttpReadKind::Workspace,
+                kind: MaintenanceHttpReadKind::Workspace(None),
             })
             .await
             .unwrap();

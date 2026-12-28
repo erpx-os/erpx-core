@@ -28,7 +28,7 @@ use erpx_assets_product_ui::screens::{
     create_branches, create_departments, create_finance_options, create_input_error, create_key,
     create_plan_blocker, create_work_blocker, create_work_input_error, custody_assets,
     custody_counts, custody_label, custody_row, datetime_input_text, depreciation_row,
-    disposal_blocker, disposal_row, error_line, finance_candidate, finance_card_visible,
+    disposal_blocker, disposal_row, downtime_window, error_line, finance_candidate, finance_card_visible,
     financial_account_input_error, financial_account_label, financial_account_options,
     financial_action_blocker, financial_action_label, financial_asset_input_error,
     financial_chart_input_error, financial_create_blocker, financial_decision_label,
@@ -279,12 +279,43 @@ fn mock_work_list_then_by_id_read() {
     let rows = work_rows(&page);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "Fix pump");
-    assert_eq!(rows[0].sub, "AST-1 · Pump · high · open");
+    assert_eq!(rows[0].sub, "AST-1 · Pump · high · open · 2025-01-01 00:00 UTC");
     assert_eq!(rows[0].amount, "");
     let found = run(mock.get_work("w1")).expect("work read");
     assert_eq!(found.map(|wrk| wrk.owner), Some("Sam".to_owned()));
     let absent = run(mock.get_work("nope")).expect("missing read");
     assert_eq!(absent, None);
+}
+
+#[test]
+fn work_rows_show_scheduled_time_only_when_scheduled() {
+    let page = WorkPage {
+        items: vec![
+            Work {
+                id: "w1".to_owned(),
+                title: "Fix pump".to_owned(),
+                asset_code: "AST-1".to_owned(),
+                asset_name: "Pump".to_owned(),
+                priority: "high".to_owned(),
+                state: "open".to_owned(),
+                owner: "Sam".to_owned(),
+                scheduled_at: Some(1_735_689_600_000),
+            },
+            Work {
+                id: "w2".to_owned(),
+                title: "Inspect seal".to_owned(),
+                asset_code: "AST-1".to_owned(),
+                asset_name: "Pump".to_owned(),
+                priority: "low".to_owned(),
+                state: "open".to_owned(),
+                owner: String::new(),
+                scheduled_at: None,
+            },
+        ],
+    };
+    let rows = work_rows(&page);
+    assert_eq!(rows[0].sub, "AST-1 · Pump · high · open · 2025-01-01 00:00 UTC");
+    assert_eq!(rows[1].sub, "AST-1 · Pump · low · open");
 }
 
 #[test]
@@ -2792,6 +2823,12 @@ fn http_get_work_detail_parses_server_view() {
     assert_eq!(detail.work.owner, "Nok");
     assert_eq!(detail.work.owner_id, "u1");
     assert_eq!(detail.work.scheduled_at, Some(1_735_689_600_000));
+    assert_eq!(detail.work.downtime_started_at, Some(1_735_689_600_000));
+    assert_eq!(detail.work.downtime_ended_at, None);
+    assert_eq!(
+        downtime_window(&detail),
+        Some("2025-01-01 00:00 UTC · ongoing".to_owned())
+    );
     assert_eq!(detail.work.version, 3);
     assert!(detail.work.owner_eligible);
     assert!(!detail.work.can_review);
@@ -3251,9 +3288,14 @@ fn work_view(
             owner: "Nok".to_owned(),
             owner_id: "u1".to_owned(),
             scheduled_at: Some(1_735_689_600_000),
+            downtime_started_at: None,
+            downtime_ended_at: None,
             version: 3,
             owner_eligible,
             can_review,
+            blocked_reason: String::new(),
+            completion_evidence: String::new(),
+            resulting_condition: String::new(),
         },
         can_create,
         people: Vec::new(),
@@ -3573,6 +3615,8 @@ fn create_work_blocker_gates_on_options() {
         code: "AST-1".to_owned(),
         name: "Pump".to_owned(),
         version: 4,
+        condition: String::new(),
+        lifecycle_status: String::new(),
     }];
     let ready = WorkWorkspaceView {
         can_create: true,
@@ -4168,6 +4212,8 @@ fn revise_and_create_plan_blockers_follow_server_admission() {
             code: "AST-1".to_owned(),
             name: "Pump".to_owned(),
             version: 4,
+            condition: String::new(),
+            lifecycle_status: String::new(),
         }],
     };
     assert_eq!(create_plan_blocker(&workspace), None);
@@ -5373,6 +5419,11 @@ fn fin_view(
             entry_date: "2026-02-01".to_owned(),
             proceeds_minor: 100,
             journal_id: None,
+            period_id: None,
+            proceeds_account_id: None,
+            evidence_ref: None,
+            created_by: None,
+            decided_by: None,
             can_post: false,
             can_cancel: true,
         }],
@@ -8877,6 +8928,8 @@ fn action_labels_and_after_status_cover_every_action() {
         code: "AST-1".to_owned(),
         name: "Pump".to_owned(),
         version: 4,
+        condition: String::new(),
+        lifecycle_status: String::new(),
     };
     assert_eq!(work_asset_label(&option), "AST-1 · Pump");
     let codeless = WorkAssetOption {
@@ -8884,6 +8937,8 @@ fn action_labels_and_after_status_cover_every_action() {
         code: "AST-2".to_owned(),
         name: String::new(),
         version: 1,
+        condition: String::new(),
+        lifecycle_status: String::new(),
     };
     assert_eq!(work_asset_label(&codeless), "AST-2");
     let blank = WorkAssetOption {
@@ -8891,6 +8946,8 @@ fn action_labels_and_after_status_cover_every_action() {
         code: String::new(),
         name: String::new(),
         version: 1,
+        condition: String::new(),
+        lifecycle_status: String::new(),
     };
     assert_eq!(work_asset_label(&blank), "");
 }

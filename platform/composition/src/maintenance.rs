@@ -34,7 +34,8 @@ use erpx_maintenance_server::public::preventive_plan::{
 };
 use erpx_maintenance_server::public::read::{
     MaintenanceDowntimeQuery, read_maintenance_detail, read_maintenance_downtime_evidence,
-    read_maintenance_plan_detail, read_maintenance_plans, read_maintenance_workspace,
+    read_maintenance_plan_detail, read_maintenance_plans,
+    read_maintenance_workspace_page,
 };
 use erpx_maintenance_server::public::{
     work_commands::{MaintenanceWorkCommand, NormalizedMaintenanceCreate},
@@ -245,7 +246,7 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
                             None
                         };
                         let mut data = match kind {
-                            MaintenanceHttpReadKind::Workspace => read_maintenance_workspace(connection, current, now).await?.value(),
+                            MaintenanceHttpReadKind::Workspace(cursor) => read_maintenance_workspace_page(connection, current, now, cursor.as_deref()).await?.value(),
                             MaintenanceHttpReadKind::Detail(id) => read_maintenance_detail(connection, current, &id, now).await?.value(),
                             MaintenanceHttpReadKind::Plans => Value::Array(read_maintenance_plans(connection, current, now).await?.into_iter().map(|plan| plan.value()).collect()),
                             MaintenanceHttpReadKind::PlanDetail(id) => read_maintenance_plan_detail(connection, current, &id, now).await?.value(),
@@ -270,6 +271,7 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
         host: &str,
         proof: DeviceProof,
         input: Input,
+        cursor: Option<String>,
     ) -> Result<MaintenanceHttpResponse, Error>
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
@@ -287,6 +289,7 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
+                    let cursor = cursor.clone();
                     let now = clock.now();
                     Box::pin(async move {
                         if current.holding_id() != &holding
@@ -295,7 +298,7 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
-                        let data = read_maintenance_workspace(connection, current, now).await?;
+                        let data = read_maintenance_workspace_page(connection, current, now, cursor.as_deref()).await?;
                         Ok(MaintenanceHttpResponse {
                             data: data.value(),
                             context: context(current),
@@ -402,6 +405,41 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
+        self.downtime_evidence_inner(host, proof, input, query, false)
+            .await
+    }
+
+    pub async fn downtime_evidence_owned<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        query: MaintenanceDowntimeQuery,
+    ) -> Result<MaintenanceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        self.downtime_evidence_inner(host, proof, input, query, true)
+            .await
+    }
+
+    async fn downtime_evidence_inner<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        query: MaintenanceDowntimeQuery,
+        presented: bool,
+    ) -> Result<MaintenanceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let mode = if presented {
+            maintenance_purchase_mode()?
+        } else {
+            PackageEnforcementMode::Disabled
+        };
+        let enforce_purchase = presented && mode != PackageEnforcementMode::Disabled;
         let holding = self.configuration.holding.clone();
         let company = self.configuration.company.clone();
         let clock = self.clock.clone();
@@ -411,7 +449,7 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
                 proof,
                 self.input(input),
                 Self::access(),
-                MaintenanceSources,
+                MaintenancePresentationSources(enforce_purchase),
                 move |connection, current| {
                     let holding = holding.clone();
                     let company = company.clone();
@@ -424,11 +462,24 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceService<C> {
                             return Err(scope().into());
                         }
                         current.require_permission("records.read")?;
+                        let now = clock.now();
+                        if enforce_purchase {
+                            read_maintenance_purchase_projection(
+                                connection,
+                                &holding,
+                                &company,
+                                "assets.downtime",
+                                true,
+                                mode,
+                                now,
+                            )
+                            .await?;
+                        }
                         let rows = read_maintenance_downtime_evidence(
                             connection,
                             current,
                             &query,
-                            clock.now(),
+                            now,
                         )
                         .await?;
                         let data = Value::Array(rows.into_iter().map(|row| row.value()).collect());
@@ -1044,9 +1095,9 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceHttpBackend for MaintenanceBac
                     .await.map_err(business);
             }
             match request.kind {
-                MaintenanceHttpReadKind::Workspace => self
+                MaintenanceHttpReadKind::Workspace(cursor) => self
                     .service
-                    .workspace(request.host, proof, move || Ok(selection))
+                    .workspace(request.host, proof, move || Ok(selection), cursor)
                     .await
                     .map_err(business),
                 MaintenanceHttpReadKind::Detail(id) => self
@@ -1092,6 +1143,11 @@ impl<C: Clock + Send + Sync + 'static> MaintenanceHttpBackend for MaintenanceBac
     ) -> MaintenanceHttpFuture<'a, MaintenanceHttpResponse> {
         Box::pin(async move {
             let (proof, selection) = self.context(request.headers)?;
+            if unique_request_header(request.headers, "x-erpx-maintenance-presentation")? == Some("owned")
+                || unique_request_header(request.headers, "x-erpx-api-transport")? == Some("public") {
+                return self.service.downtime_evidence_owned(request.host, proof, move || Ok(selection), request.query)
+                    .await.map_err(business);
+            }
             self.service
                 .downtime_evidence(
                     request.host,
