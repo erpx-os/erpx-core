@@ -1,8 +1,8 @@
 {
-  "generatedAt": "2026-12-28T20:13:28.817Z",
+  "generatedAt": "2026-12-28T21:21:22.888Z",
   "generatedDate": "2026-12-29",
-  "sourceFingerprint": "9105912995d0554a8edf25b6dbe664e97aee23591d1392726399d532d77a9ea4",
-  "pageRouteCount": 675,
+  "sourceFingerprint": "cf033ea7d91abe0d05410f54edd7b38a4681e9b6eeebaca281da64a1ece96e03",
+  "pageRouteCount": 663,
   "workspaceScopePatterns": [
     "holding",
     "branch",
@@ -1290,63 +1290,6 @@
       "primaryActor": "holding_owner",
       "workspaceScopes": [],
       "dynamicParameters": [],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/assets/[id]/[recordSection]/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/accounting/assets/[id]/[recordSection]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id",
-        "recordSection"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/assets/[id]/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/accounting/assets/[id]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/accounting/assets/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/accounting/assets",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
       "detailRoute": false,
       "sourceSignals": []
     },
@@ -4056,24 +3999,6 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/setup/asset-policies/page.tsx",
-      "template": "/holdings/[holdingSlug]/finance/setup/asset-policies",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "finance_approver",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/finance/src/app/holdings/[holdingSlug]/finance/setup/books/page.tsx",
       "template": "/holdings/[holdingSlug]/finance/setup/books",
       "area": "Holding workspace",
@@ -4743,101 +4668,8 @@
       "sourceSignals": []
     },
     {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/handbook/drafts/page.tsx",
-      "template": "/holdings/[holdingSlug]/knowledge/handbook/drafts",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/handbook/editors/page.tsx",
-      "template": "/holdings/[holdingSlug]/knowledge/handbook/editors",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
       "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/handbook/page.tsx",
       "template": "/holdings/[holdingSlug]/knowledge/handbook",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/handbook/published/[id]/[recordSection]/page.tsx",
-      "template": "/holdings/[holdingSlug]/knowledge/handbook/published/[id]/[recordSection]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id",
-        "recordSection"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/handbook/published/[id]/page.tsx",
-      "template": "/holdings/[holdingSlug]/knowledge/handbook/published/[id]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/knowledge/handbook/published/page.tsx",
-      "template": "/holdings/[holdingSlug]/knowledge/handbook/published",
       "area": "Holding workspace",
       "signedOut": "login-or-explicit-denial",
       "primaryActor": "holding_owner",
@@ -5098,63 +4930,6 @@
     {
       "source": "apps/launcher/src/app/holdings/[holdingSlug]/projects-routines/routines/page.tsx",
       "template": "/holdings/[holdingSlug]/projects-routines/routines",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug"
-      ],
-      "detailRoute": false,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]/page.tsx",
-      "template": "/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id",
-        "recordSection"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/projects-routines/tasks/[id]/page.tsx",
-      "template": "/holdings/[holdingSlug]/projects-routines/tasks/[id]",
-      "area": "Holding workspace",
-      "signedOut": "login-or-explicit-denial",
-      "primaryActor": "holding_owner",
-      "workspaceScopes": [
-        "holding",
-        "branch",
-        "department",
-        "branch-department"
-      ],
-      "dynamicParameters": [
-        "holdingSlug",
-        "id"
-      ],
-      "detailRoute": true,
-      "sourceSignals": []
-    },
-    {
-      "source": "apps/launcher/src/app/holdings/[holdingSlug]/projects-routines/tasks/new/page.tsx",
-      "template": "/holdings/[holdingSlug]/projects-routines/tasks/new",
       "area": "Holding workspace",
       "signedOut": "login-or-explicit-denial",
       "primaryActor": "holding_owner",

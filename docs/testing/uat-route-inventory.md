@@ -1,8 +1,8 @@
 # ERPX UAT route inventory
 
-Generated from registered app page files under `apps/*/src/app` on 2026-12-29. The route source fingerprint is `9105912995d0554a8edf25b6dbe664e97aee23591d1392726399d532d77a9ea4`. This inventories implemented page files and is not a capability-catalog acceptance claim.
+Generated from registered app page files under `apps/*/src/app` on 2026-12-29. The route source fingerprint is `cf033ea7d91abe0d05410f54edd7b38a4681e9b6eeebaca281da64a1ece96e03`. This inventories implemented page files and is not a capability-catalog acceptance claim.
 
-- 675 page routes in source (current source count)
+- 663 page routes in source (current source count)
 - Desktop Chrome and Pixel 7 emulation
 - Anonymous, intended-role and explicit-denial access checks are recorded separately in Playwright results.
 - Holding routes are exercised at holding, branch, department, and branch-plus-department scopes.
@@ -79,9 +79,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-29. T
 | `/provider/commercial/packages` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/provider/commercial` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
 | `/provider` | Public and account | login-or-explicit-denial | holding_owner | — | page route |
-| `/holdings/[holdingSlug]/finance/accounting/assets/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/finance/accounting/assets/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/finance/accounting/assets` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/accounting/book-adjustments` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/accounting/close/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/accounting/close/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
@@ -224,7 +221,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-29. T
 | `/holdings/[holdingSlug]/finance/reports/statement-packages/[id]` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/finance/reports/statement-packages` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/ai` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/finance/setup/asset-policies` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/books` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/chart` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/finance/setup/checklist` | Holding workspace | login-or-explicit-denial | finance_approver | holding, branch, department, branch-department | page route |
@@ -262,12 +258,7 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-29. T
 | `/holdings/[holdingSlug]/insights/executive/reports/[reportId]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/insights/executive/reports` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/guides` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/handbook/drafts` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/handbook/editors` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/handbook` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/knowledge/handbook/published/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/handbook/published/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/knowledge/handbook/published` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/help` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/knowledge/roadmap` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
@@ -282,9 +273,6 @@ Generated from registered app page files under `apps/*/src/app` on 2026-12-29. T
 | `/holdings/[holdingSlug]/projects-routines/routines/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/routines/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
 | `/holdings/[holdingSlug]/projects-routines/routines` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
-| `/holdings/[holdingSlug]/projects-routines/tasks/[id]/[recordSection]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/tasks/[id]` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | sample record + invalid ID |
-| `/holdings/[holdingSlug]/projects-routines/tasks/new` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/projects-routines/tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/requests` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
 | `/holdings/[holdingSlug]/staff-tasks` | Holding workspace | login-or-explicit-denial | holding_owner | holding, branch, department, branch-department | page route |
