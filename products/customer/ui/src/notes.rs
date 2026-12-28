@@ -128,6 +128,14 @@ fn stale_change_error() -> CustomerError {
     CustomerError::Conflict("Refresh the contact note before changing it.".into())
 }
 
+fn note_change_retryable(error: &CustomerError) -> bool {
+    !matches!(error, CustomerError::Conflict(_)) && retryable(error)
+}
+
+fn keep_change_draft(ch_note: Option<&str>, id: &str, draft: &str) -> bool {
+    ch_note == Some(id) && !draft.is_empty()
+}
+
 fn valid_id(value: &str) -> bool {
     !value.is_empty() && value.chars().count() <= 200 && !value.chars().any(char::is_control)
 }
@@ -591,11 +599,63 @@ pub fn note_change_view_for(
         }
         return NoteChangeView::Hidden;
     }
-    if note.can_change && open {
+    if note_changeable(note) && open {
         NoteChangeView::Ready
     } else {
         NoteChangeView::Hidden
     }
+}
+
+pub fn note_changeable(note: &NoteRow) -> bool {
+    note.can_change && note.status == "active"
+}
+
+pub fn note_archived(note: &NoteRow) -> bool {
+    note.status == "archived"
+}
+
+fn outcome_stale(
+    org_before: &Option<String>,
+    org_now: &Option<String>,
+    stamp_before: &str,
+    stamp_now: &str,
+) -> bool {
+    org_changed(org_before, org_now) || stamp_before != stamp_now
+}
+
+fn source_key(customer: &Option<String>, order: &Option<String>) -> String {
+    match (customer, order) {
+        (Some(id), None) => format!("customer:{id}"),
+        (None, Some(id)) => format!("order:{id}"),
+        _ => "invalid".to_owned(),
+    }
+}
+
+fn result_stale(
+    org_before: &Option<String>,
+    org_now: &Option<String>,
+    stamp_before: &str,
+    stamp_now: &str,
+    source_before: &str,
+    source_now: &str,
+) -> bool {
+    outcome_stale(org_before, org_now, stamp_before, stamp_now) || source_before != source_now
+}
+
+pub fn recorded_readback_marker(
+    stamp: &str,
+    create: &NoteCreateView,
+    changes: &[NoteChangeView],
+) -> Option<String> {
+    if let NoteCreateView::Recorded(outcome) = create {
+        return Some(format!("{stamp}|create:{}@{}", outcome.id, outcome.version));
+    }
+    changes.iter().find_map(|change| match change {
+        NoteChangeView::Recorded(outcome) => {
+            Some(format!("{stamp}|change:{}@{}", outcome.id, outcome.version))
+        }
+        _ => None,
+    })
 }
 
 pub fn notes_revoked(create: &NoteCreateView, changes: &[NoteChangeView]) -> bool {
@@ -773,7 +833,7 @@ fn change_section(
 ) -> Element {
     match state {
         NoteChangeView::Hidden => {
-            if note.can_change {
+            if note_changeable(note) {
                 let id = note.id.clone();
                 rsx! {
                     div { class: "cus-ack-actions",
@@ -873,7 +933,7 @@ fn change_section(
                 div { class: "cus-load-error",
                     p { class: "cus-error", role: "alert", "{error_line(error)}" }
                     div { class: "cus-ack-actions",
-                        if retryable(error) {
+                        if note_change_retryable(error) {
                             button {
                                 class: "cus-btn cus-btn-ghost",
                                 type: "button",
@@ -982,14 +1042,15 @@ fn notes_body(
     customer_id: Option<String>,
     order_id: Option<String>,
 ) -> Element {
-    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let want_source = source_key(&customer_id, &order_id);
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port), want_source.clone()));
     let want_customer = customer_id.clone();
     let want_order = order_id.clone();
     let load = use_resource(move || {
         let want_customer = want_customer.clone();
         let want_order = want_order.clone();
         async move {
-            let (p, stamp) = scope.read().clone();
+            let (p, stamp, source) = scope.read().clone();
             let org = p.active_organization();
             let outcome = match (&want_order, &want_customer) {
                 (Some(order), None) => p.list_notes_for_order(order).await,
@@ -998,12 +1059,20 @@ fn notes_body(
                     "Choose exactly one order or customer source.".into(),
                 )),
             };
-            let outcome = if org_changed(&org, &p.active_organization()) {
+            let now = scope.read().clone();
+            let outcome = if result_stale(
+                &org,
+                &p.active_organization(),
+                &stamp,
+                &scoped_stamp(&p),
+                &source,
+                &now.2,
+            ) {
                 Err(stale_org_error())
             } else {
                 outcome
             };
-            (stamp, outcome)
+            (stamp, source, outcome)
         }
     });
     let mut create_intent = use_signal(|| None::<NoteCreateIntent>);
@@ -1018,8 +1087,17 @@ fn notes_body(
             match create_intent.read().clone() {
                 Some(intent) => {
                     let org = p.active_organization();
+                    let stamp = scoped_stamp(&p);
+                    let source = scope.read().2.clone();
                     let outcome = p.create_note(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
+                    if result_stale(
+                        &org,
+                        &p.active_organization(),
+                        &stamp,
+                        &scoped_stamp(&p),
+                        &source,
+                        &scope.read().2.clone(),
+                    ) {
                         Err(stale_org_error())
                     } else {
                         outcome
@@ -1035,6 +1113,7 @@ fn notes_body(
     let mut ch_action = use_signal(|| "correct".to_owned());
     let mut ch_draft = use_signal(String::new);
     let mut ch_reason = use_signal(String::new);
+    let mut ch_note = use_signal(|| None::<String>);
     let change_port = port.clone();
     let change_submit = use_resource(move || {
         let p = change_port.clone();
@@ -1042,8 +1121,17 @@ fn notes_body(
             match change_intent.read().clone() {
                 Some(intent) => {
                     let org = p.active_organization();
+                    let stamp = scoped_stamp(&p);
+                    let source = scope.read().2.clone();
                     let outcome = p.change_note(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
+                    if result_stale(
+                        &org,
+                        &p.active_organization(),
+                        &stamp,
+                        &scoped_stamp(&p),
+                        &source,
+                        &scope.read().2.clone(),
+                    ) {
                         Err(stale_org_error())
                     } else {
                         outcome
@@ -1059,10 +1147,14 @@ fn notes_body(
     let got_change = change_submit.read();
     {
         let current_stamp = scoped_stamp(&port);
+        let current_source = source_key(&customer_id, &order_id);
         let seen_scope = scope.read().clone();
-        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+        if !Arc::ptr_eq(&seen_scope.0, &port)
+            || seen_scope.1 != current_stamp
+            || seen_scope.2 != current_source
+        {
             let mut next_scope = scope;
-            *next_scope.write() = (port.clone(), current_stamp);
+            *next_scope.write() = (port.clone(), current_stamp, current_source);
             let mut next_create_intent = create_intent;
             next_create_intent.set(None);
             let mut next_create_local = create_local;
@@ -1075,10 +1167,23 @@ fn notes_body(
             next_open_note.set(None);
             let mut next_open_history = open_history;
             next_open_history.set(None);
+            let mut next_ch_action = ch_action;
+            next_ch_action.set("correct".to_owned());
+            let mut next_ch_draft = ch_draft;
+            next_ch_draft.set(String::new());
+            let mut next_ch_reason = ch_reason;
+            next_ch_reason.set(String::new());
+            let mut next_ch_note = ch_note;
+            next_ch_note.set(None);
         }
     }
+    let want_source_now = source_key(&customer_id, &order_id);
     let fresh_load = match (*got).as_ref() {
-        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        Some((seen_stamp, seen_source, outcome))
+            if *seen_stamp == scoped_stamp(&port) && *seen_source == want_source_now =>
+        {
+            Some(outcome)
+        }
         _ => None,
     };
     let retry_load = Callback::new(move |_: ()| {
@@ -1105,6 +1210,73 @@ fn notes_body(
     let retry_change = Callback::new(move |_: ()| {
         let mut h = change_submit;
         h.restart();
+    });
+    let readback_source = source_key(&customer_id, &order_id);
+    let mut readback_done = use_signal(|| None::<String>);
+    let readback_port = port.clone();
+    use_effect(move || {
+        let (seen_stamp, loaded) = {
+            let got_load = load.read();
+            match (*got_load).as_ref() {
+                Some((seen_stamp, seen_source, Ok(loaded)))
+                    if *seen_stamp == scoped_stamp(&readback_port)
+                        && *seen_source == readback_source =>
+                {
+                    (seen_stamp.clone(), loaded.clone())
+                }
+                _ => return,
+            }
+        };
+        let got_create = create_submit.read();
+        let got_change = change_submit.read();
+        let create_state = local_create_view(
+            &loaded,
+            create_intent.read().as_ref(),
+            create_local.read().as_ref(),
+            (*got_create).as_ref(),
+        );
+        let open_now = open_note.read().clone();
+        let intent_now = change_intent.read().clone();
+        let local_now = change_local.read().clone();
+        let changes: Vec<NoteChangeView> = loaded
+            .notes
+            .iter()
+            .map(|note| {
+                let open = open_now.as_deref() == Some(note.id.as_str());
+                local_change_view(
+                    note,
+                    open,
+                    intent_now.as_ref(),
+                    local_now.as_ref(),
+                    (*got_change).as_ref(),
+                )
+            })
+            .collect();
+        let Some(marker) = recorded_readback_marker(&seen_stamp, &create_state, &changes) else {
+            return;
+        };
+        if readback_done.read().as_deref() == Some(marker.as_str()) {
+            return;
+        }
+        drop(got_create);
+        drop(got_change);
+        let mut done = readback_done;
+        done.set(Some(marker));
+        create_intent.set(None);
+        create_local.set(None);
+        change_intent.set(None);
+        change_local.set(None);
+        open_note.set(None);
+        ch_action.set("correct".to_owned());
+        ch_draft.set(String::new());
+        ch_reason.set(String::new());
+        ch_note.set(None);
+        let mut c = create_submit;
+        c.restart();
+        let mut h = change_submit;
+        h.restart();
+        let mut r = load;
+        r.restart();
     });
     match view(fresh_load) {
         View::Wait => rsx! {
@@ -1210,11 +1382,15 @@ fn notes_body(
                 if open_note.read().as_deref() == Some(id.as_str()) {
                     open_note.set(None);
                 } else {
-                    if let Some(note) = open_view.notes.iter().find(|note| note.id == id) {
-                        ch_draft.set(note.body.clone());
+                    let current = ch_note.read().clone();
+                    if !keep_change_draft(current.as_deref(), &id, &ch_draft.read()) {
+                        if let Some(note) = open_view.notes.iter().find(|note| note.id == id) {
+                            ch_draft.set(note.body.clone());
+                        }
+                        ch_action.set("correct".to_owned());
+                        ch_reason.set(String::new());
                     }
-                    ch_action.set("correct".to_owned());
-                    ch_reason.set(String::new());
+                    ch_note.set(Some(id.clone()));
                     change_local.set(None);
                     open_note.set(Some(id));
                 }
@@ -1285,6 +1461,9 @@ fn notes_body(
                                     "{channel_label(&row.0.channel)} · {format_day(row.0.occurred_at)} · {row.0.status}"
                                 }
                                 p { class: "cus-note-body", "{row.0.body}" }
+                                if note_archived(&row.0) {
+                                    p { class: "cus-muted", "Archived record — read-only. Change history is preserved." }
+                                }
                                 {change_section(&row.0, &row.1, &action_now, &ch_text_now, &reason_now, on_ch_action.clone(), on_ch_text.clone(), on_ch_reason.clone(), on_open.clone(), {
                                     let id = row.0.id.clone();
                                     Callback::new(move |_: ()| on_change.call(id.clone()))
@@ -1907,6 +2086,19 @@ mod tests {
             NoteChangeView::Hidden
         );
         note.can_change = true;
+        note.status = "archived".to_owned();
+        assert!(!note_changeable(&note));
+        assert!(note_archived(&note));
+        assert_eq!(
+            note_change_view_for(&note, true, None, None),
+            NoteChangeView::Hidden
+        );
+        note.can_change = false;
+        assert!(note_archived(&note));
+        note.can_change = true;
+        note.status = "active".to_owned();
+        assert!(!note_archived(&note));
+        assert!(note_changeable(&note));
         let change_intent = NoteChangeIntent {
             input: change_input(),
             key: KEY.to_owned(),
@@ -2032,6 +2224,94 @@ mod tests {
     }
 
     #[test]
+    fn inflight_outcome_stale_on_stamp_or_org_change() {
+        let org = Some("acme".to_owned());
+        let other = Some("northstar".to_owned());
+        assert!(!outcome_stale(&org, &org, "stamp", "stamp"));
+        assert!(outcome_stale(&org, &org, "stamp", "stamp2"));
+        assert!(outcome_stale(&org, &other, "stamp", "stamp"));
+        assert!(outcome_stale(&None, &org, "stamp", "stamp"));
+        assert!(!outcome_stale(&None, &None, "stamp", "stamp"));
+    }
+
+    #[test]
+    fn inflight_result_stale_on_customer_order_or_company_switch() {
+        let org = Some("acme".to_owned());
+        let other = Some("northstar".to_owned());
+        let cust_a = source_key(&Some("c1".to_owned()), &None);
+        let cust_b = source_key(&Some("c2".to_owned()), &None);
+        let order_a = source_key(&None, &Some("o1".to_owned()));
+        assert_eq!(cust_a, "customer:c1");
+        assert_eq!(order_a, "order:o1");
+        assert_ne!(source_key(&Some("x1".to_owned()), &None), source_key(&None, &Some("x1".to_owned())));
+        assert_eq!(source_key(&None, &None), "invalid");
+        assert_eq!(source_key(&Some("c1".to_owned()), &Some("o1".to_owned())), "invalid");
+        assert!(!result_stale(&org, &org, "stamp", "stamp", &cust_a, &cust_a));
+        assert!(result_stale(&org, &org, "stamp", "stamp", &cust_a, &cust_b));
+        assert!(result_stale(&org, &org, "stamp", "stamp", &cust_a, &order_a));
+        assert!(result_stale(&org, &org, "stamp", "stamp", &order_a, &cust_a));
+        assert!(result_stale(&org, &org, "stamp", "stamp2", &cust_a, &cust_a));
+        assert!(result_stale(&org, &other, "stamp", "stamp", &cust_a, &cust_a));
+        assert!(!result_stale(&org, &org, "stamp", "stamp", &cust_b, &cust_b));
+    }
+
+    #[test]
+    fn recorded_readback_marker_scoped_to_active_stamp() {
+        let created = NoteResult {
+            id: format!("contact-{KEY}"),
+            version: 1,
+            status: "active".to_owned(),
+        };
+        assert_eq!(
+            recorded_readback_marker(
+                "branch-bkk|dept-ops",
+                &NoteCreateView::Recorded(created.clone()),
+                &[]
+            ),
+            Some(format!(
+                "branch-bkk|dept-ops|create:{}@{}",
+                created.id, created.version
+            ))
+        );
+        let changed = NoteResult {
+            id: created.id.clone(),
+            version: 2,
+            status: "active".to_owned(),
+        };
+        assert_eq!(
+            recorded_readback_marker(
+                "branch-bkk|dept-ops",
+                &NoteCreateView::Ready,
+                &[NoteChangeView::Sending, NoteChangeView::Recorded(changed.clone())]
+            ),
+            Some(format!(
+                "branch-bkk|dept-ops|change:{}@{}",
+                changed.id, changed.version
+            ))
+        );
+        assert_ne!(
+            recorded_readback_marker(
+                "branch-bkk|dept-ops",
+                &NoteCreateView::Recorded(created.clone()),
+                &[]
+            ),
+            recorded_readback_marker(
+                "branch-chi|dept-ops",
+                &NoteCreateView::Recorded(created),
+                &[]
+            )
+        );
+        assert_eq!(
+            recorded_readback_marker(
+                "branch-bkk|dept-ops",
+                &NoteCreateView::Sending,
+                &[NoteChangeView::Failed(CustomerError::Unauthorized)]
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn notes_revoked_only_on_unauthorized_write_rejection() {
         let ready = NoteCreateView::Ready;
         let hidden = vec![NoteChangeView::Hidden];
@@ -2054,6 +2334,54 @@ mod tests {
                 "down".to_owned()
             ))]
         ));
+    }
+
+    #[test]
+    fn conflict_change_is_refresh_only_and_keeps_scoped_permissions() {
+        let intent = NoteChangeIntent {
+            input: change_input(),
+            key: KEY.to_owned(),
+        };
+        assert_eq!(intent.input.action, "archive");
+        let note = sample_view().notes[0].clone();
+        let server_conflict = CustomerError::Conflict(
+            "Refresh the contact note before changing it.".to_owned(),
+        );
+        assert_eq!(
+            note_change_view_for(
+                &note,
+                true,
+                Some(&intent),
+                Some(&Err(server_conflict.clone()))
+            ),
+            NoteChangeView::Failed(server_conflict.clone())
+        );
+        assert!(!note_change_retryable(&server_conflict));
+        assert!(crate::screens::refreshable(&server_conflict));
+        assert!(note_change_retryable(&CustomerError::Unavailable(
+            "down".to_owned()
+        )));
+        assert!(!notes_revoked(
+            &NoteCreateView::Ready,
+            &[NoteChangeView::Failed(server_conflict)]
+        ));
+        assert_eq!(intent.input.expected_version, note.version);
+    }
+
+    #[test]
+    fn change_draft_kept_for_same_note_after_conflict_refresh() {
+        assert!(keep_change_draft(
+            Some("contact-1"),
+            "contact-1",
+            "Corrected by this user"
+        ));
+        assert!(!keep_change_draft(
+            Some("contact-1"),
+            "contact-9",
+            "Corrected by this user"
+        ));
+        assert!(!keep_change_draft(None, "contact-1", "Corrected by this user"));
+        assert!(!keep_change_draft(Some("contact-1"), "contact-1", ""));
     }
 
     #[test]

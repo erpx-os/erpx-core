@@ -126,8 +126,9 @@ const SOURCE_CTE: &str = "WITH params AS (
    FROM ({}) e JOIN field_service_orders o ON o.id=e.order_id 
    JOIN support_tickets t ON t.id=o.ticket_id 
    JOIN scoped_orders so ON so.id=t.order_id AND so.company_id=t.company_id 
+   JOIN scoped_service sg ON sg.id=o.agreement_id AND sg.customer_id=so.party_id 
    JOIN customers c ON c.id=so.party_id, params p 
-   WHERE p.field_service
+   WHERE p.field_service AND o.company_id=p.company_id AND (p.branch_id IS NULL OR o.branch_id=p.branch_id) AND (p.department_id IS NULL OR o.department_id=p.department_id)
    UNION ALL 
    SELECT 'legal:'||e.id,i.id,'legal','Legal · '||i.title,e.action,e.version,
    (e.created_at)::bigint,'/legal',o.party_id,c.name 

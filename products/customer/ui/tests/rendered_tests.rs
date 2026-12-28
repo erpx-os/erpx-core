@@ -12,7 +12,7 @@ use erpx_customer_product_ui::booking::{
     BookingPort, GuestInput, Hotel, ManagedBooking, OfferGroup, PaymentStatus, Quoted, Receipt,
     RoomSelection, SearchInput,
 };
-use erpx_customer_product_ui::notes::{NoteRow, NoteSource, NotesView};
+use erpx_customer_product_ui::notes::{NoteHistory, NoteRow, NoteSource, NotesView};
 use erpx_customer_product_ui::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
     OrgChoice, OrgList, OrgSwitch, TimelineDetail, TimelineItem, TimelinePage,
@@ -636,6 +636,28 @@ fn customer_record_denied_role_hides_sensitive_values_and_note_actions() {
     let authorized = render(customer_record_root, props(Fake::sample(), "c1"));
     assert_has(&authorized, "Save internal note");
     assert_has(&authorized, "Correct or archive");
+}
+
+#[test]
+fn customer_record_archived_note_is_read_only_with_history() {
+    let mut fake = Fake::sample();
+    fake.notes.notes[0].status = "archived".to_owned();
+    fake.notes.history = vec![NoteHistory {
+        id: "h1".to_owned(),
+        note_id: "n1".to_owned(),
+        version: 1,
+        action: "create".to_owned(),
+        body: "Called Acme about renewal".to_owned(),
+        reason: "Initial contact record".to_owned(),
+        actor_id: "u1".to_owned(),
+        created_at: 1_700_000_000_000,
+    }];
+    let rendered = render(customer_record_root, props(fake, "c1"));
+    assert_has(&rendered, "Called Acme about renewal");
+    assert_has(&rendered, "Archived record — read-only. Change history is preserved.");
+    assert_has(&rendered, "Change history (1)");
+    assert_lacks(&rendered, "Correct or archive");
+    assert_lacks(&rendered, "Save with history");
 }
 
 #[test]
@@ -1672,6 +1694,180 @@ fn customer_list_rejects_old_actor_error_after_actor_switch() {
         "{:?}",
         state.record_calls
     );
+}
+
+struct LatePagePort {
+    stamp: Arc<Mutex<String>>,
+    gate: Arc<AckGate>,
+    fail_page2: bool,
+    calls: Arc<Mutex<Vec<(String, Option<String>)>>>,
+}
+
+fn late_detail(id: &str, stamp: &str, page_two: bool) -> TimelineDetail {
+    let affected = stamp == "dept-a";
+    let title = match (affected, page_two) {
+        (true, false) => "Scope A page one",
+        (true, true) => "Scope A page two",
+        (false, false) => "Scope B page one",
+        (false, true) => "Scope B page two",
+    };
+    TimelineDetail {
+        customer: Customer {
+            id: id.to_owned(),
+            name: "Late Page Customer".to_owned(),
+            code: "LATE-1".to_owned(),
+        },
+        items: vec![TimelineItem {
+            id: format!("t-{title}"),
+            source_id: "s1".to_owned(),
+            source_type: "order".to_owned(),
+            title: title.to_owned(),
+            status: "open".to_owned(),
+            version: 1,
+            at: 1,
+            href: "/orders/o1".to_owned(),
+        }],
+        has_more: !page_two,
+        coverage: vec!["orders".to_owned()],
+        limitations: String::new(),
+        next_cursor: (!page_two).then(|| "p2".to_owned()),
+    }
+}
+
+impl CustomerPort for LatePagePort {
+    fn list_customers<'a>(&'a self, _cursor: Option<&'a str>) -> Fut<'a, CustomerPage> {
+        Box::pin(async move {
+            Ok(CustomerPage {
+                items: vec![Customer {
+                    id: "c1".to_owned(),
+                    name: "Late Page Customer".to_owned(),
+                    code: "LATE-1".to_owned(),
+                }],
+                next_cursor: None,
+            })
+        })
+    }
+
+    fn get_customer<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<TimelinePage>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn get_customer_page<'a>(
+        &'a self,
+        id: &'a str,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, Option<TimelineDetail>> {
+        let stamp = self.stamp.lock().unwrap().clone();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((stamp.clone(), cursor.map(str::to_owned)));
+        let gate = self.gate.clone();
+        let fail_page2 = self.fail_page2;
+        let id = id.to_owned();
+        Box::pin(async move {
+            if cursor.is_none() {
+                let detail = late_detail(&id, &stamp, false);
+                return Ok(Some(detail));
+            }
+            poll_fn(move |cx| {
+                if gate.open.load(Ordering::SeqCst) {
+                    Poll::Ready(())
+                } else {
+                    *gate.waker.lock().unwrap() = Some(cx.waker().clone());
+                    Poll::Pending
+                }
+            })
+            .await;
+            if fail_page2 {
+                return Err(CustomerError::Unavailable("Scope A late error".to_owned()));
+            }
+            Ok(Some(late_detail(&id, &stamp, true)))
+        })
+    }
+
+    fn list_docs<'a>(&'a self) -> Fut<'a, DocPage> {
+        Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
+    }
+
+    fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
+        Box::pin(async move { Ok(None) })
+    }
+
+    fn active_organization(&self) -> Option<String> {
+        Some("org1".to_owned())
+    }
+
+    fn scope_stamp(&self) -> String {
+        self.stamp.lock().unwrap().clone()
+    }
+}
+
+fn late_page_run(fail_page2: bool) -> (String, Rendered, Vec<(String, Option<String>)>) {
+    let gate = Arc::new(AckGate::default());
+    let stamp = Arc::new(Mutex::new("dept-a".to_owned()));
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let port: Arc<dyn CustomerPort> = Arc::new(LatePagePort {
+        stamp: stamp.clone(),
+        gate: gate.clone(),
+        fail_page2,
+        calls: calls.clone(),
+    });
+    let mut dom = VirtualDom::new_with_props(
+        customer_record_root,
+        RootProps {
+            port: Port(port),
+            holding_slug: "acme".to_owned(),
+            id: "c1".to_owned(),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    let first = tree.text_of(0);
+    assert!(first.contains("Scope A page one"), "{first}");
+    assert!(first.contains("Load more history"), "{first}");
+    click_live(&mut dom, &tree, "Load more history");
+    pump_live(&mut dom, &mut tree);
+    *stamp.lock().unwrap() = "dept-b".to_owned();
+    pump_live(&mut dom, &mut tree);
+    let mut seen = Rendered::default();
+    gate.release();
+    pump_collect(&mut dom, &mut tree, &mut seen);
+    pump_live(&mut dom, &mut tree);
+    (tree.text_of(0), seen, calls.lock().unwrap().clone())
+}
+
+fn assert_late_page_not_rendered(fail_page2: bool) {
+    let (shown, seen, calls) = late_page_run(fail_page2);
+    assert!(shown.contains("Scope B page one"), "{shown}");
+    assert!(!shown.contains("Scope A page one"), "{shown}");
+    assert!(!shown.contains("Scope A page two"), "{shown}");
+    assert!(!shown.contains("Scope A late error"), "{shown}");
+    assert!(!seen.has("Scope A page two"), "{:?}", seen.short_texts());
+    assert!(!seen.has("Scope A late error"), "{:?}", seen.short_texts());
+    assert!(
+        calls
+            .iter()
+            .any(|(stamp, cursor)| stamp == "dept-a" && cursor.as_deref() == Some("p2")),
+        "{calls:?}"
+    );
+    assert!(
+        calls
+            .iter()
+            .any(|(stamp, cursor)| stamp == "dept-b" && cursor.is_none()),
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn late_page_success_after_department_scope_change_is_not_rendered() {
+    assert_late_page_not_rendered(false);
+}
+
+#[test]
+fn late_page_error_after_department_scope_change_is_not_rendered() {
+    assert_late_page_not_rendered(true);
 }
 
 struct OrgSwitchState {

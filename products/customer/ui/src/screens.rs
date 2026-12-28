@@ -352,6 +352,19 @@ pub(crate) fn scoped_stamp(port: &Arc<dyn CustomerPort>) -> String {
     format!("{:p}|{}", Arc::as_ptr(port) as *const (), port.scope_stamp())
 }
 
+fn timeline_stale(
+    org_before: &Option<String>,
+    org_now: &Option<String>,
+    stamp_before: &str,
+    stamp_now: &str,
+) -> bool {
+    org_changed(org_before, org_now) || stamp_before != stamp_now
+}
+
+fn tl_stale(p: &Arc<dyn CustomerPort>, org: &Option<String>, stamp: &str) -> bool {
+    timeline_stale(org, &p.active_organization(), stamp, &scoped_stamp(p))
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AckIntent {
     pub doc: Doc,
@@ -768,12 +781,20 @@ fn timeline_detail(
     page: &TimelineDetail,
     source: Option<&str>,
     on_source: Callback<Option<String>>,
+    reload: Callback<()>,
 ) -> Element {
     let customer = &page.customer;
     let sources = timeline_sources(page);
     let shown = filtered_timeline_items(page, source);
     let coverage_text = page.coverage.join(" · ");
     rsx! {
+        div { class: "cus-more",
+            button {
+                class: "cus-btn cus-btn-ghost",
+                onclick: move |_| reload.call(()),
+                "Reload customer"
+            }
+        }
         dl { class: "cus-fields",
             div { class: "cus-field", dt { "Customer" } dd { "{customer.name}" } }
             div { class: "cus-field", dt { "Code" } dd { "{customer.code}" } }
@@ -839,7 +860,7 @@ fn timeline_section(
     }
     match &load.detail {
         Some(detail) => rsx! {
-            {timeline_detail(detail, source, on_source)}
+            {timeline_detail(detail, source, on_source, retry.clone())}
             if let Some(error) = &load.more_error {
                 {more_error_block(error, retry)}
             }
@@ -2406,7 +2427,7 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                     for _ in 0..want.max(1) {
                         match p.get_customer_page(&id, cursor.as_deref()).await {
                             Ok(Some(detail)) => {
-                                if org_changed(&org, &p.active_organization()) {
+                                if tl_stale(&p, &org, &stamp) {
                                     failed = Some(stale_org_error());
                                     break;
                                 }
@@ -2430,13 +2451,15 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                                 }
                             }
                             Ok(None) => {
-                                if org_changed(&org, &p.active_organization()) {
+                                if tl_stale(&p, &org, &stamp) {
                                     failed = Some(stale_org_error());
                                 }
                                 break;
                             }
                             Err(error) => {
-                                if merged.is_none() && cursor.is_none() {
+                                if tl_stale(&p, &org, &stamp) {
+                                    failed = Some(stale_org_error());
+                                } else if merged.is_none() && cursor.is_none() {
                                     failed = Some(error);
                                 } else {
                                     more_error = Some(error);
@@ -2444,6 +2467,9 @@ pub fn CustomerList(port: Arc<dyn CustomerPort>, holding_slug: String) -> Elemen
                                 break;
                             }
                         }
+                    }
+                    if tl_stale(&p, &org, &stamp) {
+                        failed = Some(stale_org_error());
                     }
                     (
                         stamp,
@@ -2657,7 +2683,7 @@ pub fn CustomerRecord(
                 for _ in 0..want_pages.max(1) {
                     match p.get_customer_page(&want, cursor.as_deref()).await {
                         Ok(Some(detail)) => {
-                            if org_changed(&org, &p.active_organization()) {
+                            if tl_stale(&p, &org, &stamp) {
                                 failed = Some(stale_org_error());
                                 break;
                             }
@@ -2681,13 +2707,15 @@ pub fn CustomerRecord(
                             }
                         }
                         Ok(None) => {
-                            if org_changed(&org, &p.active_organization()) {
+                            if tl_stale(&p, &org, &stamp) {
                                 failed = Some(stale_org_error());
                             }
                             break;
                         }
                         Err(error) => {
-                            if merged.is_none() && cursor.is_none() {
+                            if tl_stale(&p, &org, &stamp) {
+                                failed = Some(stale_org_error());
+                            } else if merged.is_none() && cursor.is_none() {
                                 failed = Some(error);
                             } else {
                                 more_error = Some(error);
@@ -2695,6 +2723,9 @@ pub fn CustomerRecord(
                             break;
                         }
                     }
+                }
+                if tl_stale(&p, &org, &stamp) {
+                    failed = Some(stale_org_error());
                 }
                 (
                     stamp,
@@ -6119,6 +6150,20 @@ mod tests {
         assert_eq!(revoked_epoch(true), "revoked");
         assert_eq!(revoked_epoch(false), "live");
         assert_ne!(revoked_epoch(true), revoked_epoch(false));
+    }
+
+    #[test]
+    fn timeline_stale_on_company_or_scope_stamp_change() {
+        let org = Some("co-a".to_owned());
+        let other = Some("co-b".to_owned());
+        assert!(!timeline_stale(&org, &org, "stamp", "stamp"));
+        assert!(timeline_stale(&org, &other, "stamp", "stamp"));
+        assert!(timeline_stale(&org, &org, "stamp", "stamp2"));
+        assert!(timeline_stale(&org, &other, "stamp", "stamp2"));
+        assert!(timeline_stale(&None, &org, "stamp", "stamp"));
+        assert!(timeline_stale(&org, &None, "stamp", "stamp"));
+        assert!(!timeline_stale(&None, &None, "stamp", "stamp"));
+        assert!(timeline_stale(&None, &None, "stamp", "stamp2"));
     }
 
     #[test]

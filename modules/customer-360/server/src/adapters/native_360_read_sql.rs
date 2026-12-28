@@ -130,7 +130,7 @@ const FRAGMENT_TIMELINE_ARM_SUPPORT: &str = r#"SELECT 'support:'||e.id,t.id,'sup
    AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint)
    AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=t.branch_id OR g.scope_kind='department' AND g.scope_node_id=t.department_id)
    AND (iam_role_allows(g.role,g.company_id,'support.read') OR t.source_kind<>'sales_order' AND t.created_by=g.user_id AND iam_role_allows(g.role,g.company_id,'records.read')))"#;
-const FRAGMENT_TIMELINE_ARM_SERVICE: &str = r#"SELECT 'service-agreement:'||e.id,g.id,'field_service','Field service agreement · '||g.title,e.action,e.version,e.created_at,'/field-service',g.customer_id,p.name FROM field_service_agreement_events e JOIN field_service_agreements g ON g.id=e.agreement_id JOIN scoped_service sg ON sg.id=g.id JOIN customers p ON p.id=g.customer_id UNION ALL SELECT 'service-order:'||e.id,o.id,'field_service','Field service · '||t.title,e.action,e.version,e.created_at,'/field-service/'||o.id,so.party_id,p.name FROM field_service_order_events e JOIN field_service_orders o ON o.id=e.order_id JOIN (SELECT "id","company_id","branch_id","department_id","order_id","customer_id","title","issue","owner_id","due_date","status","blocked_reason","resolution","resolved_by","resolved_at","confirmation_note_id","confirmation_note_version","version","created_by","created_at","updated_at","sla_policy_id","sla_policy_version","sla_clock_json","source_kind","confirmed_by","confirmed_at","confirmation_reason","source_record_json" FROM support_tickets) t ON t.id=o.ticket_id JOIN scoped_orders so ON so.id=t.order_id AND so.company_id=t.company_id JOIN customers p ON p.id=so.party_id"#;
+const FRAGMENT_TIMELINE_ARM_SERVICE: &str = r#"SELECT 'service-agreement:'||e.id,g.id,'field_service','Field service agreement · '||g.title,e.action,e.version,e.created_at,'/field-service',g.customer_id,p.name FROM field_service_agreement_events e JOIN field_service_agreements g ON g.id=e.agreement_id JOIN scoped_service sg ON sg.id=g.id JOIN customers p ON p.id=g.customer_id UNION ALL SELECT 'service-order:'||e.id,o.id,'field_service','Field service · '||t.title,e.action,e.version,e.created_at,'/field-service/'||o.id,so.party_id,p.name FROM field_service_order_events e JOIN field_service_orders o ON o.id=e.order_id JOIN (SELECT "id","company_id","branch_id","department_id","order_id","customer_id","title","issue","owner_id","due_date","status","blocked_reason","resolution","resolved_by","resolved_at","confirmation_note_id","confirmation_note_version","version","created_by","created_at","updated_at","sla_policy_id","sla_policy_version","sla_clock_json","source_kind","confirmed_by","confirmed_at","confirmation_reason","source_record_json" FROM support_tickets) t ON t.id=o.ticket_id JOIN scoped_orders so ON so.id=t.order_id AND so.company_id=t.company_id JOIN scoped_service sg ON sg.id=o.agreement_id AND sg.customer_id=so.party_id AND o.company_id=so.company_id AND (sg.branch_id IS NULL OR o.branch_id=sg.branch_id) AND (sg.department_id IS NULL OR o.department_id=sg.department_id) JOIN customers p ON p.id=so.party_id"#;
 const FRAGMENT_TIMELINE_ARM_LEGAL: &str = r#"SELECT 'legal:'||e.id,i.id,'legal','Legal · '||i.title,e.action,e.version,e.created_at,'/legal',o.party_id,p.name FROM (SELECT "id","item_id","action","actor_id","note","version","created_at","snapshot" FROM legal_events) e JOIN scoped_legal i ON i.id=e.item_id JOIN scoped_orders o ON o.id=i.order_id JOIN customers p ON p.id=o.party_id"#;
 const FRAGMENT_TIMELINE_ARM_FINANCE: &str = r#"SELECT 'invoice:'||i.id,i.id,'invoice','Invoice · '||i.invoice_number,i.status,i.version,i.updated_at,'/finance/invoices/'||i.id,i.party_id,p.name FROM (SELECT "id","company_id","party_id","kind","invoice_number","invoice_date","due_date","currency","subtotal_minor","tax_minor","total_minor","outstanding_minor","tax_code","debit_account_id","credit_account_id","source_type","source_id","status","journal_id","version","created_by","approved_by","posted_at","created_at","updated_at","tax_account_id","fx_rate_micros","base_total_minor","base_outstanding_minor","line_mode","line_revision" FROM finance_invoices) i JOIN scoped_invoices si ON si.id=i.id JOIN customers p ON p.id=i.party_id"#;
 
@@ -371,6 +371,17 @@ mod tests {
                     assert!(
                         sql.contains("'service-agreement:'||e.id"),
                         "{kind} variant {n} service arm"
+                    );
+                    assert!(
+                        sql.contains(
+                            "JOIN scoped_service sg ON sg.id=o.agreement_id AND sg.customer_id=so.party_id AND o.company_id=so.company_id AND (sg.branch_id IS NULL OR o.branch_id=sg.branch_id) AND (sg.department_id IS NULL OR o.department_id=sg.department_id)"
+                        ),
+                        "{kind} variant {n} service-order scope"
+                    );
+                } else {
+                    assert!(
+                        !sql.contains("sg.id=o.agreement_id"),
+                        "{kind} variant {n} service-order scope absent"
                     );
                 }
                 if flags[2] == 1 {

@@ -5,9 +5,20 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_customer_360_server::public::customer_notes_http::{
     CustomerNotesHttpTarget, customer_notes_http_router,
 };
+use erpx_customer_360_server::public::customer_activity_http::{
+    CustomerActivityHttpTarget, customer_activity_http_router,
+};
+use erpx_customer_360_server::public::customer_timeline_activity_http::{
+    CustomerTimelineActivityHttpTarget, customer_timeline_activity_http_router,
+};
+use erpx_customer_360_server::public::customer_timeline_http::{
+    CustomerTimelineHttpTarget, customer_timeline_http_router,
+};
 use erpx_customer_product_ui::port::{CustomerError, CustomerPort, HttpCustomerPort};
 use erpx_customer_product_ui::{NoteChangeInput, NoteCreateInput};
-use erpx_platform_composition::customer_360::Customer360Configuration;
+use erpx_platform_composition::customer_360::{
+    Customer360Backend, Customer360Configuration, Customer360Service,
+};
 use erpx_platform_composition::customer_360_notes::{CustomerNotesBackend, CustomerNotesService};
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
 use std::io::{Read, Write};
@@ -125,13 +136,49 @@ fn router(p: &review::Prepared) -> axum::Router {
         Arc::new(FinanceJournalReadScopeHeaders),
         Arc::new(service),
     ));
-    customer_notes_http_router(vec![CustomerNotesHttpTarget {
+    let notes = customer_notes_http_router(vec![CustomerNotesHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
         backend,
     }])
-    .unwrap()
+    .unwrap();
+    let timeline_service = Customer360Service::new(
+        p.authorizer.clone(),
+        Customer360Configuration::new(
+            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    );
+    let timeline_backend = Arc::new(Customer360Backend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FinanceJournalReadScopeHeaders),
+        Arc::new(timeline_service),
+    ));
+    let timeline_activity =
+        customer_timeline_activity_http_router(vec![CustomerTimelineActivityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            backend: timeline_backend.clone(),
+        }])
+        .unwrap();
+    let activity = customer_activity_http_router(vec![CustomerActivityHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: timeline_backend.clone(),
+    }])
+    .unwrap();
+    let timeline = customer_timeline_http_router(vec![CustomerTimelineHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: timeline_backend,
+    }])
+    .unwrap();
+    timeline.merge(timeline_activity).merge(activity).merge(notes)
 }
 
 async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], version: i64) {
@@ -139,7 +186,18 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
     sqlx::query(
         "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES('*','custom_finance_review',$2,$1::jsonb,'[]','[\"holding\",\"branch\"]','fixture',0)",
     )
-    .bind(serde_json::to_string(&permissions).unwrap())
+    .bind(
+        serde_json::to_string(
+            &{
+                let mut owned: Vec<&str> = permissions.to_vec();
+                if !owned.contains(&"module.field_service.read") {
+                    owned.push("module.field_service.read");
+                }
+                owned
+            },
+        )
+        .unwrap(),
+    )
     .bind(revision)
     .execute(pool)
     .await
@@ -152,14 +210,14 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE assignments SET modules_json='[\"finance\",\"customer_360\"]',version=$1 WHERE id='finance-fixture-a'",
+        "UPDATE assignments SET modules_json='[\"finance\",\"customer_360\",\"field_service\"]',version=$1 WHERE id='finance-fixture-a'",
     )
     .bind(version)
     .execute(pool)
     .await
     .unwrap();
     sqlx::raw_sql(
-        "UPDATE assignments SET modules_json='[\"finance\",\"customer_360\"]' WHERE id='finance-fixture-b'",
+        "UPDATE assignments SET modules_json='[\"finance\",\"customer_360\",\"field_service\"]' WHERE id='finance-fixture-b'",
     )
     .execute(pool)
     .await
@@ -174,16 +232,30 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
 }
 
 async fn seed(p: &review::Prepared) {
+    let pool = p.system.holdings[0].raw();
     sqlx::query(
         "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at) VALUES('customer-live','company','customer','CUST-LIVE','Live Customer','THB','active',1,0,0) ON CONFLICT DO NOTHING",
     )
-    .execute(p.system.holdings[0].raw())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO field_service_agreements(id,company_id,branch_id,department_id,customer_id,title,start_date,end_date,currency,visit_rate_minor,status,created_by,version,created_at,updated_at) VALUES('agreement-live-1','company','branch-live',NULL,'customer-live','Live Service Agreement','2026-01-01','2026-12-31','THB',0,'draft','fixture',1,1800000000000,1800000000000) ON CONFLICT DO NOTHING;\
+         INSERT INTO field_service_agreements(id,company_id,branch_id,department_id,customer_id,title,start_date,end_date,currency,visit_rate_minor,status,created_by,version,created_at,updated_at) VALUES('agreement-foreign-1','foreign','branch-live',NULL,'customer-live','Foreign Service Agreement','2026-01-01','2026-12-31','THB',0,'draft','fixture',1,1800000001000,1800000001000) ON CONFLICT DO NOTHING;\
+         INSERT INTO field_service_agreement_events(id,agreement_id,version,action,actor_id,reason,status,created_at) VALUES('agreement-live-event-1','agreement-live-1',1,'create','fixture','seed','draft',1800000000000) ON CONFLICT DO NOTHING;\
+         INSERT INTO field_service_agreement_events(id,agreement_id,version,action,actor_id,reason,status,created_at) VALUES('agreement-foreign-event-1','agreement-foreign-1',1,'create','fixture','seed','draft',1800000001000) ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
     .await
     .unwrap();
 }
 
 fn notes(body: &serde_json::Value) -> Vec<serde_json::Value> {
     body["data"]["notes"].as_array().cloned().unwrap_or_default()
+}
+
+fn activity_rows(body: &serde_json::Value) -> Vec<serde_json::Value> {
+    body["data"]["rows"].as_array().cloned().unwrap_or_default()
 }
 
 #[tokio::test]
@@ -584,6 +656,27 @@ fn dioxus_port(
     )
 }
 
+async fn all_timeline_ids(
+    port: &HttpCustomerPort<DioxusTransport>,
+    customer: &str,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    let mut cursor: Option<String> = None;
+    loop {
+        let page = port
+            .get_customer_page(customer, cursor.as_deref())
+            .await
+            .expect("timeline page read")
+            .expect("timeline customer page");
+        ids.extend(page.items.iter().map(|item| item.id.clone()));
+        cursor = page.next_cursor.clone();
+        if cursor.is_none() {
+            break;
+        }
+    }
+    ids
+}
+
 async fn fresh_context(p: &review::Prepared) -> Context {
     let row: (String, String, i64, i64) = sqlx::query_as(
         "SELECT company_id,assignment_id,revision,assignment_version FROM active_work_contexts \
@@ -618,6 +711,29 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         )
         .await;
         seed(&p).await;
+        sqlx::raw_sql(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('branch-live','branch','branch-live','Branch Live','company','company','branch-live','active'),('branch-other','branch','branch-other','Branch Other','company','company','branch-other','active'),('department-live','department','department-live','Department Live','branch-live','company','branch-live','active'),('department-other','department','department-other','Department Other','branch-live','company','branch-live','active') ON CONFLICT DO NOTHING;\
+             INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at) VALUES('customer-foreign-co','company','customer','CUST-FCO','Foreign Co Customer','THB','active',1,0,0) ON CONFLICT DO NOTHING;\
+             INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-so-live','company','branch-live',NULL,'sales','SO-LIVE-3001','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',1800000003000,1800000003000),('order-so-other','company','branch-other',NULL,'sales','SO-LIVE-3002','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',1800000004000,1800000004000),('order-so-dept','company','branch-live','department-live','sales','SO-LIVE-3003','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',1800000005000,1800000005000) ON CONFLICT DO NOTHING;\
+             INSERT INTO field_service_agreements(id,company_id,branch_id,department_id,customer_id,title,start_date,end_date,currency,visit_rate_minor,status,created_by,version,created_at,updated_at) VALUES('agreement-foreigncust-1','company','branch-live',NULL,'customer-foreign-co','Foreign Customer Agreement','2026-01-01','2026-12-31','THB',0,'draft','fixture',1,1800000006000,1800000006000),('agreement-branch-other-1','company','branch-other',NULL,'customer-live','Other Branch Agreement','2026-01-01','2026-12-31','THB',0,'draft','fixture',1,1800000007000,1800000007000),('agreement-live-dept','company','branch-live','department-live','customer-live','Live Dept Agreement','2026-01-01','2026-12-31','THB',0,'draft','fixture',1,1800000008000,1800000008000),('agreement-dept-other-1','company','branch-live','department-other','customer-live','Other Dept Agreement','2026-01-01','2026-12-31','THB',0,'draft','fixture',1,1800000009000,1800000009000) ON CONFLICT DO NOTHING;\
+             INSERT INTO support_tickets(id,company_id,branch_id,department_id,order_id,customer_id,title,issue,owner_id,due_date,status,version,created_by,created_at,updated_at) VALUES('ticket-so-live','company','branch-live',NULL,'order-so-live','customer-live','Live service case','Live issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000003000,1800000003000),('ticket-so-divbranch','company','branch-live',NULL,'order-so-live','customer-live','Divergent branch service case','Divergent branch issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000004000,1800000004000),('ticket-so-divso','company','branch-other',NULL,'order-so-other','customer-live','Divergent commerce service case','Divergent commerce issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000005000,1800000005000),('ticket-so-foreigncust','company','branch-live',NULL,'order-so-live','customer-live','Foreign customer agreement case','Foreign customer issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000006000,1800000006000),('ticket-so-agbranch','company','branch-live',NULL,'order-so-live','customer-live','Divergent agreement branch case','Divergent agreement branch issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000007000,1800000007000),('ticket-so-dept','company','branch-live','department-live','order-so-dept','customer-live','Dept service case','Dept issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000008000,1800000008000),('ticket-so-deptdiv','company','branch-live','department-live','order-so-dept','customer-live','Divergent dept service case','Divergent dept issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000009000,1800000009000),('ticket-so-agdept','company','branch-live','department-live','order-so-dept','customer-live','Divergent agreement dept case','Divergent agreement dept issue','fixture-a','2026-11-25','open',1,'fixture-a',1800000010000,1800000010000) ON CONFLICT DO NOTHING;\
+             INSERT INTO field_service_orders(id,company_id,branch_id,department_id,ticket_id,ticket_version,agreement_id,agreement_version,issue,site,technician_id,status,version,created_by,created_at,updated_at) VALUES('so-live-1','company','branch-live',NULL,'ticket-so-live',1,'agreement-live-1',1,'Live issue','Live site','technician','scheduled',1,'fixture-a',1800000003000,1800000003000),('so-divbranch-1','company','branch-other',NULL,'ticket-so-divbranch',1,'agreement-live-1',1,'Divergent branch issue','Divergent site','technician','scheduled',1,'fixture-a',1800000004000,1800000004000),('so-divso-1','company','branch-live',NULL,'ticket-so-divso',1,'agreement-live-1',1,'Divergent commerce issue','Divergent site','technician','scheduled',1,'fixture-a',1800000005000,1800000005000),('so-foreigncust-1','company','branch-live',NULL,'ticket-so-foreigncust',1,'agreement-foreigncust-1',1,'Foreign customer issue','Foreign site','technician','scheduled',1,'fixture-a',1800000006000,1800000006000),('so-agbranch-1','company','branch-live',NULL,'ticket-so-agbranch',1,'agreement-branch-other-1',1,'Divergent agreement branch issue','Divergent site','technician','scheduled',1,'fixture-a',1800000007000,1800000007000),('so-dept-1','company','branch-live','department-live','ticket-so-dept',1,'agreement-live-dept',1,'Dept issue','Dept site','technician','scheduled',1,'fixture-a',1800000008000,1800000008000),('so-deptdiv-1','company','branch-live','department-other','ticket-so-deptdiv',1,'agreement-live-dept',1,'Divergent dept issue','Divergent site','technician','scheduled',1,'fixture-a',1800000009000,1800000009000),('so-agdept-1','company','branch-live','department-live','ticket-so-agdept',1,'agreement-dept-other-1',1,'Divergent agreement dept issue','Divergent site','technician','scheduled',1,'fixture-a',1800000010000,1800000010000) ON CONFLICT DO NOTHING;\
+             INSERT INTO field_service_order_events(id,order_id,version,action,actor_id,reason,status,technician_id,details_json,created_at) VALUES('service-order-live-event-1','so-live-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000003000),('service-order-divbranch-event-1','so-divbranch-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000004000),('service-order-divso-event-1','so-divso-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000005000),('service-order-foreigncust-event-1','so-foreigncust-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000006000),('service-order-agbranch-event-1','so-agbranch-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000007000),('service-order-dept-event-1','so-dept-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000008000),('service-order-deptdiv-event-1','so-deptdiv-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000009000),('service-order-agdept-event-1','so-agdept-1',1,'schedule','fixture-a','seed','scheduled','technician','{}',1800000010000) ON CONFLICT DO NOTHING",
+        )
+        .execute(p.system.holdings[0].raw())
+        .await
+        .unwrap();
+        let mut fill_sql = String::new();
+        for version in 2..30_i64 {
+            fill_sql.push_str(&format!(
+                "INSERT INTO field_service_order_events(id,order_id,version,action,actor_id,reason,status,technician_id,details_json,created_at) VALUES('service-order-live-fill-{version}','so-live-1',{version},'schedule','fixture-a','seed','scheduled','technician','{{}}',{});",
+                1_799_999_999_000 - (version - 2) * 1000
+            ));
+        }
+        sqlx::raw_sql(sqlx::AssertSqlSafe(fill_sql))
+            .execute(p.system.holdings[0].raw())
+            .await
+            .unwrap();
         sqlx::query(
             "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at) VALUES('customer-foreign','foreign','customer','CUST-FRN','Foreign Customer','THB','active',1,0,0) ON CONFLICT DO NOTHING",
         )
@@ -637,6 +753,330 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         let addr = serve(router(&p)).await;
         let pool = p.system.holdings[0].raw();
         let port = dioxus_port(addr, hdrs(&p, "4", None)).with_context(fresh_context(&p).await);
+        for index in 0..31_i64 {
+            sqlx::query(
+                "INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES($1,'company','company','sales',$2,'customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',$3,$3) ON CONFLICT DO NOTHING",
+            )
+            .bind(format!("order-cursor-{index:02}"))
+            .bind(format!("SO-CURSOR-{index:02}"))
+            .bind(1_700_000_000_000_i64 + index * 1_000)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+
+        let detail = port
+            .get_customer_page("customer-live", None)
+            .await
+            .expect("composition timeline read")
+            .expect("customer-live in company scope");
+        assert_eq!(detail.customer.id, "customer-live");
+        assert_eq!(detail.customer.name, "Live Customer");
+        assert_eq!(detail.customer.code, "CUST-LIVE");
+        assert!(
+            detail.items.iter().all(|item| item.source_type != "contact"),
+            "no contact timeline rows before the order note: {:?}",
+            detail.items
+        );
+        let item = detail
+            .items
+            .iter()
+            .find(|item| item.id == "service-agreement:agreement-live-event-1")
+            .expect("live agreement event in timeline");
+        assert_eq!(item.source_id, "agreement-live-1");
+        assert_eq!(item.source_type, "field_service");
+        assert_eq!(item.title, "Field service agreement · Live Service Agreement");
+        assert_eq!(item.status, "create");
+        assert_eq!(item.version, 1);
+        assert_eq!(item.at, 1800000000000);
+        assert_eq!(item.href, "/field-service");
+        assert!(
+            !detail
+                .items
+                .iter()
+                .any(|item| item.id == "service-agreement:agreement-foreign-event-1"),
+            "{detail:?}"
+        );
+        assert!(
+            detail
+                .coverage
+                .iter()
+                .any(|entry| entry == "Field Service agreements and visits"),
+            "{:?}",
+            detail.coverage
+        );
+        let service_item = detail
+            .items
+            .iter()
+            .find(|item| item.id == "service-order:service-order-live-event-1")
+            .expect("live service order event in timeline");
+        assert_eq!(service_item.source_id, "so-live-1");
+        assert_eq!(service_item.source_type, "field_service");
+        assert_eq!(service_item.title, "Field service · Live service case");
+        assert_eq!(service_item.status, "schedule");
+        assert_eq!(service_item.version, 1);
+        assert_eq!(service_item.at, 1800000003000);
+        assert_eq!(service_item.href, "/field-service/so-live-1");
+        assert_eq!(detail.items.len(), 30, "{detail:?}");
+        let mut union_ids: Vec<String> =
+            detail.items.iter().map(|item| item.id.clone()).collect();
+        let mut cursor = detail
+            .next_cursor
+            .clone()
+            .expect("seeded cursor orders and service fill events exceed the default 30-item page");
+        assert!(!cursor.is_empty());
+        let mut pages = 1_usize;
+        while !cursor.is_empty() {
+            let next_page = port
+                .get_customer_page("customer-live", Some(&cursor))
+                .await
+                .expect("composition timeline cursor page")
+                .expect("customer-live cursor page");
+            pages += 1;
+            assert!(!next_page.items.is_empty(), "{next_page:?}");
+            for seen in &next_page.items {
+                assert!(!union_ids.contains(&seen.id), "duplicate across pages: {seen:?}");
+            }
+            assert!(
+                !next_page
+                    .items
+                    .iter()
+                    .any(|item| item.id == "service-agreement:agreement-foreign-event-1"),
+                "{next_page:?}"
+            );
+            union_ids.extend(next_page.items.iter().map(|item| item.id.clone()));
+            match next_page.next_cursor.clone() {
+                Some(next) => {
+                    assert!(!next.is_empty());
+                    cursor = next;
+                }
+                None => cursor = String::new(),
+            }
+        }
+        assert!(pages > 1, "{pages}");
+        assert!(
+            union_ids
+                .iter()
+                .all(|id| id != "service-agreement:agreement-foreign-event-1"),
+            "{union_ids:?}"
+        );
+        assert!(
+            union_ids
+                .iter()
+                .all(|id| id != "service-order:service-order-foreigncust-event-1"),
+            "{union_ids:?}"
+        );
+        assert!(
+            union_ids.contains(&"service-order:service-order-live-fill-29".to_owned()),
+            "{union_ids:?}"
+        );
+        for index in 0..31 {
+            assert!(
+                union_ids.contains(&format!("order:order-cursor-{index:02}")),
+                "seeded cursor order {index:02} missing from page union: {union_ids:?}"
+            );
+        }
+        sqlx::query("DELETE FROM commerce_orders WHERE left(id,13)='order-cursor-'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            port.get_customer_page("customer-foreign", None).await,
+            Ok(None)
+        );
+        let mut branch_hdrs = hdrs(&p, "4", None);
+        branch_hdrs.push(("x-erpx-workspace-branch".to_owned(), "branch-live".to_owned()));
+        let fresh = fresh_context(&p).await;
+        let branch_context = Context::new(
+            fresh.company(),
+            fresh.assignment(),
+            fresh.revision(),
+            fresh.assignment_version(),
+            Some("branch-live".to_owned()),
+            None,
+        )
+        .expect("scoped branch-live context");
+        let branch_port = dioxus_port(addr, branch_hdrs.clone()).with_context(branch_context);
+        let branch_ids = all_timeline_ids(&branch_port, "customer-live").await;
+        assert!(
+            branch_ids.contains(&"service-order:service-order-live-event-1".to_owned()),
+            "{branch_ids:?}"
+        );
+        assert!(
+            !branch_ids.contains(&"service-order:service-order-agbranch-event-1".to_owned()),
+            "{branch_ids:?}"
+        );
+        assert!(
+            !branch_ids.contains(&"service-order:service-order-divbranch-event-1".to_owned()),
+            "{branch_ids:?}"
+        );
+        assert!(
+            !branch_ids.contains(&"service-order:service-order-divso-event-1".to_owned()),
+            "{branch_ids:?}"
+        );
+        assert!(
+            !branch_ids.contains(&"service-order:service-order-foreigncust-event-1".to_owned()),
+            "{branch_ids:?}"
+        );
+        let mut dept_hdrs = hdrs(&p, "4", None);
+        dept_hdrs.push(("x-erpx-workspace-branch".to_owned(), "branch-live".to_owned()));
+        dept_hdrs.push((
+            "x-erpx-workspace-department".to_owned(),
+            "department-live".to_owned(),
+        ));
+        let fresh = fresh_context(&p).await;
+        let dept_context = Context::new(
+            fresh.company(),
+            fresh.assignment(),
+            fresh.revision(),
+            fresh.assignment_version(),
+            Some("branch-live".to_owned()),
+            Some("department-live".to_owned()),
+        )
+        .expect("scoped department-live context");
+        let dept_port = dioxus_port(addr, dept_hdrs.clone()).with_context(dept_context);
+        let dept_ids = all_timeline_ids(&dept_port, "customer-live").await;
+        assert!(
+            dept_ids.contains(&"service-order:service-order-dept-event-1".to_owned()),
+            "{dept_ids:?}"
+        );
+        assert!(
+            !dept_ids.contains(&"service-order:service-order-agdept-event-1".to_owned()),
+            "{dept_ids:?}"
+        );
+        assert!(
+            !dept_ids.contains(&"service-order:service-order-deptdiv-event-1".to_owned()),
+            "{dept_ids:?}"
+        );
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&query=service-order-live-event-1",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let rows = activity_rows(&body);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["id"], "service-order:service-order-live-event-1");
+        assert_eq!(rows[0]["customer_id"], "customer-live");
+        assert_eq!(rows[0]["customer_name"], "Live Customer");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&customerId=customer-foreign-co&query=service-order-live-event-1",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&customerId=customer-live&query=service-order-foreigncust-event-1",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&query=service-order-divbranch-event-1",
+            branch_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&query=service-order-agbranch-event-1",
+            branch_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&query=service-order-dept-event-1",
+            dept_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let rows = activity_rows(&body);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["customer_id"], "customer-live");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&query=service-order-agdept-event-1",
+            dept_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/timeline-activity?from=1800000000000&to=1800000011000&query=service-order-deptdiv-event-1",
+            dept_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/activity?from=1800000000000&to=1800000011000&limit=100&recordId=service-order%3Aservice-order-live-event-1",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        let rows = activity_rows(&body);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["id"], "service-order:service-order-live-event-1");
+        assert_eq!(rows[0]["customer_id"], "customer-live");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/activity?from=1800000000000&to=1800000011000&limit=100&recordId=service-order%3Aservice-order-foreigncust-event-1",
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/activity?from=1800000000000&to=1800000011000&limit=100&recordId=service-order%3Aservice-order-agbranch-event-1",
+            branch_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
+        let (status, body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customers/activity?from=1800000000000&to=1800000011000&limit=100&recordId=service-order%3Aservice-order-divbranch-event-1",
+            branch_hdrs.clone(),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(activity_rows(&body).is_empty(), "{body}");
 
         assert_eq!(
             port.list_notes("customer-foreign").await,
@@ -805,6 +1245,26 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
             )
             .await,
             Err(CustomerError::Unauthorized)
+        );
+        let still_readable = port5
+            .get_customer_page("customer-live", None)
+            .await
+            .expect("timeline read with commerce.read after sales revocation")
+            .expect("customer-live remains readable");
+        assert_eq!(still_readable.customer.id, "customer-live");
+        assert!(
+            still_readable
+                .items
+                .iter()
+                .any(|item| item.id == "service-agreement:agreement-live-event-1"),
+            "{still_readable:?}"
+        );
+        assert!(
+            !still_readable
+                .items
+                .iter()
+                .any(|item| item.id == "service-agreement:agreement-foreign-event-1"),
+            "{still_readable:?}"
         );
         let order_counts: (i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*)::bigint FROM customer_contact_notes WHERE order_id='order-live'),\
@@ -1285,6 +1745,44 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         assert_eq!(archived_order_view.notes[0].status, "archived");
         assert!(!archived_order_view.notes[0].can_change);
 
+        let timeline_after = port8
+            .get_customer_page("customer-live", None)
+            .await
+            .expect("timeline after order note")
+            .expect("authenticated customer timeline after order note");
+        let mut contact_history: Vec<(i64, String)> = timeline_after
+            .items
+            .iter()
+            .filter(|item| item.source_type == "contact" && item.source_id == order_note.id)
+            .map(|item| {
+                assert_eq!(item.title, "Contact · phone");
+                assert_eq!(item.href, "/commerce/orders/order-live/notes");
+                (item.version, item.status.clone())
+            })
+            .collect();
+        contact_history.sort();
+        assert_eq!(
+            contact_history,
+            vec![
+                (1, "create".to_owned()),
+                (2, "correct".to_owned()),
+                (3, "archive".to_owned())
+            ]
+        );
+        assert!(
+            all_timeline_ids(&port8, "customer-live")
+                .await
+                .iter()
+                .any(|id| id == "order:order-live")
+        );
+        assert_eq!(
+            port8
+                .get_customer_page("customer-foreign", None)
+                .await
+                .expect("foreign timeline after order note"),
+            None
+        );
+
         let anonymous = dioxus_port(
             addr,
             vec![(
@@ -1294,6 +1792,10 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         );
         assert_eq!(
             anonymous.list_notes("customer-live").await,
+            Err(CustomerError::Unauthorized)
+        );
+        assert_eq!(
+            anonymous.get_customer_page("customer-live", None).await,
             Err(CustomerError::Unauthorized)
         );
     })
