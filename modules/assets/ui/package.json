@@ -5,8 +5,6 @@
   "type": "module",
   "exports": {
     "./components/asset-accounting": "./src/components/asset-accounting.tsx",
-    "./components/asset-editor": "./src/components/asset-editor.tsx",
-    "./components/use-asset-command": "./src/components/use-asset-command.ts",
     "./lib/accounting-command": "./src/lib/accounting-command.ts",
     "./lib/command": "./src/lib/command.ts",
     "./lib/maintenance-view": "./src/lib/maintenance-view.ts"

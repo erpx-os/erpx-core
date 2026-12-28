@@ -92,7 +92,6 @@
     "./components/loaders/modules--invoice-controls": "./src/components/loaders/modules--invoice-controls.tsx",
     "./components/loaders/finance--finance-bank-automation-controls": "./src/components/loaders/finance--finance-bank-automation-controls.tsx",
     "./components/loaders/finance--intercompany-console": "./src/components/loaders/finance--intercompany-console.tsx",
-    "./components/loaders/modules--maintenance-preventive-console": "./src/components/loaders/modules--maintenance-preventive-console.tsx",
     "./components/loaders/modules--support-incident-console": "./src/components/loaders/modules--support-incident-console.tsx",
     "./components/loaders/modules--support-sla-console": "./src/components/loaders/modules--support-sla-console.tsx",
     "./components/loaders/modules--expense-posting-setup": "./src/components/loaders/modules--expense-posting-setup.tsx",
