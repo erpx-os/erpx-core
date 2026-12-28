@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { appDefinitions, type AppDefinition } from '@erpx/platform-contracts/apps';
 import { dependencyClosure, loadWorkspaceGraph, workspaceInputFile, type WorkspaceGraph } from './workspace-graph';
@@ -26,6 +26,7 @@ export function workspaceTaskDefinition(graph: WorkspaceGraph, app: AppDefinitio
 export function refreshWorkspaceTaskInputs(check=false) {
  const root=repositoryRoot,graph=loadWorkspaceGraph(root);
  for(const app of appDefinitions){
+  if(!existsSync(resolve(root,app.directory)))continue;
   const path=resolve(root,app.directory,'turbo.json'),text=JSON.stringify(workspaceTaskDefinition(graph,app),null,2)+'\n';
   if(check){if(readFileSync(path,'utf8')!==text)throw new Error(`WORKSPACE_TASK_INPUTS_STALE:${app.id}`);}else writeFileSync(path,text);
  }

@@ -1,5 +1,5 @@
 import { ownerWorkspacePath, workspaceManifests } from "../local/workspace-paths";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { products } from "@erpx/platform-contracts/product-registry";
 import { appDefinitions } from "@erpx/platform-contracts/apps";
@@ -14,6 +14,7 @@ const sharedModules: Record<string, string[]> = {
 };
 export function suiteApps(suite: Pick<Suite, "modules">): string[] {
   return appDefinitions.filter(app => {
+    if (!existsSync(resolve(repositoryRoot, app.directory))) return false;
     const modules = products.find(product => product.id === app.id)?.modules ?? sharedModules[app.id];
     return modules?.some(module => suite.modules.includes(module));
   }).map(app => app.id);
