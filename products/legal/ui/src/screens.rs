@@ -12300,7 +12300,7 @@ fn signing_section(
     rsx! {
         div { class: "leg-transition", aria_label: "Signing envelope actions",
             h3 { class: "leg-h3", "Signing" }
-            p { class: "leg-muted", "Send a signing envelope for this record, or record that you viewed, signed or declined the envelope assigned to you. Your role must include Legal sign permission to send, and the server checks your permission and envelope assignment again when the action is recorded. The server refuses send and sign in this release; import the signed original for independent review. Declining records your reason with this record." }
+            p { class: "leg-muted", "Send a signing envelope for this record, or record that you viewed, signed or declined the envelope assigned to you. Your role must include Legal sign permission to send, and the server checks your permission and envelope assignment again when the action is recorded. The server refuses send in this release; import the signed original for independent review. Signing records your signature on the envelope assigned to you, and the envelope completes when every signer has signed. Declining records your reason with this record." }
             if !declined.is_empty() {
                 p { class: "leg-muted", "Declined envelopes" }
                 div { class: "leg-rows",

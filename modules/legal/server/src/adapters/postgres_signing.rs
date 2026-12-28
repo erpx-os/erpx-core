@@ -1,11 +1,12 @@
 //! PostgreSQL adapter for the native Legal signing commands.
 //!
 //! One caller-supplied serializable Holding transaction. The signer
-//! view and decline write: the adapter re-checks the retained item guards
-//! and the signing-envelope guard, records the signer view or decline,
-//! and writes receipt, audit, outbox, item version advance and event in
-//! that same unit. The send/sign refusals are application decisions with
-//! no writes.
+//! view, sign and decline write: the adapter re-checks the retained item
+//! guards and the signing-envelope guard, records the signer view,
+//! signature or decline, completes the envelope once every signer has
+//! signed, and writes receipt, audit, outbox, item version advance and
+//! event in that same unit. The send refusal is an application decision
+//! with no writes.
 use crate::adapters::native_read_plan::{
     LEGAL_RD_PURCHASE_RELEASED_ITEM, LEGAL_RD_PURCHASE_RELEASED_ITEM_HOLDING_MANAGER,
     plan_legal_read,
@@ -177,6 +178,7 @@ fn holding_manager(actor: &LegalAuxiliaryActor) -> bool {
 fn event_action(operation: &str) -> &str {
     match operation {
         "legal.signing.view" => "signing.view",
+        "legal.signing.sign" => "signing.sign",
         "legal.signing.decline" => "signing.decline",
         other => other,
     }
@@ -506,6 +508,42 @@ impl LegalSigningPorts for PgLegalSigning<'_> {
         })
     }
 
+    fn signer_sign<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        signed_at: i64,
+    ) -> SigningFuture<'a, ()> {
+        Box::pin(async move {
+            self.ready().await?;
+            let signed = sqlx::query(
+                "UPDATE legal_signers SET state='signed',signed_at=$1 \
+                 WHERE envelope_id=$2 AND user_id=$3 AND state='pending'",
+            )
+            .bind(signed_at)
+            .bind(envelope_id)
+            .bind(user_id)
+            .execute(&mut *self.connection)
+            .await?
+            .rows_affected();
+            if signed != 1 {
+                return Err(conflict(
+                    "LEGAL_ENVELOPE_STATE",
+                    "This envelope is no longer actionable.",
+                )
+                .into());
+            }
+            sqlx::query(
+                "UPDATE legal_envelopes SET state='completed' WHERE id=$1 AND state='sent' \
+                 AND NOT EXISTS(SELECT 1 FROM legal_signers WHERE envelope_id=$1 AND state<>'signed')",
+            )
+            .bind(envelope_id)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn commit<'a>(
         &'a mut self,
@@ -742,8 +780,10 @@ mod tests {
     }
 
     #[test]
-    fn event_action_maps_the_signing_view_operation() {
+    fn event_action_maps_the_signing_operations() {
         assert_eq!(event_action("legal.signing.view"), "signing.view");
+        assert_eq!(event_action("legal.signing.sign"), "signing.sign");
+        assert_eq!(event_action("legal.signing.decline"), "signing.decline");
         assert_eq!(event_action("legal.other"), "legal.other");
     }
 

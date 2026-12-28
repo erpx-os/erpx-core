@@ -3,11 +3,11 @@
 //! Faithful port of the retained application
 //! (`modules/legal/server/src/application/signing.ts`). This release accepts
 //! externally signed originals under independent review, so `signing.send`
-//! and `signing.sign` refuse with the retained
-//! `LEGAL_SIGNING_DISABLED` conflict after their retained access checks;
-//! `signing.view` (recording that the assigned signer viewed the
-//! envelope) and `signing.decline` (recording the assigned signer's
-//! rejection reason) write, through the same serializable
+//! refuses with the retained `LEGAL_SIGNING_DISABLED` conflict after its
+//! retained access checks; `signing.view` (recording that the assigned
+//! signer viewed the envelope), `signing.sign` (recording the assigned
+//! signer's signature) and `signing.decline` (recording the assigned
+//! signer's rejection reason) write, through the same serializable
 //! receipt/audit/outbox unit as the other Legal command families.
 use crate::domain::auxiliary::{LegalAuxiliaryActor, validate_reason};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
@@ -113,9 +113,15 @@ pub trait LegalSigningPorts {
         user_id: &'a str,
         declined_at: i64,
     ) -> SigningFuture<'a, ()>;
+    fn signer_sign<'a>(
+        &'a mut self,
+        envelope_id: &'a str,
+        user_id: &'a str,
+        signed_at: i64,
+    ) -> SigningFuture<'a, ()>;
     /// Writes receipt, audit, outbox, the item version advance
     /// (compare-and-swap on the expected version) and the
-    /// signing event (view: document hash; decline: rejection reason) in the
+    /// signing event (view/sign: document hash; decline: rejection reason) in the
     /// caller's transaction.
     #[allow(clippy::too_many_arguments)]
     fn commit<'a>(
@@ -266,12 +272,11 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
             ports.require_purchased_read(actor, &item.kind).await?;
             Err(refused().into())
         }
-        SigningKind::Sign => Err(refused().into()),
-        SigningKind::View | SigningKind::Decline => {
-            let operation = if command.kind == SigningKind::Decline {
-                "legal.signing.decline"
-            } else {
-                "legal.signing.view"
+        SigningKind::View | SigningKind::Sign | SigningKind::Decline => {
+            let operation = match command.kind {
+                SigningKind::Decline => "legal.signing.decline",
+                SigningKind::Sign => "legal.signing.sign",
+                _ => "legal.signing.view",
             };
             if !actor.can("legal.read") {
                 return Err(forbidden("Your selected role cannot read Legal records.").into());
@@ -317,6 +322,10 @@ pub async fn execute_signing_command<P: LegalSigningPorts>(
             if command.kind == SigningKind::Decline {
                 ports
                     .signer_decline(&envelope.id, actor.user_id.as_str(), now)
+                    .await?;
+            } else if command.kind == SigningKind::Sign {
+                ports
+                    .signer_sign(&envelope.id, actor.user_id.as_str(), now)
                     .await?;
             } else {
                 ports
@@ -399,6 +408,7 @@ mod tests {
         envelope: Option<SigningEnvelopeRow>,
         viewed: bool,
         declined: bool,
+        signed: bool,
         committed: Option<Value>,
     }
 
@@ -507,6 +517,15 @@ mod tests {
             self.declined = true;
             ok!(())
         }
+        fn signer_sign<'a>(
+            &'a mut self,
+            _e: &'a str,
+            _u: &'a str,
+            _s: i64,
+        ) -> SigningFuture<'a, ()> {
+            self.signed = true;
+            ok!(())
+        }
         #[allow(clippy::too_many_arguments)]
         fn commit<'a>(
             &'a mut self,
@@ -607,7 +626,7 @@ mod tests {
     }
 
     #[test]
-    fn sign_refuses_and_decline_records_reason() {
+    fn sign_records_and_decline_records_reason() {
         let mut fake = Fake {
             item: Some(sent_item()),
             envelope: Some(sent_envelope()),
@@ -617,8 +636,19 @@ mod tests {
             "action":"signing.sign","id":"item-one","expectedVersion":2,
             "envelopeId":"envelope-one"
         });
-        let error = run(&mut fake, &actor(&[]), sign).unwrap_err();
-        assert_eq!(error.code, "LEGAL_SIGNING_DISABLED");
+        let error = run(&mut fake, &actor(&[]), sign.clone()).unwrap_err();
+        assert_eq!(error.code, "PERMISSION_REQUIRED");
+        assert!(!fake.signed);
+        let out = run(&mut fake, &actor(&["legal.read"]), sign).unwrap();
+        assert!(fake.signed);
+        assert!(!fake.declined);
+        assert!(!fake.viewed);
+        assert_eq!(out["version"], 3);
+        assert_eq!(out["state"], "pending_signature");
+        assert_eq!(
+            fake.committed_op,
+            Some(("legal.signing.sign".to_owned(), "item-one".to_owned()))
+        );
         let decline = json!({
             "action":"signing.decline","id":"item-one","expectedVersion":2,
             "envelopeId":"envelope-one","reason":"Terms not agreed"
@@ -627,7 +657,6 @@ mod tests {
         assert_eq!(error.code, "PERMISSION_REQUIRED");
         let out = run(&mut fake, &actor(&["legal.read"]), decline).unwrap();
         assert!(fake.declined);
-        assert!(!fake.viewed);
         assert_eq!(out["version"], 3);
         assert_eq!(
             fake.committed_op,
