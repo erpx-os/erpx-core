@@ -5719,6 +5719,9 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             if matches!(change, TicketChangeInput::Reopen { .. }) && result.status != "in_progress" {
                 return Err(malformed("ticket result"));
             }
+            if matches!(change, TicketChangeInput::Triage { .. }) && result.status != "open" {
+                return Err(malformed("ticket result"));
+            }
             if matches!(change, TicketChangeInput::Reassign { .. })
                 && !matches!(
                     result.status.as_str(),
@@ -6337,7 +6340,7 @@ impl<T: Transport + Send + Sync> SupportPort for HttpSupportPort<T> {
             return None;
         }
         Some(format!(
-            "{}/api/v1/holdings/{}/attachments/{}/content",
+            "{}/api/v1/holdings/{}/attachments/{}/content?variant=original",
             self.base,
             escape(&self.slug),
             escape(item.id.trim())
@@ -7483,6 +7486,29 @@ mod tests {
     }
 
     #[test]
+    fn http_triage_rejects_mismatched_success() {
+        let triage = TicketChangeInput::Triage {
+            expected_version: 2,
+            reason: "Branch queue owns printing".to_owned(),
+            owner_id: "u2".to_owned(),
+            due_date: "2026-12-21".to_owned(),
+        };
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"triage","version":3}}"#,
+        ));
+        let err = run(port.change_ticket("t1", &triage))
+            .expect_err("untriaged success must fail");
+        assert!(matches!(err, SupportError::Unavailable(_)), "{err:?}");
+        let port = http(Rec::new(
+            200,
+            r#"{"data":{"id":"t1","status":"open","version":3}}"#,
+        ));
+        let done = run(port.change_ticket("t1", &triage)).expect("bound triage result");
+        assert_eq!(done.status, "open");
+    }
+
+    #[test]
     fn http_reserve_evidence_file_request_and_result() {
         let rec = Rec::new(
             201,
@@ -8081,7 +8107,7 @@ mod tests {
         assert_eq!(
             port.evidence_download_url(&item),
             Some(
-                "http://127.0.0.1:4100/api/v1/holdings/acme/attachments/attachment-1/content"
+                "http://127.0.0.1:4100/api/v1/holdings/acme/attachments/attachment-1/content?variant=original"
                     .to_owned()
             )
         );
@@ -8089,7 +8115,7 @@ mod tests {
         assert_eq!(
             port.evidence_download_url(&held),
             Some(
-                "http://127.0.0.1:4100/api/v1/holdings/acme/attachments/attachment-2/content"
+                "http://127.0.0.1:4100/api/v1/holdings/acme/attachments/attachment-2/content?variant=original"
                     .to_owned()
             )
         );

@@ -3195,7 +3195,7 @@ fn http_change_ticket_request_and_result() {
     assert_eq!(resent_key, first_key, "exact resend must reuse the held key");
     let rec = Rec::new(
         200,
-        r#"{"data":{"id":"t1","status":"triage","version":3}}"#,
+        r#"{"data":{"id":"t1","status":"open","version":3}}"#,
     );
     let port = http(rec.clone());
     let triage = TicketChangeInput::Triage {
