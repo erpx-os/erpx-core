@@ -3116,6 +3116,34 @@
       "path": "projects/{id}/work-logs/{record_id}/review"
     },
     {
+      "method": "POST",
+      "path": "projects/{id}/cost-allocations"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/cost-allocations/{record_id}/decision"
+    },
+    {
+      "method": "POST",
+      "path": "projects/{id}/work-logs/{record_id}/decision"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/wbs"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/graph"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/task-creation"
+    },
+    {
+      "method": "GET",
+      "path": "projects/{id}/attachment-sets"
+    },
+    {
       "method": "GET",
       "path": "self-service/summary"
     },

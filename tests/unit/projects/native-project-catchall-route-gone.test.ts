@@ -22,6 +22,13 @@ const pins: [string, string][] = [
   ['POST', 'projects/{id}/work-logs/{record_id}/review'],
   ['GET', 'projects/{id}/cost-allocations'],
   ['GET', 'projects/{id}/cost-sources'],
+  ['POST', 'projects/{id}/cost-allocations'],
+  ['POST', 'projects/{id}/cost-allocations/{record_id}/decision'],
+  ['POST', 'projects/{id}/work-logs/{record_id}/decision'],
+  ['GET', 'projects/{id}/wbs'],
+  ['GET', 'projects/{id}/graph'],
+  ['GET', 'projects/{id}/task-creation'],
+  ['GET', 'projects/{id}/attachment-sets'],
 ];
 
 describe('projects catch-all route gone (native-owned GET/POST)', () => {
@@ -61,7 +68,13 @@ describe('projects catch-all route gone (native-owned GET/POST)', () => {
     expect(nativeApiPath(liveEnv, `${liveBase}/cost-allocations`, 'acme.jesadakorn.com', 'GET')).toBe(true);
     expect(nativeApiPath(liveEnv, `${liveBase}/cost-allocations?view=all`, 'acme.jesadakorn.com', 'GET')).toBe(true);
     expect(nativeApiPath(liveEnv, `${liveBase}/cost-sources`, 'acme.jesadakorn.com', 'GET')).toBe(true);
-    expect(nativeApiPath(liveEnv, `${liveBase}/cost-allocations`, 'acme.jesadakorn.com', 'POST')).toBe(false);
+    expect(nativeApiPath(liveEnv, `${liveBase}/cost-allocations`, 'acme.jesadakorn.com', 'POST')).toBe(true);
+    expect(nativeApiPath(liveEnv, `${liveBase}/cost-allocations/a1/decision`, 'acme.jesadakorn.com', 'POST')).toBe(true);
+    expect(nativeApiPath(liveEnv, `${liveBase}/work-logs/l1/decision`, 'acme.jesadakorn.com', 'POST')).toBe(true);
+    expect(nativeApiPath(liveEnv, `${liveBase}/wbs`, 'acme.jesadakorn.com', 'GET')).toBe(true);
+    expect(nativeApiPath(liveEnv, `${liveBase}/graph`, 'acme.jesadakorn.com', 'GET')).toBe(true);
+    expect(nativeApiPath(liveEnv, `${liveBase}/task-creation`, 'acme.jesadakorn.com', 'GET')).toBe(true);
+    expect(nativeApiPath(liveEnv, `${liveBase}/attachment-sets`, 'acme.jesadakorn.com', 'GET')).toBe(true);
     expect(nativeApiPath(liveEnv, `${liveBase}/cost-sources`, 'acme.jesadakorn.com', 'POST')).toBe(false);
     expect(nativeApiPath(liveEnv, '/api/v1/holdings/northstar/projects', 'northstar.jesadakorn.com', 'POST')).toBe(false);
     const env = {
@@ -84,7 +97,13 @@ describe('projects catch-all route gone (native-owned GET/POST)', () => {
     expect(nativeApiPath(env, `${base}/work-logs/l1/review`, 'acme.jesadakorn.com', 'POST')).toBe(true);
     expect(nativeApiPath(env, `${base}/cost-allocations`, 'acme.jesadakorn.com', 'GET')).toBe(true);
     expect(nativeApiPath(env, `${base}/cost-sources`, 'acme.jesadakorn.com', 'GET')).toBe(true);
-    expect(nativeApiPath(env, `${base}/cost-allocations`, 'acme.jesadakorn.com', 'POST')).toBe(false);
+    expect(nativeApiPath(env, `${base}/cost-allocations`, 'acme.jesadakorn.com', 'POST')).toBe(true);
+    expect(nativeApiPath(env, `${base}/cost-allocations/a1/decision`, 'acme.jesadakorn.com', 'POST')).toBe(true);
+    expect(nativeApiPath(env, `${base}/work-logs/l1/decision`, 'acme.jesadakorn.com', 'POST')).toBe(true);
+    expect(nativeApiPath(env, `${base}/wbs`, 'acme.jesadakorn.com', 'GET')).toBe(true);
+    expect(nativeApiPath(env, `${base}/graph`, 'acme.jesadakorn.com', 'GET')).toBe(true);
+    expect(nativeApiPath(env, `${base}/task-creation`, 'acme.jesadakorn.com', 'GET')).toBe(true);
+    expect(nativeApiPath(env, `${base}/attachment-sets`, 'acme.jesadakorn.com', 'GET')).toBe(true);
     expect(nativeApiPath(env, `${base}/milestones/m1/transition`, 'acme.jesadakorn.com', 'GET')).toBe(false);
   });
 });
