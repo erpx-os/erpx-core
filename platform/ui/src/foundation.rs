@@ -9538,18 +9538,23 @@ fn live_projects_port(
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
+    let (base, slug, anchor, transport, bytes) = match live_config() {
         Ok(config) => (
             config.base.clone(),
             config.slug.clone(),
             config.anchor.clone(),
             client_transport(config.fingerprint.clone()),
+            Some(projects_bytes(
+                client_transport(config.fingerprint.clone()),
+                config.base.clone(),
+            )),
         ),
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
             blocked_transport(error),
+            None,
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -9564,6 +9569,9 @@ fn live_projects_port(
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
     let mut http = erpx_projects_product_ui::HttpProjectsPort::new(base, slug, headers, transport);
+    if let Some(bytes) = bytes {
+        http = http.with_upload_transport(bytes);
+    }
     if let Some(context) = context {
         http = http.with_context(context);
     }
@@ -29770,6 +29778,169 @@ fn evidence_upload_ok(base: &str, url: &str) -> bool {
     learn_upload_ok(base, url)
 }
 
+struct ProjectsBytes {
+    inner: Live,
+    base: String,
+}
+
+fn project_attachment_download_ok(base: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if url.is_empty()
+        || url.chars().any(|ch| {
+            ch.is_control() || ch.is_whitespace() || ch == '\\' || ch == '@' || ch == '#'
+        })
+    {
+        return false;
+    }
+    let path = url
+        .strip_suffix("?variant=original")
+        .or_else(|| url.strip_suffix("?variant=preview"));
+    let Some(path) = path else {
+        return false;
+    };
+    let rest = if base.is_empty() {
+        path
+    } else {
+        let Some(rest) = path.strip_prefix(base) else {
+            return false;
+        };
+        if origin_of(path) != origin_of(base) {
+            return false;
+        }
+        rest
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    parts.len() == 10
+        && parts[0].is_empty()
+        && parts[1] == "api"
+        && parts[2] == "v1"
+        && parts[3] == "holdings"
+        && parts[5] == "projects"
+        && parts[7] == "attachment-links"
+        && parts[9] == "content"
+        && parts.iter().skip(1).all(|segment| upload_segment_ok(segment))
+}
+
+fn projects_bytes(
+    inner: Live,
+    base: String,
+) -> Arc<dyn erpx_projects_product_ui::BytesTransport> {
+    Arc::new(ProjectsBytes { inner, base })
+}
+
+impl Live {
+    pub fn projects_upload_transport(
+        self,
+        base: &str,
+    ) -> Option<Arc<dyn erpx_projects_product_ui::BytesTransport>> {
+        let base = base.trim_end_matches('/');
+        self.blocked
+            .is_none()
+            .then(|| projects_bytes(self, base.to_owned()))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_projects_product_ui::BytesTransport for ProjectsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+
+    fn get_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+    ) -> Result<erpx_projects_product_ui::BinaryResponse, String> {
+        if !project_attachment_download_ok(&self.base, url) {
+            return Err("attachment download URL refused".to_owned());
+        }
+        let (status, headers, body) = self.inner.get_binary(url, headers, 10 * 1024 * 1024)?;
+        Ok(erpx_projects_product_ui::BinaryResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+
+    fn save_bytes(&self, name: &str, body: &[u8]) -> Result<(), String> {
+        use std::io::Write;
+        fn refused() -> String {
+            "attachment download refused".to_owned()
+        }
+        if erpx_projects_product_ui::attachment_download_name(name).is_none()
+            || body.is_empty()
+            || body.len() > 10 * 1024 * 1024
+        {
+            return Err(refused());
+        }
+        let dir = visit_download_dir().ok_or_else(refused)?;
+        let path = dir.join(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&path).map_err(|_| refused())?;
+        if file.write_all(body).is_err() {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(refused());
+        }
+        Ok(())
+    }
+
+    fn download_available(&self) -> bool {
+        self.inner.blocked.is_none() && visit_download_dir().is_some()
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_projects_product_ui::BytesTransport for ProjectsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        let xhr = web_sys::XmlHttpRequest::new().map_err(recruit_xhr_text)?;
+        xhr.open_with_async("PUT", url, false)
+            .map_err(recruit_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(recruit_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(recruit_xhr_text)?;
+        Ok(erpx_client::TransportResponse {
+            status: xhr.status().map_err(recruit_xhr_text)?,
+            body: xhr
+                .response_text()
+                .map_err(recruit_xhr_text)?
+                .unwrap_or_default(),
+        })
+    }
+}
+
 fn apps_bytes(inner: Live, base: String) -> Arc<dyn erpx_apps_product_ui::BytesTransport> {
     Arc::new(AppsBytes { inner, base })
 }
@@ -41480,6 +41651,12 @@ mod tests {
         assert!(!body.contains("unwrap_or_default()"));
         assert!(source.contains("live_projects_port(held_now.clone(), projects_user_now)"));
         assert!(source.contains("live_projects_port(people_now, user_now.clone())"));
+        assert!(body.contains(".with_upload_transport(bytes)"));
+        assert_eq!(body.matches(".with_upload_transport(bytes)").count(), 1);
+        let upload_stamp = body
+            .find(".with_upload_transport(bytes)")
+            .expect("upload stamp");
+        assert!(fresh < upload_stamp);
         let init_start = source
             .find("let mut projects_port = use_signal")
             .expect("projects init");
@@ -41488,6 +41665,74 @@ mod tests {
         let init_body = &init_rest[..init_end];
         assert!(init_body.contains(".work_context()"));
         assert!(init_body.contains("work.user_id()"));
+    }
+
+    #[test]
+    fn projects_upload_refuses_urls_outside_the_holding_origin() {
+        let base = "https://acme.example.test";
+        let good = "https://acme.example.test/api/v1/holdings/acme/project-attachments/uploads/upload-1/content";
+        assert!(evidence_upload_ok(base, good));
+        assert!(!evidence_upload_ok(
+            base,
+            "https://evil.example.test/api/v1/holdings/acme/project-attachments/uploads/upload-1/content"
+        ));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = ProjectsBytes {
+                inner: blocked_transport("config invalid".to_owned()),
+                base: base.to_owned(),
+            };
+            let denied = erpx_projects_product_ui::BytesTransport::put_bytes(
+                &bytes,
+                "https://evil.example.test/api/v1/holdings/acme/project-attachments/uploads/upload-1/content",
+                &[],
+                b"%PDF-1.7",
+            );
+            assert_eq!(denied.err(), Some("evidence upload URL refused".to_owned()));
+            let allowed = erpx_projects_product_ui::BytesTransport::put_bytes(
+                &bytes, good, &[], b"%PDF-1.7",
+            );
+            assert_eq!(allowed.err(), Some("config invalid".to_owned()));
+        }
+    }
+
+    #[test]
+    fn projects_download_refuses_urls_outside_record_content() {
+        let base = "https://acme.example.test";
+        let good = "https://acme.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original";
+        assert!(project_attachment_download_ok(base, good));
+        assert!(project_attachment_download_ok(
+            base,
+            "https://acme.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=preview"
+        ));
+        for denied in [
+            "https://evil.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original",
+            "https://acme.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content",
+            "https://acme.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original&x=1",
+            "https://acme.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/status?variant=original",
+            "https://acme.example.test/api/v1/holdings/acme/project-attachments/uploads/upload-1/content?variant=original",
+            "https://acme.example.test/api/v1/holdings/acme/projects/%2e%2e/attachment-links/link-1/content?variant=original",
+        ] {
+            assert!(!project_attachment_download_ok(base, denied), "{denied}");
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let bytes = ProjectsBytes {
+                inner: blocked_transport("config invalid".to_owned()),
+                base: base.to_owned(),
+            };
+            let denied = erpx_projects_product_ui::BytesTransport::get_bytes(
+                &bytes,
+                "https://evil.example.test/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original",
+                &[],
+            );
+            assert_eq!(denied.err(), Some("attachment download URL refused".to_owned()));
+            let named = erpx_projects_product_ui::BytesTransport::save_bytes(
+                &bytes, "../report.pdf", b"%PDF-1.7",
+            );
+            assert_eq!(named.err(), Some("attachment download refused".to_owned()));
+            assert!(!erpx_projects_product_ui::BytesTransport::download_available(&bytes));
+        }
     }
 
     #[test]

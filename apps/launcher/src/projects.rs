@@ -2225,6 +2225,11 @@ pub fn ProjectsStandalone() -> Element {
             erpx_ui::live_transport(),
         )
         .with_context(scope.context.clone());
+        if let Some(bytes) =
+            erpx_ui::live_transport().projects_upload_transport(&scope.base)
+        {
+            http = http.with_upload_transport(bytes);
+        }
         if let Some(user_id) = &scope.user {
             http = http.with_context_user(user_id.clone());
         }
@@ -2790,6 +2795,8 @@ mod tests {
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let mount = &source[start..tests_at];
         assert!(mount.contains(".with_upload_transport(apps_bytes(scope.base.clone()))"));
+        assert!(mount.contains("projects_upload_transport(&scope.base)"));
+        assert!(mount.contains("http = http.with_upload_transport(bytes);"));
     }
 
     #[test]
