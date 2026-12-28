@@ -13,6 +13,11 @@ use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 pub const JOURNAL_POST_OPERATION: &str = "finance.journal.post";
 pub const INVOICE_POST_OPERATION: &str = "finance.invoice.post";
 pub const INVOICE_SETTLE_OPERATION: &str = "commerce.invoice.settle";
+pub const STOCK_COUNT_SUBMIT_OPERATION: &str = "inventory.count.submit";
+pub const STOCK_COUNT_APPROVE_OPERATION: &str = "inventory.count.approve";
+pub const STOCK_COUNT_POST_OPERATION: &str = "inventory.count.post";
+pub const STOCK_COUNT_REJECT_OPERATION: &str = "inventory.count.reject";
+pub const STOCK_COUNT_CANCEL_OPERATION: &str = "inventory.count.cancel";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum OwnerActionError {
@@ -140,11 +145,79 @@ pub fn invoice_settle_action() -> Result<PublishedAction, BusinessError> {
     )
 }
 
+fn stock_count_action(
+    name: &str,
+    permissions: Vec<String>,
+    separate_approver: bool,
+) -> Result<PublishedAction, BusinessError> {
+    PublishedAction::new(
+        FlowKind::StockCount,
+        name,
+        SCHEMA_VERSION,
+        vec![
+            field("expectedVersion", FieldKind::Integer, true)?,
+            field("reason", FieldKind::Text, false)?,
+        ],
+        vec![
+            field("id", FieldKind::Text, true)?,
+            field("status", FieldKind::Text, true)?,
+            field("version", FieldKind::Integer, true)?,
+        ],
+        permissions,
+        separate_approver,
+    )
+}
+
+pub fn stock_count_submit_action() -> Result<PublishedAction, BusinessError> {
+    stock_count_action(
+        "submit",
+        vec!["inventory.prepare".to_owned(), "inventory.read".to_owned()],
+        false,
+    )
+}
+
+pub fn stock_count_approve_action() -> Result<PublishedAction, BusinessError> {
+    stock_count_action(
+        "approve",
+        vec!["inventory.approve".to_owned(), "inventory.read".to_owned()],
+        true,
+    )
+}
+
+pub fn stock_count_post_action() -> Result<PublishedAction, BusinessError> {
+    stock_count_action(
+        "post",
+        vec!["inventory.approve".to_owned(), "inventory.read".to_owned()],
+        true,
+    )
+}
+
+pub fn stock_count_reject_action() -> Result<PublishedAction, BusinessError> {
+    stock_count_action(
+        "reject",
+        vec!["inventory.approve".to_owned(), "inventory.read".to_owned()],
+        true,
+    )
+}
+
+pub fn stock_count_cancel_action() -> Result<PublishedAction, BusinessError> {
+    stock_count_action(
+        "cancel",
+        vec!["inventory.prepare".to_owned(), "inventory.read".to_owned()],
+        false,
+    )
+}
+
 pub fn owner_actions() -> Result<Vec<PublishedAction>, BusinessError> {
     Ok(vec![
         journal_post_action()?,
         invoice_post_action()?,
         invoice_settle_action()?,
+        stock_count_submit_action()?,
+        stock_count_approve_action()?,
+        stock_count_post_action()?,
+        stock_count_reject_action()?,
+        stock_count_cancel_action()?,
     ])
 }
 
@@ -237,7 +310,10 @@ pub fn compile_owner_actions(
     for binding in bindings {
         let (kind, action) = owner_action(binding.operation, binding.record_id, None)
             .ok_or_else(|| unknown(binding.operation))?;
-        if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
+        if !matches!(
+            kind,
+            FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+        ) {
             return Err(unknown_action(kind, &action));
         }
         let supplied = catalogue
@@ -283,7 +359,10 @@ pub fn compile_owner_actions_for_install(
     for binding in bindings {
         let (kind, action) = owner_action(binding.operation, binding.record_id, None)
             .ok_or_else(|| OwnerActionError::Gate(unknown(binding.operation)))?;
-        if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
+        if !matches!(
+            kind,
+            FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+        ) {
             return Err(OwnerActionError::Gate(unknown_action(kind, &action)));
         }
         if !installed.contains(kind, &action) {
@@ -437,6 +516,11 @@ mod tests {
             (FlowKind::Journal, "post".to_owned()),
             (FlowKind::Invoice, "post".to_owned()),
             (FlowKind::Invoice, "settle".to_owned()),
+            (FlowKind::StockCount, "submit".to_owned()),
+            (FlowKind::StockCount, "approve".to_owned()),
+            (FlowKind::StockCount, "post".to_owned()),
+            (FlowKind::StockCount, "reject".to_owned()),
+            (FlowKind::StockCount, "cancel".to_owned()),
         ])
     }
 
@@ -444,7 +528,7 @@ mod tests {
     fn catalogue_registers_real_journal_and_invoice_actions() {
         let catalogue = owner_catalogue().unwrap();
         assert_eq!(catalogue.version(), SCHEMA_VERSION);
-        assert_eq!(catalogue.actions().len(), 3);
+        assert_eq!(catalogue.actions().len(), 8);
         let journal = catalogue.get(FlowKind::Journal, "post").unwrap();
         assert_eq!(
             journal.permissions(),
@@ -467,6 +551,43 @@ mod tests {
             ["finance.approve", "finance.read", "finance.write"]
         );
         assert!(settle.requires_separate_approver());
+        let count_post = catalogue.get(FlowKind::StockCount, "post").unwrap();
+        assert_eq!(
+            count_post.permissions(),
+            ["inventory.approve", "inventory.read"]
+        );
+        assert!(count_post.requires_separate_approver());
+        assert_eq!(count_post.input().len(), 2);
+        assert_eq!(count_post.input()[0].name(), "expectedVersion");
+        assert_eq!(count_post.input()[0].kind(), FieldKind::Integer);
+        assert!(count_post.input()[0].required());
+        assert_eq!(count_post.input()[1].name(), "reason");
+        assert_eq!(count_post.input()[1].kind(), FieldKind::Text);
+        assert!(!count_post.input()[1].required());
+        let count_submit = catalogue.get(FlowKind::StockCount, "submit").unwrap();
+        assert_eq!(
+            count_submit.permissions(),
+            ["inventory.prepare", "inventory.read"]
+        );
+        assert!(!count_submit.requires_separate_approver());
+        let count_approve = catalogue.get(FlowKind::StockCount, "approve").unwrap();
+        assert_eq!(
+            count_approve.permissions(),
+            ["inventory.approve", "inventory.read"]
+        );
+        assert!(count_approve.requires_separate_approver());
+        let count_reject = catalogue.get(FlowKind::StockCount, "reject").unwrap();
+        assert_eq!(
+            count_reject.permissions(),
+            ["inventory.approve", "inventory.read"]
+        );
+        assert!(count_reject.requires_separate_approver());
+        let count_cancel = catalogue.get(FlowKind::StockCount, "cancel").unwrap();
+        assert_eq!(
+            count_cancel.permissions(),
+            ["inventory.prepare", "inventory.read"]
+        );
+        assert!(!count_cancel.requires_separate_approver());
         assert!(catalogue.get(FlowKind::Expense, "submit").is_none());
         let installed = deployment();
         assert!(installed.contains(FlowKind::Journal, "post"));
@@ -721,6 +842,148 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code(), "GRAPH_ACTION_MISSING_FIELD");
+    }
+
+    #[test]
+    fn stock_count_binding_compiles_and_gate_enforces_owner_spec() {
+        let catalogue = owner_catalogue().unwrap();
+        let post = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: STOCK_COUNT_POST_OPERATION,
+                record_id: "count-1",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }],
+            &catalogue,
+        )
+        .unwrap()
+        .get("t")
+        .unwrap()
+        .clone();
+        assert_eq!(post.owner(), FlowKind::StockCount);
+        assert_eq!(post.action(), "post");
+        let create = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: "inventory.count.create",
+                record_id: "count-1",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }],
+            &catalogue,
+        )
+        .unwrap_err();
+        assert_eq!(create.code(), "GRAPH_ACTION_UNKNOWN");
+        let installed = InstalledActions::new([(FlowKind::StockCount, "post".to_owned())]);
+        let input = record(&[("expectedVersion", ConditionValue::Integer(2))]);
+        assert!(
+            require_owner_action_invocable(
+                &post,
+                "count-1",
+                &actor(),
+                &scope(),
+                &installed,
+                &[
+                    "inventory.approve".to_owned(),
+                    "inventory.read".to_owned(),
+                ],
+                Some("requester-1"),
+                &input,
+            )
+            .is_ok()
+        );
+        let denied = require_owner_action_invocable(
+            &post,
+            "count-1",
+            &actor(),
+            &scope(),
+            &installed,
+            &["inventory.read".to_owned()],
+            Some("requester-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(denied.code(), "GRAPH_ACTION_PERMISSION_DENIED");
+        let self_approved = require_owner_action_invocable(
+            &post,
+            "count-1",
+            &actor(),
+            &scope(),
+            &installed,
+            &[
+                "inventory.approve".to_owned(),
+                "inventory.read".to_owned(),
+            ],
+            Some("user-1"),
+            &input,
+        )
+        .unwrap_err();
+        assert_eq!(self_approved.code(), "GRAPH_ACTION_SEPARATION_DENIED");
+        let submit = compile_owner_actions(
+            &document(&["t"]),
+            &[OwnerActionBinding {
+                node_id: "t",
+                operation: STOCK_COUNT_SUBMIT_OPERATION,
+                record_id: "count-1",
+                schema_version: SCHEMA_VERSION,
+                fields: &["expectedVersion"],
+                output_fields: &["id", "status", "version"],
+            }],
+            &catalogue,
+        )
+        .unwrap()
+        .get("t")
+        .unwrap()
+        .clone();
+        let submit_installed =
+            InstalledActions::new([(FlowKind::StockCount, "submit".to_owned())]);
+        assert!(
+            require_owner_action_invocable(
+                &submit,
+                "count-1",
+                &actor(),
+                &scope(),
+                &submit_installed,
+                &[
+                    "inventory.prepare".to_owned(),
+                    "inventory.read".to_owned(),
+                ],
+                None,
+                &input,
+            )
+            .is_ok()
+        );
+        let post_binding = OwnerActionBinding {
+            node_id: "t",
+            operation: STOCK_COUNT_POST_OPERATION,
+            record_id: "count-1",
+            schema_version: SCHEMA_VERSION,
+            fields: &["expectedVersion"],
+            output_fields: &["id", "status", "version"],
+        };
+        let not_installed = compile_owner_actions_for_install(
+            &document(&["t"]),
+            &[post_binding],
+            &catalogue,
+            &InstalledActions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(not_installed.code(), "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(not_installed.business().kind, FailureKind::Unavailable);
+        assert!(
+            compile_owner_actions_for_install(
+                &document(&["t"]),
+                &[post_binding],
+                &catalogue,
+                &installed,
+            )
+            .is_ok()
+        );
     }
 
     #[test]

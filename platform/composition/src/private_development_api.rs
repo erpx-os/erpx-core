@@ -48526,15 +48526,25 @@ mod graph_publication_assembly_tests {
             (FlowKind::Journal, "post"),
             (FlowKind::Invoice, "post"),
             (FlowKind::Invoice, "settle"),
+            (FlowKind::StockCount, "submit"),
+            (FlowKind::StockCount, "approve"),
+            (FlowKind::StockCount, "post"),
+            (FlowKind::StockCount, "reject"),
+            (FlowKind::StockCount, "cancel"),
         ] {
             assert!(installed.contains(kind, action), "{action}");
         }
         assert!(!installed.contains(FlowKind::Journal, "reverse"));
         assert!(!installed.contains(FlowKind::Invoice, "reverse"));
+        assert!(!installed.contains(FlowKind::StockCount, "reverse"));
+        assert!(!installed.contains(FlowKind::StockCount, "create"));
         let catalogue = owner_catalogue_for(&installed).unwrap();
         assert!(catalogue.get(FlowKind::Journal, "post").is_some());
         assert!(catalogue.get(FlowKind::Invoice, "post").is_some());
         assert!(catalogue.get(FlowKind::Invoice, "settle").is_some());
+        for action in ["submit", "approve", "post", "reject", "cancel"] {
+            assert!(catalogue.get(FlowKind::StockCount, action).is_some(), "{action}");
+        }
         assert_eq!(
             owner_catalogue_for(&Installed::default())
                 .err()

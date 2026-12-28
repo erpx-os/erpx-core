@@ -385,7 +385,10 @@ fn declared_owner_actions(
         };
         let operation = operation.as_str().ok_or_else(invalid)?;
         let (kind, action) = owner_action(operation, &node.id, None).ok_or_else(invalid)?;
-        if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
+        if !matches!(
+            kind,
+            FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+        ) {
             return Err(invalid());
         }
         declared.push((kind, action));

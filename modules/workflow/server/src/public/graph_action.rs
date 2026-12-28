@@ -1,10 +1,14 @@
 use crate::application::action_eligibility::{InstalledActions, require_target_eligible};
 use crate::application::commands::{CommandActor, CommandEventScope};
 pub use crate::application::owner_catalogue::{
-    INVOICE_POST_OPERATION, INVOICE_SETTLE_OPERATION, JOURNAL_POST_OPERATION, OwnerActionBinding,
-    OwnerActionError, compile_owner_actions, compile_owner_actions_for_install,
+    INVOICE_POST_OPERATION, INVOICE_SETTLE_OPERATION, JOURNAL_POST_OPERATION,
+    OwnerActionBinding, OwnerActionError, STOCK_COUNT_APPROVE_OPERATION,
+    STOCK_COUNT_CANCEL_OPERATION, STOCK_COUNT_POST_OPERATION, STOCK_COUNT_REJECT_OPERATION,
+    STOCK_COUNT_SUBMIT_OPERATION, compile_owner_actions, compile_owner_actions_for_install,
     invoice_post_action, invoice_settle_action, journal_post_action, owner_actions,
     owner_actions_for, owner_catalogue, owner_catalogue_for, require_owner_action_invocable,
+    stock_count_approve_action, stock_count_cancel_action, stock_count_post_action,
+    stock_count_reject_action, stock_count_submit_action,
 };
 use crate::domain::flow_command_target::FlowCommandTarget;
 pub use crate::domain::graph_action::SCHEMA_VERSION as GRAPH_ACTION_SCHEMA_VERSION;
@@ -70,7 +74,10 @@ fn require_canonical(
     action: &str,
     supplied: &PublishedAction,
 ) -> Result<(), GraphActionError> {
-    if !matches!(kind, FlowKind::Journal | FlowKind::Invoice) {
+    if !matches!(
+        kind,
+        FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+    ) {
         return Ok(());
     }
     let catalogue = owner_catalogue().map_err(|_| GraphActionError::Invalid)?;
@@ -98,7 +105,10 @@ pub fn compile_graph_actions(
 ) -> Result<CompiledActions, ActionGateError> {
     for binding in bindings {
         if let Some(kind) = FlowKind::parse(binding.owner)
-            && matches!(kind, FlowKind::Journal | FlowKind::Invoice)
+            && matches!(
+                kind,
+                FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+            )
         {
             let supplied = catalogue.published(kind, binding.action).ok_or_else(|| {
                 GraphActionError::Unknown {
@@ -352,12 +362,14 @@ mod tests {
         assert_eq!(JOURNAL_POST_OPERATION, "finance.journal.post");
         assert_eq!(INVOICE_POST_OPERATION, "finance.invoice.post");
         assert_eq!(INVOICE_SETTLE_OPERATION, "commerce.invoice.settle");
-        assert_eq!(owner_actions().unwrap().len(), 3);
+        assert_eq!(STOCK_COUNT_POST_OPERATION, "inventory.count.post");
+        assert_eq!(owner_actions().unwrap().len(), 8);
         assert!(journal_post_action().is_ok());
         assert!(invoice_post_action().is_ok());
         assert!(invoice_settle_action().is_ok());
+        assert!(stock_count_post_action().is_ok());
         let exposed = owner_catalogue().unwrap();
-        assert_eq!(exposed.actions().len(), 3);
+        assert_eq!(exposed.actions().len(), 8);
         let settle = exposed.get(FlowKind::Invoice, "settle").unwrap();
         assert_eq!(
             settle.permissions(),
@@ -569,8 +581,8 @@ mod tests {
     fn public_owner_contract_pin_agrees_with_catalogue() {
         let catalogue = owner_catalogue().unwrap();
         assert_eq!(catalogue.version(), GRAPH_ACTION_SCHEMA_VERSION);
-        assert_eq!(catalogue.actions().len(), 3);
-        assert_eq!(owner_actions().unwrap().len(), 3);
+        assert_eq!(catalogue.actions().len(), 8);
+        assert_eq!(owner_actions().unwrap().len(), 8);
         for action in catalogue.actions() {
             assert_eq!(action.schema_version(), GRAPH_ACTION_SCHEMA_VERSION);
         }
@@ -583,6 +595,11 @@ mod tests {
         assert_eq!(catalogue.get(FlowKind::Journal, "post").unwrap(), &journal);
         assert_eq!(catalogue.get(FlowKind::Invoice, "post").unwrap(), &post);
         assert_eq!(catalogue.get(FlowKind::Invoice, "settle").unwrap(), &settle);
+        let count_post = stock_count_post_action().unwrap();
+        assert_eq!(
+            catalogue.get(FlowKind::StockCount, "post").unwrap(),
+            &count_post
+        );
     }
 
     #[test]
@@ -765,6 +782,11 @@ mod tests {
             (FlowKind::Journal, "post".to_owned()),
             (FlowKind::Invoice, "post".to_owned()),
             (FlowKind::Invoice, "settle".to_owned()),
+            (FlowKind::StockCount, "submit".to_owned()),
+            (FlowKind::StockCount, "approve".to_owned()),
+            (FlowKind::StockCount, "post".to_owned()),
+            (FlowKind::StockCount, "reject".to_owned()),
+            (FlowKind::StockCount, "cancel".to_owned()),
         ]);
         assert_eq!(owner_actions_for(&deployed).unwrap(), owner_actions().unwrap());
     }

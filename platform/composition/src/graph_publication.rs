@@ -18,6 +18,7 @@ use erpx_workflow_server::public::graph_migration::{
     GraphMigrationScope, MigrationPlan, PgGraphMigrationStore, plan_migration,
 };
 use erpx_workflow_server::public::graph_run::CheckpointState;
+use erpx_workflow_server::public::graph_template::{CapabilityRemap, import_template_installed};
 use erpx_workflow_server::public::routing_attention::FlowKind;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
@@ -500,7 +501,10 @@ fn declared_actions(
         };
         let operation = operation.as_str().ok_or_else(invalid)?;
         let (owner, action) = owner_action(operation, &node.id, None).ok_or_else(invalid)?;
-        if !matches!(owner, FlowKind::Journal | FlowKind::Invoice) {
+        if !matches!(
+            owner,
+            FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+        ) {
             return Err(invalid());
         }
         let (schema_version, fields, output_fields) = if contracts {
@@ -736,6 +740,20 @@ fn plan_publish(
     require_current_owner_contracts(document)?;
     require_trusted_installed_owner_actions(document, installed)?;
     Ok(planned)
+}
+
+pub fn plan_template_publish(
+    expected_version: i64,
+    active: Option<&GraphActivePointer>,
+    template_json: &str,
+    remaps: &[CapabilityRemap],
+    installed: &InstalledActions,
+) -> Result<(i64, i64, GraphDocument), BusinessError> {
+    let catalogue = owner_catalogue().map_err(|_| registry_unavailable())?;
+    let imported = import_template_installed(template_json, &catalogue, remaps, installed)?;
+    let document = imported.document().clone();
+    let planned = plan_publish(expected_version, active, &document, Some(installed))?;
+    Ok((planned.0, planned.1, document))
 }
 
 fn plan_in_flight_migration(
@@ -2387,6 +2405,89 @@ mod tests {
             plan_publish(3, Some(&active), &current, Some(&installed)),
             Ok((4, 2))
         );
+    }
+
+    fn settle_template() -> (String, Vec<CapabilityRemap>, GraphDocument) {
+        let document = contract_document(Some(json!({
+            "operation": "commerce.invoice.settle",
+            "schemaVersion": 1,
+            "fields": ["expectedVersion", "date", "amount", "reference"],
+            "outputFields": ["id", "outstandingMinor", "paymentId"],
+        })));
+        let binding = erpx_workflow_server::public::graph_action::ActionBinding {
+            node_id: "t",
+            owner: "invoice",
+            action: "settle",
+            schema_version: 1,
+            fields: &["expectedVersion", "date", "amount", "reference"],
+            output_fields: &["id", "outstandingMinor", "paymentId"],
+        };
+        let catalogue = owner_catalogue().unwrap();
+        let template = erpx_workflow_server::public::graph_template::export_template(
+            &document,
+            &[binding],
+            &catalogue,
+            "tpl-settle",
+            "Settle",
+        )
+        .unwrap();
+        let remaps = template
+            .capabilities()
+            .iter()
+            .map(|capability| CapabilityRemap {
+                node_id: capability.node_id().to_owned(),
+                to_owner: capability.owner().to_owned(),
+                to_action: capability.action().to_owned(),
+                to_schema_version: capability.schema_version(),
+                fields: capability.fields().to_vec(),
+                output_fields: capability.output_fields().to_vec(),
+            })
+            .collect();
+        (template.encode().unwrap(), remaps, document)
+    }
+
+    #[test]
+    fn template_publish_round_trips_exported_settle_template() {
+        let (template_json, remaps, document) = settle_template();
+        let installed = InstalledActions::new([(FlowKind::Invoice, "settle".to_owned())]);
+        let active = pointer(3, 2);
+        let planned =
+            plan_template_publish(3, Some(&active), &template_json, &remaps, &installed).unwrap();
+        assert_eq!(planned, (4, 2, document));
+    }
+
+    #[test]
+    fn template_publish_rejects_secrets_uninstalled_and_stale() {
+        let (template_json, remaps, _) = settle_template();
+        let installed = InstalledActions::new([(FlowKind::Invoice, "settle".to_owned())]);
+        let active = pointer(3, 2);
+        let mut tampered: Value = serde_json::from_str(&template_json).unwrap();
+        tampered
+            .as_object_mut()
+            .unwrap()
+            .insert("apiSecret".to_owned(), json!("do-not-import"));
+        let tampered = tampered.to_string();
+        let error =
+            plan_template_publish(3, Some(&active), &tampered, &remaps, &installed).unwrap_err();
+        assert_eq!(error.code, "GRAPH_TEMPLATE_INVALID");
+        let error = plan_template_publish(
+            3,
+            Some(&active),
+            &template_json,
+            &remaps,
+            &InstalledActions::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "FLOW_ACTION_NOT_INSTALLED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        let error =
+            plan_template_publish(2, Some(&active), &template_json, &remaps, &installed)
+                .unwrap_err();
+        assert_eq!(error.code, "GRAPH_PUBLICATION_STALE");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        let error =
+            plan_template_publish(3, Some(&active), &template_json, &[], &installed).unwrap_err();
+        assert_eq!(error.code, "GRAPH_TEMPLATE_REMAP_INVALID");
     }
 
     fn migration_state(old: &GraphDocument) -> CheckpointState {

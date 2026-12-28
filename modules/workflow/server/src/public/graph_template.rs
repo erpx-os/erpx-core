@@ -37,7 +37,10 @@ fn require_canonical(
     action: &str,
     published: &PublishedAction,
 ) -> Result<(), BusinessError> {
-    if !matches!(owner, FlowKind::Journal | FlowKind::Invoice) {
+    if !matches!(
+        owner,
+        FlowKind::Journal | FlowKind::Invoice | FlowKind::StockCount
+    ) {
         return Ok(());
     }
     let catalogue = owner_catalogue().map_err(|_| stale())?;
