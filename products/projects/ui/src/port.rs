@@ -1026,7 +1026,27 @@ impl fmt::Display for ProjectsError {
 
 impl std::error::Error for ProjectsError {}
 
+#[cfg(not(target_arch = "wasm32"))]
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ProjectsError>> + Send + 'a>>;
+#[cfg(target_arch = "wasm32")]
+pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, ProjectsError>> + 'a>>;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct BinaryResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl fmt::Debug for BinaryResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BinaryResponse")
+            .field("status", &self.status)
+            .field("headers_len", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
 
 pub trait BytesTransport: Send + Sync {
     fn put_bytes(
@@ -1035,6 +1055,22 @@ pub trait BytesTransport: Send + Sync {
         headers: &[(String, String)],
         body: &[u8],
     ) -> Result<TransportResponse, String>;
+
+    fn get_bytes(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+    ) -> Result<BinaryResponse, String> {
+        Err("attachment download is unavailable".to_owned())
+    }
+
+    fn save_bytes(&self, _name: &str, _body: &[u8]) -> Result<(), String> {
+        Err("attachment download is unavailable".to_owned())
+    }
+
+    fn download_available(&self) -> bool {
+        false
+    }
 }
 
 pub fn filter_projects(items: &[Project], query: &str) -> Vec<Project> {
@@ -1406,6 +1442,21 @@ pub trait ProjectsPort: Send + Sync {
         Box::pin(async move {
             Err(ProjectsError::Unavailable(
                 "attachment link status is unavailable".to_owned(),
+            ))
+        })
+    }
+    fn attachment_download_available(&self) -> bool {
+        false
+    }
+    fn download_attachment_content<'a>(
+        &'a self,
+        _project_id: &'a str,
+        _link: &'a AttachmentLink,
+        _variant: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            Err(ProjectsError::Unavailable(
+                "attachment download is unavailable".to_owned(),
             ))
         })
     }
@@ -1880,6 +1931,195 @@ fn origin_of_base(base: &str) -> Option<String> {
         return None;
     }
     Some(format!("{scheme}://{authority}"))
+}
+
+pub fn attachment_download_name(filename: &str) -> Option<String> {
+    let name = filename.trim();
+    if name.is_empty()
+        || name.len() > 255
+        || matches!(name, "." | "..")
+        || name
+            .chars()
+            .any(|ch| ch == '/' || ch == '\\' || ch.is_control())
+    {
+        return None;
+    }
+    Some(name.to_owned())
+}
+
+fn one_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    let mut found = headers
+        .iter()
+        .filter(|(key, _)| key.eq_ignore_ascii_case(name));
+    match (found.next(), found.next()) {
+        (Some((_, value)), None) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+pub fn attachment_content_reply_ok(
+    headers: &[(String, String)],
+    body_len: usize,
+    media_type: &str,
+    expected: Option<usize>,
+    preview: bool,
+) -> bool {
+    if !(1..=10 * 1024 * 1024).contains(&body_len) {
+        return false;
+    }
+    if headers
+        .iter()
+        .any(|(key, _)| key.eq_ignore_ascii_case("content-encoding"))
+    {
+        return false;
+    }
+    let Some(content_type) = one_header(headers, "content-type") else {
+        return false;
+    };
+    if preview {
+        if content_type.is_empty() || content_type == "application/json" {
+            return false;
+        }
+    } else if content_type != media_type {
+        return false;
+    }
+    if let Some(length) = one_header(headers, "content-length") {
+        if length.parse::<usize>().ok() != Some(body_len) {
+            return false;
+        }
+    }
+    if !preview {
+        if let Some(want) = expected {
+            if body_len != want {
+                return false;
+            }
+        }
+    }
+    matches!(
+        one_header(headers, "cache-control"),
+        Some("no-store" | "private, no-store")
+    ) && one_header(headers, "x-content-type-options") == Some("nosniff")
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn save_attachment_wasm(
+    url: &str,
+    headers: &[(String, String)],
+    link: &AttachmentLink,
+    preview: bool,
+    name: &str,
+) -> Result<(), ProjectsError> {
+    use web_sys::wasm_bindgen::{JsCast, closure::Closure};
+    let unavailable = || {
+        ProjectsError::Unavailable("attachment download is unavailable".to_owned())
+    };
+    let window = web_sys::window().ok_or_else(unavailable)?;
+    let fields = web_sys::Headers::new().map_err(|_| unavailable())?;
+    for (key, value) in headers {
+        if !key.eq_ignore_ascii_case("cookie")
+            && !key.eq_ignore_ascii_case("content-type")
+            && !key.eq_ignore_ascii_case("content-length")
+            && !key.eq_ignore_ascii_case("idempotency-key")
+        {
+            fields.set(key, value).map_err(|_| unavailable())?;
+        }
+    }
+    let init = web_sys::RequestInit::new();
+    init.set_mode(web_sys::RequestMode::SameOrigin);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    init.set_redirect(web_sys::RequestRedirect::Error);
+    init.set_cache(web_sys::RequestCache::NoStore);
+    init.set_referrer("");
+    init.set_method("GET");
+    init.set_headers_headers(&fields);
+    let response = window
+        .fetch_with_str_and_init(url, &init)
+        .await
+        .map_err(|_| unavailable())?
+        .dyn_into::<web_sys::Response>()
+        .map_err(|_| unavailable())?;
+    if response.status() != 200 {
+        let text = response
+            .text()
+            .map_err(|_| unavailable())?
+            .await
+            .map_err(|_| unavailable())?
+            .as_string()
+            .unwrap_or_default();
+        return Err(map_status(response.status(), &text));
+    }
+    if response.redirected() {
+        return Err(unavailable());
+    }
+    let reply_headers = response.headers();
+    let field = |key: &str| reply_headers.get(key).ok().flatten();
+    if field("content-encoding").is_some()
+        || (preview
+            && field("content-type")
+                .is_none_or(|value| value.is_empty() || value == "application/json"))
+        || (!preview && field("content-type").as_deref() != Some(link.media_type.as_str()))
+        || !matches!(
+            field("cache-control").as_deref(),
+            Some("no-store" | "private, no-store")
+        )
+        || field("x-content-type-options").as_deref() != Some("nosniff")
+    {
+        return Err(unavailable());
+    }
+    let blob = response
+        .blob()
+        .map_err(|_| unavailable())?
+        .await
+        .map_err(|_| unavailable())?
+        .dyn_into::<web_sys::Blob>()
+        .map_err(|_| unavailable())?;
+    let size = blob.size() as usize;
+    let expected = if preview {
+        None
+    } else {
+        link.bytes.filter(|bytes| *bytes > 0).map(|bytes| bytes as usize)
+    };
+    if !(1..=10 * 1024 * 1024).contains(&size)
+        || expected.is_some_and(|want| size != want)
+        || field("content-length")
+            .is_some_and(|value| value.parse::<usize>().ok() != Some(size))
+    {
+        return Err(unavailable());
+    }
+    let handle = web_sys::Url::create_object_url_with_blob(&blob).map_err(|_| unavailable())?;
+    if preview {
+        let opened = window.open_with_url(&handle).map_err(|_| {
+            web_sys::Url::revoke_object_url(&handle);
+            unavailable()
+        })?;
+        if opened.is_none() {
+            web_sys::Url::revoke_object_url(&handle);
+            return Err(unavailable());
+        }
+    } else {
+        let anchor = window
+            .document()
+            .ok_or_else(unavailable)?
+            .create_element("a")
+            .map_err(|_| unavailable())?
+            .dyn_into::<web_sys::HtmlAnchorElement>()
+            .map_err(|_| unavailable())?;
+        anchor.set_download(name);
+        anchor.set_href(&handle);
+        anchor.click();
+    }
+    let release = handle.clone();
+    let revoke = Closure::once_into_js(move || {
+        web_sys::Url::revoke_object_url(&release);
+    });
+    if window
+        .set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), 1000)
+        .is_err()
+    {
+        web_sys::Url::revoke_object_url(&handle);
+        return Err(unavailable());
+    }
+    Ok(())
 }
 
 fn map_status(status: u16, body: &str) -> ProjectsError {
@@ -6635,6 +6875,112 @@ impl<T: Transport + Send + Sync> ProjectsPort for HttpProjectsPort<T> {
             attachment_link_status_of(&data, link_id)
         })
     }
+    fn attachment_download_available(&self) -> bool {
+        if self.slug.is_empty() || self.context.is_none() || self.context_user.is_none() {
+            return false;
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            true
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.upload_transport
+                .as_ref()
+                .is_some_and(|transport| transport.download_available())
+        }
+    }
+    fn download_attachment_content<'a>(
+        &'a self,
+        project_id: &'a str,
+        link: &'a AttachmentLink,
+        variant: &'a str,
+    ) -> Fut<'a, ()> {
+        Box::pin(async move {
+            let invalid = || {
+                ProjectsError::Invalid("Reload the attachment sets and try again.".to_owned())
+            };
+            if !bare_id(project_id)
+                || !bare_id(&link.id)
+                || !matches!(variant, "original" | "preview")
+            {
+                return Err(invalid());
+            }
+            let preview = variant == "preview";
+            if preview && !link.preview_available {
+                return Err(invalid());
+            }
+            let Some(name) = attachment_download_name(&link.filename) else {
+                return Err(invalid());
+            };
+            if !self.attachment_download_available() {
+                return Err(ProjectsError::Unavailable(
+                    "attachment download is unavailable".to_owned(),
+                ));
+            }
+            let suffix = format!(
+                "/{}/attachment-links/{}/content?variant={variant}",
+                escape(project_id),
+                escape(&link.id)
+            );
+            #[cfg(target_arch = "wasm32")]
+            {
+                return save_attachment_wasm(
+                    &self.url(&suffix),
+                    &self.send_headers(),
+                    link,
+                    preview,
+                    &name,
+                )
+                .await;
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let Some(transport) = self.upload_transport.as_ref() else {
+                    return Err(ProjectsError::Unavailable(
+                        "attachment download is unavailable".to_owned(),
+                    ));
+                };
+                let mut headers = self.send_headers();
+                headers.retain(|(name, _)| {
+                    !name.eq_ignore_ascii_case("content-type")
+                        && !name.eq_ignore_ascii_case("content-length")
+                        && !name.eq_ignore_ascii_case("idempotency-key")
+                });
+                let reply = transport
+                    .get_bytes(&self.url(&suffix), &headers)
+                    .map_err(ProjectsError::Unavailable)?;
+                if reply.status != 200 {
+                    return Err(map_status(
+                        reply.status,
+                        &String::from_utf8_lossy(&reply.body),
+                    ));
+                }
+                let expected = if preview {
+                    None
+                } else {
+                    link.bytes
+                        .filter(|bytes| *bytes > 0)
+                        .map(|bytes| bytes as usize)
+                };
+                if !attachment_content_reply_ok(
+                    &reply.headers,
+                    reply.body.len(),
+                    &link.media_type,
+                    expected,
+                    preview,
+                ) {
+                    return Err(ProjectsError::Unavailable(
+                        "attachment download is unavailable".to_owned(),
+                    ));
+                }
+                transport
+                    .save_bytes(&name, &reply.body)
+                    .map_err(ProjectsError::Unavailable)?;
+                Ok(())
+            }
+        })
+    }
 
     fn get_wbs<'a>(&'a self, project_id: &'a str) -> Fut<'a, Option<Wbs>> {
         Box::pin(async move {
@@ -6956,6 +7302,46 @@ mod tests {
                 status: self.status,
                 body: self.body.clone(),
             })
+        }
+        fn get_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+        ) -> Result<BinaryResponse, String> {
+            self.log
+                .lock()
+                .expect("log lock")
+                .push((url.to_owned(), headers.to_vec(), Vec::new()));
+            Ok(BinaryResponse {
+                status: self.status,
+                headers: vec![
+                    (
+                        "content-type".to_owned(),
+                        "application/pdf".to_owned(),
+                    ),
+                    (
+                        "content-length".to_owned(),
+                        self.body.len().to_string(),
+                    ),
+                    (
+                        "cache-control".to_owned(),
+                        "private, no-store".to_owned(),
+                    ),
+                    ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+                ],
+                body: self.body.as_bytes().to_vec(),
+            })
+        }
+        fn save_bytes(&self, name: &str, body: &[u8]) -> Result<(), String> {
+            self.log.lock().expect("log lock").push((
+                format!("save:{name}"),
+                Vec::new(),
+                body.to_vec(),
+            ));
+            Ok(())
+        }
+        fn download_available(&self) -> bool {
+            true
         }
     }
 
@@ -8041,6 +8427,224 @@ mod tests {
             ProjectsError::Unavailable("attachment upload is unavailable".to_owned())
         );
         assert!(log.lock().expect("log lock").is_empty());
+    }
+
+    fn download_link() -> AttachmentLink {
+        AttachmentLink {
+            id: "link-1".to_owned(),
+            source_id: Some("source-1".to_owned()),
+            filename: "report.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Some(9),
+            source_state: Some("available".to_owned()),
+            link_state: "bound".to_owned(),
+            caption: None,
+            preview_available: true,
+            created_at: 1,
+            expires_at: 2,
+            bound_at: Some(3),
+        }
+    }
+
+    fn download_port(bytes: BytesRec) -> HttpProjectsPort<Rec> {
+        let context =
+            Context::new("co1", "as1", 7, 3, Some("main".to_owned()), None).expect("context");
+        bytes_http(mk_rec(200, "{}"), bytes)
+            .with_context(context)
+            .with_context_user("user-1")
+    }
+
+    #[test]
+    fn download_attachment_fetches_scoped_url_and_saves_verified_bytes() {
+        let bytes = BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: "pdf-bytes".to_owned(),
+        };
+        let log = bytes.log.clone();
+        let port = download_port(bytes);
+        assert!(port.attachment_download_available());
+        run(port.download_attachment_content("project-1", &download_link(), "original"))
+            .expect("download");
+        let calls = log.lock().expect("log lock");
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/projects/project-1/attachment-links/link-1/content?variant=original"
+        );
+        assert!(calls[0].1.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("x-erpx-context-user") && value == "user-1"
+        }));
+        assert!(!calls[0]
+            .1
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("content-type")));
+        assert_eq!(calls[1].0, "save:report.pdf");
+        assert_eq!(calls[1].2, b"pdf-bytes".to_vec());
+    }
+
+    #[test]
+    fn download_attachment_preserves_denied_and_expired_responses() {
+        let denied = BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 403,
+            body: r#"{"error":{"code":"PROJECTS_FORBIDDEN","message":"No file access"}}"#
+                .to_owned(),
+        };
+        let err = run(
+            download_port(denied)
+                .download_attachment_content("project-1", &download_link(), "original"),
+        )
+        .expect_err("denied must fail");
+        assert_eq!(err, ProjectsError::Forbidden("No file access".to_owned()));
+        let expired = BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 404,
+            body: r#"{"error":{"code":"ATTACHMENT_LINK_NOT_FOUND","message":"Attachment link not found"}}"#
+                .to_owned(),
+        };
+        let err = run(
+            download_port(expired)
+                .download_attachment_content("project-1", &download_link(), "preview"),
+        )
+        .expect_err("expired must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("Attachment link not found".to_owned())
+        );
+    }
+
+    #[test]
+    fn download_attachment_fails_closed_without_context_or_transport() {
+        let bytes = BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: "pdf-bytes".to_owned(),
+        };
+        let log = bytes.log.clone();
+        let no_context = bytes_http(mk_rec(200, "{}"), bytes);
+        assert!(!no_context.attachment_download_available());
+        let err = run(
+            no_context.download_attachment_content("project-1", &download_link(), "original"),
+        )
+        .expect_err("missing context must fail");
+        assert_eq!(
+            err,
+            ProjectsError::Unavailable("attachment download is unavailable".to_owned())
+        );
+        assert!(log.lock().expect("log lock").is_empty());
+        let bad_name = {
+            let mut link = download_link();
+            link.filename = "../report.pdf".to_owned();
+            link
+        };
+        let bad_variant_port = download_port(BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: "pdf-bytes".to_owned(),
+        });
+        assert!(run(bad_variant_port.download_attachment_content(
+            "project-1",
+            &bad_name,
+            "original"
+        ))
+        .is_err());
+        let variant_port = download_port(BytesRec {
+            log: Arc::new(Mutex::new(Vec::new())),
+            status: 200,
+            body: "pdf-bytes".to_owned(),
+        });
+        assert!(run(variant_port.download_attachment_content(
+            "project-1",
+            &download_link(),
+            "other"
+        ))
+        .is_err());
+    }
+
+    #[test]
+    fn attachment_content_reply_requires_exact_headers_and_length() {
+        let good = vec![
+            ("content-type".to_owned(), "application/pdf".to_owned()),
+            ("content-length".to_owned(), "9".to_owned()),
+            ("cache-control".to_owned(), "private, no-store".to_owned()),
+            ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+        ];
+        assert!(attachment_content_reply_ok(
+            &good,
+            9,
+            "application/pdf",
+            Some(9),
+            false
+        ));
+        let preview_good = vec![
+            ("content-type".to_owned(), "application/pdf".to_owned()),
+            ("content-length".to_owned(), "4".to_owned()),
+            ("cache-control".to_owned(), "private, no-store".to_owned()),
+            ("x-content-type-options".to_owned(), "nosniff".to_owned()),
+        ];
+        assert!(attachment_content_reply_ok(
+            &preview_good,
+            4,
+            "application/pdf",
+            None,
+            true
+        ));
+        assert!(!attachment_content_reply_ok(
+            &good,
+            4,
+            "application/pdf",
+            None,
+            true
+        ));
+        let mut bad = good.clone();
+        bad[0].1 = "text/html".to_owned();
+        assert!(!attachment_content_reply_ok(
+            &bad,
+            9,
+            "application/pdf",
+            Some(9),
+            false
+        ));
+        let mut bad = good.clone();
+        bad[1].1 = "8".to_owned();
+        assert!(!attachment_content_reply_ok(
+            &bad,
+            9,
+            "application/pdf",
+            Some(9),
+            false
+        ));
+        assert!(!attachment_content_reply_ok(
+            &good,
+            8,
+            "application/pdf",
+            Some(9),
+            false
+        ));
+        assert!(!attachment_content_reply_ok(
+            &good,
+            0,
+            "application/pdf",
+            Some(9),
+            false
+        ));
+        let mut bad = good.clone();
+        bad[2].1 = "public".to_owned();
+        assert!(!attachment_content_reply_ok(
+            &bad,
+            9,
+            "application/pdf",
+            Some(9),
+            false
+        ));
+        assert_eq!(
+            attachment_download_name("report.pdf").as_deref(),
+            Some("report.pdf")
+        );
+        assert_eq!(attachment_download_name("../report.pdf"), None);
+        assert_eq!(attachment_download_name("a/b.pdf"), None);
+        assert_eq!(attachment_download_name(""), None);
     }
 
     #[test]

@@ -1369,6 +1369,35 @@ pub fn revise_work_log_draft(
     })
 }
 
+pub fn own_work_log_for_date<'a>(logs: &'a [WorkLog], work_date: &str) -> Option<&'a WorkLog> {
+    let want = work_day(work_date)?;
+    logs.iter()
+        .find(|log| log.is_actor && log.work_date == want)
+}
+
+pub fn work_log_date_blocked(logs: &[WorkLog], work_date: &str) -> bool {
+    own_work_log_for_date(logs, work_date).is_some_and(|log| log.state != "rejected")
+}
+
+pub fn save_or_revise_work_log_draft(
+    project_id: &str,
+    logs: &[WorkLog],
+    work_date: &str,
+    minutes_text: &str,
+    key: &str,
+) -> Result<(SaveWorkLog, Option<WorkLog>), String> {
+    match own_work_log_for_date(logs, work_date) {
+        Some(log) if log.state != "rejected" => {
+            Err("This project already has a time entry for that date.".to_owned())
+        }
+        Some(log) => revise_work_log_draft(project_id, log, minutes_text, key)
+            .map(|draft| (draft, Some(log.clone()))),
+        None => {
+            save_work_log_draft(project_id, work_date, minutes_text, key).map(|draft| (draft, None))
+        },
+    }
+}
+
 pub fn decide_key(nonce: &str, expected_version: i64) -> String {
     format!("proj-time-decide-{nonce}-v{expected_version}")
 }
@@ -2090,6 +2119,85 @@ pub fn decide_handoff_draft(
         reason: reason.to_owned(),
         key: key.to_owned(),
     })
+}
+
+pub fn handoff_decide_readback_line(
+    project_id: &str,
+    before: &HandoffView,
+    draft: &DecideHandoff,
+    receipt: &crate::port::HandoffReceipt,
+    found: &HandoffView,
+    reread_project: Option<&Project>,
+) -> Option<String> {
+    let (want_status, want_project_state) = match draft.action.as_str() {
+        "accept-handoff" => ("accepted", "completed"),
+        "reject-handoff" => ("rejected", "active"),
+        "cancel-handoff" => ("cancelled", "active"),
+        "reopen" => ("accepted", "active"),
+        _ => return None,
+    };
+    if !scope_ok(project_id, &before.project_id)
+        || draft.project_id != project_id
+        || found.project_id != project_id
+        || receipt.id != project_id
+        || draft.handoff_id != before.id
+        || found.id != before.id
+        || receipt.handoff_id != before.id
+        || draft.handoff_version != before.version
+        || receipt.version != draft.expected_version.checked_add(1)?
+        || receipt.state != want_project_state
+        || receipt.snapshot_sha256 != before.snapshot_sha256
+        || found.snapshot_sha256 != before.snapshot_sha256
+        || found.recipient_id != before.recipient_id
+        || found.prepared_by != before.prepared_by
+        || found.evidence != before.evidence
+        || found.source_project_version != before.source_project_version
+        || found.prepared_at != before.prepared_at
+    {
+        return None;
+    }
+    let reread = reread_project?;
+    if reread.id != project_id || reread.version != receipt.version || reread.state != receipt.state {
+        return None;
+    }
+    if draft.action == "reopen" {
+        if before.status != "accepted"
+            || found.status != want_status
+            || found.version != before.version
+            || found.decided_by.is_empty()
+            || found.decided_at.is_none()
+            || found.decided_by != before.decided_by
+            || found.decided_at != before.decided_at
+            || found.decision_reason != before.decision_reason
+        {
+            return None;
+        }
+    } else {
+        if before.status != "pending"
+            || found.status != want_status
+            || found.version != before.version.checked_add(1)?
+            || found.decided_at.is_none()
+            || js_trim(&found.decision_reason) != js_trim(&draft.reason)
+            || js_trim(&found.decision_reason).is_empty()
+        {
+            return None;
+        }
+        let want_decider = if draft.action == "cancel-handoff" {
+            &before.prepared_by
+        } else {
+            &before.recipient_id
+        };
+        if &found.decided_by != want_decider {
+            return None;
+        }
+    }
+    Some(format!(
+        "Recorded handoff decision for project {project_id}: handoff {handoff_id} is {status}, project is {state} (version {version}).",
+        handoff_id = found.id,
+        status = found.status,
+        state = receipt.state,
+        version = receipt.version,
+    ))
 }
 
 pub fn project_task_state_label(state: &str) -> &'static str {
@@ -4000,6 +4108,72 @@ pub fn graph_scoped(graph: &ProjectGraph, project_id: &str) -> bool {
             .all(|package| package.milestone.project_id == project_id)
 }
 
+pub fn graph_package_href(
+    slug: &str,
+    graph: &ProjectGraph,
+    project_id: &str,
+    milestone_id: &str,
+) -> Option<String> {
+    if !graph_scoped(graph, project_id)
+        || !graph
+            .packages
+            .iter()
+            .any(|package| package.milestone.id == milestone_id)
+    {
+        return None;
+    }
+    Some(record_link_href(&project_record_link(
+        slug,
+        project_id,
+        "structure",
+    )?))
+}
+
+pub fn graph_task_href(
+    slug: &str,
+    graph: &ProjectGraph,
+    project_id: &str,
+    task_id: &str,
+) -> Option<String> {
+    if !graph_scoped(graph, project_id) {
+        return None;
+    }
+    let rendered = graph
+        .packages
+        .iter()
+        .flat_map(|package| package.tasks.iter())
+        .chain(graph.unassigned_tasks.iter())
+        .any(|task| task.id == task_id);
+    if !rendered {
+        return None;
+    }
+    Some(record_link_href(&project_record_link(
+        slug,
+        project_id,
+        "tasks",
+    )?))
+}
+
+pub fn graph_actual_href(
+    slug: &str,
+    graph: &ProjectGraph,
+    project_id: &str,
+    actual_id: &str,
+) -> Option<String> {
+    if !graph_scoped(graph, project_id)
+        || !graph_visible_actuals(graph)
+            .iter()
+            .any(|actual| actual.id == actual_id)
+    {
+        return None;
+    }
+    Some(record_link_href(&project_record_link(
+        slug,
+        project_id,
+        "actuals",
+    )?))
+}
+
 pub fn assign_task_key(nonce: &str) -> String {
     format!("proj-structure-assign-{nonce}")
 }
@@ -5285,6 +5459,34 @@ pub fn prerequisite_seed(milestone: &Milestone, milestones: &[Milestone]) -> Vec
     seed
 }
 
+pub fn blocked_predecessor_rows(milestone: &Milestone, milestones: &[Milestone]) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for dependency_id in &milestone.depends_on_ids {
+        if dependency_id == &milestone.id
+            || rows.iter().any(|row: &Row| row.id == *dependency_id)
+        {
+            continue;
+        }
+        let Some(predecessor) = milestones.iter().find(|seen| {
+            seen.id == *dependency_id
+                && seen.project_id == milestone.project_id
+                && seen.state != "completed"
+                && milestone
+                    .blocked_by
+                    .iter()
+                    .any(|title| title == &seen.title)
+        }) else {
+            continue;
+        };
+        rows.push(Row {
+            id: predecessor.id.clone(),
+            title: predecessor.title.clone(),
+            sub: predecessor.state.clone(),
+        });
+    }
+    rows
+}
+
 fn ordinal_of(text: &str) -> Result<i64, String> {
     let ordinal: i64 = js_trim(text)
         .parse()
@@ -5876,7 +6078,7 @@ fn wbs_detail(wbs: &Wbs) -> Element {
     }
 }
 
-fn graph_detail(graph: &ProjectGraph) -> Element {
+fn graph_detail(slug: &str, graph: &ProjectGraph) -> Element {
     let totals = graph_totals_line(graph);
     let visible = graph_visible_actuals(graph);
     rsx! {
@@ -5892,7 +6094,14 @@ fn graph_detail(graph: &ProjectGraph) -> Element {
             for package in graph.packages.clone() {
                 div { class: "proj-row", key: "{package.milestone.id}",
                     span {
-                        span { class: "proj-row-title", "{package.wbs} {package.milestone.title}" }
+                        span { class: "proj-row-title",
+                            if let Some(href) = &graph_package_href(slug, graph, &graph.project.id, &package.milestone.id) {
+                                a { href: "{href}", "{package.wbs} {package.milestone.title}" }
+                            }
+                            if graph_package_href(slug, graph, &graph.project.id, &package.milestone.id).is_none() {
+                                "{package.wbs} {package.milestone.title}"
+                            }
+                        }
                         span { class: "proj-row-sub", "{wbs_milestone_sub(&package.milestone)}" }
                         if !package.milestone.depends_on.is_empty() {
                             span { class: "proj-row-sub", "Depends on {package.milestone.depends_on.join(\", \")}" }
@@ -5906,7 +6115,14 @@ fn graph_detail(graph: &ProjectGraph) -> Element {
                 for task in package.tasks.clone() {
                     div { class: "proj-row", key: "task-{task.id}",
                         span {
-                            span { class: "proj-row-title", "{task.title}" }
+                            span { class: "proj-row-title",
+                                if let Some(href) = &graph_task_href(slug, graph, &graph.project.id, &task.id) {
+                                    a { href: "{href}", "{task.title}" }
+                                }
+                                if graph_task_href(slug, graph, &graph.project.id, &task.id).is_none() {
+                                    "{task.title}"
+                                }
+                            }
                             span { class: "proj-row-sub", "{graph_task_row(&task).sub}" }
                         }
                     }
@@ -5919,7 +6135,14 @@ fn graph_detail(graph: &ProjectGraph) -> Element {
                 for task in graph.unassigned_tasks.clone() {
                     div { class: "proj-row", key: "unassigned-{task.id}",
                         span {
-                            span { class: "proj-row-title", "{task.title}" }
+                            span { class: "proj-row-title",
+                                if let Some(href) = &graph_task_href(slug, graph, &graph.project.id, &task.id) {
+                                    a { href: "{href}", "{task.title}" }
+                                }
+                                if graph_task_href(slug, graph, &graph.project.id, &task.id).is_none() {
+                                    "{task.title}"
+                                }
+                            }
                             span { class: "proj-row-sub", "{graph_task_row(&task).sub}" }
                         }
                     }
@@ -5932,7 +6155,14 @@ fn graph_detail(graph: &ProjectGraph) -> Element {
                 for actual in visible {
                     div { class: "proj-row", key: "actual-{actual.id}",
                         span {
-                            span { class: "proj-row-title", "{graph_actual_row(actual).title}" }
+                            span { class: "proj-row-title",
+                                if let Some(href) = &graph_actual_href(slug, graph, &graph.project.id, &actual.id) {
+                                    a { href: "{href}", "{graph_actual_row(actual).title}" }
+                                }
+                                if graph_actual_href(slug, graph, &graph.project.id, &actual.id).is_none() {
+                                    "{graph_actual_row(actual).title}"
+                                }
+                            }
                             span { class: "proj-row-sub", "{graph_actual_row(actual).sub}" }
                         }
                     }
@@ -7362,9 +7592,10 @@ fn WorkLogSavePanel(
     port: EditorPort,
     project_id: String,
     project_state: Option<String>,
+    logs: Vec<WorkLog>,
     on_saved: Callback<()>,
 ) -> Element {
-    WorkLogSave(port.0, project_id, project_state, on_saved)
+    WorkLogSave(port.0, project_id, project_state, logs, on_saved)
 }
 
 #[allow(non_snake_case)]
@@ -7372,11 +7603,13 @@ fn WorkLogSave(
     port: Arc<dyn ProjectsPort>,
     project_id: String,
     project_state: Option<String>,
+    logs: Vec<WorkLog>,
     on_saved: Callback<()>,
 ) -> Element {
     let mut work_date = use_signal(String::new);
     let mut minutes = use_signal(String::new);
     let mut intent = use_signal(|| None::<SaveWorkLog>);
+    let mut intent_prior = use_signal(|| None::<WorkLog>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
     let submit: Resource<Result<Option<(crate::port::WorkLogReceipt, Option<String>)>, ProjectsError>> =
@@ -7385,9 +7618,12 @@ fn WorkLogSave(
         async move {
             match intent.read().clone() {
                 Some(draft) => {
+                    let prior = intent_prior.read().clone();
                     let receipt = p.save_work_log(&draft).await?;
                     let readback = match p.list_work_logs(&draft.project_id).await {
-                        Ok(page) => work_log_save_readback_line(&draft, &receipt, None, &page),
+                        Ok(page) => {
+                            work_log_save_readback_line(&draft, &receipt, prior.as_ref(), &page)
+                        }
                         _ => None,
                     };
                     Ok(Some((receipt, readback)))
@@ -7415,6 +7651,7 @@ fn WorkLogSave(
     });
     let reload = Callback::new(move |_: ()| {
         intent.set(None);
+        intent_prior.set(None);
         validation.set(None);
         work_date.set(String::new());
         minutes.set(String::new());
@@ -7422,7 +7659,9 @@ fn WorkLogSave(
         s.restart();
         on_saved.call(());
     });
+    let date_blocked = work_log_date_blocked(&logs, &date_now);
     let draft_project = project_id.clone();
+    let draft_logs = logs.clone();
     rsx! {
         div { class: "proj-editor", aria_label: "Log time",
             h3 { class: "proj-h3", "Log time" }
@@ -7469,15 +7708,22 @@ fn WorkLogSave(
                 label { class: "proj-label", r#for: "log-new-minutes-{project_id}", "Minutes" }
                 input {
                     id: "log-new-minutes-{project_id}",
+                    r#type: "number",
+                    min: "1",
+                    max: "1440",
+                    step: "1",
                     class: "proj-input",
                     value: "{minutes_now}",
                     disabled: fields_blocked,
                     oninput: move |event| minutes.set(event.value()),
                 }
+                if date_blocked {
+                    p { class: "proj-muted", role: "status", "This project already has a time entry for that date." }
+                }
                 button {
                     class: "proj-btn",
                     type: "button",
-                    disabled: fields_blocked,
+                    disabled: fields_blocked || date_blocked,
                     onclick: move |_| {
                         if intent.read().is_some() {
                             let mut s = submit;
@@ -7487,15 +7733,17 @@ fn WorkLogSave(
                         match transition_nonce() {
                             Some(nonce) => {
                                 let key = work_log_key(&nonce);
-                                match save_work_log_draft(
+                                match save_or_revise_work_log_draft(
                                     &draft_project,
+                                    &draft_logs,
                                     &work_date.read().clone(),
                                     &minutes.read().clone(),
                                     &key,
                                 ) {
-                                    Ok(draft) => {
+                                    Ok((draft, prior)) => {
                                         validation.set(None);
                                         intent.set(Some(draft));
+                                        intent_prior.set(prior);
                                         let mut s = submit;
                                         s.restart();
                                     }
@@ -9821,20 +10069,47 @@ fn HandoffDecide(
     let mut intent = use_signal(|| None::<DecideHandoff>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let prior_handoff = handoff.clone();
+    let submit: Resource<Result<Option<(crate::port::HandoffReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let prior = prior_handoff.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.decide_handoff(&draft).await.map(Some),
+                Some(draft) => {
+                    let done = p.decide_handoff(&draft).await?;
+                    let found = p
+                        .list_handoffs(&draft.project_id)
+                        .await
+                        .ok()
+                        .and_then(|page| {
+                            page.items
+                                .iter()
+                                .find(|row| row.id == draft.handoff_id)
+                                .cloned()
+                        });
+                    let reread_project = p.get_project(&draft.project_id).await.ok().flatten();
+                    let line = found.as_ref().and_then(|row| {
+                        handoff_decide_readback_line(
+                            &draft.project_id,
+                            &prior,
+                            &draft,
+                            &done,
+                            row,
+                            reread_project.as_ref(),
+                        )
+                    });
+                    Ok(Some((done, line)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, line)))), Some(_)) => (Some(done.clone()), line.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -9869,6 +10144,9 @@ fn HandoffDecide(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Handoff updated" }
                     p { class: "proj-muted", "Handoff {done.handoff_id} moved the project to {done.state} (version {done.version}). Reload to review handoffs." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -11158,14 +11436,54 @@ fn AttachmentOpen(
         let mut r = status;
         r.restart();
     });
+    let mut download_intent = use_signal(|| None::<&'static str>);
+    let download_project = project_id.clone();
+    let download_link = link.clone();
+    let download = use_resource(move || {
+        let p = bound.read().clone();
+        let pid = download_project.clone();
+        let lnk = download_link.clone();
+        async move {
+            match download_intent.read().clone() {
+                Some(variant) => {
+                    let stamp = p.scope_stamp();
+                    let outcome = p
+                        .download_attachment_content(&pid, &lnk, variant)
+                        .await
+                        .map(Some);
+                    stamp_guard(&stamp, &bound.read().scope_stamp(), outcome)
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    let got_download = download.read();
+    let (downloaded, download_error) = match (
+        (*got_download).as_ref(),
+        download_intent.read().clone(),
+    ) {
+        (Some(Ok(Some(()))), Some(variant)) => (Some(variant), None),
+        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
+        _ => (None, None),
+    };
+    let downloading = download_intent.read().is_some()
+        && downloaded.is_none()
+        && download_error.is_none();
+    let retry_download = Callback::new(move |_: ()| {
+        download_intent.set(None);
+        let mut r = download;
+        r.restart();
+    });
+    let download_available = bound.read().attachment_download_available();
     let open_href = checked
         .as_ref()
-        .filter(|seen| link_download_ready(&link, seen, &set_id))
+        .filter(|seen| download_available && link_download_ready(&link, seen, &set_id))
         .and_then(|_| attachment_content_href(&holding_slug, &project_id, &link.id, "original"));
     let preview_href = checked
         .as_ref()
         .filter(|seen| {
-            link_download_ready(&link, seen, &set_id)
+            download_available
+                && link_download_ready(&link, seen, &set_id)
                 && seen.preview_available
                 && link.preview_available
         })
@@ -11191,11 +11509,35 @@ fn AttachmentOpen(
             }
             if let Some(seen) = &checked {
                 {link_status_detail(seen)}
-                if let Some(href) = &open_href {
-                    a { class: "proj-btn", href: "{href}", download: "{link.filename}", "Open original" }
+                if open_href.is_some() {
+                    button {
+                        class: "proj-btn",
+                        disabled: downloading,
+                        onclick: move |_| {
+                            download_intent.set(Some("original"));
+                            let mut r = download;
+                            r.restart();
+                        },
+                        if downloading && download_intent.read().as_deref() == Some("original") { "Downloading…" } else { "Open original" }
+                    }
                 }
-                if let Some(href) = &preview_href {
-                    a { class: "proj-btn", href: "{href}", target: "_blank", rel: "noopener noreferrer", "Preview file" }
+                if preview_href.is_some() {
+                    button {
+                        class: "proj-btn",
+                        disabled: downloading,
+                        onclick: move |_| {
+                            download_intent.set(Some("preview"));
+                            let mut r = download;
+                            r.restart();
+                        },
+                        if downloading && download_intent.read().as_deref() == Some("preview") { "Opening…" } else { "Preview file" }
+                    }
+                }
+                if let Some(error) = &download_error {
+                    {fail_block(error, retry_download)}
+                }
+                if let Some(variant) = downloaded {
+                    p { class: "proj-muted", role: "status", if variant == "preview" { "Preview opened." } else { "File downloaded." } }
                 }
                 p { class: "proj-muted", role: "status", "{link_open_hint(seen)}" }
             }
@@ -12707,6 +13049,10 @@ fn Actuals(
         Some(Ok(Some(project))) if record_ok => project.version,
         _ => 0,
     };
+    let log_items = match (*got_logs).as_ref() {
+        Some(Ok(page)) if show_logs => page.items.clone(),
+        _ => Vec::new(),
+    };
     rsx! {
         div {
             if record_fail_visible {
@@ -12723,6 +13069,7 @@ fn Actuals(
                 port: EditorPort(port.clone()),
                 project_id: project_id.clone(),
                 project_state: project_state.clone(),
+                logs: log_items.clone(),
                 on_saved: reload_actuals,
             }
             }
@@ -13977,6 +14324,7 @@ pub fn ProjectList(port: Arc<dyn ProjectsPort>, holding_slug: String) -> Element
                             GraphPanel {
                                 key: "graph-{holding_slug}-{id}-{port.scope_stamp()}",
                                 port: EditorPort(port.clone()),
+                                holding_slug: holding_slug.clone(),
                                 project_id: id.clone(),
                             }
                         }
@@ -14770,6 +15118,7 @@ pub fn ProjectGraphRecord(
             GraphPanel {
                 key: "graph-{holding_slug}-{project_id}-{port.scope_stamp()}",
                 port: EditorPort(port.clone()),
+                holding_slug: holding_slug.clone(),
                 project_id: project_id.clone(),
             }
         }
@@ -14777,12 +15126,12 @@ pub fn ProjectGraphRecord(
 }
 
 #[component]
-fn GraphPanel(port: EditorPort, project_id: String) -> Element {
-    Graph(port.0, project_id)
+fn GraphPanel(port: EditorPort, holding_slug: String, project_id: String) -> Element {
+    Graph(port.0, holding_slug, project_id)
 }
 
 #[allow(non_snake_case)]
-fn Graph(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
+fn Graph(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: String) -> Element {
     let mut bound = use_signal(|| port.clone());
     if bound.read().scope_stamp() != port.scope_stamp() {
         bound.set(port.clone());
@@ -14802,7 +15151,7 @@ fn Graph(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
         }
     });
     let got = record.read();
-    let graph_ok = matches!((*got).as_ref(), Some(Ok(Some(graph))) if graph.project.id == project_id && graph.packages.iter().all(|package| package.milestone.project_id == project_id));
+    let graph_ok = matches!((*got).as_ref(), Some(Ok(Some(graph))) if graph_scoped(graph, &project_id));
     let retry = Callback::new(move |_: ()| {
         let mut r = record;
         r.restart();
@@ -14814,7 +15163,7 @@ fn Graph(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                 View::Fail(error) => fail_block(error, retry),
                 View::Ready(Some(graph)) => rsx! {
                     if graph_ok {
-                        {graph_detail(graph)}
+                        {graph_detail(&holding_slug, graph)}
                     }
                     if !graph_ok {
                         {not_found("Project graph not found")}
@@ -16321,6 +16670,22 @@ fn Structure(port: Arc<dyn ProjectsPort>, project_id: String) -> Element {
                         Some(milestone) => rsx! {
                             div { key: "structure-{milestone.id}-v{milestone.version}-pv{project_version}",
                                 {milestone_detail(milestone)}
+                                if !blocked_predecessor_rows(milestone, &closure_milestones).is_empty() {
+                                    p { class: "proj-muted", role: "status", "Blocked until complete:" }
+                                    div { class: "proj-rows",
+                                        for predecessor in blocked_predecessor_rows(milestone, &closure_milestones) {
+                                            button {
+                                                key: "blocked-{predecessor.id}",
+                                                class: "proj-row",
+                                                onclick: move |_| picked.set(Some(predecessor.id.clone())),
+                                                span {
+                                                    span { class: "proj-row-title", "{predecessor.title}" }
+                                                    span { class: "proj-row-sub", "Open predecessor · {predecessor.sub}" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if record_fail_visible {
                                     if let Some(error) = &record_error {
                                         {fail_block(error, retry_record)}
@@ -16614,7 +16979,7 @@ fn Attachments(port: Arc<dyn ProjectsPort>, holding_slug: String, project_id: St
                                 div { class: "proj-rows",
                                     for link in set.links.clone() {
                                         AttachmentOpenPanel {
-                                            key: "attach-open-{set.id}-{project_id}-{link.id}-{link.link_state}-{link.source_state.as_deref().unwrap_or_default()}",
+                                            key: "attach-open-{set.id}-{project_id}-{link.id}-{link.link_state}-{link.source_state.as_deref().unwrap_or_default()}-{port.scope_stamp()}",
                                             port: EditorPort(port.clone()),
                                             holding_slug: holding_slug.clone(),
                                             project_id: project_id.clone(),
@@ -19748,6 +20113,89 @@ mod tests {
     }
 
     #[test]
+    fn graph_detail_hrefs_are_scoped_to_rendered_nodes() {
+        let mut milestone = mile("planned", 2);
+        milestone.project_id = "project-1".to_owned();
+        let graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: vec![GraphPackage {
+                milestone,
+                wbs: "1".to_owned(),
+                depth: 0,
+                tasks: vec![gtask("task-9", 1, None, None)],
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            }],
+            tasks: Vec::new(),
+            actuals: vec![
+                GraphActual {
+                    id: "actual-work".to_owned(),
+                    milestone_id: "milestone-1".to_owned(),
+                    source_kind: "work_log".to_owned(),
+                    source_id: "log-1".to_owned(),
+                    source_version: 1,
+                    minutes: Some(30),
+                    amount_minor: None,
+                    currency: None,
+                    user_id: None,
+                    current_source_version: 1,
+                    source_state: "submitted".to_owned(),
+                    journal_status: None,
+                    journal_id: None,
+                },
+                GraphActual {
+                    id: "actual-cost".to_owned(),
+                    milestone_id: "milestone-1".to_owned(),
+                    source_kind: "cost_allocation".to_owned(),
+                    source_id: "cost-1".to_owned(),
+                    source_version: 1,
+                    minutes: None,
+                    amount_minor: Some(100),
+                    currency: Some("THB".to_owned()),
+                    user_id: None,
+                    current_source_version: 1,
+                    source_state: "draft".to_owned(),
+                    journal_status: None,
+                    journal_id: None,
+                },
+            ],
+            edges: Vec::new(),
+            unassigned_tasks: vec![gtask("task-free", 1, None, None)],
+            can_read_costs: false,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            },
+        };
+        assert_eq!(
+            graph_package_href("acme", &graph, "project-1", "milestone-1").as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/structure")
+        );
+        assert_eq!(
+            graph_task_href("acme", &graph, "project-1", "task-9").as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/tasks")
+        );
+        assert_eq!(
+            graph_task_href("acme", &graph, "project-1", "task-free").as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/tasks")
+        );
+        assert_eq!(
+            graph_actual_href("acme", &graph, "project-1", "actual-work").as_deref(),
+            Some("/holdings/acme/projects-routines/projects/project-1/actuals")
+        );
+        assert_eq!(graph_actual_href("acme", &graph, "project-1", "actual-cost"), None);
+        assert_eq!(graph_package_href("acme", &graph, "project-1", "missing"), None);
+        assert_eq!(graph_task_href("acme", &graph, "project-1", "missing"), None);
+        assert_eq!(graph_actual_href("acme", &graph, "project-1", "missing"), None);
+        assert_eq!(graph_package_href("acme", &graph, "project-2", "milestone-1"), None);
+        assert_eq!(graph_task_href("acme", &graph, "project-2", "task-9"), None);
+        assert_eq!(graph_actual_href("acme", &graph, "project-2", "actual-work"), None);
+        assert_eq!(graph_package_href("", &graph, "project-1", "milestone-1"), None);
+        assert_eq!(graph_task_href("../x", &graph, "project-1", "task-9"), None);
+    }
+
+    #[test]
     fn structure_readbacks_confirm_only_recorded_assignments_and_links() {
         let graph = ProjectGraph {
             project: proj("active", 1),
@@ -20677,6 +21125,160 @@ mod tests {
     }
 
     #[test]
+    fn handoff_decide_readback_line_confirms_only_the_recorded_decision() {
+        let make_draft = |action: &str, expected_version: i64, handoff_version: i64| DecideHandoff {
+            project_id: "project-1".to_owned(),
+            handoff_id: "handoff-1".to_owned(),
+            handoff_version,
+            expected_version,
+            action: action.to_owned(),
+            reason: "Accepted after review.".to_owned(),
+            key: "key-1234".to_owned(),
+        };
+        let make_receipt = |state: &str, version: i64| crate::port::HandoffReceipt {
+            id: "project-1".to_owned(),
+            version,
+            state: state.to_owned(),
+            handoff_id: "handoff-1".to_owned(),
+            snapshot_sha256: "a".repeat(64),
+        };
+        let decided = |status: &str, decider: &str| {
+            let mut row = hoff("pending", false, true, false);
+            row.status = status.to_owned();
+            row.version = 2;
+            row.decided_by = decider.to_owned();
+            row.decided_at = Some(2);
+            row.decision_reason = "Accepted after review.".to_owned();
+            row
+        };
+        let before = hoff("pending", false, true, false);
+        let accept = make_draft("accept-handoff", 6, 1);
+        let accept_receipt = make_receipt("completed", 7);
+        let accepted = decided("accepted", "user-2");
+        let completed = proj("completed", 7);
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &accept, &accept_receipt, &accepted, Some(&completed)),
+            Some(
+                "Recorded handoff decision for project project-1: handoff handoff-1 is accepted, project is completed (version 7)."
+                    .to_owned()
+            )
+        );
+        let reject = make_draft("reject-handoff", 6, 1);
+        let reject_receipt = make_receipt("active", 7);
+        let rejected = decided("rejected", "user-2");
+        let active = proj("active", 7);
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &reject, &reject_receipt, &rejected, Some(&active)),
+            Some(
+                "Recorded handoff decision for project project-1: handoff handoff-1 is rejected, project is active (version 7)."
+                    .to_owned()
+            )
+        );
+        let preparer_before = hoff("pending", true, false, true);
+        let cancel = make_draft("cancel-handoff", 6, 1);
+        let cancelled = decided("cancelled", "user-1");
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &preparer_before, &cancel, &reject_receipt, &cancelled, Some(&active)),
+            Some(
+                "Recorded handoff decision for project project-1: handoff handoff-1 is cancelled, project is active (version 7)."
+                    .to_owned()
+            )
+        );
+        let mut reopen_before = hoff("accepted", false, true, false);
+        reopen_before.decided_by = "user-2".to_owned();
+        reopen_before.decided_at = Some(2);
+        reopen_before.decision_reason = "Accepted after review.".to_owned();
+        let reopen = make_draft("reopen", 7, 1);
+        let reopen_receipt = make_receipt("active", 8);
+        let reopened_project = proj("active", 8);
+        assert_eq!(
+            handoff_decide_readback_line(
+                "project-1",
+                &reopen_before,
+                &reopen,
+                &reopen_receipt,
+                &reopen_before,
+                Some(&reopened_project)
+            ),
+            Some(
+                "Recorded handoff decision for project project-1: handoff handoff-1 is accepted, project is active (version 8)."
+                    .to_owned()
+            )
+        );
+        let mut stale = accepted.clone();
+        stale.version = 1;
+        let mut moved = accepted.clone();
+        moved.status = "rejected".to_owned();
+        let mut foreign = accepted.clone();
+        foreign.id = "handoff-2".to_owned();
+        let mut foreign_project = accepted.clone();
+        foreign_project.project_id = "project-2".to_owned();
+        let mut changed_snapshot = accepted.clone();
+        changed_snapshot.snapshot_sha256 = "b".repeat(64);
+        let mut changed_recipient = accepted.clone();
+        changed_recipient.recipient_id = "user-3".to_owned();
+        let mut self_decided = accepted.clone();
+        self_decided.decided_by = "user-1".to_owned();
+        let mut undecided_at = accepted.clone();
+        undecided_at.decided_at = None;
+        let mut changed_reason = accepted.clone();
+        changed_reason.decision_reason = "Other reason.".to_owned();
+        let stale_receipt = make_receipt("completed", 6);
+        let moved_receipt = make_receipt("active", 7);
+        let stale_project = proj("completed", 6);
+        let moved_project = proj("active", 7);
+        let mut already_decided = before.clone();
+        already_decided.status = "accepted".to_owned();
+        let wrong_cancel = decided("cancelled", "user-2");
+        let mut reopen_bumped = reopen_before.clone();
+        reopen_bumped.version = 2;
+        let mut reopen_changed = reopen_before.clone();
+        reopen_changed.decision_reason = "Changed reason.".to_owned();
+        for found in [&stale, &moved, &foreign, &foreign_project, &changed_snapshot, &changed_recipient, &self_decided, &undecided_at, &changed_reason] {
+            assert_eq!(
+                handoff_decide_readback_line("project-1", &before, &accept, &accept_receipt, found, Some(&completed)),
+                None
+            );
+        }
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &accept, &stale_receipt, &accepted, Some(&completed)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &accept, &moved_receipt, &accepted, Some(&completed)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &accept, &accept_receipt, &accepted, None),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &accept, &accept_receipt, &accepted, Some(&stale_project)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &before, &accept, &accept_receipt, &accepted, Some(&moved_project)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &already_decided, &accept, &accept_receipt, &accepted, Some(&completed)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &preparer_before, &cancel, &reject_receipt, &wrong_cancel, Some(&active)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &reopen_before, &reopen, &reopen_receipt, &reopen_bumped, Some(&reopened_project)),
+            None
+        );
+        assert_eq!(
+            handoff_decide_readback_line("project-1", &reopen_before, &reopen, &reopen_receipt, &reopen_changed, Some(&reopened_project)),
+            None
+        );
+    }
+
+    #[test]
     fn handoff_prepare_readback_line_confirms_only_the_recorded_preparation() {
         let draft = PrepareHandoff {
             project_id: "project-1".to_owned(),
@@ -21493,6 +22095,48 @@ mod tests {
     }
 
     #[test]
+    fn blocked_predecessor_rows_open_only_incomplete_persisted_predecessors() {
+        let mut rows = vec![
+            mile("planned", 1),
+            mile("completed", 1),
+            mile("planned", 1),
+            mile("planned", 1),
+        ];
+        rows[0].id = "milestone-1".to_owned();
+        rows[0].title = "Foundation".to_owned();
+        rows[1].id = "milestone-2".to_owned();
+        rows[1].title = "Site prep".to_owned();
+        rows[2].id = "milestone-3".to_owned();
+        rows[2].title = "Survey".to_owned();
+        rows[3].id = "milestone-4".to_owned();
+        rows[3].title = "Foundation".to_owned();
+        rows[3].project_id = "project-2".to_owned();
+        let mut current = mile("planned", 2);
+        current.id = "milestone-5".to_owned();
+        current.title = "Frame".to_owned();
+        current.depends_on_ids = vec![
+            "milestone-2".to_owned(),
+            "milestone-1".to_owned(),
+            "milestone-4".to_owned(),
+            "milestone-9".to_owned(),
+            "milestone-5".to_owned(),
+            "milestone-1".to_owned(),
+        ];
+        current.blocked_by = vec!["Site prep".to_owned(), "Foundation".to_owned()];
+        let opened = blocked_predecessor_rows(&current, &rows);
+        assert_eq!(
+            opened.iter().map(|row| row.id.clone()).collect::<Vec<String>>(),
+            vec!["milestone-1".to_owned()]
+        );
+        assert_eq!(opened[0].title, "Foundation");
+        assert_eq!(opened[0].sub, "planned");
+        current.blocked_by = vec!["Survey".to_owned()];
+        assert!(blocked_predecessor_rows(&current, &rows).is_empty());
+        current.blocked_by = Vec::new();
+        assert!(blocked_predecessor_rows(&current, &rows).is_empty());
+    }
+
+    #[test]
     fn wbs_drafts_build_placement_or_reject_locally() {
         let key = create_key("0123456789abcdef0123456789abcdef");
         let (draft, placement) = create_wbs_draft(
@@ -22300,6 +22944,44 @@ mod tests {
             save_work_log_draft("", "2026-01-14", "480", &key).expect_err("missing project"),
             "Reload the project and try again."
         );
+    }
+
+    #[test]
+    fn save_or_revise_work_log_draft_follows_own_same_date_entry() {
+        let key = work_log_key("0123456789abcdef0123456789abcdef");
+        let fresh = save_or_revise_work_log_draft("project-1", &[], "2026-01-14", "480", &key)
+            .expect("fresh draft");
+        assert_eq!(fresh.0.expected_id, None);
+        assert_eq!(fresh.0.expected_version, None);
+        assert_eq!(fresh.1, None);
+        let rejected = log("rejected", 2, true, false);
+        let revised = save_or_revise_work_log_draft(
+            "project-1",
+            &[rejected.clone()],
+            "2026-01-14",
+            "360",
+            &key,
+        )
+        .expect("revise draft");
+        assert_eq!(revised.0.expected_id.as_deref(), Some("log-1"));
+        assert_eq!(revised.0.expected_version, Some(2));
+        assert_eq!(revised.0.work_date, "2026-01-14");
+        assert_eq!(revised.0.minutes, 360);
+        assert_eq!(revised.1.as_ref().map(|prior| prior.id.as_str()), Some("log-1"));
+        assert_eq!(revised.1.as_ref().map(|prior| prior.version), Some(2));
+        for state in ["submitted", "approved"] {
+            let existing = log(state, 1, true, false);
+            assert!(work_log_date_blocked(&[existing.clone()], "2026-01-14"));
+            assert_eq!(
+                save_or_revise_work_log_draft("project-1", &[existing], "2026-01-14", "360", &key)
+                    .expect_err("duplicate date"),
+                "This project already has a time entry for that date."
+            );
+        }
+        let foreign = log("submitted", 1, false, true);
+        assert!(!work_log_date_blocked(&[foreign], "2026-01-14"));
+        assert!(!work_log_date_blocked(&[rejected], "2026-01-14"));
+        assert!(!work_log_date_blocked(&[], "2026-02-30"));
     }
 
     #[test]
