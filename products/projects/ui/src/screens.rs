@@ -17,7 +17,8 @@ use crate::port::{
     TaskCreationDepartmentOption, TaskCreationLevelOption, TaskCreationOptions,
     TaskCreationPersonOption, TaskCreationWorkspace,
     ProjectsPort, ReserveAttachmentFile, ReserveReceipt, ReviseMilestone, ReviseProjectTask,
-    RevokeProjectTaskDelegation, SaveProject, SaveReceipt, SaveWorkLog, TransitionMilestone,
+    RevokeProjectTaskDelegation, SaveProject, SaveReceipt, SaveWorkLog, StructureReceipt,
+    TransitionMilestone,
     TransitionProjectTask, UnassignTask, UpdateProjectTask, UploadStatus, Wbs, WorkLog,
     WorkLogPage, WorkerAccount,
     WorkerAccountsPage, WorkerPeoplePage, WorkerPersonOption, WorkerPlacement, WorkerProfile,
@@ -3274,6 +3275,125 @@ pub fn link_panel_visible(
     sources_ready: bool,
 ) -> bool {
     is_owner != Some(false) || linkable_len > 0 || !sources_ready
+}
+
+pub fn assigned_task_readback_line(
+    receipt: &StructureReceipt,
+    project_id: &str,
+    milestone_id: &str,
+    graph: &ProjectGraph,
+) -> Option<String> {
+    let task_id = receipt.task_id.as_deref()?;
+    let binding_version = receipt.binding_version?;
+    if project_id.is_empty()
+        || milestone_id.is_empty()
+        || task_id.is_empty()
+        || receipt.id != project_id
+        || receipt.status != "active"
+        || binding_version < 1
+        || receipt.actual_id.is_some()
+        || !graph_scoped(graph, project_id)
+        || !graph
+            .packages
+            .iter()
+            .any(|package| package.milestone.id == milestone_id)
+    {
+        return None;
+    }
+    let task = graph.tasks.iter().find(|found| found.id == task_id)?;
+    if task.milestone_id.as_deref() != Some(milestone_id)
+        || task.binding_version != Some(binding_version)
+    {
+        return None;
+    }
+    Some(format!(
+        "Recorded in the work breakdown: task {task_id} is assigned to {milestone_id}."
+    ))
+}
+
+pub fn unassigned_task_readback_line(
+    receipt: &StructureReceipt,
+    project_id: &str,
+    milestone_id: &str,
+    graph: &ProjectGraph,
+) -> Option<String> {
+    let task_id = receipt.task_id.as_deref()?;
+    if project_id.is_empty()
+        || milestone_id.is_empty()
+        || task_id.is_empty()
+        || receipt.id != project_id
+        || receipt.status != "active"
+        || receipt.binding_version != Some(0)
+        || receipt.actual_id.is_some()
+        || !graph_scoped(graph, project_id)
+        || !graph
+            .packages
+            .iter()
+            .any(|package| package.milestone.id == milestone_id)
+    {
+        return None;
+    }
+    let task = graph.tasks.iter().find(|found| found.id == task_id)?;
+    if task.milestone_id.is_some() || task.binding_version.is_some() {
+        return None;
+    }
+    Some(format!(
+        "Recorded in the work breakdown: task {task_id} is no longer assigned to {milestone_id}."
+    ))
+}
+
+pub fn linked_actual_readback_line(
+    receipt: &StructureReceipt,
+    project_id: &str,
+    milestone_id: &str,
+    source_kind: &str,
+    source_id: &str,
+    source_version: i64,
+    graph: &ProjectGraph,
+) -> Option<String> {
+    let actual_id = receipt.actual_id.as_deref()?;
+    if project_id.is_empty()
+        || milestone_id.is_empty()
+        || source_id.is_empty()
+        || source_version < 1
+        || actual_id.is_empty()
+        || !matches!(source_kind, "work_log" | "cost_allocation")
+        || receipt.id != project_id
+        || receipt.status != "active"
+        || receipt.task_id.is_some()
+        || receipt.binding_version.is_some()
+        || !graph_scoped(graph, project_id)
+        || !graph
+            .packages
+            .iter()
+            .any(|package| package.milestone.id == milestone_id)
+    {
+        return None;
+    }
+    let actual = graph.actuals.iter().find(|found| found.id == actual_id)?;
+    let kind_ok = match source_kind {
+        "work_log" => actual.minutes.is_some(),
+        "cost_allocation" => {
+            actual.journal_status.as_deref() == Some("posted")
+                && actual.amount_minor.is_some()
+                && actual.currency.is_some()
+        }
+        _ => false,
+    };
+    if actual.milestone_id != milestone_id
+        || actual.source_kind != source_kind
+        || actual.source_id != source_id
+        || actual.source_version != source_version
+        || actual.current_source_version != source_version
+        || actual.source_state != "approved"
+        || !kind_ok
+    {
+        return None;
+    }
+    Some(format!(
+        "Recorded in the work breakdown: {} {source_id} is linked to {milestone_id}.",
+        actual_label(source_kind)
+    ))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -8292,20 +8412,33 @@ fn TaskAssign(
     let mut intent = use_signal(|| None::<AssignTask>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(StructureReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.assign_task(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.assign_task(&draft).await?;
+                    let readback = match p.get_project_graph(&draft.project_id).await {
+                        Ok(Some(graph)) => assigned_task_readback_line(
+                            &receipt,
+                            &draft.project_id,
+                            &draft.milestone_id,
+                            &graph,
+                        ),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -8356,6 +8489,9 @@ fn TaskAssign(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Task assigned" }
                     p { class: "proj-muted", "Task {done.task_id.clone().unwrap_or_default()} is assigned to {milestone.title} (binding version {done.binding_version.unwrap_or_default()}, project version {done.version}). Reload to review the work breakdown." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -8489,20 +8625,35 @@ fn TaskUnassign(
     let mut intent = use_signal(|| None::<UnassignTask>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let milestone_id = milestone.id.clone();
+    let submit: Resource<Result<Option<(StructureReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
+        let milestone_id = milestone_id.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.unassign_task(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.unassign_task(&draft).await?;
+                    let readback = match p.get_project_graph(&draft.project_id).await {
+                        Ok(Some(graph)) => unassigned_task_readback_line(
+                            &receipt,
+                            &draft.project_id,
+                            &milestone_id,
+                            &graph,
+                        ),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -8553,6 +8704,9 @@ fn TaskUnassign(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Task unassigned" }
                     p { class: "proj-muted", "Task {done.task_id.clone().unwrap_or_default()} was removed from its work package (project version {done.version}). Reload to review the work breakdown." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -8686,20 +8840,36 @@ fn LinkActual(
     let mut intent = use_signal(|| None::<LinkActual>);
     let mut validation = use_signal(|| None::<String>);
     let submit_port = port.clone();
-    let submit = use_resource(move || {
+    let submit: Resource<Result<Option<(StructureReceipt, Option<String>)>, ProjectsError>> =
+        use_resource(move || {
         let p = submit_port.clone();
         async move {
             match intent.read().clone() {
-                Some(draft) => p.link_actual(&draft).await.map(Some),
+                Some(draft) => {
+                    let receipt = p.link_actual(&draft).await?;
+                    let readback = match p.get_project_graph(&draft.project_id).await {
+                        Ok(Some(graph)) => linked_actual_readback_line(
+                            &receipt,
+                            &draft.project_id,
+                            &draft.milestone_id,
+                            &draft.source_kind,
+                            &draft.source_id,
+                            draft.source_version,
+                            &graph,
+                        ),
+                        _ => None,
+                    };
+                    Ok(Some((receipt, readback)))
+                }
                 None => Ok(None),
             }
         }
     });
     let got_submit = submit.read();
-    let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(_)) => (Some(done.clone()), None),
-        (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
-        _ => (None, None),
+    let (receipt, readback, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
+        (Some(Ok(Some((done, latest)))), Some(_)) => (Some(done.clone()), latest.clone(), None),
+        (Some(Err(error)), Some(_)) => (None, None, Some(error.clone())),
+        _ => (None, None, None),
     };
     let submitting = intent.read().is_some() && (*got_submit).is_none();
     let held = intent.read().is_some();
@@ -8740,6 +8910,9 @@ fn LinkActual(
                 div { class: "proj-empty", role: "status",
                     p { class: "proj-empty-title", "Actual linked" }
                     p { class: "proj-muted", "Source {done.actual_id.clone().unwrap_or_default()} is linked to {milestone.title} (project version {done.version}). Reload to review the work breakdown." }
+                    if let Some(line) = &readback {
+                        p { class: "proj-muted", role: "status", "{line}" }
+                    }
                     button {
                         class: "proj-btn proj-btn-ghost",
                         onclick: move |_| reload.call(()),
@@ -16188,6 +16361,180 @@ mod tests {
         assert!(find_task_option(&unassign, "task-3").is_some());
         assert!(!graph_scoped(&graph, "project-2"));
         assert!(graph_scoped(&graph, "project-1"));
+    }
+
+    #[test]
+    fn structure_readbacks_confirm_only_recorded_assignments_and_links() {
+        let graph = ProjectGraph {
+            project: proj("active", 1),
+            packages: vec![GraphPackage {
+                milestone: mile("planned", 2),
+                wbs: "1".to_owned(),
+                depth: 0,
+                tasks: Vec::new(),
+                approved_minutes: 0,
+                cost_by_currency: Vec::new(),
+            }],
+            tasks: vec![
+                gtask("task-1", 2, Some("milestone-1"), Some(1)),
+                gtask("task-2", 1, None, None),
+            ],
+            actuals: vec![
+                GraphActual {
+                    id: "project-package-actual-key-1".to_owned(),
+                    milestone_id: "milestone-1".to_owned(),
+                    source_kind: "work_log".to_owned(),
+                    source_id: "log-1".to_owned(),
+                    source_version: 2,
+                    minutes: Some(480),
+                    amount_minor: None,
+                    currency: None,
+                    user_id: Some("user-2".to_owned()),
+                    current_source_version: 2,
+                    source_state: "approved".to_owned(),
+                    journal_status: None,
+                    journal_id: None,
+                },
+                GraphActual {
+                    id: "project-package-actual-key-2".to_owned(),
+                    milestone_id: "milestone-1".to_owned(),
+                    source_kind: "cost_allocation".to_owned(),
+                    source_id: "alloc-1".to_owned(),
+                    source_version: 1,
+                    minutes: None,
+                    amount_minor: Some(15000),
+                    currency: Some("THB".to_owned()),
+                    user_id: None,
+                    current_source_version: 1,
+                    source_state: "approved".to_owned(),
+                    journal_status: Some("posted".to_owned()),
+                    journal_id: Some("journal-1".to_owned()),
+                },
+            ],
+            edges: Vec::new(),
+            unassigned_tasks: Vec::new(),
+            can_read_costs: true,
+            is_project_owner: true,
+            totals: crate::port::GraphTotals {
+                approved_minutes: 480,
+                cost_by_currency: vec![("THB".to_owned(), 15000)],
+            },
+        };
+        let assigned = StructureReceipt {
+            id: "project-1".to_owned(),
+            version: 6,
+            status: "active".to_owned(),
+            task_id: Some("task-1".to_owned()),
+            binding_version: Some(1),
+            actual_id: None,
+        };
+        assert_eq!(
+            assigned_task_readback_line(&assigned, "project-1", "milestone-1", &graph).as_deref(),
+            Some("Recorded in the work breakdown: task task-1 is assigned to milestone-1.")
+        );
+        let mut stale_binding = assigned.clone();
+        stale_binding.binding_version = Some(2);
+        assert_eq!(
+            assigned_task_readback_line(&stale_binding, "project-1", "milestone-1", &graph),
+            None
+        );
+        let still_unassigned = StructureReceipt {
+            task_id: Some("task-2".to_owned()),
+            binding_version: Some(1),
+            ..assigned.clone()
+        };
+        assert_eq!(
+            assigned_task_readback_line(&still_unassigned, "project-1", "milestone-1", &graph),
+            None
+        );
+        let mut foreign = assigned.clone();
+        foreign.id = "project-2".to_owned();
+        assert_eq!(
+            assigned_task_readback_line(&foreign, "project-1", "milestone-1", &graph),
+            None
+        );
+        let unassigned = StructureReceipt {
+            task_id: Some("task-2".to_owned()),
+            binding_version: Some(0),
+            ..assigned.clone()
+        };
+        assert_eq!(
+            unassigned_task_readback_line(&unassigned, "project-1", "milestone-1", &graph)
+                .as_deref(),
+            Some(
+                "Recorded in the work breakdown: task task-2 is no longer assigned to milestone-1."
+            )
+        );
+        assert_eq!(
+            unassigned_task_readback_line(&assigned, "project-1", "milestone-1", &graph),
+            None
+        );
+        let linked_log = StructureReceipt {
+            task_id: None,
+            binding_version: None,
+            actual_id: Some("project-package-actual-key-1".to_owned()),
+            ..assigned.clone()
+        };
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_log,
+                "project-1",
+                "milestone-1",
+                "work_log",
+                "log-1",
+                2,
+                &graph,
+            )
+            .as_deref(),
+            Some("Recorded in the work breakdown: Work log log-1 is linked to milestone-1.")
+        );
+        let linked_cost = StructureReceipt {
+            actual_id: Some("project-package-actual-key-2".to_owned()),
+            ..linked_log.clone()
+        };
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_cost,
+                "project-1",
+                "milestone-1",
+                "cost_allocation",
+                "alloc-1",
+                1,
+                &graph,
+            )
+            .as_deref(),
+            Some(
+                "Recorded in the work breakdown: Cost allocation alloc-1 is linked to milestone-1."
+            )
+        );
+        assert_eq!(
+            linked_actual_readback_line(&linked_log, "project-1", "milestone-1", "work_log", "log-1", 1, &graph),
+            None
+        );
+        assert_eq!(
+            linked_actual_readback_line(&linked_log, "project-1", "milestone-2", "work_log", "log-1", 2, &graph),
+            None
+        );
+        let mut moved_graph = graph.clone();
+        moved_graph.actuals[0].source_state = "submitted".to_owned();
+        assert_eq!(
+            linked_actual_readback_line(&linked_log, "project-1", "milestone-1", "work_log", "log-1", 2, &moved_graph),
+            None
+        );
+        moved_graph.actuals[0].source_state = "approved".to_owned();
+        moved_graph.actuals[1].journal_status = Some("draft".to_owned());
+        assert_eq!(
+            linked_actual_readback_line(
+                &linked_cost,
+                "project-1",
+                "milestone-1",
+                "cost_allocation",
+                "alloc-1",
+                1,
+                &moved_graph,
+            ),
+            None
+        );
     }
 
     #[test]
