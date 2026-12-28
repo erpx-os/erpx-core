@@ -504,6 +504,26 @@ pub fn candidate_current(detail: &ApplicationDetail) -> bool {
     }
 }
 
+fn retention_current(retention: &str) -> bool {
+    let Some(days) = erpx_client::wire::booking::date_days(retention) else {
+        return false;
+    };
+    let Some(now) = erpx_client::now_ms() else {
+        return true;
+    };
+    days >= now.div_euclid(86_400_000)
+}
+
+fn retention_future(retention: &str) -> bool {
+    let Some(days) = erpx_client::wire::booking::date_days(retention) else {
+        return false;
+    };
+    let Some(now) = erpx_client::now_ms() else {
+        return true;
+    };
+    days > now.div_euclid(86_400_000)
+}
+
 pub fn review_purchase_ok(detail: &ApplicationDetail, action: ProposalAction) -> bool {
     (action == ProposalAction::Reject || candidate_current(detail))
         && purchase_ok(
@@ -1793,6 +1813,7 @@ pub fn candidate_draft_ok(
             .chars()
             .any(char::is_control)
         && date_ok(retention_until)
+        && retention_future(retention_until)
 }
 
 pub fn open_requisitions(workspace: &Workspace) -> Vec<&Requisition> {
@@ -1807,7 +1828,9 @@ pub fn active_candidates(workspace: &Workspace) -> Vec<&crate::port::Candidate> 
     workspace
         .candidates
         .iter()
-        .filter(|cand| cand.status == "active")
+        .filter(|cand| {
+            cand.status == "active" && cand.version >= 1 && retention_current(&cand.retention_until)
+        })
         .collect()
 }
 

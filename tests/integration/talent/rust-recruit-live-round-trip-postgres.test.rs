@@ -1674,5 +1674,165 @@ async fn recruit_live_stock_role_round_trip_and_denied_control() {
     .await;
 }
 
+#[tokio::test]
+async fn recruit_live_enforced_create_denied_without_package() {
+    assert_eq!(
+        std::env::var("ERPX_TALENT_PACKAGE_ENFORCEMENT").as_deref(),
+        Ok("enforced")
+    );
+    assert_eq!(
+        std::env::var("ERPX_ENVIRONMENT").as_deref(),
+        Ok("development")
+    );
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant(
+            &p,
+            2,
+            &[
+                "records.read",
+                "records.write",
+                "records.review",
+                "module.talent.read",
+                "legal.hold",
+                "legal.hold.release",
+                "people.manage",
+                "legal.destroy",
+            ],
+            4,
+        )
+        .await;
+        seed(&p).await;
+        let addr = serve(router(&p)).await;
+        let pool = p.system.holdings[0].raw();
+        let maker = p.maker_token.expose();
+
+        let denied_candidate = serde_json::json!({
+            "legalName": "Enforced Denied Candidate",
+            "email": "enforced-denied@example.test",
+            "consentEvidence": "Signed recruitment consent form",
+            "retentionUntil": "2027-01-01"
+        })
+        .to_string();
+        let mut ch = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-enforced-candidate"),
+        );
+        json_headers(&mut ch);
+        let (status, denied_candidate_body) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/candidates",
+            ch,
+            Some(denied_candidate),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_candidate_body}");
+        assert_eq!(
+            denied_candidate_body["error"]["code"], "PACKAGE_REQUIRED",
+            "{denied_candidate_body}"
+        );
+
+        let denied_application = serde_json::json!({
+            "requisitionId": "talent-req-1",
+            "requisitionVersion": 1,
+            "candidateId": "talent-candidate-1",
+            "ownerId": "fixture-a"
+        })
+        .to_string();
+        let mut ah = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-enforced-application"),
+        );
+        json_headers(&mut ah);
+        let (status, denied_application_body) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/applications",
+            ah,
+            Some(denied_application),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_application_body}");
+        assert_eq!(
+            denied_application_body["error"]["code"], "PACKAGE_REQUIRED",
+            "{denied_application_body}"
+        );
+
+        let denied_proposal = serde_json::json!({
+            "applicationId": "talent-application-1",
+            "applicationVersion": 1,
+            "recommendation": "hire",
+            "scoreBps": 8750,
+            "evidence": "Strong interview evidence"
+        })
+        .to_string();
+        let mut ph = hdrs(
+            &maker,
+            "finance-fixture-a",
+            "4",
+            Some("recruit-live-enforced-proposal"),
+        );
+        json_headers(&mut ph);
+        let (status, denied_proposal_body) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/talent/proposals",
+            ph,
+            Some(denied_proposal),
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_proposal_body}");
+        assert_eq!(
+            denied_proposal_body["error"]["code"], "PACKAGE_REQUIRED",
+            "{denied_proposal_body}"
+        );
+
+        let (status, denied_workspace_body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/talent/workspace",
+            hdrs(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_workspace_body}");
+        assert_eq!(
+            denied_workspace_body["error"]["code"], "PACKAGE_REQUIRED",
+            "{denied_workspace_body}"
+        );
+
+        let (status, denied_privacy_body) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/talent/candidates/talent-candidate-1/privacy",
+            hdrs_company(&maker, "finance-fixture-a", "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 403, "{denied_privacy_body}");
+        assert_eq!(
+            denied_privacy_body["error"]["code"], "PACKAGE_REQUIRED",
+            "{denied_privacy_body}"
+        );
+
+        let counts: (i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM talent_candidates WHERE email='enforced-denied@example.test'),\
+             (SELECT count(*)::bigint FROM talent_applications WHERE id='talent-application-recruit-live-enforced-application'),\
+             (SELECT count(*)::bigint FROM talent_proposals WHERE id='talent-proposal-recruit-live-enforced-proposal'),\
+             (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ('recruit-live-enforced-candidate','recruit-live-enforced-application','recruit-live-enforced-proposal'))",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(counts, (0, 0, 0, 0));
+    })
+    .await;
+}
+
 
 

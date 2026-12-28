@@ -1944,6 +1944,22 @@ fn create_gating_requires_write_and_new_work() {
     assert!(!application_create_ok(&workspace, "req2", "cand1", "user-1"));
     assert!(!application_create_ok(&workspace, "req1", "cand2", "user-1"));
     assert!(!application_create_ok(&workspace, "req1", "cand1", "gone"));
+    let mut expired_workspace = workspace_fixture();
+    expired_workspace.candidates[0].retention_until = "1970-01-01".to_owned();
+    assert!(!application_create_ok(
+        &expired_workspace,
+        "req1",
+        "cand1",
+        "user-1"
+    ));
+    let mut unversioned_workspace = workspace_fixture();
+    unversioned_workspace.candidates[0].version = 0;
+    assert!(!application_create_ok(
+        &unversioned_workspace,
+        "req1",
+        "cand1",
+        "user-1"
+    ));
     assert!(candidate_draft_ok(
         "Jane Doe",
         "jane@example.test",
@@ -1971,6 +1987,13 @@ fn create_gating_requires_write_and_new_work() {
         "",
         "Consented at the careers fair.",
         "2028-02-30"
+    ));
+    assert!(!candidate_draft_ok(
+        "Jane Doe",
+        "jane@example.test",
+        "",
+        "Consented at the careers fair.",
+        "1970-01-01"
     ));
 }
 
