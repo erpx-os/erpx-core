@@ -12,7 +12,7 @@ use crate::identity::{CustomerIdentity, CustomerIdentityFor};
 use crate::legal_portal::{
     LegalEnrollForm, LegalPortalHome, LegalPortalHomePreselected, LegalPortalPort,
 };
-use crate::notes::CustomerNotes;
+use crate::notes::{CustomerNotes, CustomerOrderNotes};
 use crate::portal_enroll::{PortalEnrollForm, PortalEnrollPort};
 use crate::public_route::PublicRoute;
 use crate::quick_access::{
@@ -1548,6 +1548,12 @@ fn doc_detail(
         }
         if thread_visible(doc) {
             DocSupportThreadsView { port: DocPort(port.clone()), doc: doc.clone() }
+        }
+        if order_tracking_href(doc).is_some() {
+            div { class: "cus-rows",
+                p { class: "cus-empty-title", "Order contact notes" }
+                { CustomerOrderNotes(port.clone(), doc.order_id.clone()) }
+            }
         }
         if supportable(doc) {
             DocEvidenceUploadView {

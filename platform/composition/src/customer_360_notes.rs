@@ -411,6 +411,15 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for NotesEffects<'_, C> {
                 let Some(row) = row else {
                     return Err(note_unavailable().into());
                 };
+                let note_order: Option<String> = row.try_get("order_id")?;
+                let order_branch: Option<String> = row.try_get("branch_id")?;
+                let order_department: Option<String> = row.try_get("department_id")?;
+                if note_order.is_some()
+                    && ((branch.is_some() && branch != order_branch.as_deref())
+                        || (department.is_some() && department != order_department.as_deref()))
+                {
+                    return Err(note_unavailable().into());
+                }
                 if row.try_get::<i64, _>("version")? != *expected_version
                     || row.try_get::<String, _>("status")? != "active"
                 {
@@ -751,8 +760,9 @@ impl<C: Clock + Send + Sync + 'static> CustomerNotesService<C> {
                         )
                         .await?;
                         for note in &mut view.notes {
-                            note.can_change =
-                                actor.can_create && same_or_manager(current, &note.created_by);
+                            note.can_change = note.status == "active"
+                                && actor.can_create
+                                && same_or_manager(current, &note.created_by);
                         }
                         Ok(view)
                     })

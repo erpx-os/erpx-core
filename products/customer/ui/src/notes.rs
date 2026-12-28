@@ -294,6 +294,33 @@ pub(crate) fn notes_view_of(data: &Value, customer_id: &str) -> Result<NotesView
     })
 }
 
+pub(crate) fn notes_view_for_order_of(
+    data: &Value,
+    order_id: &str,
+) -> Result<NotesView, CustomerError> {
+    if !valid_id(order_id) {
+        return Err(bad_view());
+    }
+    let customer_id = data
+        .get("customer")
+        .and_then(source_of)
+        .map(|source| source.id)
+        .ok_or_else(bad_view)?;
+    let view = notes_view_of(data, &customer_id)?;
+    match &view.order {
+        Some(order) if order.id == order_id && order.party_id == view.customer.id => {}
+        _ => return Err(bad_view()),
+    }
+    if view
+        .notes
+        .iter()
+        .any(|note| note.order_id.as_deref() != Some(order_id))
+    {
+        return Err(bad_view());
+    }
+    Ok(view)
+}
+
 pub(crate) fn note_result_of(data: &Value) -> Result<NoteResult, CustomerError> {
     let result = NoteResult {
         id: text_req(data, &["id"]).ok_or_else(bad_result)?,
@@ -942,14 +969,35 @@ fn local_change_view(
 
 #[allow(non_snake_case)]
 pub fn CustomerNotes(port: Arc<dyn CustomerPort>, customer_id: String) -> Element {
+    notes_body(port, Some(customer_id), None)
+}
+
+#[allow(non_snake_case)]
+pub fn CustomerOrderNotes(port: Arc<dyn CustomerPort>, order_id: String) -> Element {
+    notes_body(port, None, Some(order_id))
+}
+
+fn notes_body(
+    port: Arc<dyn CustomerPort>,
+    customer_id: Option<String>,
+    order_id: Option<String>,
+) -> Element {
     let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
-    let want = customer_id.clone();
+    let want_customer = customer_id.clone();
+    let want_order = order_id.clone();
     let load = use_resource(move || {
-        let want = want.clone();
+        let want_customer = want_customer.clone();
+        let want_order = want_order.clone();
         async move {
             let (p, stamp) = scope.read().clone();
             let org = p.active_organization();
-            let outcome = p.list_notes(&want).await;
+            let outcome = match (&want_order, &want_customer) {
+                (Some(order), None) => p.list_notes_for_order(order).await,
+                (None, Some(customer)) => p.list_notes(customer).await,
+                _ => Err(CustomerError::Invalid(
+                    "Choose exactly one order or customer source.".into(),
+                )),
+            };
             let outcome = if org_changed(&org, &p.active_organization()) {
                 Err(stale_org_error())
             } else {
@@ -1379,6 +1427,19 @@ mod tests {
         serde_json::json!({"data": view_json()}).to_string()
     }
 
+    fn order_view_json() -> Value {
+        let mut view = view_json();
+        view["order"] = serde_json::json!({
+            "id": "o1",
+            "partyId": "c1",
+            "partyName": "Acme",
+            "number": "SO-1",
+            "version": 7
+        });
+        view["notes"][0]["order_id"] = Value::String("o1".to_owned());
+        view
+    }
+
     fn sample_view() -> NotesView {
         notes_view_of(&view_json(), "c1").expect("fixture view")
     }
@@ -1589,6 +1650,67 @@ mod tests {
             header_value(&calls[0].2, "x-erpx-context-company"),
             Some("co1")
         );
+    }
+
+    #[test]
+    fn http_list_for_order_sends_scoped_get_and_parses() {
+        let rec = Rec::default();
+        rec.push(
+            200,
+            &serde_json::json!({"data": order_view_json()}).to_string(),
+        );
+        let view = run(port(rec.clone()).list_notes_for_order("o1")).expect("order notes read");
+        assert_eq!(view.order.as_ref().expect("order").id, "o1");
+        assert_eq!(view.notes.len(), 1);
+        assert_eq!(view.notes[0].order_id.as_deref(), Some("o1"));
+        assert_eq!(
+            view.create_source(),
+            (None, Some("o1".to_owned()), 7)
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://api.example.test/api/v1/holdings/acme/customer-notes?orderId=o1"
+        );
+        let rec = Rec::default();
+        assert!(run(port(rec.clone()).list_notes_for_order("")).is_err());
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn order_view_rejects_mismatched_order_and_note() {
+        assert!(notes_view_for_order_of(&order_view_json(), "o2").is_err());
+        assert!(notes_view_for_order_of(&view_json(), "o1").is_err());
+        let mut null_note = order_view_json();
+        null_note["notes"][0]["order_id"] = Value::Null;
+        assert!(notes_view_for_order_of(&null_note, "o1").is_err());
+        let mut other_note = order_view_json();
+        other_note["notes"][0]["order_id"] = Value::String("o2".to_owned());
+        assert!(notes_view_for_order_of(&other_note, "o1").is_err());
+    }
+
+    #[test]
+    fn http_order_create_posts_order_id_with_key() {
+        let rec = Rec::default();
+        rec.push(
+            200,
+            "{\"data\":{\"id\":\"contact-2\",\"version\":1,\"status\":\"active\"}}",
+        );
+        let mut input = create_input();
+        input.customer_id = None;
+        input.order_id = Some("o1".to_owned());
+        input.expected_version = 7;
+        let result = run(port(rec.clone()).create_note(&input, KEY)).expect("order create");
+        assert_eq!(result.id, "contact-2");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent json");
+        assert_eq!(sent["orderId"], "o1");
+        assert_eq!(sent.get("customerId"), None);
+        assert_eq!(sent["expectedVersion"], 7);
     }
 
     #[test]

@@ -34,7 +34,7 @@ use crate::identity::{
 use crate::legal_portal::{HttpLegalPortalPort, LegalPortalPort};
 use crate::notes::{
     NoteChangeInput, NoteCreateInput, NoteResult, NotesView, change_note_body, create_note_body,
-    note_result_of, notes_view_of,
+    note_result_of, notes_view_for_order_of, notes_view_of,
 };
 use crate::portal_enroll::{HttpPortalEnrollPort, PortalEnrollPort};
 use crate::quick_access::{QuickAccess, bad_quick, quick_access_of, save_body};
@@ -327,6 +327,14 @@ pub trait CustomerPort: Send + Sync {
     }
     fn list_notes<'a>(&'a self, customer_id: &'a str) -> Fut<'a, NotesView> {
         let _ = customer_id;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Contact notes are not available for this account.".into(),
+            ))
+        })
+    }
+    fn list_notes_for_order<'a>(&'a self, order_id: &'a str) -> Fut<'a, NotesView> {
+        let _ = order_id;
         Box::pin(async move {
             Err(CustomerError::Invalid(
                 "Contact notes are not available for this account.".into(),
@@ -640,6 +648,23 @@ impl<T: Transport> HttpCustomerPort<T> {
         self
     }
 
+}
+
+impl<T: Transport + Send + Sync> HttpCustomerPort<T> {
+    pub fn list_notes_for_order<'a>(&'a self, order_id: &'a str) -> Fut<'a, NotesView> {
+        Box::pin(async move {
+            self.check(order_id, "order id is required")?;
+            let stamp = self.capture_stamp();
+            let suffix = format!("/customer-notes?orderId={}", escape(order_id));
+            let reply = self.get(&suffix)?;
+            self.check_stamp(&stamp)?;
+            let data = data_of(&reply.body)?;
+            notes_view_for_order_of(&data, order_id)
+        })
+    }
+}
+
+impl<T: Transport> HttpCustomerPort<T> {
     pub fn with_context_user(self, user_id: impl Into<String>) -> Self {
         let user_id = user_id.into();
         let valid = !user_id.is_empty()
@@ -2165,6 +2190,10 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             let data = data_of(&reply.body)?;
             notes_view_of(&data, customer_id)
         })
+    }
+
+    fn list_notes_for_order<'a>(&'a self, order_id: &'a str) -> Fut<'a, NotesView> {
+        HttpCustomerPort::list_notes_for_order(self, order_id)
     }
 
     fn create_note<'a>(

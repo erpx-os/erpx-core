@@ -76,7 +76,8 @@ pub use legal_portal::{
     enroll_view_for, is_pinned, pinned_share_ids, valid_enroll_inputs, valid_share_id,
 };
 pub use notes::{
-    CustomerNotes, NoteChangeInput, NoteCreateInput, NoteHistory, NoteOrder, NoteResult, NoteRow,
+    CustomerNotes, CustomerOrderNotes, NoteChangeInput, NoteCreateInput, NoteHistory, NoteOrder,
+    NoteResult, NoteRow,
     NoteSource, NotesView, occurred_ms,
 };
 pub use port::{

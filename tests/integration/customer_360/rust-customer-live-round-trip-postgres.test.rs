@@ -5,8 +5,8 @@ use erpx_client::{Context, Transport, TransportResponse};
 use erpx_customer_360_server::public::customer_notes_http::{
     CustomerNotesHttpTarget, customer_notes_http_router,
 };
-use erpx_customer_product_ui::NoteCreateInput;
 use erpx_customer_product_ui::port::{CustomerError, CustomerPort, HttpCustomerPort};
+use erpx_customer_product_ui::{NoteChangeInput, NoteCreateInput};
 use erpx_platform_composition::customer_360::Customer360Configuration;
 use erpx_platform_composition::customer_360_notes::{CustomerNotesBackend, CustomerNotesService};
 use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
@@ -624,12 +624,41 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         .execute(p.system.holdings[0].raw())
         .await
         .unwrap();
+        for order_sql in [
+            "INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-live','company','company','sales','SO-LIVE-2045','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+            "INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-foreign','foreign','company','sales','SO-FOREIGN-2045','customer-foreign',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+            "INSERT INTO commerce_orders(id,company_id,branch_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-purchase','company','company','purchase','PO-LIVE-2045','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+        ] {
+            sqlx::query(order_sql)
+                .execute(p.system.holdings[0].raw())
+                .await
+                .unwrap();
+        }
         let addr = serve(router(&p)).await;
         let pool = p.system.holdings[0].raw();
         let port = dioxus_port(addr, hdrs(&p, "4", None)).with_context(fresh_context(&p).await);
 
         assert_eq!(
             port.list_notes("customer-foreign").await,
+            Err(CustomerError::NotFound)
+        );
+
+        let order_view = port
+            .list_notes_for_order("order-live")
+            .await
+            .expect("scoped order notes read");
+        assert_eq!(
+            order_view.order.as_ref().expect("order source").id,
+            "order-live"
+        );
+        assert_eq!(order_view.customer.id, "customer-live");
+        assert!(order_view.notes.is_empty());
+        assert_eq!(
+            port.list_notes_for_order("order-foreign").await,
+            Err(CustomerError::NotFound)
+        );
+        assert_eq!(
+            port.list_notes_for_order("order-purchase").await,
             Err(CustomerError::NotFound)
         );
 
@@ -681,6 +710,220 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         assert_eq!(after.history[0].version, 1);
         assert_eq!(after.history[0].reason, "Initial contact record");
 
+        let correct = NoteChangeInput {
+            id: created.id.clone(),
+            expected_version: 1,
+            action: "correct".to_owned(),
+            body: "Dioxus corrected note".to_owned(),
+            reason: "Dioxus correction reason".to_owned(),
+        };
+        let corrected = port
+            .change_note(&correct, "customer-live-dioxus-note-correct-1")
+            .await
+            .expect("composition note correct");
+        assert_eq!(corrected.id, created.id);
+        assert_eq!(corrected.version, 2);
+        assert_eq!(corrected.status, "active");
+
+        let after_correct = port
+            .list_notes("customer-live")
+            .await
+            .expect("composition notes reload after correct");
+        assert_eq!(after_correct.notes.len(), 1);
+        assert_eq!(after_correct.notes[0].id, created.id);
+        assert_eq!(after_correct.notes[0].body, "Dioxus corrected note");
+        assert_eq!(after_correct.notes[0].status, "active");
+        assert_eq!(after_correct.notes[0].version, 2);
+        assert!(after_correct.notes[0].can_change);
+        assert_eq!(after_correct.history.len(), 2);
+        assert!(
+            after_correct
+                .history
+                .iter()
+                .any(|row| row.action == "correct" && row.version == 2
+                    && row.body == "Dioxus corrected note"
+                    && row.reason == "Dioxus correction reason")
+        );
+
+        grant(
+            &p,
+            3,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "module.customer_360.read",
+            ],
+            5,
+        )
+        .await;
+        let port5 =
+            dioxus_port(addr, hdrs(&p, "5", None)).with_context(fresh_context(&p).await);
+        let denied_correct = NoteChangeInput {
+            id: created.id.clone(),
+            expected_version: 2,
+            action: "correct".to_owned(),
+            body: "Denied dioxus correction".to_owned(),
+            reason: "Denied dioxus correction reason".to_owned(),
+        };
+        assert_eq!(
+            port5.change_note(
+                &denied_correct,
+                "customer-live-dioxus-denied-correct-1"
+            )
+            .await,
+            Err(CustomerError::Unauthorized)
+        );
+        let denied_archive = NoteChangeInput {
+            id: created.id.clone(),
+            expected_version: 2,
+            action: "archive".to_owned(),
+            body: "Dioxus corrected note".to_owned(),
+            reason: "Denied dioxus archive reason".to_owned(),
+        };
+        assert_eq!(
+            port5.change_note(
+                &denied_archive,
+                "customer-live-dioxus-denied-archive-1"
+            )
+            .await,
+            Err(CustomerError::Unauthorized)
+        );
+        let denied_order_create = NoteCreateInput {
+            customer_id: None,
+            order_id: Some("order-live".to_owned()),
+            expected_version: 1,
+            channel: "phone".to_owned(),
+            occurred_at: 1_800_000_000_000,
+            body: "Denied dioxus order note".to_owned(),
+        };
+        assert_eq!(
+            port5.create_note(
+                &denied_order_create,
+                "customer-live-dioxus-denied-order-1"
+            )
+            .await,
+            Err(CustomerError::Unauthorized)
+        );
+        let order_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM customer_contact_notes WHERE order_id='order-live'),\
+             (SELECT count(*)::bigint FROM customer_contact_notes WHERE company_id='company')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(order_counts, (0, 1));
+        let unchanged: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT body,status,version::bigint,(SELECT count(*)::bigint FROM customer_contact_note_history WHERE note_id=$1) FROM customer_contact_notes WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&created.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            unchanged,
+            (
+                "Dioxus corrected note".to_owned(),
+                "active".to_owned(),
+                2,
+                2
+            )
+        );
+
+        grant(
+            &p,
+            4,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "commerce.sales",
+                "commerce.approve",
+                "module.customer_360.read",
+            ],
+            6,
+        )
+        .await;
+        let port6 =
+            dioxus_port(addr, hdrs(&p, "6", None)).with_context(fresh_context(&p).await);
+        let (status, both_read) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customer-notes?customerId=customer-live&orderId=order-live",
+            hdrs(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 422, "{both_read}");
+        assert_eq!(both_read["error"]["code"], "SOURCE_REQUIRED", "{both_read}");
+        let both_body = serde_json::json!({
+            "customerId": "customer-live",
+            "orderId": "order-live",
+            "expectedVersion": 1,
+            "channel": "phone",
+            "occurredAt": 1_800_000_000_000_i64,
+            "body": "Both source dioxus note"
+        })
+        .to_string();
+        let mut both_hdrs = hdrs(&p, "6", Some("customer-live-dioxus-both-source-1"));
+        both_hdrs.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, both_created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/customer-notes",
+            both_hdrs,
+            Some(both_body),
+        )
+        .await;
+        assert_eq!(status, 422, "{both_created}");
+        assert_eq!(
+            both_created["error"]["code"], "SOURCE_REQUIRED",
+            "{both_created}"
+        );
+        let order_counts: (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM customer_contact_notes WHERE order_id='order-live'),\
+             (SELECT count(*)::bigint FROM customer_contact_notes WHERE company_id='company')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(order_counts, (0, 1));
+        let archive = NoteChangeInput {
+            id: created.id.clone(),
+            expected_version: 2,
+            action: "archive".to_owned(),
+            body: "Dioxus corrected note".to_owned(),
+            reason: "Retire corrected dioxus note".to_owned(),
+        };
+        let archived = port6
+            .change_note(&archive, "customer-live-dioxus-note-archive-1")
+            .await
+            .expect("composition note archive");
+        assert_eq!(archived.id, created.id);
+        assert_eq!(archived.version, 3);
+        assert_eq!(archived.status, "archived");
+
+        let after_archive = port6
+            .list_notes("customer-live")
+            .await
+            .expect("composition notes reload after archive");
+        assert_eq!(after_archive.notes.len(), 1);
+        assert_eq!(after_archive.notes[0].id, created.id);
+        assert_eq!(after_archive.notes[0].body, "Dioxus corrected note");
+        assert_eq!(after_archive.notes[0].status, "archived");
+        assert_eq!(after_archive.notes[0].version, 3);
+        assert!(!after_archive.notes[0].can_change);
+        assert_eq!(after_archive.history.len(), 3);
+        assert!(
+            after_archive
+                .history
+                .iter()
+                .any(|row| row.action == "archive" && row.version == 3
+                    && row.reason == "Retire corrected dioxus note")
+        );
+
         let row: (String, String, i64, String, String, i64, Option<String>) = sqlx::query_as(
             "SELECT body,status,version,channel,customer_id,occurred_at,order_id FROM customer_contact_notes WHERE id=$1 AND company_id='company'",
         )
@@ -691,9 +934,9 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         assert_eq!(
             row,
             (
-                "Dioxus composition note".into(),
-                "active".into(),
-                1,
+                "Dioxus corrected note".into(),
+                "archived".into(),
+                3,
                 "phone".into(),
                 "customer-live".into(),
                 1_800_000_000_000,
@@ -707,7 +950,7 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         .fetch_one(pool)
         .await
         .unwrap();
-        assert_eq!(events, 1);
+        assert_eq!(events, 3);
         let party_version: i64 =
             sqlx::query_scalar("SELECT version::bigint FROM finance_parties WHERE id='customer-live'")
                 .fetch_one(pool)
@@ -726,7 +969,7 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
 
         grant(
             &p,
-            3,
+            5,
             &[
                 "finance.read",
                 "finance.approve",
@@ -734,11 +977,11 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
                 "commerce.read",
                 "module.customer_360.read",
             ],
-            5,
+            7,
         )
         .await;
         let port5 =
-            dioxus_port(addr, hdrs(&p, "5", None)).with_context(fresh_context(&p).await);
+            dioxus_port(addr, hdrs(&p, "7", None)).with_context(fresh_context(&p).await);
         let read_only = port5
             .list_notes("customer-live")
             .await
@@ -749,6 +992,299 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
             port5.create_note(&input, "customer-live-dioxus-denied-1").await,
             Err(CustomerError::Unauthorized)
         );
+
+        grant(
+            &p,
+            6,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "commerce.sales",
+                "commerce.approve",
+                "module.customer_360.read",
+            ],
+            8,
+        )
+        .await;
+        let port8 =
+            dioxus_port(addr, hdrs(&p, "8", None)).with_context(fresh_context(&p).await);
+        let order_note_input = NoteCreateInput {
+            customer_id: None,
+            order_id: Some("order-live".to_owned()),
+            expected_version: 1,
+            channel: "phone".to_owned(),
+            occurred_at: 1_800_000_000_000,
+            body: "Dioxus order note".to_owned(),
+        };
+        let order_note = port8
+            .create_note(&order_note_input, "customer-live-dioxus-order-note-1")
+            .await
+            .expect("composition order note create");
+        assert_eq!(order_note.id, "contact-customer-live-dioxus-order-note-1");
+        assert_eq!(order_note.version, 1);
+        assert_eq!(order_note.status, "active");
+        let order_after = port8
+            .list_notes_for_order("order-live")
+            .await
+            .expect("composition order notes reload");
+        assert_eq!(order_after.notes.len(), 1);
+        assert_eq!(order_after.notes[0].id, order_note.id);
+        assert_eq!(
+            order_after.notes[0].order_id.as_deref(),
+            Some("order-live")
+        );
+        assert!(order_after.notes[0].can_change);
+
+        sqlx::query(
+            "INSERT INTO organization_nodes(id,kind,slug,display_name,parent_id,company_id,branch_id,status) VALUES('branch-b','branch','branch-b','Branch B','company','company','branch-b','active') ON CONFLICT DO NOTHING",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut scoped_hdrs = hdrs(&p, "8", None);
+        scoped_hdrs.push((
+            "x-erpx-workspace-branch".to_owned(),
+            "branch-b".to_owned(),
+        ));
+        let fresh = fresh_context(&p).await;
+        let scoped_context = Context::new(
+            fresh.company(),
+            fresh.assignment(),
+            fresh.revision(),
+            fresh.assignment_version(),
+            Some("branch-b".to_owned()),
+            None,
+        )
+        .expect("scoped branch-b context");
+        let scoped = dioxus_port(addr, scoped_hdrs).with_context(scoped_context);
+        let scoped_correct = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 1,
+            action: "correct".to_owned(),
+            body: "Scoped dioxus correction".to_owned(),
+            reason: "Scoped dioxus correction reason".to_owned(),
+        };
+        assert_eq!(
+            scoped
+                .change_note(
+                    &scoped_correct,
+                    "customer-live-dioxus-scoped-order-correct-1"
+                )
+                .await,
+            Err(CustomerError::NotFound)
+        );
+        let scoped_archive = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 1,
+            action: "archive".to_owned(),
+            body: "Dioxus order note".to_owned(),
+            reason: "Scoped dioxus archive reason".to_owned(),
+        };
+        assert_eq!(
+            scoped
+                .change_note(
+                    &scoped_archive,
+                    "customer-live-dioxus-scoped-order-archive-1"
+                )
+                .await,
+            Err(CustomerError::NotFound)
+        );
+        let scoped_unchanged: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT body,status,version::bigint,(SELECT count(*)::bigint FROM customer_contact_note_history WHERE note_id=$1) FROM customer_contact_notes WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&order_note.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            scoped_unchanged,
+            ("Dioxus order note".to_owned(), "active".to_owned(), 1, 1)
+        );
+
+        let authorized_correct = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 1,
+            action: "correct".to_owned(),
+            body: "Dioxus order note corrected".to_owned(),
+            reason: "Authorized dioxus order correction".to_owned(),
+        };
+        let corrected = port8
+            .change_note(
+                &authorized_correct,
+                "customer-live-dioxus-order-note-correct-1",
+            )
+            .await
+            .expect("authorized order note correct");
+        assert_eq!(corrected.id, order_note.id);
+        assert_eq!(corrected.version, 2);
+        assert_eq!(corrected.status, "active");
+        let after_authorized: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT body,status,version::bigint,(SELECT count(*)::bigint FROM customer_contact_note_history WHERE note_id=$1) FROM customer_contact_notes WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&order_note.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after_authorized,
+            (
+                "Dioxus order note corrected".to_owned(),
+                "active".to_owned(),
+                2,
+                2
+            )
+        );
+        let scoped_stale_correct = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 1,
+            action: "correct".to_owned(),
+            body: "Scoped stale correction".to_owned(),
+            reason: "Scoped stale correction reason".to_owned(),
+        };
+        assert_eq!(
+            scoped
+                .change_note(
+                    &scoped_stale_correct,
+                    "customer-live-dioxus-scoped-order-correct-stale-1"
+                )
+                .await,
+            Err(CustomerError::NotFound)
+        );
+        let scoped_stale_archive = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 1,
+            action: "archive".to_owned(),
+            body: "Dioxus order note corrected".to_owned(),
+            reason: "Scoped stale archive reason".to_owned(),
+        };
+        assert_eq!(
+            scoped
+                .change_note(
+                    &scoped_stale_archive,
+                    "customer-live-dioxus-scoped-order-archive-stale-1"
+                )
+                .await,
+            Err(CustomerError::NotFound)
+        );
+        let inscope_stale = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 1,
+            action: "correct".to_owned(),
+            body: "Stale correction".to_owned(),
+            reason: "Stale correction reason".to_owned(),
+        };
+        assert!(matches!(
+            port8
+                .change_note(&inscope_stale, "customer-live-dioxus-order-note-stale-1")
+                .await,
+            Err(CustomerError::Conflict(_))
+        ));
+        let after_stale: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT body,status,version::bigint,(SELECT count(*)::bigint FROM customer_contact_note_history WHERE note_id=$1) FROM customer_contact_notes WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&order_note.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after_stale,
+            (
+                "Dioxus order note corrected".to_owned(),
+                "active".to_owned(),
+                2,
+                2
+            )
+        );
+        let authorized_archive = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 2,
+            action: "archive".to_owned(),
+            body: "Dioxus order note corrected".to_owned(),
+            reason: "Authorized dioxus order archive".to_owned(),
+        };
+        let archived_order = port8
+            .change_note(
+                &authorized_archive,
+                "customer-live-dioxus-order-note-archive-1",
+            )
+            .await
+            .expect("authorized order note archive");
+        assert_eq!(archived_order.version, 3);
+        assert_eq!(archived_order.status, "archived");
+        let scoped_archived_correct = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 3,
+            action: "correct".to_owned(),
+            body: "Scoped archived correction".to_owned(),
+            reason: "Scoped archived correction reason".to_owned(),
+        };
+        assert_eq!(
+            scoped
+                .change_note(
+                    &scoped_archived_correct,
+                    "customer-live-dioxus-scoped-order-correct-archived-1"
+                )
+                .await,
+            Err(CustomerError::NotFound)
+        );
+        let scoped_archived_archive = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 3,
+            action: "archive".to_owned(),
+            body: "Dioxus order note corrected".to_owned(),
+            reason: "Scoped archived archive reason".to_owned(),
+        };
+        assert_eq!(
+            scoped
+                .change_note(
+                    &scoped_archived_archive,
+                    "customer-live-dioxus-scoped-order-archive-archived-1"
+                )
+                .await,
+            Err(CustomerError::NotFound)
+        );
+        let inscope_archived = NoteChangeInput {
+            id: order_note.id.clone(),
+            expected_version: 3,
+            action: "correct".to_owned(),
+            body: "Archived correction".to_owned(),
+            reason: "Archived correction reason".to_owned(),
+        };
+        assert!(matches!(
+            port8
+                .change_note(
+                    &inscope_archived,
+                    "customer-live-dioxus-order-note-correct-archived-1"
+                )
+                .await,
+            Err(CustomerError::Conflict(_))
+        ));
+        let after_archived_scoped: (String, String, i64, i64) = sqlx::query_as(
+            "SELECT body,status,version::bigint,(SELECT count(*)::bigint FROM customer_contact_note_history WHERE note_id=$1) FROM customer_contact_notes WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&order_note.id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            after_archived_scoped,
+            (
+                "Dioxus order note corrected".to_owned(),
+                "archived".to_owned(),
+                3,
+                3
+            )
+        );
+        let archived_order_view = port8
+            .list_notes_for_order("order-live")
+            .await
+            .expect("archived order notes reload");
+        assert_eq!(archived_order_view.notes.len(), 1);
+        assert_eq!(archived_order_view.notes[0].status, "archived");
+        assert!(!archived_order_view.notes[0].can_change);
+
         let anonymous = dioxus_port(
             addr,
             vec![(
