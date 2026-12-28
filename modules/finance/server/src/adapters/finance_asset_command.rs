@@ -252,7 +252,23 @@ pub async fn create_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports).create_asset(actor, &validated, key).await
+    let mut result = service(ports).create_asset(actor, &validated, key).await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 /// Edit a draft asset. Retained order: purchase (accounting or
@@ -267,9 +283,23 @@ pub async fn edit_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports)
-        .edit_asset(actor, asset_id, &validated, key)
-        .await
+    let mut result = service(ports).edit_asset(actor, asset_id, &validated, key).await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 /// Cancel a draft asset. Retained order: purchase (accounting or
@@ -284,9 +314,25 @@ pub async fn cancel_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports)
+    let mut result = service(ports)
         .cancel_draft_asset(actor, asset_id, &validated, key)
-        .await
+        .await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 /// Activate (recognize) an asset. Retained order: purchase (accounting
@@ -301,9 +347,25 @@ pub async fn activate_financial_asset(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports)
+    let mut result = service(ports)
         .activate_asset(actor, asset_id, &validated, key)
-        .await
+        .await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 /// Depreciate an active asset. Retained order: purchase (`finance.accounting`
@@ -351,9 +413,25 @@ pub async fn prepare_financial_asset_disposal(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports)
+    let mut result = service(ports)
         .prepare_asset_disposal(actor, asset_id, &validated, key)
-        .await
+        .await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 /// Decide a prepared disposal (`post` / `cancel`). Retained order:
@@ -369,9 +447,25 @@ pub async fn decide_financial_asset_disposal(
 ) -> Result<Value, BusinessError> {
     authorize_purchase(facts)?;
     let validated = input.into_validated()?;
-    service(ports)
+    let mut result = service(ports)
         .decide_asset_disposal(actor, disposal_id, action, &validated, key)
-        .await
+        .await?;
+    match result.as_object_mut() {
+        Some(object) => {
+            object.insert(
+                "companyId".to_owned(),
+                Value::String(actor.company_id.clone()),
+            );
+        }
+        None => {
+            return Err(BusinessError::new(
+                FailureKind::Unavailable,
+                ASSETS_ACCOUNTING_UNAVAILABLE_CODE,
+                ASSETS_ACCOUNTING_UNAVAILABLE_MESSAGE,
+            ));
+        }
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -471,5 +565,110 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(result["companyId"].as_str(), Some(actor.company_id.as_str()));
+    }
+
+    #[tokio::test]
+    async fn edit_cancel_activate_bind_actor_company() {
+        use crate::adapters::asset_accounting_memory::InMemoryAssetAccountingPorts;
+        use crate::domain::assets_accounting::{Asset, AssetAccount};
+
+        let memory = Arc::new(InMemoryAssetAccountingPorts::new());
+        for (id, category) in [
+            ("cost-acct", "asset"),
+            ("acc-acct", "asset"),
+            ("exp-acct", "expense"),
+            ("offset-acct", "liability"),
+        ] {
+            memory.add_account(AssetAccount {
+                id: id.to_owned(),
+                chart_id: "chart-1".to_owned(),
+                category: category.to_owned(),
+            });
+        }
+        let draft = |id: &str| Asset {
+            id: id.to_owned(),
+            company_id: "acme:co".to_owned(),
+            asset_number: "A-1".to_owned(),
+            name: "Pump".to_owned(),
+            account_id: "cost-acct".to_owned(),
+            depreciation_account_id: Some("acc-acct".to_owned()),
+            depreciation_expense_account_id: Some("exp-acct".to_owned()),
+            currency: "USD".to_owned(),
+            cost_minor: 120_000,
+            residual_minor: 0,
+            useful_life_months: 12,
+            in_service_date: "2026-01-15".to_owned(),
+            accumulated_depreciation_minor: 0,
+            activation_journal_id: None,
+            status: "draft".to_owned(),
+            created_by: "user-creator".to_owned(),
+            version: 1,
+        };
+        memory.add_asset(draft("asset-edit"));
+        memory.add_asset(draft("asset-cancel"));
+        memory.add_asset(draft("asset-live"));
+        let ports: Arc<dyn AssetAccountingPorts> = memory;
+        let creator = AssetAccountingActor::new("user-creator", "acme:co");
+        let reviewer = AssetAccountingActor::new("user-reviewer", "acme:co");
+        let facts = AssetCommandFacts {
+            purchased: true,
+            enforcement_disabled: false,
+        };
+        let edited = edit_financial_asset(
+            &ports,
+            &creator,
+            &facts,
+            "asset-edit",
+            "key-edit-company",
+            AssetEditInputMirror {
+                asset_number: "A-1".to_owned(),
+                name: "Pump edited".to_owned(),
+                account_id: "cost-acct".to_owned(),
+                depreciation_account_id: Some("acc-acct".to_owned()),
+                depreciation_expense_account_id: Some("exp-acct".to_owned()),
+                currency: None,
+                cost: "1200.00".to_owned(),
+                residual: None,
+                useful_life_months: 12,
+                in_service_date: "2026-01-15".to_owned(),
+                expected_version: 1,
+                reason: "correct the name".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(edited["companyId"].as_str(), Some("acme:co"));
+        let cancelled = cancel_financial_asset(
+            &ports,
+            &creator,
+            &facts,
+            "asset-cancel",
+            "key-cancel-company",
+            AssetCancelInput {
+                expected_version: 1,
+                reason: "created in error".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(cancelled["companyId"].as_str(), Some("acme:co"));
+        let activated = activate_financial_asset(
+            &ports,
+            &reviewer,
+            &facts,
+            "asset-live",
+            "key-activate-company",
+            AssetActivateInput {
+                expected_version: 1,
+                period_id: "period-1".to_owned(),
+                entry_date: "2026-01-15".to_owned(),
+                offset_account_id: "offset-acct".to_owned(),
+                evidence_ref: "invoice-42".to_owned(),
+                dimensions: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(activated["companyId"].as_str(), Some("acme:co"));
     }
 }

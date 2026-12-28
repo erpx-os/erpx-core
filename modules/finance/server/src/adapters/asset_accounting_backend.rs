@@ -157,27 +157,77 @@ async fn dispatch_asset_command(
         AccountingCommand::Create => {
             let mut input: AssetInput = parse(body)?;
             validate_asset_input(&mut input)?;
-            service.create_asset(actor, &input, key).await
+            let mut result = service.create_asset(actor, &input, key).await?;
+            match result.as_object_mut() {
+                Some(object) => {
+                    object.insert(
+                        "companyId".to_owned(),
+                        Value::String(actor.company_id.clone()),
+                    );
+                }
+                None => return Err(unavailable()),
+            }
+            Ok(result)
         }
         AccountingCommand::Edit(id) => {
             let mut input: AssetEditInput = parse(body)?;
             validate_asset_edit_input(&mut input)?;
-            service.edit_asset(actor, id, &input, key).await
+            let mut result = service.edit_asset(actor, id, &input, key).await?;
+            match result.as_object_mut() {
+                Some(object) => {
+                    object.insert(
+                        "companyId".to_owned(),
+                        Value::String(actor.company_id.clone()),
+                    );
+                }
+                None => return Err(unavailable()),
+            }
+            Ok(result)
         }
         AccountingCommand::Cancel(id) => {
             let input: AssetDecisionInput = parse(body)?;
             validate_decision_input(&input)?;
-            service.cancel_draft_asset(actor, id, &input, key).await
+            let mut result = service.cancel_draft_asset(actor, id, &input, key).await?;
+            match result.as_object_mut() {
+                Some(object) => {
+                    object.insert(
+                        "companyId".to_owned(),
+                        Value::String(actor.company_id.clone()),
+                    );
+                }
+                None => return Err(unavailable()),
+            }
+            Ok(result)
         }
         AccountingCommand::Recognize(id) => {
             let input: AssetActivationInput = parse(body)?;
             validate_activation_input(&input)?;
-            service.activate_asset(actor, id, &input, key).await
+            let mut result = service.activate_asset(actor, id, &input, key).await?;
+            match result.as_object_mut() {
+                Some(object) => {
+                    object.insert(
+                        "companyId".to_owned(),
+                        Value::String(actor.company_id.clone()),
+                    );
+                }
+                None => return Err(unavailable()),
+            }
+            Ok(result)
         }
         AccountingCommand::PrepareDisposal(id) => {
             let input: AssetDisposalInput = parse(body)?;
             validate_disposal_input(&input)?;
-            service.prepare_asset_disposal(actor, id, &input, key).await
+            let mut result = service.prepare_asset_disposal(actor, id, &input, key).await?;
+            match result.as_object_mut() {
+                Some(object) => {
+                    object.insert(
+                        "companyId".to_owned(),
+                        Value::String(actor.company_id.clone()),
+                    );
+                }
+                None => return Err(unavailable()),
+            }
+            Ok(result)
         }
         AccountingCommand::DecideDisposal {
             disposal_id,
@@ -651,7 +701,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             created,
-            json!({"id": "asset-key-000001", "status": "draft", "version": 1, "cost": "1200.00"})
+            json!({"id": "asset-key-000001", "status": "draft", "version": 1, "cost": "1200.00", "companyId": "acme:co"})
         );
         // Exact replay returns the stored result without a second asset.
         let replayed = call(
@@ -690,6 +740,7 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(edited["version"], json!(2));
+        assert_eq!(edited["companyId"], json!("acme:co"));
         let stale = call(
             &creator,
             &AccountingCommand::Edit("asset-key-000001".into()),
@@ -742,6 +793,7 @@ mod tests {
         assert_eq!(recognized["status"], json!("in_service"));
         assert_eq!(recognized["version"], json!(3));
         assert_eq!(recognized["journalId"], json!("journal-key-000006"));
+        assert_eq!(recognized["companyId"], json!("acme:co"));
 
         // Depreciation has no Assets-router command kind; the application
         // service is exercised directly (TS depreciateAsset).
@@ -818,6 +870,7 @@ mod tests {
         .unwrap();
         let disposal_id = prepared["id"].as_str().unwrap().to_owned();
         assert_eq!(prepared["status"], json!("draft"));
+        assert_eq!(prepared["companyId"], json!("acme:co"));
         let error = service
             .depreciate_asset(
                 &actor("user-creator"),
@@ -1016,6 +1069,7 @@ mod tests {
         .unwrap();
         assert_eq!(cancelled["status"], json!("retired"));
         assert_eq!(cancelled["cancelled"], json!(true));
+        assert_eq!(cancelled["companyId"], json!("acme:co"));
 
         // Recognized assets cannot be cancelled as drafts.
         memory.add_asset(seeded_asset("asset-live", "in_service", "user-creator", 3));

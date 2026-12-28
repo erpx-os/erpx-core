@@ -1089,6 +1089,22 @@ pub fn approve_blocker(view: &AssetDetailView) -> Option<String> {
     {
         return Some("A different reviewer must approve this retirement.".to_owned());
     }
+    if view.asset.cost_minor > 0 {
+        let linked_id = view.finance_asset_id.trim();
+        let disposal_visible = view.linked_finance.as_ref().is_some_and(|finance| {
+            finance.id == linked_id
+                && finance.status == "retired"
+                && finance.activation_journal_id.is_some()
+        });
+        let disposal_blocked =
+            linked_id.is_empty() || (view.linked_finance.is_some() && !disposal_visible);
+        if disposal_blocked {
+            return Some(
+                "Finance must post the linked asset disposal before physical retirement can be approved."
+                    .to_owned(),
+            );
+        }
+    }
     None
 }
 
