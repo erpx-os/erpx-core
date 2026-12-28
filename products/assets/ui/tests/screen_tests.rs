@@ -9749,6 +9749,37 @@ mod record_rendered {
     }
 
     #[test]
+    fn work_record_blocked_shows_blocked_reason_from_http_detail() {
+        let body = work_detail_body(1)
+            .replace(r#""status":"in_progress""#, r#""status":"blocked""#)
+            .replace(
+                r#""blocked_reason":null"#,
+                r#""blocked_reason":"Waiting on seal""#,
+            );
+        let rendered = render(work_record_root, props(http_port(200, &body), "w1"));
+        assert!(
+            rendered.has("Blocked: Waiting on seal"),
+            "{:?}",
+            rendered.texts
+        );
+        assert!(!rendered.has("Completion evidence:"), "{:?}", rendered.texts);
+    }
+
+    #[test]
+    fn work_record_resumed_keeps_blocker_reason_in_history_from_http_detail() {
+        let body = work_detail_body(1).replace(
+            r#"{"id":"e1","work_order_id":"w1","version":1,"action":"create","actor_id":"u1","reason":"Pump failed","status":"open","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735680000000}"#,
+            r#"{"id":"e1","work_order_id":"w1","version":1,"action":"create","actor_id":"u1","reason":"Pump failed","status":"open","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735680000000},{"id":"e2","work_order_id":"w1","version":2,"action":"block","actor_id":"u1","reason":"Waiting on seal","status":"blocked","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735680600000},{"id":"e3","work_order_id":"w1","version":3,"action":"resume","actor_id":"u1","reason":"Seal arrived","status":"in_progress","owner_id":"u1","scheduled_at":null,"downtime_started_at":null,"downtime_ended_at":null,"created_at":1735681200000}"#,
+        );
+        let rendered = render(work_record_root, props(http_port(200, &body), "w1"));
+        assert!(!rendered.has("Blocked:"), "{:?}", rendered.texts);
+        assert!(rendered.has("block \u{00b7} blocked"), "{:?}", rendered.texts);
+        assert!(rendered.has("Waiting on seal"), "{:?}", rendered.texts);
+        assert!(rendered.has("resume \u{00b7} in_progress"), "{:?}", rendered.texts);
+        assert!(rendered.has("Seal arrived"), "{:?}", rendered.texts);
+    }
+
+    #[test]
     fn plan_record_happy_shows_identity_and_visible_section() {
         let rendered = render(
             plan_record_root,

@@ -46,6 +46,39 @@ const OCCURRENCES_SQL: &str = "SELECT o.id,o.plan_id,o.plan_version,o.work_order
  JOIN maintenance_work_orders w ON w.id=o.work_order_id AND w.company_id=p.company_id \
  WHERE o.plan_id=$1 ORDER BY o.due_at DESC LIMIT $3";
 const CONSUMPTIONS_WORK_SCOPE_SQL: &str = "SELECT EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4))";
+const HISTORY_SQL: &str = "SELECT e.id,e.work_order_id,e.version,e.action,e.actor_id,e.reason,e.status,\
+ e.owner_id,e.scheduled_at,e.downtime_started_at,e.downtime_ended_at,e.created_at \
+ FROM maintenance_work_events e JOIN maintenance_work_orders w \
+ ON w.id=e.work_order_id AND w.company_id=$2 AND ($3::text IS NULL OR w.branch_id=$3) \
+ AND ($4::text IS NULL OR w.department_id=$4) \
+ WHERE e.work_order_id=$1 ORDER BY e.version LIMIT $5";
+const PLAN_HISTORY_SQL: &str = "SELECT e.id,e.plan_id,e.version,e.action,e.actor_id,e.reason,e.created_at \
+ FROM maintenance_preventive_events e JOIN maintenance_preventive_plans p \
+ ON p.id=e.plan_id AND p.company_id=$2 AND ($3::text IS NULL OR p.branch_id=$3) \
+ AND ($4::text IS NULL OR p.department_id=$4) \
+ WHERE e.plan_id=$1 ORDER BY e.version LIMIT $5";
+const WORK_DETAIL_SQL: &str = "SELECT w.id,w.company_id,w.branch_id,w.department_id,w.asset_id,w.title,w.priority,\
+                 w.status,w.owner_id,w.scheduled_at,w.downtime_started_at,w.downtime_ended_at,\
+                 w.blocked_reason,w.completion_evidence,w.resulting_condition,w.version,w.created_by,\
+                 w.created_at,w.updated_at,a.code asset_code,a.name asset_name \
+                 FROM maintenance_work_orders w \
+                 LEFT JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
+                 WHERE w.id=$1 AND w.company_id=$2 \
+                 AND ($3::text IS NULL OR w.branch_id=$3) AND ($4::text IS NULL OR w.department_id=$4)";
+const DOWNTIME_SQL: &str = "SELECT w.id,w.version::text version,w.status,w.title,a.code asset_code,a.name asset_name,\
+                 w.downtime_started_at::text downtime_started_at,w.downtime_ended_at::text downtime_ended_at \
+                 FROM maintenance_work_orders w \
+                 JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
+                 WHERE w.company_id=$1 AND ($2::text IS NULL OR w.branch_id=$2) \
+                 AND ($3::text IS NULL OR w.department_id=$3) \
+                 AND w.status IN ('completed','cancelled') \
+                 AND w.downtime_started_at IS NOT NULL AND w.downtime_ended_at IS NOT NULL \
+                 AND w.downtime_ended_at > w.downtime_started_at \
+                 AND w.downtime_started_at < $4 AND w.downtime_ended_at > $5 \
+                 AND ($6::text IS NULL OR position(lower($6::text) in lower(concat_ws(' ',w.title,a.code,a.name)))>0) \
+                 AND ($7::bigint IS NULL OR (w.downtime_ended_at,w.id)<($7::bigint,$8::text)) \
+                 AND ($9::text IS NULL OR w.id=$9::text) \
+                 ORDER BY w.downtime_ended_at DESC,w.id DESC LIMIT $10";
 
 fn read_limit(code: &'static str) -> BusinessError {
     BusinessError::new(
@@ -334,14 +367,7 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         Box::pin(async move {
             let (company, branch, department) = self.scope();
             let row = sqlx::query(
-                "SELECT w.id,w.company_id,w.branch_id,w.department_id,w.asset_id,w.title,w.priority,\
-                 w.status,w.owner_id,w.scheduled_at,w.downtime_started_at,w.downtime_ended_at,\
-                 w.blocked_reason,w.completion_evidence,w.resulting_condition,w.version,w.created_by,\
-                 w.created_at,w.updated_at,a.code asset_code,a.name asset_name \
-                 FROM maintenance_work_orders w \
-                 LEFT JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
-                 WHERE w.id=$1 AND w.company_id=$2 \
-                 AND ($3::text IS NULL OR w.branch_id=$3) AND ($4::text IS NULL OR w.department_id=$4)",
+                WORK_DETAIL_SQL,
             )
             .bind(id)
             .bind(&company)
@@ -358,15 +384,12 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         id: &'a str,
     ) -> MaintenanceReadFuture<'a, Vec<MaintenanceWorkEventRow>, Error> {
         Box::pin(async move {
-            let rows = sqlx::query(
-                "SELECT e.id,e.work_order_id,e.version,e.action,e.actor_id,e.reason,e.status,\
-                 e.owner_id,e.scheduled_at,e.downtime_started_at,e.downtime_ended_at,e.created_at \
-                 FROM maintenance_work_events e JOIN maintenance_work_orders w \
-                 ON w.id=e.work_order_id AND w.company_id=$2 \
-                 WHERE e.work_order_id=$1 ORDER BY e.version LIMIT $3",
-            )
+            let (company, branch, department) = self.scope();
+            let rows = sqlx::query(HISTORY_SQL)
             .bind(id)
-            .bind(self.scope().0)
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
             .bind(HISTORY_LIMIT + 1)
             .fetch_all(&mut *self.connection)
             .await?;
@@ -452,14 +475,12 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         id: &'a str,
     ) -> MaintenanceReadFuture<'a, Vec<MaintenancePlanEventRow>, Error> {
         Box::pin(async move {
-            let rows = sqlx::query(
-                "SELECT e.id,e.plan_id,e.version,e.action,e.actor_id,e.reason,e.created_at \
-                 FROM maintenance_preventive_events e JOIN maintenance_preventive_plans p \
-                 ON p.id=e.plan_id AND p.company_id=$2 WHERE e.plan_id=$1 \
-                 ORDER BY e.version LIMIT $3",
-            )
+            let (company, branch, department) = self.scope();
+            let rows = sqlx::query(PLAN_HISTORY_SQL)
             .bind(id)
-            .bind(self.scope().0)
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
             .bind(HISTORY_LIMIT + 1)
             .fetch_all(&mut *self.connection)
             .await?;
@@ -642,20 +663,7 @@ impl MaintenanceReadRepository for PgMaintenanceRead<'_> {
         Box::pin(async move {
             let (company, branch, department) = self.scope();
             let rows = sqlx::query(
-                "SELECT w.id,w.version::text version,w.status,w.title,a.code asset_code,a.name asset_name,\
-                 w.downtime_started_at::text downtime_started_at,w.downtime_ended_at::text downtime_ended_at \
-                 FROM maintenance_work_orders w \
-                 JOIN operational_assets a ON a.id=w.asset_id AND a.company_id=w.company_id \
-                 WHERE w.company_id=$1 AND ($2::text IS NULL OR w.branch_id=$2) \
-                 AND ($3::text IS NULL OR w.department_id=$3) \
-                 AND w.status IN ('completed','cancelled') \
-                 AND w.downtime_started_at IS NOT NULL AND w.downtime_ended_at IS NOT NULL \
-                 AND w.downtime_ended_at > w.downtime_started_at \
-                 AND w.downtime_started_at < $4 AND w.downtime_ended_at > $5 \
-                 AND ($6::text IS NULL OR position(lower($6::text) in lower(concat_ws(' ',w.title,a.code,a.name)))>0) \
-                 AND ($7::bigint IS NULL OR (w.downtime_ended_at,w.id)<($7::bigint,$8::text)) \
-                 AND ($9::text IS NULL OR w.id=$9::text) \
-                 ORDER BY w.downtime_ended_at DESC,w.id DESC LIMIT $10",
+                DOWNTIME_SQL,
             )
             .bind(&company)
             .bind(&branch)
@@ -933,9 +941,41 @@ mod tests {
     }
 
     #[test]
+    fn history_sql_enforces_tenant_and_workspace_scope() {
+        assert!(HISTORY_SQL.contains("w.company_id=$2"));
+        assert!(HISTORY_SQL.contains("($3::text IS NULL OR w.branch_id=$3)"));
+        assert!(HISTORY_SQL.contains("($4::text IS NULL OR w.department_id=$4)"));
+        assert!(PLAN_HISTORY_SQL.contains("p.company_id=$2"));
+        assert!(PLAN_HISTORY_SQL.contains("($3::text IS NULL OR p.branch_id=$3)"));
+        assert!(PLAN_HISTORY_SQL.contains("($4::text IS NULL OR p.department_id=$4)"));
+    }
+
+    #[test]
     fn consumptions_scope_sql_enforces_tenant_and_workspace_scope() {
         assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("company_id=$2"));
         assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("($3::text IS NULL OR branch_id=$3)"));
         assert!(CONSUMPTIONS_WORK_SCOPE_SQL.contains("($4::text IS NULL OR department_id=$4)"));
+    }
+    #[test]
+    fn downtime_sql_enforces_tenant_scope_and_evidence_predicates() {
+        assert!(DOWNTIME_SQL.contains("w.company_id=$1"));
+        assert!(DOWNTIME_SQL.contains("($2::text IS NULL OR w.branch_id=$2)"));
+        assert!(DOWNTIME_SQL.contains("($3::text IS NULL OR w.department_id=$3)"));
+        assert!(DOWNTIME_SQL.contains("w.status IN ('completed','cancelled')"));
+        assert!(DOWNTIME_SQL.contains("w.downtime_started_at IS NOT NULL AND w.downtime_ended_at IS NOT NULL"));
+        assert!(DOWNTIME_SQL.contains("w.downtime_ended_at > w.downtime_started_at"));
+        assert!(DOWNTIME_SQL.contains("w.downtime_started_at < $4 AND w.downtime_ended_at > $5"));
+        assert!(DOWNTIME_SQL.contains("($7::bigint IS NULL OR (w.downtime_ended_at,w.id)<($7::bigint,$8::text))"));
+        assert!(DOWNTIME_SQL.contains("($9::text IS NULL OR w.id=$9::text)"));
+        assert!(DOWNTIME_SQL.contains("ORDER BY w.downtime_ended_at DESC,w.id DESC LIMIT $10"));
+    }
+
+    #[test]
+    fn work_detail_sql_preserves_blocked_and_downtime_fields() {
+        assert!(WORK_DETAIL_SQL.contains("WHERE w.id=$1 AND w.company_id=$2"));
+        assert!(WORK_DETAIL_SQL.contains("($3::text IS NULL OR w.branch_id=$3)"));
+        assert!(WORK_DETAIL_SQL.contains("($4::text IS NULL OR w.department_id=$4)"));
+        assert!(WORK_DETAIL_SQL.contains("w.downtime_started_at,w.downtime_ended_at,"));
+        assert!(WORK_DETAIL_SQL.contains("w.blocked_reason,w.completion_evidence,w.resulting_condition"));
     }
 }

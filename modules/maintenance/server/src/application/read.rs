@@ -420,6 +420,7 @@ mod tests {
         page_cursor: Option<String>,
         page_has_more: bool,
         occupied: Vec<String>,
+        downtime_rows: Vec<MaintenanceDowntimeEvidenceRow>,
     }
 
     fn work(id: &str, asset_id: &str, status: &str) -> MaintenanceWorkRow {
@@ -568,7 +569,7 @@ mod tests {
             &mut self,
             _query: &MaintenanceDowntimeQuery,
         ) -> MaintenanceReadFuture<'_, Vec<MaintenanceDowntimeEvidenceRow>, Self::Error> {
-            Box::pin(async move { Ok(vec![]) })
+            Box::pin(async move { Ok(self.downtime_rows.clone()) })
         }
         fn consumptions<'a>(
             &'a mut self,
@@ -599,6 +600,7 @@ mod tests {
             page_cursor: None,
             page_has_more: false,
             occupied: Vec::new(),
+            downtime_rows: Vec::new(),
         }
     }
 
@@ -772,5 +774,102 @@ mod tests {
         let value = detail.value();
         assert_eq!(value["nextCursor"], json!("1:open-work"));
         assert_eq!(value["hasMore"], json!(true));
+    }
+
+    fn downtime_row() -> MaintenanceDowntimeEvidenceRow {
+        MaintenanceDowntimeEvidenceRow {
+            id: "done-work".into(),
+            version: "3".into(),
+            status: "completed".into(),
+            title: "Inspection".into(),
+            asset_code: "asset-b-code".into(),
+            asset_name: "asset-b-name".into(),
+            downtime_started_at: "1000".into(),
+            downtime_ended_at: "2000".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn downtime_evidence_requires_read_and_returns_persisted_rows() {
+        let query = MaintenanceDowntimeQuery {
+            from: 0,
+            to: 5000,
+            query: String::new(),
+            limit: 50,
+            cursor: None,
+            record_id: None,
+        };
+        let mut denied = actor();
+        denied.permissions = vec!["records.write".into()];
+        let mut repository = fake();
+        repository.downtime_rows = vec![downtime_row()];
+        let err = maintenance_downtime_evidence(
+            &denied,
+            &mut repository,
+            &query,
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .expect_err("downtime evidence without records.read must fail");
+        assert_eq!(err.code, "PERMISSION_REQUIRED");
+        let rows = maintenance_downtime_evidence(
+            &actor(),
+            &mut repository,
+            &query,
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, "completed");
+        assert_eq!(rows[0].downtime_started_at, "1000");
+        assert_eq!(rows[0].downtime_ended_at, "2000");
+        assert_eq!(rows[0].value()["asset_code"], json!("asset-b-code"));
+    }
+
+    #[tokio::test]
+    async fn detail_preserves_blocked_state_and_open_downtime() {
+        let mut blocked = work("blocked-work", "asset-a", "blocked");
+        blocked.blocked_reason = Some("Waiting on seal".into());
+        blocked.downtime_started_at = Some(1000);
+        blocked.version = 3;
+        let mut repository = fake();
+        repository.by_id = Some(blocked);
+        let detail = maintenance_detail(
+            &actor(),
+            &mut repository,
+            "blocked-work",
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.work.status, "blocked");
+        assert_eq!(detail.work.blocked_reason.as_deref(), Some("Waiting on seal"));
+        assert_eq!(detail.work.downtime_started_at, Some(1000));
+        assert_eq!(detail.work.downtime_ended_at, None);
+        let value = detail.work.value();
+        assert_eq!(value["blocked_reason"], json!("Waiting on seal"));
+        assert_eq!(value["downtime_started_at"], json!(1000));
+        assert!(value["downtime_ended_at"].is_null());
+        let mut done = work("blocked-work", "asset-a", "blocked");
+        done.status = "completed".into();
+        done.blocked_reason = None;
+        done.downtime_started_at = Some(1000);
+        done.downtime_ended_at = Some(2000);
+        done.completion_evidence = Some("Replaced seal".into());
+        done.resulting_condition = Some("good".into());
+        repository.by_id = Some(done);
+        let detail = maintenance_detail(
+            &actor(),
+            &mut repository,
+            "blocked-work",
+            TimestampMillis::new(1_700_000_000_000),
+        )
+        .await
+        .unwrap();
+        assert_eq!(detail.work.status, "completed");
+        assert_eq!(detail.work.downtime_started_at, Some(1000));
+        assert_eq!(detail.work.downtime_ended_at, Some(2000));
+        assert_eq!(detail.work.completion_evidence.as_deref(), Some("Replaced seal"));
     }
 }

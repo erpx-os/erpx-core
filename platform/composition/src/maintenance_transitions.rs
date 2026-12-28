@@ -220,6 +220,7 @@ struct WorkResult<'a> {
     id: &'a str,
     version: i64,
     status: &'static str,
+    blocked_reason: Option<&'a str>,
 }
 impl<W: Clock + Sync, G: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W, G> {
     async fn lock_sources(
@@ -331,6 +332,11 @@ impl<W: Clock + Sync, G: Clock + Sync> PgOwnerCommandEffects for Effects<'_, W, 
             id: self.command.work_id().as_str(),
             version,
             status: work.status_after(),
+            blocked_reason: matches!(
+                self.command.input().action,
+                MaintenanceChangeAction::Block
+            )
+            .then(|| self.command.input().reason.as_str()),
         })?;
         self.prepared = Some(Prepared {
             source,
