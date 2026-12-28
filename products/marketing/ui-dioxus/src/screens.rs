@@ -6,9 +6,9 @@ use dioxus::prelude::*;
 
 use crate::feature_engagement::EngagementPort;
 use crate::port::{
-    EngagementError, EngagementEvent, MarketingEngagementPort, RecordEngagement, TimelinePage,
-    append_timeline,
-    build_record_engagement, engagement_meta, engagement_roi_lines, engagement_title,
+    EngagementError, EngagementEvent, EngagementReceipt, MarketingEngagementPort,
+    RecordEngagement, TimelinePage, append_timeline, build_record_engagement, engagement_meta,
+    engagement_roi_lines, engagement_title,
 };
 
 #[cfg(feature = "blitz")]
@@ -48,6 +48,19 @@ fn held_recorded(held: &RecordEngagement, rows: &[EngagementEvent]) -> bool {
             && event.channel == held.channel
             && event.evidence == held.reason
     })
+}
+
+fn persisted_engagement(
+    candidate_id: &str,
+    built: &RecordEngagement,
+    receipt: &EngagementReceipt,
+    page: &TimelinePage,
+) -> bool {
+    receipt.id == candidate_id
+        && receipt.version == built.expected_version + 1
+        && page.candidate_id == candidate_id
+        && page.candidate_version == receipt.version
+        && held_recorded(built, &page.items)
 }
 
 fn retry_action(
@@ -340,11 +353,23 @@ pub fn EngagementTimelinePanel(
             }
             match recorded {
                 Ok(receipt) => match p.get_timeline(&candidate, 50, None).await {
-                    Ok(page) => {
-                        let recorded_version = recordable_version(
-                            receipt.version,
-                            Some(page.candidate_version),
-                        );
+                    Ok(page) if port_scope(&p) == scope_at => {
+                        if !persisted_engagement(&candidate, &built, &receipt, &page) {
+                            let mut held_version = version;
+                            held_version.set(page.candidate_version);
+                            let mut held = form_error;
+                            held.set(Some(
+                                "conflict: recorded engagement was not confirmed in the persisted timeline; your entries were kept, review the timeline before recording again"
+                                    .to_owned(),
+                            ));
+                            let mut held_stamp = stamp;
+                            let next = *held_stamp.read() + 1;
+                            held_stamp.set(next);
+                            let mut busy = recording;
+                            busy.set(false);
+                            return;
+                        }
+                        let recorded_version = receipt.version;
                         let mut held_version = version;
                         held_version.set(recorded_version);
                         if let Some(callback) = recorded_callback {
@@ -368,6 +393,7 @@ pub fn EngagementTimelinePanel(
                         let next = *held_stamp.read() + 1;
                         held_stamp.set(next);
                     }
+                    Ok(_) => {}
                     Err(error) => {
                         let mut held = form_error;
                         held.set(Some(error.to_string()));
@@ -672,5 +698,95 @@ mod tests {
             RetryAction::Send(sent) => panic!("proven retry must not send, sent {sent:?}"),
             RetryAction::HeldConflict => panic!("proven retry must not conflict"),
         }
+    }
+
+    fn page(candidate_version: i64, items: Vec<EngagementEvent>) -> TimelinePage {
+        TimelinePage {
+            candidate_id: "cand-1".to_owned(),
+            candidate_status: "pending".to_owned(),
+            candidate_version,
+            items,
+            next_cursor_version: None,
+            roi: None,
+        }
+    }
+
+    fn receipt(id: &str, version: i64) -> EngagementReceipt {
+        EngagementReceipt {
+            id: id.to_owned(),
+            version,
+        }
+    }
+
+    #[test]
+    fn persisted_readback_matching_receipt_and_content_proves_write() {
+        let sent = built(3, "left a message");
+        let readback = page(4, vec![recorded(4, "left a message")]);
+        assert!(persisted_engagement(
+            "cand-1",
+            &sent,
+            &receipt("cand-1", 4),
+            &readback
+        ));
+    }
+
+    #[test]
+    fn persisted_readback_rejects_stale_later_and_conflicting_pages() {
+        let sent = built(3, "left a message");
+        let committed = receipt("cand-1", 4);
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &committed,
+            &page(3, vec![recorded(3, "left a message")])
+        ));
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &committed,
+            &page(
+                5,
+                vec![
+                    recorded(5, "spoke to the lead"),
+                    recorded(4, "left a message")
+                ]
+            )
+        ));
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &committed,
+            &page(4, vec![recorded(4, "spoke to the lead")])
+        ));
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &committed,
+            &page(4, vec![])
+        ));
+    }
+
+    #[test]
+    fn persisted_readback_rejects_wrong_receipt_identity() {
+        let sent = built(3, "left a message");
+        let readback = page(4, vec![recorded(4, "left a message")]);
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &receipt("cand-2", 4),
+            &readback
+        ));
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &receipt("cand-1", 5),
+            &readback
+        ));
+        assert!(!persisted_engagement(
+            "cand-1",
+            &sent,
+            &receipt("cand-1", 3),
+            &readback
+        ));
     }
 }

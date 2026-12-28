@@ -143,6 +143,40 @@ impl<T: Transport> HttpMarketingEngagementPort<T> {
         )
     }
 
+    fn engagement_key(&self, candidate_id: &str, input: &RecordEngagement) -> String {
+        let version = input.expected_version.to_string();
+        let company = self.context.as_ref().map_or("", |context| context.company());
+        let assignment = self
+            .context
+            .as_ref()
+            .map_or("", |context| context.assignment());
+        let branch = self
+            .context
+            .as_ref()
+            .and_then(|context| context.branch())
+            .unwrap_or("");
+        let department = self
+            .context
+            .as_ref()
+            .and_then(|context| context.department())
+            .unwrap_or("");
+        shared_command_key(
+            "marketing-engagement",
+            &[
+                &self.slug,
+                company,
+                assignment,
+                branch,
+                department,
+                candidate_id,
+                &version,
+                &input.event_type,
+                &input.channel,
+                &input.reason,
+            ],
+        )
+    }
+
     fn reply_error(status: u16, body: &str) -> EngagementError {
         let message =
             error_message(body).unwrap_or_else(|| format!("http {status}"));
@@ -522,7 +556,7 @@ impl<T: Transport + Send + Sync> MarketingEngagementPort for HttpMarketingEngage
                 &input.channel,
                 &input.reason,
             )?;
-            let key = record_engagement_key(candidate_id, &built);
+            let key = self.engagement_key(candidate_id, &built);
             if !valid_command_key(&key) {
                 return Err(EngagementError::Unavailable(
                     "a secure reference could not be created".into(),
@@ -1117,6 +1151,55 @@ mod tests {
             MarketingEngagementPort::scope_stamp(&port),
             MarketingEngagementPort::scope_stamp(&bare)
         );
+    }
+
+    fn scoped_engagement_port(
+        slug: &str,
+        company: &str,
+        revision: u64,
+    ) -> HttpMarketingEngagementPort<HeaderTransport> {
+        let context = erpx_client::Context::new(
+            company,
+            "as-7",
+            revision,
+            3,
+            Some("main".to_owned()),
+            Some("sales".to_owned()),
+        )
+        .expect("context");
+        HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            slug,
+            Vec::new(),
+            HeaderTransport,
+        )
+        .with_context(context)
+    }
+
+    #[test]
+    fn engagement_key_is_stable_for_held_retry_in_same_scope() {
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        let held = build_record_engagement(3, "call", "phone", "left voicemail").expect("held");
+        let first = port.engagement_key("cand-1", &held);
+        let resent = build_record_engagement(3, "call", "phone", "left voicemail").expect("resent");
+        assert!(valid_command_key(&first), "key must be valid: {first}");
+        assert_eq!(first, port.engagement_key("cand-1", &resent));
+        let refreshed = scoped_engagement_port("acme", "co-1", 43);
+        assert_eq!(first, refreshed.engagement_key("cand-1", &held));
+    }
+
+    #[test]
+    fn engagement_key_changes_with_scope_and_version() {
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        let held = build_record_engagement(3, "call", "phone", "left voicemail").expect("held");
+        let key = port.engagement_key("cand-1", &held);
+        let other_company = scoped_engagement_port("acme", "co-2", 42);
+        assert_ne!(key, other_company.engagement_key("cand-1", &held));
+        let other_slug = scoped_engagement_port("northstar", "co-1", 42);
+        assert_ne!(key, other_slug.engagement_key("cand-1", &held));
+        let next = build_record_engagement(4, "call", "phone", "left voicemail").expect("next");
+        assert_ne!(key, port.engagement_key("cand-1", &next));
+        assert_ne!(key, port.engagement_key("cand-2", &held));
     }
 
     #[test]

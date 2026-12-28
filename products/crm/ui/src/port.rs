@@ -6267,9 +6267,6 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
             }
             validate_candidate_engagement(engagement)?;
             let body = serde_json::json!({
-                "entity": "candidate",
-                "id": candidate_id,
-                "action": "record-engagement",
                 "expectedVersion": engagement.expected_version,
                 "eventType": engagement.event_type.trim(),
                 "channel": engagement.channel.trim(),
@@ -6281,7 +6278,8 @@ impl<T: Transport + Send + Sync> CrmPort for HttpCrmPort<T> {
                 return Err(CrmError::Invalid("Use a valid idempotency key.".into()));
             }
             let extra = vec![("idempotency-key".to_owned(), key)];
-            let reply = self.post_root("/marketing", &body, &extra)?;
+            let suffix = format!("/marketing/leads/{}/engagements", escape(candidate_id));
+            let reply = self.post_root(&suffix, &body, &extra)?;
             let root: Value = serde_json::from_str(&reply.body)
                 .map_err(|error| CrmError::Unavailable(error.to_string()))?;
             let receipt = marketing_candidate_receipt_of(&root)?;
@@ -11016,7 +11014,7 @@ mod tests {
         let rec = CandidateRec {
             log: log.clone(),
             get_body: candidate_detail_body("pending", 2, None),
-            post_body: r#"{"id":"cand-1","status":"pending","version":2,"crmLeadId":null}"#.to_owned(),
+            post_body: r#"{"data":{"id":"cand-1","status":"pending","version":2,"crmLeadId":null}}"#.to_owned(),
         };
         let port = HttpCrmPort::new("https://host.test", "acme", Vec::new(), rec);
         let engagement = super::CandidateEngagement {
@@ -11029,8 +11027,14 @@ mod tests {
         let receipt = run(port.record_candidate_engagement("cand-1", &engagement)).expect("qualify");
         assert_eq!(receipt.version, 2);
         let seen = log.lock().expect("log").clone();
-        assert!(seen[0].contains("POST https://host.test/api/v1/holdings/acme/marketing "), "{seen:?}");
-        assert!(seen[0].contains(r#""action":"record-engagement""#), "{seen:?}");
+        assert!(seen[0].contains("POST https://host.test/api/v1/holdings/acme/marketing/leads/cand-1/engagements "), "{seen:?}");
+        assert!(seen[0].contains(r#""expectedVersion":1"#), "{seen:?}");
+        assert!(seen[0].contains(r#""eventType":"call""#), "{seen:?}");
+        assert!(seen[0].contains(r#""channel":"phone""#), "{seen:?}");
+        assert!(seen[0].contains(r#""reason":"Called the lead""#), "{seen:?}");
+        assert!(!seen[0].contains("record-engagement"), "{seen:?}");
+        assert!(!seen[0].contains(r#""entity""#), "{seen:?}");
+        assert!(seen[0].contains(&format!("key={}", super::candidate_engagement_key("cand-1", &engagement))), "{seen:?}");
         assert!(seen[1].contains("GET https://host.test/api/v1/holdings/acme/marketing/leads/cand-1"), "{seen:?}");
     }
 
