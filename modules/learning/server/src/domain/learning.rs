@@ -19,6 +19,9 @@ pub const MAX_COURSE_ROWS: usize = 500;
 pub const MAX_ASSIGNMENT_ROWS: usize = 1_000;
 pub const MAX_PEOPLE_ROWS: usize = 500;
 pub const MAX_EVENT_ROWS: usize = 500;
+pub const MAX_ASSIGNMENT_QUEUE_LIMIT: usize = 200;
+pub const DEFAULT_ASSIGNMENT_QUEUE_LIMIT: usize = 100;
+pub const MAX_ASSIGNMENT_QUEUE_SEARCH: usize = 120;
 pub const MAX_EVIDENCE_SETS: usize = 20;
 pub const COURSE_OPERATION: &str = "learning.course.create";
 pub const ASSIGNMENT_EVIDENCE_TARGET_TYPE: &str = "learning_assignment";
@@ -37,6 +40,57 @@ fn not_found(code: &'static str, message: &'static str) -> BusinessError {
 }
 fn unavailable(code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(FailureKind::Unavailable, code, message)
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssignmentQueueCursor {
+    pub updated_at: i64,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct AssignmentQueueQuery {
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub limit: usize,
+    pub cursor: Option<AssignmentQueueCursor>,
+}
+
+impl AssignmentQueueQuery {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if !(1..=MAX_ASSIGNMENT_QUEUE_LIMIT).contains(&self.limit) {
+            return Err(request_invalid());
+        }
+        if let Some(status) = &self.status {
+            if !matches!(
+                status.as_str(),
+                "assigned" | "in_progress" | "completed" | "waived" | "cancelled"
+            ) {
+                return Err(request_invalid());
+            }
+        }
+        if let Some(search) = &self.search {
+            if search.chars().count() > MAX_ASSIGNMENT_QUEUE_SEARCH
+                || search
+                    .chars()
+                    .any(|value| value <= '\u{1f}' || value == '\u{7f}')
+            {
+                return Err(request_invalid());
+            }
+        }
+        if let Some(cursor) = &self.cursor {
+            if cursor.id.is_empty()
+                || cursor.id.chars().count() > 200
+                || cursor
+                    .id
+                    .chars()
+                    .any(|value| value <= '\u{1f}' || value == '\u{7f}')
+            {
+                return Err(request_invalid());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub fn request_invalid() -> BusinessError {

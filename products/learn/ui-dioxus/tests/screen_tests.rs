@@ -325,6 +325,15 @@ fn error_lines_and_retry_flags() {
     assert!(error_line(&LearnError::Unauthorized).contains("Sign-in required"));
     assert!(retryable(&LearnError::Unauthorized));
     assert_eq!(
+        error_line(&LearnError::Forbidden),
+        "You do not have permission to do that. Ask your administrator for access to Learning."
+    );
+    assert!(!retryable(&LearnError::Forbidden));
+    assert!(!replay_held(
+        &Some("held".to_owned()),
+        Some(&LearnError::Forbidden)
+    ));
+    assert_eq!(
         error_line(&LearnError::PackageRequired),
         "Your current Company package does not include this Learning command."
     );
@@ -789,7 +798,7 @@ fn http_get_assignment_parse_detail() {
 }
 
 #[test]
-fn http_unauthorized_maps_to_error() {
+fn http_401_and_403_map_to_auth_errors() {
     let port = http(Rec::new(
         401,
         r#"{"error":{"code":"UNAUTHENTICATED","message":"Sign in"}}"#,
@@ -801,7 +810,7 @@ fn http_unauthorized_maps_to_error() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_assignment("a1")).expect_err("must be unauthorized");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
 }
 
 #[test]
@@ -1029,7 +1038,7 @@ fn http_denied_list_is_package_required_not_empty() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.list_courses()).expect_err("generic forbidden list must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_assignment("a1")).expect_err("transport failure must fail");
     assert_eq!(
@@ -1129,7 +1138,7 @@ fn http_get_assignment_detail_not_found_and_errors() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_assignment_detail("a1")).expect_err("denied detail must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let rec = Rec::new(200, DETAIL_FULL_BODY);
     let port = http(rec.clone());
     let err = run(port.get_assignment_detail("")).expect_err("empty id must fail");
@@ -1226,7 +1235,7 @@ fn http_get_course_transport_and_denied_are_errors_not_none() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_course("c1")).expect_err("generic forbidden course must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
 }
 
 #[test]
@@ -1288,7 +1297,7 @@ fn http_get_workspace_access_request_and_strictness() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_workspace_access()).expect_err("denied access must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
 }
 
 #[test]
@@ -1399,7 +1408,7 @@ fn http_get_eligibility_facts_not_found_and_errors() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_eligibility_facts(&eligibility_query())).expect_err("denied must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
 }
 
 #[test]
@@ -1799,7 +1808,7 @@ fn http_executive_metric_denied_transport_and_malformed() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.get_executive_metric(&completions_query())).expect_err("denied must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let port = http(Rec::down("connection refused"));
     let err =
         run(port.get_executive_metric(&completions_query())).expect_err("transport must fail");
@@ -2267,7 +2276,7 @@ fn http_get_worker_startup_strictness() {
     ));
     let err = run(port.get_worker_startup(&WorkerSelection::default()))
         .expect_err("denied view must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let port = http(Rec::down("connection refused"));
     let err = run(port.get_worker_startup(&WorkerSelection::default()))
         .expect_err("transport must fail");
@@ -2369,7 +2378,7 @@ fn http_list_worker_accounts_and_people() {
         r#"{"error":{"code":"FORBIDDEN","message":"No access"}}"#,
     ));
     let err = run(port.list_worker_people("")).expect_err("denied people must fail");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
 }
 
 #[test]
@@ -3171,14 +3180,14 @@ fn http_change_assignment_binding_validation_stays_local() {
 }
 
 #[test]
-fn http_change_assignment_bound_forbidden_is_unauthorized() {
+fn http_change_assignment_bound_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let mut change = complete_change();
     change.attachment_set_ids = vec!["set-1".to_owned()];
     let err = run(port.change_assignment("a1", &change, "learn-change-key-1"))
         .expect_err("forbidden");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     assert_eq!(rec.calls().len(), 1);
 }
 
@@ -3382,12 +3391,12 @@ fn http_change_assignment_validation_stays_local() {
 }
 
 #[test]
-fn http_change_assignment_forbidden_is_unauthorized() {
+fn http_change_assignment_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.change_assignment("a1", &complete_change(), "learn-change-key-1"))
         .expect_err("forbidden change");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -3530,12 +3539,12 @@ fn http_revoke_certificate_validation_stays_local() {
 }
 
 #[test]
-fn http_revoke_certificate_forbidden_is_unauthorized() {
+fn http_revoke_certificate_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.revoke_certificate("a1", "cert1", &revocation(), "learn-revoke-key-1"))
         .expect_err("forbidden revoke");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -3694,12 +3703,12 @@ fn http_create_assignment_validation_stays_local() {
 }
 
 #[test]
-fn http_create_assignment_forbidden_is_unauthorized() {
+fn http_create_assignment_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.create_assignment(&enroll_request(), "learn-enroll-key-1"))
         .expect_err("forbidden enroll");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -3895,12 +3904,12 @@ fn http_create_course_validation_stays_local() {
 }
 
 #[test]
-fn http_create_course_forbidden_is_unauthorized() {
+fn http_create_course_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.create_course(&new_course_request(), "learn-course-key-1"))
         .expect_err("forbidden create");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -4063,12 +4072,12 @@ fn http_change_course_validation_stays_local() {
 }
 
 #[test]
-fn http_change_course_forbidden_is_unauthorized() {
+fn http_change_course_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.change_course("c2", &publish_change(), "learn-review-key-1"))
         .expect_err("forbidden review");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -4242,12 +4251,12 @@ fn http_consume_benefit_validation_stays_local() {
 }
 
 #[test]
-fn http_consume_benefit_forbidden_is_unauthorized() {
+fn http_consume_benefit_forbidden_is_forbidden() {
     let rec = Rec::posting(403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.consume_benefit(&benefit_request(), "learn-consume-key-1"))
         .expect_err("forbidden consume");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -4320,12 +4329,12 @@ fn worker_create_request() -> WorkerPrepare {
 }
 
 #[test]
-fn http_prepare_worker_forbidden_is_unauthorized() {
+fn http_prepare_worker_forbidden_is_forbidden() {
     let rec = Rec::split(200, &worker_view_body("link-required"), 403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.prepare_worker(&worker_create_request(), "worker-prepare-key-1"))
         .expect_err("forbidden prepare");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -4372,7 +4381,7 @@ fn http_prepare_worker_result_unknown_lock_holds_draft() {
 }
 
 #[test]
-fn http_submit_worker_forbidden_is_unauthorized() {
+fn http_submit_worker_forbidden_is_forbidden() {
     let rec = Rec::split(200, &worker_view_body("placement-pending"), 403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let token = "b".repeat(64);
@@ -4383,7 +4392,7 @@ fn http_submit_worker_forbidden_is_unauthorized() {
         "worker-submit-key-1",
     ))
     .expect_err("forbidden submit");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -4439,12 +4448,12 @@ fn http_submit_worker_result_unknown_lock_holds_draft() {
 }
 
 #[test]
-fn http_cancel_worker_forbidden_is_unauthorized() {
+fn http_cancel_worker_forbidden_is_forbidden() {
     let rec = Rec::split(200, &worker_view_body("placement-required"), 403, FORBIDDEN_BODY);
     let port = http(rec.clone());
     let err = run(port.cancel_worker_placement("p-1", "case-1", 2, "worker-cancel-key-1"))
         .expect_err("forbidden cancel");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(
@@ -4498,7 +4507,7 @@ fn http_preview_worker_forbidden_and_transport() {
     let port = http(rec.clone());
     let err = run(port.preview_worker_placement("p-1", &worker_placement_request()))
         .expect_err("forbidden preview");
-    assert_eq!(err, LearnError::Unauthorized);
+    assert_eq!(err, LearnError::Forbidden);
     let calls = rec.calls();
     assert_eq!(calls.len(), 1);
     assert_eq!(header(&calls[0].2, "idempotency-key"), None);
@@ -4661,16 +4670,16 @@ fn http_list_certificate_documents_request_shape() {
 }
 
 #[test]
-fn http_list_documents_denied_is_unauthorized_not_empty() {
-    for status in [401, 403] {
+fn http_list_documents_denied_maps_401_and_403_not_empty() {
+    for (status, expected) in [(401, LearnError::Unauthorized), (403, LearnError::Forbidden)] {
         let port = http(Rec::new(
             status,
             r#"{"error":{"code":"FORBIDDEN","message":"denied"}}"#,
         ));
         let err = run(port.list_course_documents("c1", 1)).expect_err("denied documents");
-        assert_eq!(err, LearnError::Unauthorized, "status {status}");
+        assert_eq!(err, expected, "status {status}");
         let err = run(port.list_certificate_documents("a1", 3)).expect_err("denied certificates");
-        assert_eq!(err, LearnError::Unauthorized, "status {status}");
+        assert_eq!(err, expected, "status {status}");
     }
 }
 

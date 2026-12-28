@@ -1208,6 +1208,28 @@ async fn lws_org_source_on(
     Ok((nodes, levels, positions, image))
 }
 
+fn lws_account_with_updated_at(
+    mut account: serde_json::Value,
+    updated_at: Option<i64>,
+) -> Result<serde_json::Value, BusinessError> {
+    let Some(updated_at) = updated_at else {
+        return Err(lws::unavailable());
+    };
+    let Some(object) = account.as_object_mut() else {
+        return Err(lws::unavailable());
+    };
+    object.insert("updatedAt".to_owned(), serde_json::json!(updated_at));
+    Ok(account)
+}
+
+fn lws_updated_at(row: &sqlx::postgres::PgRow) -> Option<i64> {
+    use sqlx::Row;
+    row.try_get::<Option<i64>, _>("updatedAt")
+        .ok()
+        .flatten()
+        .or_else(|| lws_text_of(row, "updatedAt").and_then(|text| text.parse().ok()))
+}
+
 async fn lws_control_account_on(
     control_pool: &DatabasePool,
     account_id: &str,
@@ -1222,7 +1244,12 @@ async fn lws_control_account_on(
                     .fetch_optional(&mut *connection)
                     .await
                     .map_err(|_| PgTransactionError::Business(lws::unavailable()))?;
-                Ok(row.as_ref().map(lws_row_to_value))
+                let updated_at = row.as_ref().and_then(|row| lws_updated_at(row));
+                row.as_ref()
+                    .map(lws_row_to_value)
+                    .map(|account| lws_account_with_updated_at(account, updated_at))
+                    .transpose()
+                    .map_err(PgTransactionError::Business)
             })
         })
         .await
@@ -8380,5 +8407,27 @@ mod tests {
         assert_eq!(super::lws_text_at(&binds, 0).as_deref(), Some("person-1"));
         assert_eq!(super::lws_text_at(&binds, 1).as_deref(), Some("7"));
         assert_eq!(super::lws_text_at(&binds, 2), None);
+    }
+
+    #[test]
+    fn lws_account_updated_at_is_preserved_or_retries() {
+        let mut object = serde_json::Map::new();
+        object.insert(
+            "id".to_owned(),
+            serde_json::Value::String("user-1".to_owned()),
+        );
+        object.insert("updatedAt".to_owned(), serde_json::Value::Null);
+        let account =
+            super::lws_account_with_updated_at(serde_json::Value::Object(object), Some(42))
+                .unwrap();
+        assert_eq!(account["updatedAt"].as_i64(), Some(42));
+        assert_eq!(account["id"].as_str(), Some("user-1"));
+        assert!(
+            super::lws_account_with_updated_at(
+                serde_json::Value::Object(serde_json::Map::new()),
+                None
+            )
+            .is_err()
+        );
     }
 }

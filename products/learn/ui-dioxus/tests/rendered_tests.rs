@@ -1334,6 +1334,23 @@ fn mine_list_unauthorized_shows_sign_in() {
 }
 
 #[test]
+fn mine_list_shows_personal_course_progress_percentage() {
+    let rendered = render(mine_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Course progress");
+    assert_has(&rendered, "1 of 2 finished (50%)");
+    assert_lacks(&rendered, "1 of 3 finished (33%)");
+    let empty = render(mine_root, props(Fake::empty(), ""));
+    assert_has(&empty, "No enrollments yet");
+    assert_lacks(&empty, "finished (");
+    let denied = render(
+        mine_root,
+        props(Fake::failing(LearnError::Unauthorized), ""),
+    );
+    assert_has(&denied, "Sign-in required");
+    assert_lacks(&denied, "finished (");
+}
+
+#[test]
 fn learner_settings_unauthorized_shows_sign_in() {
     let rendered = render(
         settings_root,

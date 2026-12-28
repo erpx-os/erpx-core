@@ -15,11 +15,13 @@ use crate::application::learning::{
     LearningCommandRepository, LearningEvidencePort, LearningFuture, LearningReadRepository,
 };
 use crate::domain::learning::{
-    AssignmentAction, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRow,
+    AssignmentQueueQuery, AssignmentAction, AssignmentChangePlan, AssignmentCreatePlan,
+    AssignmentRow,
     CertificateRevokePlan, CertificateRow, CourseChangePlan, CourseCreatePlan, CourseRow, EventRow,
     HandoffRow, LearningActor, LearningEvidenceRequest, LearningReceipt, PersonRow, PlacementRow,
     PreparedLearningEvidence, ReceiptSnapshot, access_changed, certificate_revoked, course_changed,
-    evidence_port_required, idempotency_conflict, readback_invalid, source_invalid,
+    evidence_port_required, idempotency_conflict, readback_invalid, request_invalid,
+    source_invalid,
 };
 use crate::domain::purchase_controls::{
     LEARNING_CAPABILITIES, LearningPurchaseControl, LearningPurchaseControls,
@@ -1433,6 +1435,72 @@ impl LearningReadRepository for PgLearning<'_> {
                 .bind(actor.department_id.as_ref().map(|value| value.as_str()))
                 .bind(personal)
                 .bind(actor.user_id.as_str())
+                .fetch_all(&mut *self.connection)
+                .await?;
+            rows.into_iter()
+                .map(map_assignment)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(Into::into)
+        })
+    }
+
+    fn assignment_queue<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        personal: bool,
+        query: &'a AssignmentQueueQuery,
+    ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error> {
+        Box::pin(async move {
+            self.ready().await?;
+            if query.validate().is_err() {
+                return Err(request_invalid().into());
+            }
+            let term = query
+                .search
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_lowercase();
+            let pattern = if term.is_empty() {
+                None
+            } else {
+                let mut escaped = String::with_capacity(term.len());
+                for ch in term.chars() {
+                    if matches!(ch, '!' | '%' | '_') {
+                        escaped.push('!');
+                    }
+                    escaped.push(ch);
+                }
+                Some(format!("%{escaped}%"))
+            };
+            let sql = format!(
+                "SELECT {} FROM learning_assignments a \
+                 JOIN learning_courses c ON c.id=a.course_id AND c.company_id=a.company_id \
+                 LEFT JOIN LATERAL (SELECT p.id,p.legal_name FROM hr_people p \
+                 WHERE p.company_id=a.company_id AND p.user_id=a.learner_id AND p.merged_into_id IS NULL \
+                 ORDER BY p.id LIMIT 1) person ON TRUE \
+                 WHERE a.company_id=$1 AND ($2::text IS NULL OR a.branch_id=$2) \
+                 AND ($3::text IS NULL OR a.department_id=$3) \
+                 AND (NOT $4::boolean OR a.learner_id=$5) \
+                 AND ($6::text IS NULL OR a.status=$6) \
+                 AND ($7::text IS NULL OR lower(c.title) LIKE $7 ESCAPE '!' \
+                 OR lower(person.legal_name) LIKE $7 ESCAPE '!') \
+                 AND ($8::bigint IS NULL OR a.updated_at < $8 \
+                 OR (a.updated_at = $8 AND a.id > $9)) \
+                 ORDER BY a.updated_at DESC,a.id LIMIT $10",
+                ASSIGNMENT_COLUMNS.replace("{ELIGIBLE}", ELIGIBLE)
+            );
+            let rows = sqlx::query(AssertSqlSafe(sql))
+                .bind(actor.company_id.as_str())
+                .bind(actor.branch_id.as_ref().map(|value| value.as_str()))
+                .bind(actor.department_id.as_ref().map(|value| value.as_str()))
+                .bind(personal)
+                .bind(actor.user_id.as_str())
+                .bind(query.status.as_deref())
+                .bind(pattern)
+                .bind(query.cursor.as_ref().map(|cursor| cursor.updated_at))
+                .bind(query.cursor.as_ref().map(|cursor| cursor.id.as_str()))
+                .bind(query.limit as i64 + 1)
                 .fetch_all(&mut *self.connection)
                 .await?;
             rows.into_iter()

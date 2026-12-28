@@ -8,7 +8,8 @@
 //! work or commit, mirroring the retained TS preflight/bridge checks.
 use crate::domain::eligibility_facts::{BenefitContinuation, learning_benefit_continuation};
 use crate::domain::learning::{
-    AssignmentChange, AssignmentChangePlan, AssignmentCreatePlan, AssignmentRequest, AssignmentRow,
+    AssignmentQueueCursor, AssignmentQueueQuery, AssignmentChange, AssignmentChangePlan,
+    AssignmentCreatePlan, AssignmentRequest, AssignmentRow,
     CertificateRevocation, CertificateRevokePlan, CertificateRow, CourseChange, CourseChangePlan,
     CourseCreatePlan, CourseRequest, CourseRow, EventRow, HandoffRow, LearningActor,
     LearningEvidenceRequest, LearningReceipt, MAX_ASSIGNMENT_ROWS, MAX_COURSE_ROWS, MAX_EVENT_ROWS,
@@ -148,6 +149,38 @@ fn validate_assignments(
     Ok(out)
 }
 
+fn queue_matches(row: &AssignmentRow, query: &AssignmentQueueQuery) -> bool {
+    if let Some(status) = &query.status {
+        if row.status != *status {
+            return false;
+        }
+    }
+    let term = query
+        .search
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_lowercase();
+    term.is_empty()
+        || row.course_title.to_lowercase().contains(&term)
+        || row
+            .learner_name
+            .as_deref()
+            .unwrap_or("")
+            .to_lowercase()
+            .contains(&term)
+}
+
+fn queue_after(row: &AssignmentRow, cursor: Option<&AssignmentQueueCursor>) -> bool {
+    match cursor {
+        None => true,
+        Some(cursor) => {
+            row.updated_at < cursor.updated_at
+                || (row.updated_at == cursor.updated_at && row.id > cursor.id)
+        }
+    }
+}
+
 fn validate_people(
     actor: &LearningActor,
     rows: Vec<PersonRow>,
@@ -253,21 +286,37 @@ fn course_json(actor: &LearningActor, course: &CourseRow, assignments: &[Assignm
 }
 
 fn workspace_json(actor: &LearningActor, rows: WorkspaceRows) -> Value {
+    workspace_json_checked(
+        actor,
+        &rows.courses,
+        &rows.assignments,
+        &rows.people,
+        &rows.assignments,
+    )
+}
+
+fn workspace_json_checked(
+    actor: &LearningActor,
+    courses: &[CourseRow],
+    assignments: &[AssignmentRow],
+    people: &[PersonRow],
+    check: &[AssignmentRow],
+) -> Value {
     Value::Object(
         [
             (
                 "courses".to_owned(),
                 Value::Array(
-                    rows.courses
+                    courses
                         .iter()
-                        .map(|course| course_json(actor, course, &rows.assignments))
+                        .map(|course| course_json(actor, course, check))
                         .collect(),
                 ),
             ),
             (
                 "assignments".to_owned(),
                 Value::Array(
-                    rows.assignments
+                    assignments
                         .iter()
                         .map(AssignmentRow::to_json)
                         .collect(),
@@ -275,7 +324,7 @@ fn workspace_json(actor: &LearningActor, rows: WorkspaceRows) -> Value {
             ),
             (
                 "people".to_owned(),
-                Value::Array(rows.people.iter().map(PersonRow::to_json).collect()),
+                Value::Array(people.iter().map(PersonRow::to_json).collect()),
             ),
             ("canWrite".to_owned(), Value::Bool(actor.can_write())),
             ("canReview".to_owned(), Value::Bool(actor.can_review())),
@@ -491,6 +540,35 @@ pub trait LearningReadRepository {
         actor: &'a LearningActor,
         personal: bool,
     ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error>;
+    fn assignment_queue<'a>(
+        &'a mut self,
+        actor: &'a LearningActor,
+        personal: bool,
+        query: &'a AssignmentQueueQuery,
+    ) -> LearningFuture<'a, Vec<AssignmentRow>, Self::Error>
+    where
+        Self: Send,
+    {
+        Box::pin(async move {
+            let rows = validate_assignments(
+                actor,
+                self.assignments(actor, personal).await?,
+                personal,
+            )?;
+            let mut rows: Vec<AssignmentRow> = rows
+                .into_iter()
+                .filter(|row| queue_matches(row, query) && queue_after(row, query.cursor.as_ref()))
+                .collect();
+            rows.sort_by(|left, right| {
+                right
+                    .updated_at
+                    .cmp(&left.updated_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+            rows.truncate(query.limit.saturating_add(1));
+            Ok(rows)
+        })
+    }
     fn people<'a>(
         &'a mut self,
         actor: &'a LearningActor,
@@ -861,6 +939,51 @@ pub async fn learning_workspace<R: LearningReadRepository>(
     let purchases = repository.purchases(actor, now).await?;
     require_purchases(&purchases)?;
     let value = workspace_value(repository, actor, personal, now).await?;
+    Ok(project_workspace(value, purchases.as_ref()))
+}
+
+pub async fn learning_assignment_queue<R: LearningReadRepository + Send>(
+    repository: &mut R,
+    actor: &LearningActor,
+    personal: bool,
+    query: &AssignmentQueueQuery,
+    now: i64,
+) -> Result<Value, R::Error> {
+    actor.require_read(now)?;
+    query.validate()?;
+    let purchases = repository.purchases(actor, now).await?;
+    require_purchases(&purchases)?;
+    let courses = validate_courses(actor, repository.courses(actor).await?)?;
+    let fetched = repository.assignment_queue(actor, personal, query).await?;
+    let has_more = fetched.len() > query.limit;
+    let mut assignments = validate_assignments(actor, fetched, personal)?;
+    assignments.truncate(query.limit);
+    let check = validate_assignments(actor, repository.assignments(actor, true).await?, true)?;
+    let people = if actor.can_review() {
+        validate_people(actor, repository.people(actor).await?)?
+    } else {
+        Vec::new()
+    };
+    let next = if has_more {
+        assignments.last().map(|row| AssignmentQueueCursor {
+            updated_at: row.updated_at,
+            id: row.id.clone(),
+        })
+    } else {
+        None
+    };
+    let mut value = workspace_json_checked(actor, &courses, &assignments, &people, &check);
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "assignmentQueue".to_owned(),
+            serde_json::json!({
+                "next": next.map(|cursor| serde_json::json!({
+                    "updated_at": cursor.updated_at,
+                    "id": cursor.id,
+                })),
+            }),
+        );
+    }
     Ok(project_workspace(value, purchases.as_ref()))
 }
 
@@ -1771,6 +1894,79 @@ mod tests {
         ) -> LearningFuture<'a, Option<CertificateRow>, Self::Error> {
             Box::pin(async { Ok(None) })
         }
+    }
+
+    #[tokio::test]
+    async fn assignment_queue_filters_status_search_personal_and_pages() {
+        let mut first = assignment_row("assigned", None);
+        first.id = "assignment-1".into();
+        first.updated_at = NOW - 10;
+        first.learner_name = Some("Niran".into());
+        let mut second = assignment_row("in_progress", None);
+        second.id = "assignment-2".into();
+        second.updated_at = NOW - 20;
+        second.course_title = "Forklift basics".into();
+        second.learner_name = Some("Mali".into());
+        second.learner_id = "user-2".into();
+        let mut third = assignment_row("completed", None);
+        third.id = "assignment-3".into();
+        third.updated_at = NOW - 30;
+        third.course_title = "Safe driving".into();
+        third.learner_name = Some("Niran".into());
+        third.learner_id = "user-2".into();
+        third.completion_reason = Some("done".into());
+        let rows = vec![third, first.clone(), second];
+        let mut stub = ByIdRead {
+            course: None,
+            assignment: None,
+            assignments: rows,
+        };
+        let ids_of = |value: &Value| {
+            value["assignments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<String>>()
+        };
+        let query = AssignmentQueueQuery {
+            search: Some("niran".into()),
+            status: None,
+            limit: 1,
+            cursor: None,
+        };
+        let page = learning_assignment_queue(&mut stub, &actor(), false, &query, NOW)
+            .await
+            .expect("queue first page");
+        assert_eq!(ids_of(&page), vec!["assignment-1".to_owned()]);
+        assert_eq!(page["assignmentQueue"]["next"]["id"], json!("assignment-1"));
+        assert_eq!(
+            page["assignmentQueue"]["next"]["updated_at"],
+            json!(NOW - 10)
+        );
+        let query = AssignmentQueueQuery {
+            cursor: Some(AssignmentQueueCursor {
+                updated_at: NOW - 10,
+                id: "assignment-1".into(),
+            }),
+            ..query
+        };
+        let page = learning_assignment_queue(&mut stub, &actor(), false, &query, NOW)
+            .await
+            .expect("queue second page");
+        assert_eq!(ids_of(&page), vec!["assignment-3".to_owned()]);
+        assert_eq!(page["assignmentQueue"]["next"], Value::Null);
+        let query = AssignmentQueueQuery {
+            search: None,
+            status: Some("assigned".into()),
+            limit: 10,
+            cursor: None,
+        };
+        let page = learning_assignment_queue(&mut stub, &actor(), true, &query, NOW)
+            .await
+            .expect("personal queue");
+        assert_eq!(ids_of(&page), vec!["assignment-1".to_owned()]);
+        assert_eq!(page["assignmentQueue"]["next"], Value::Null);
     }
 
     #[tokio::test]

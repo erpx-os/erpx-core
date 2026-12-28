@@ -1871,6 +1871,20 @@ async fn org_source_on(
     Ok((nodes, levels, positions, image))
 }
 
+fn account_with_updated_at(
+    mut account: Value,
+    updated_at: Option<i64>,
+) -> Result<Value, BusinessError> {
+    let Some(updated_at) = updated_at else {
+        return Err(unavailable());
+    };
+    let Some(object) = account.as_object_mut() else {
+        return Err(unavailable());
+    };
+    object.insert("updatedAt".to_owned(), json!(updated_at));
+    Ok(account)
+}
+
 /// Control account row `{id, name, email, updatedAt}` (TS subject reads
 /// run on `CONTROL_DB`); `None` = no such account.
 async fn control_account_on(
@@ -1886,7 +1900,17 @@ async fn control_account_on(
                 .fetch_optional(&mut *connection)
                 .await
                 .map_err(|_| PgTransactionError::Business(unavailable()))?;
-            Ok(row.as_ref().map(row_to_value))
+            let updated_at = row.as_ref().and_then(|row| {
+                row.try_get::<Option<i64>, _>("updatedAt")
+                    .ok()
+                    .flatten()
+                    .or_else(|| text_of(row, "updatedAt").and_then(|text| text.parse().ok()))
+            });
+            row.as_ref()
+                .map(row_to_value)
+                .map(|account| account_with_updated_at(account, updated_at))
+                .transpose()
+                .map_err(PgTransactionError::Business)
         })
     })
     .await
@@ -3554,5 +3578,18 @@ mod tests {
                 "acceptRecommendedPay": false, "acceptRecommendedLeave": false
             })
         );
+    }
+
+    #[test]
+    fn account_updated_at_is_preserved_or_retries() {
+        let mut object = serde_json::Map::new();
+        object.insert("id".to_owned(), Value::String("user-1".to_owned()));
+        object.insert("updatedAt".to_owned(), Value::Null);
+        let account = account_with_updated_at(Value::Object(object), Some(42)).unwrap();
+        assert_eq!(account["updatedAt"].as_i64(), Some(42));
+        assert_eq!(account["id"].as_str(), Some("user-1"));
+        let err =
+            account_with_updated_at(Value::Object(serde_json::Map::new()), None).unwrap_err();
+        assert_eq!(err.code, "PEOPLE_PAYROLL_LEARNING_WORKER_STARTUP_UNAVAILABLE");
     }
 }

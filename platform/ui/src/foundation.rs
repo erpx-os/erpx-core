@@ -24930,7 +24930,7 @@ fn learn_course_detail_and_worker_startup_live_through_shell_transport() {
     let denied = learn_doc_block_on(denied_port.get_worker_startup(&selection));
     assert_eq!(
         denied.err(),
-        Some(erpx_learn_product_ui::LearnError::Unauthorized)
+        Some(erpx_learn_product_ui::LearnError::Forbidden)
     );
 }
 
@@ -25154,6 +25154,44 @@ fn learn_entry(slug: &str, raw: Option<String>) -> LearnEntry {
                 return LearnEntry::Unavailable;
             }
             return LearnEntry::Link(LearnLink::Course(
+                id.to_owned(),
+                Some(section.to_owned()),
+            ));
+        }
+        if parts.len() >= 7 + at
+            && parts.get(1) == Some(&"holdings")
+            && parts.get(3 + at) == Some(&"knowledge")
+            && parts.get(4 + at) == Some(&"learning")
+            && parts.get(5 + at) == Some(&"assignments")
+        {
+            if parts[2] != slug || !crate::front_access::valid_return_path(&raw) {
+                return LearnEntry::Unavailable;
+            }
+            if parts.len() != 7 + at && parts.len() != 8 + at {
+                return LearnEntry::Unavailable;
+            }
+            let id = parts[6 + at];
+            if id.trim() != id || learn_clean_id(id).is_none() {
+                return LearnEntry::Unavailable;
+            }
+            let section = if parts.len() == 7 + at {
+                "overview"
+            } else {
+                match erpx_learn_product_ui::record_section(Some(parts[7 + at]))
+                    .filter(|_| !parts[7 + at].is_empty())
+                {
+                    Some(section) => section,
+                    None => return LearnEntry::Unavailable,
+                }
+            };
+            let query_section = match learn_section_query(&raw) {
+                Ok(section) => section,
+                Err(()) => return LearnEntry::Unavailable,
+            };
+            if query_section.as_deref().is_some_and(|query| query != section) {
+                return LearnEntry::Unavailable;
+            }
+            return LearnEntry::Link(LearnLink::Assignment(
                 id.to_owned(),
                 Some(section.to_owned()),
             ));
@@ -25684,8 +25722,6 @@ fn learn_entry_opens_holdings_course_records_in_the_matching_workspace() {
         LearnEntry::Unavailable
     );
     for raw in [
-        "/holdings/acme/knowledge/learning/assignments/a1",
-        "/holdings/acme/@record/knowledge/learning/assignments/a1",
         "/holdings/acme/knowledge/learning/settings/learners/p1",
         "/holdings/acme/knowledge/learning/courses",
         "/holdings/acme/branches/main/knowledge/learning/records/learning_course/c1",
@@ -25697,6 +25733,55 @@ fn learn_entry_opens_holdings_course_records_in_the_matching_workspace() {
             "{raw}"
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn learn_entry_opens_holdings_assignment_records_in_the_matching_workspace() {
+    for raw in [
+        "/holdings/acme/knowledge/learning/assignments/a1",
+        "/holdings/acme/knowledge/learning/assignments/a1/overview",
+        "/holdings/acme/@record/knowledge/learning/assignments/a1",
+        "/holdings/acme/@record/knowledge/learning/assignments/a1/overview",
+        "/holdings/acme/knowledge/learning/assignments/a1?recordSection=overview",
+        "/holdings/acme/@record/knowledge/learning/assignments/a1/overview?section=overview",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Link(LearnLink::Assignment("a1".to_owned(), Some("overview".to_owned()))),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/other/knowledge/learning/assignments/a1",
+        "/holdings/other/@record/knowledge/learning/assignments/a1/overview",
+        "/holdings/acme/knowledge/learning/assignments/a1/history",
+        "/holdings/acme/@record/knowledge/learning/assignments/a1/history",
+        "/holdings/acme/knowledge/learning/assignments/a1?recordSection=history",
+        "/holdings/acme/knowledge/learning/assignments/a1/overview?recordSection=history",
+        "/holdings/acme/knowledge/learning/assignments/a1?recordSection=overview&recordSection=overview",
+        "/holdings/acme/knowledge/learning/assignments/a1?recordSection=",
+        "/holdings/acme/knowledge/learning/assignments/has space",
+        "/holdings/acme/knowledge/learning/assignments/",
+        "/holdings/acme/knowledge/learning/assignments/a1/overview/extra",
+        "/holdings/acme/@record/knowledge/learning/assignments/%61%31",
+    ] {
+        assert_eq!(
+            learn_entry("acme", Some(raw.to_owned())),
+            LearnEntry::Unavailable,
+            "{raw}"
+        );
+    }
+    assert_eq!(
+        learn_entry(
+            "acme",
+            Some(format!(
+                "/holdings/acme/@record/knowledge/learning/assignments/{}",
+                "x".repeat(201)
+            ))
+        ),
+        LearnEntry::Unavailable
+    );
 }
 
 #[component]

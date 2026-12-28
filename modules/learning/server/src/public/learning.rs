@@ -3,7 +3,7 @@ pub use crate::adapters::learning::PgLearning;
 pub use crate::application::learning::{
     LearningCommandRepository, LearningEvidencePort, LearningFuture, LearningReadRepository,
     change_assignment, change_course, create_assignment, create_course, learning_course,
-    learning_detail, learning_workspace, revoke_certificate,
+    learning_assignment_queue, learning_detail, learning_workspace, revoke_certificate,
 };
 pub use crate::domain::purchase_controls::{
     LEARNING_CAPABILITIES, LearningPurchaseControl, LearningPurchaseControls,
@@ -18,7 +18,8 @@ pub use crate::domain::learning::{
     EvidenceManifestItem, EventRow, HandoffRow, LearningActor, LearningEvidenceRequest,
     LearningReceipt, MAX_ASSIGNMENT_ROWS, MAX_COURSE_ROWS, MAX_DESCRIPTION, MAX_EVENT_ROWS,
     MAX_EVIDENCE_SETS, MAX_PEOPLE_ROWS, MAX_PROVIDER, MAX_REASON, MAX_REQUIRED_FOR, MAX_TITLE,
-    PersonRow, PlacementRow, PreparedLearningEvidence, ReceiptSnapshot, ValidatedAssignment,
+    AssignmentQueueCursor, AssignmentQueueQuery, PersonRow, PlacementRow,
+    PreparedLearningEvidence, ReceiptSnapshot, ValidatedAssignment,
     ValidatedAssignmentChange, ValidatedCourse, ValidatedCourseChange, ValidatedRevocation,
     assignment_change_identity, assignment_change_plan, assignment_create_id,
     assignment_create_identity, assignment_create_plan, assignment_event_id,

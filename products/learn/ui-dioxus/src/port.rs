@@ -672,6 +672,77 @@ pub struct AssignmentPage {
     pub items: Vec<Assignment>,
 }
 
+pub const ASSIGNMENT_QUEUE_DEFAULT_LIMIT: usize = 100;
+pub const ASSIGNMENT_QUEUE_MAX_LIMIT: usize = 200;
+pub const ASSIGNMENT_QUEUE_MAX_SEARCH: usize = 120;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignmentQueueCursor {
+    pub updated_at: i64,
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignmentQueueQuery {
+    pub personal: bool,
+    pub search: Option<String>,
+    pub status: Option<String>,
+    pub limit: usize,
+    pub cursor: Option<AssignmentQueueCursor>,
+}
+
+impl Default for AssignmentQueueQuery {
+    fn default() -> Self {
+        Self {
+            personal: false,
+            search: None,
+            status: None,
+            limit: ASSIGNMENT_QUEUE_DEFAULT_LIMIT,
+            cursor: None,
+        }
+    }
+}
+
+impl AssignmentQueueQuery {
+    pub fn validate(&self) -> Result<(), LearnError> {
+        let invalid = || {
+            LearnError::Invalid("Review the assignment search before searching.".into())
+        };
+        if !(1..=ASSIGNMENT_QUEUE_MAX_LIMIT).contains(&self.limit) {
+            return Err(invalid());
+        }
+        if let Some(search) = &self.search {
+            if search.chars().count() > ASSIGNMENT_QUEUE_MAX_SEARCH
+                || search
+                    .chars()
+                    .any(|value| value <= '\u{1f}' || value == '\u{7f}')
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(status) = &self.status {
+            if !matches!(
+                status.as_str(),
+                "assigned" | "in_progress" | "completed" | "waived" | "cancelled"
+            ) {
+                return Err(invalid());
+            }
+        }
+        if let Some(cursor) = &self.cursor {
+            if cursor.id.is_empty() || cursor.id.chars().count() > 200 {
+                return Err(invalid());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssignmentQueuePage {
+    pub items: Vec<Assignment>,
+    pub next: Option<AssignmentQueueCursor>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DocumentLink {
     pub id: String,
@@ -875,6 +946,7 @@ fn xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LearnError {
     Unauthorized,
+    Forbidden,
     PackageRequired,
     NotFound,
     Conflict(String),
@@ -886,6 +958,7 @@ impl fmt::Display for LearnError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LearnError::Unauthorized => write!(f, "unauthorized"),
+            LearnError::Forbidden => write!(f, "forbidden"),
             LearnError::PackageRequired => write!(f, "package required"),
             LearnError::NotFound => write!(f, "not found"),
             LearnError::Conflict(message) => write!(f, "conflict: {message}"),
@@ -1066,6 +1139,36 @@ pub trait LearnPort: Send + Sync {
         } else {
             self.list_assignments()
         }
+    }
+
+    fn list_assignment_queue<'a>(
+        &'a self,
+        query: &'a AssignmentQueueQuery,
+    ) -> Fut<'a, AssignmentQueuePage> {
+        Box::pin(async move {
+            query.validate()?;
+            let page = self.list_assignments_personal(query.personal).await?;
+            let term = query
+                .search
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_lowercase();
+            let items = page
+                .items
+                .into_iter()
+                .filter(|item| {
+                    query
+                        .status
+                        .as_ref()
+                        .is_none_or(|status| &item.state == status)
+                        && (term.is_empty()
+                            || item.course_title.to_lowercase().contains(&term)
+                            || item.learner_name.to_lowercase().contains(&term))
+                })
+                .collect();
+            Ok(AssignmentQueuePage { items, next: None })
+        })
     }
 
     fn get_assignment_detail<'a>(
@@ -2095,7 +2198,8 @@ impl FetchError {
             FetchError::Http {
                 status, message, ..
             } => match status {
-                401 | 403 => LearnError::Unauthorized,
+                401 => LearnError::Unauthorized,
+                403 => LearnError::Forbidden,
                 404 => LearnError::NotFound,
                 409 => LearnError::Conflict(message),
                 400 | 422 => LearnError::Invalid(message),
@@ -3952,7 +4056,7 @@ fn data_of(body: &str) -> Result<Value, LearnError> {
 }
 
 fn saved_but(error: LearnError, message: &'static str) -> LearnError {
-    if matches!(error, LearnError::Unauthorized) {
+    if matches!(error, LearnError::Unauthorized | LearnError::Forbidden) {
         error
     } else {
         LearnError::Unavailable(message.into())
@@ -4135,6 +4239,59 @@ fn assignment_rows(data: &Value) -> Result<Vec<Assignment>, LearnError> {
         .collect::<Result<Vec<Assignment>, LearnError>>()
 }
 
+fn assignment_queue_suffix(query: &AssignmentQueueQuery) -> String {
+    let mut suffix = String::from("/workspace?personal=");
+    suffix.push_str(if query.personal { "true" } else { "false" });
+    if let Some(search) = &query.search {
+        suffix.push_str("&q=");
+        suffix.push_str(&escape(search));
+    }
+    if let Some(status) = &query.status {
+        suffix.push_str("&status=");
+        suffix.push_str(&escape(status));
+    }
+    suffix.push_str(&format!("&limit={}", query.limit));
+    if let Some(cursor) = &query.cursor {
+        suffix.push_str(&format!(
+            "&after_updated_at={}&after_id={}",
+            cursor.updated_at,
+            escape(&cursor.id)
+        ));
+    }
+    suffix
+}
+
+fn assignment_queue_page_of(
+    data: &Value,
+    limit: usize,
+) -> Result<AssignmentQueuePage, LearnError> {
+    let items = assignment_rows(data)?;
+    let malformed = || LearnError::Unavailable("malformed assignment queue page".into());
+    if items.len() > limit {
+        return Err(malformed());
+    }
+    let next = match data.get("assignmentQueue") {
+        Some(queue) => {
+            let raw = queue.get("next").ok_or_else(malformed)?;
+            if raw.is_null() {
+                None
+            } else {
+                Some(AssignmentQueueCursor {
+                    updated_at: raw
+                        .get("updated_at")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(malformed)?,
+                    id: req_text(raw, "id")
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(malformed)?,
+                })
+            }
+        }
+        None => None,
+    };
+    Ok(AssignmentQueuePage { items, next })
+}
+
 impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
     fn list_courses<'a>(&'a self) -> Fut<'a, CoursePage> {
         Box::pin(async move {
@@ -4216,6 +4373,19 @@ impl<T: Transport + Send + Sync> LearnPort for HttpLearnPort<T> {
             Ok(AssignmentPage {
                 items: assignment_rows(&data)?,
             })
+        })
+    }
+
+    fn list_assignment_queue<'a>(
+        &'a self,
+        query: &'a AssignmentQueueQuery,
+    ) -> Fut<'a, AssignmentQueuePage> {
+        Box::pin(async move {
+            query.validate()?;
+            let suffix = assignment_queue_suffix(query);
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            assignment_queue_page_of(&data, query.limit)
         })
     }
 
@@ -5303,6 +5473,137 @@ mod tests {
     }
 
     #[test]
+    fn assignment_queue_query_validate_matches_server_bounds() {
+        assert!(AssignmentQueueQuery::default().validate().is_ok());
+        assert!(AssignmentQueueQuery {
+            limit: 0,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+        assert!(AssignmentQueueQuery {
+            limit: 201,
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+        assert!(AssignmentQueueQuery {
+            search: Some("x".repeat(121)),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+        assert!(AssignmentQueueQuery {
+            status: Some("done".into()),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+        assert!(AssignmentQueueQuery {
+            status: Some("in_progress".into()),
+            ..Default::default()
+        }
+        .validate()
+        .is_ok());
+        assert!(AssignmentQueueQuery {
+            cursor: Some(AssignmentQueueCursor {
+                updated_at: 5,
+                id: String::new(),
+            }),
+            ..Default::default()
+        }
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn assignment_queue_suffix_shapes() {
+        let plain = AssignmentQueueQuery {
+            personal: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            assignment_queue_suffix(&plain),
+            "/workspace?personal=true&limit=100"
+        );
+        let rich = AssignmentQueueQuery {
+            personal: false,
+            search: Some("safe equipment".into()),
+            status: Some("in_progress".into()),
+            limit: 25,
+            cursor: Some(AssignmentQueueCursor {
+                updated_at: 42,
+                id: "a/1".into(),
+            }),
+        };
+        assert_eq!(
+            assignment_queue_suffix(&rich),
+            "/workspace?personal=false&q=safe%20equipment&status=in_progress&limit=25&after_updated_at=42&after_id=a%2F1"
+        );
+    }
+
+    #[test]
+    fn assignment_queue_page_reads_next_cursor() {
+        let row = |id: &str| {
+            serde_json::json!({
+                "id": id,
+                "course_id": "c1",
+                "course_title": "Safety",
+                "learner_name": "Niran",
+                "due_date": "2026-01-15",
+                "status": "assigned",
+                "score_bps": null,
+            })
+        };
+        let data = serde_json::json!({
+            "assignments": [row("a1"), row("a2")],
+            "assignmentQueue": {"next": {"updated_at": 42, "id": "a2"}},
+        });
+        let page = assignment_queue_page_of(&data, 2).expect("queue page");
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(
+            page.next,
+            Some(AssignmentQueueCursor {
+                updated_at: 42,
+                id: "a2".to_owned(),
+            })
+        );
+        let done = serde_json::json!({
+            "assignments": [row("a1")],
+            "assignmentQueue": {"next": null},
+        });
+        assert_eq!(
+            assignment_queue_page_of(&done, 2).expect("done page").next,
+            None
+        );
+        assert!(assignment_queue_page_of(&data, 1).is_err());
+    }
+
+    #[test]
+    fn http_list_assignment_queue_sends_scoped_query() {
+        let workspace = r#"{"data":{"courses":[],"assignments":[],"people":[],"canWrite":true,"canReview":true,"actorId":"user-1","assignmentQueue":{"next":null}},"context":{}}"#;
+        let rec = DocRec::new(vec![doc_reply(200, workspace)], Vec::new(), 200, "{}");
+        let port = doc_port(rec.clone());
+        let query = AssignmentQueueQuery {
+            personal: true,
+            search: Some("safety".into()),
+            status: Some("assigned".into()),
+            limit: 10,
+            cursor: None,
+        };
+        let page = ev_run(port.list_assignment_queue(&query)).expect("queue accepted");
+        assert!(page.items.is_empty());
+        assert_eq!(page.next, None);
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "https://acme.test/api/v1/holdings/acme/learning/workspace?personal=true&q=safety&status=assigned&limit=10"
+        );
+    }
+
+    #[test]
     fn assignment_of_bounds_score_bps() {
         let row = |score: Value| {
             serde_json::json!({
@@ -5525,7 +5826,7 @@ mod tests {
         ));
         assert_eq!(
             ev_run(denied.get_evidence(&query)),
-            Err(LearnError::Unauthorized)
+            Err(LearnError::Forbidden)
         );
     }
 
@@ -7206,7 +7507,7 @@ mod tests {
     }
 
     #[test]
-    fn http_get_worker_startup_denied_maps_unauthorized_with_session_headers() {
+    fn http_get_worker_startup_denied_maps_forbidden_and_unauthorized_with_session_headers() {
         let selected = WorkerSelection {
             account_id: Some("acct-1".to_owned()),
             person_id: Some("p-1".to_owned()),
@@ -7233,7 +7534,7 @@ mod tests {
         let port = HttpLearnPort::new("https://acme.test", "acme", headers, rec.clone());
         assert_eq!(
             ev_run(port.get_worker_startup(&selected)).expect_err("company hr denied"),
-            LearnError::Unauthorized
+            LearnError::Forbidden
         );
         assert_eq!(
             ev_run(port.get_worker_startup(&selected)).expect_err("unauthenticated denied"),
@@ -7647,7 +7948,7 @@ mod tests {
         let port = doc_port(rec);
         assert!(matches!(
             ev_run(port.add_course_document(&doc_file(), "course-1", 3, "learn-doc-add-key-1")),
-            Err(LearnError::Unauthorized)
+            Err(LearnError::Forbidden)
         ));
         let rec = DocRec::new(
             vec![doc_list_reply("")],
@@ -8150,6 +8451,22 @@ mod tests {
             r#"{"error":{"code":"SESSION_EXPIRED","message":"expired"}}"#,
         ));
         assert_eq!(ev_run(port.get_evidence(&query)), Err(LearnError::Unauthorized));
+    }
+
+    #[test]
+    fn bare_status_maps_401_unauthorized_and_403_forbidden() {
+        for (status, expected) in [
+            (401, LearnError::Unauthorized),
+            (403, LearnError::Forbidden),
+        ] {
+            let error = FetchError::Http {
+                status,
+                code: Some("PERMISSION_REQUIRED".to_owned()),
+                message: "denied".to_owned(),
+            }
+            .into_error();
+            assert_eq!(error, expected, "{status}");
+        }
     }
 
     #[derive(Clone)]

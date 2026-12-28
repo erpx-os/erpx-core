@@ -7,7 +7,8 @@ use std::sync::{
 use dioxus::prelude::*;
 
 use crate::port::{
-    Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
+    ASSIGNMENT_QUEUE_DEFAULT_LIMIT, Assignment, AssignmentAction, AssignmentChange,
+    AssignmentDetail, AssignmentPage, AssignmentQueueCursor, AssignmentQueueQuery,
     AssignmentRequest, BenefitConsumption, BenefitReceipt, CAP_ASSIGNMENTS, CAP_CERTIFICATES,
     CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS, CertificateRevocation, Course, CourseAction,
     CourseChange, CoursePage, CourseRequest, DocumentLink, DocumentPage, EligibilityCertificate,
@@ -23,6 +24,8 @@ const CSS: &str = include_str!("learn.css");
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
 const PACKAGE_TEXT: &str = "Your current Company package does not include this Learning command.";
+const DENIED_TEXT: &str =
+    "You do not have permission to do that. Ask your administrator for access to Learning.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -125,6 +128,7 @@ pub fn score_text(score_bps: Option<i64>) -> String {
 pub fn error_line(error: &LearnError) -> String {
     match error {
         LearnError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        LearnError::Forbidden => DENIED_TEXT.to_owned(),
         LearnError::PackageRequired => PACKAGE_TEXT.to_owned(),
         LearnError::NotFound => "That record was not found.".to_owned(),
         LearnError::Conflict(message) => message.clone(),
@@ -425,6 +429,34 @@ pub fn search_assignments(items: &[Assignment], term: &str) -> Vec<Assignment> {
         .filter(|item| assignment_matches(item, term))
         .cloned()
         .collect()
+}
+
+pub fn assignment_queue_query_of(
+    search: &str,
+    status: Option<String>,
+    cursor: Option<AssignmentQueueCursor>,
+    personal: bool,
+) -> AssignmentQueueQuery {
+    let term = search.trim().to_owned();
+    AssignmentQueueQuery {
+        personal,
+        search: if term.is_empty() { None } else { Some(term) },
+        status,
+        limit: ASSIGNMENT_QUEUE_DEFAULT_LIMIT,
+        cursor,
+    }
+}
+
+pub fn assignment_queue_merge(seen: &[Assignment], page: &[Assignment]) -> Vec<Assignment> {
+    let mut out = seen.to_vec();
+    for item in page {
+        if let Some(row) = out.iter_mut().find(|row| row.id == item.id) {
+            *row = item.clone();
+        } else {
+            out.push(item.clone());
+        }
+    }
+    out
 }
 
 pub fn course_assignments(items: &[Assignment], course_id: &str) -> Vec<Assignment> {
@@ -5264,9 +5296,14 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         purchases_state(scoped_view((*got_purchases).as_ref(), &scope_now));
     let gate_pending = matches!(scoped_view((*got_access).as_ref(), &scope_now), View::Wait)
         || matches!(scoped_view((*got_purchases).as_ref(), &scope_now), View::Wait);
-    let denied = matches!(access_error, Some(LearnError::Unauthorized))
-        || matches!(purchases_error, Some(LearnError::Unauthorized));
-    let denied_error = if matches!(access_error, Some(LearnError::Unauthorized)) {
+    let denied = matches!(
+        access_error,
+        Some(LearnError::Unauthorized | LearnError::Forbidden)
+    ) || matches!(
+        purchases_error,
+        Some(LearnError::Unauthorized | LearnError::Forbidden)
+    );
+    let denied_error = if matches!(access_error, Some(LearnError::Unauthorized | LearnError::Forbidden)) {
         access_error.clone()
     } else {
         purchases_error.clone()
@@ -6691,6 +6728,42 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| None::<String>);
     let mut search = use_signal(String::new);
+    let mut queue_cursor = use_signal(|| None::<AssignmentQueueCursor>);
+    let mut queue_seen = use_signal(Vec::<Assignment>::new);
+    let mut queue_seen_key = use_signal(String::new);
+    let twelfth = port.clone();
+    let queue = use_resource(move || {
+        let p = twelfth.clone();
+        let mut seen = queue_seen;
+        let mut seen_key = queue_seen_key;
+        async move {
+            let fetched = scope_sig.read().clone();
+            let query = assignment_queue_query_of(
+                &search.read().clone(),
+                filter.read().clone(),
+                queue_cursor.read().clone(),
+                false,
+            );
+            let key = format!(
+                "{}|{}|{}",
+                fetched,
+                query.search.as_deref().unwrap_or(""),
+                query.status.as_deref().unwrap_or("")
+            );
+            let out = { p.list_assignment_queue(&query).await };
+            let settled = settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await;
+            if let Ok(page) = &settled.1 {
+                let base = if seen_key.peek().as_str() == key.as_str() {
+                    seen.read().clone()
+                } else {
+                    Vec::new()
+                };
+                seen.set(assignment_queue_merge(&base, &page.items));
+                seen_key.set(key);
+            }
+            settled
+        }
+    });
     let mut action_pick = use_signal(|| AssignmentAction::Start);
     let mut attendance = use_signal(|| "attended".to_owned());
     let mut score_text_in = use_signal(String::new);
@@ -6842,6 +6915,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now.clone());
         picked.set(None);
+        queue_cursor.set(None);
         draft.set(None);
         revoke_draft.set(None);
         eligibility_draft.set(None);
@@ -6869,22 +6943,40 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             _ => None,
         };
         (
-            matches!(access_check, Some(LearnError::Unauthorized))
-                || matches!(purchases_check, Some(LearnError::Unauthorized)),
+            matches!(
+                access_check,
+                Some(LearnError::Unauthorized | LearnError::Forbidden)
+            ) || matches!(
+                purchases_check,
+                Some(LearnError::Unauthorized | LearnError::Forbidden)
+            ),
             access_pending || purchases_pending,
         )
     };
     let active_filter = filter.read().clone();
     let search_now = search.read().clone();
     let states = states_of(&items);
-    let rows = search_assignments(
-        &filter_assignments(&items, active_filter.as_deref()),
-        &search_now,
-    )
-    .iter()
-    .map(assignment_row)
-    .collect::<Vec<Row>>();
-    let rows = if denied || gate_pending { Vec::new() } else { rows };
+    let got_queue = queue.read();
+    let (queue_items, queue_error, queue_ready, queue_next) = match scoped_view((*got_queue).as_ref(), &scope_now) {
+        View::Ready(page) => (page.items.clone(), None, true, page.next.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), true, None),
+        View::Wait => (Vec::new(), None, false, None),
+    };
+    let queue_key_now = format!(
+        "{}|{}|{}",
+        scope_now,
+        search_now.trim(),
+        active_filter.as_deref().unwrap_or("")
+    );
+    let queue_items = if queue_seen_key.read().as_str() == queue_key_now.as_str()
+        && !queue_seen.read().is_empty()
+    {
+        queue_seen.read().clone()
+    } else {
+        queue_items
+    };
+    let rows = queue_items.iter().map(assignment_row).collect::<Vec<Row>>();
+    let rows = if denied || gate_pending || !queue_ready { Vec::new() } else { rows };
     let want = picked.read().clone();
     let want = if denied || gate_pending { None } else { want };
     let got_record = record.read();
@@ -6935,6 +7027,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         r.restart();
         let mut l = list;
         l.restart();
+        let mut q = queue;
+        q.restart();
         draft.set(None);
         reason.set(String::new());
         score_text_in.set(String::new());
@@ -7046,6 +7140,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             let write_for_dismiss = write;
             Callback::new(move |_: ()| {
                 draft.set(None);
+                reason.set(String::new());
+                score_text_in.set(String::new());
+                evidence_text.set(String::new());
+                attach_text.set(String::new());
+                cert_from_text.set(String::new());
+                cert_until_text.set(String::new());
                 let mut r = write_for_dismiss;
                 r.restart();
             })
@@ -7056,6 +7156,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         r.restart();
         let mut l = list;
         l.restart();
+        let mut q = queue;
+        q.restart();
         draft.set(None);
         reason.set(String::new());
         score_text_in.set(String::new());
@@ -7244,6 +7346,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
             r.restart();
             let mut l = list;
             l.restart();
+            let mut q = queue;
+            q.restart();
             benefit_draft.set(None);
             benefit_election.set(String::new());
             let mut w = benefit_write;
@@ -7303,7 +7407,7 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         View::Fail(error) => Some(error.clone()),
         _ => None,
     };
-    let denied_error = if matches!(access_error, Some(LearnError::Unauthorized)) {
+    let denied_error = if matches!(access_error, Some(LearnError::Unauthorized | LearnError::Forbidden)) {
         access_error.clone()
     } else {
         purchases_error.clone()
@@ -7381,6 +7485,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
         refresh: Callback::new(move |_: ()| {
             let mut l = list;
             l.restart();
+            let mut q = queue;
+            q.restart();
             let mut c = course_options;
             c.restart();
             let mut a = access;
@@ -7437,6 +7543,8 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let retry_denied = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
+        let mut q = queue;
+        q.restart();
         let mut a = access;
         a.restart();
         let mut p = purchases;
@@ -7445,6 +7553,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
+        let mut q = queue;
+        q.restart();
+    });
+    let retry_queue = Callback::new(move |_: ()| {
+        let mut q = queue;
+        q.restart();
     });
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
@@ -7466,6 +7580,9 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                     if let Some(error) = &list_error {
                         {fail_block(error, retry_list)}
                     }
+                    if let Some(error) = &queue_error {
+                        {fail_block(error, retry_queue)}
+                    }
                 }
                 if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
                     div { class: "lrn-filter",
@@ -7477,7 +7594,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                             maxlength: "120",
                             placeholder: "Search this view",
                             value: "{search_now}",
-                            oninput: move |event| search.set(event.value()),
+                            oninput: move |event| {
+                                search.set(event.value());
+                                queue_cursor.set(None);
+                                let mut q = queue;
+                                q.restart();
+                            },
                         }
                     }
                 }
@@ -7486,7 +7608,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                         button {
                             class: if active_filter.is_none() { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
                             aria_pressed: if active_filter.is_none() { "true" } else { "false" },
-                            onclick: move |_| filter.set(None),
+                            onclick: move |_| {
+                                filter.set(None);
+                                queue_cursor.set(None);
+                                let mut q = queue;
+                                q.restart();
+                            },
                             "All"
                         }
                         for state in states.clone() {
@@ -7499,7 +7626,12 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                                         key: "{state}",
                                         class: if active { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
                                         aria_pressed: if active { "true" } else { "false" },
-                                        onclick: move |_| filter.set(Some(value.clone())),
+                                        onclick: move |_| {
+                                            filter.set(Some(value.clone()));
+                                            queue_cursor.set(None);
+                                            let mut q = queue;
+                                            q.restart();
+                                        },
                                         "{label}"
                                     }
                                 }
@@ -7513,10 +7645,10 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                         p { class: "lrn-muted", "New assignments will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && queue_ready && !search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No assignments match your search." }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && queue_ready && search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments in this state." }
                 }
                 div { class: "lrn-rows",
@@ -7557,6 +7689,20 @@ pub fn AssignmentList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element
                                 span { class: "lrn-row-sub", "{row.sub}" }
                             }
                             span { class: "lrn-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && !denied && !gate_pending && queue_error.is_none() && queue_next.is_some() {
+                    div { class: "lrn-actions",
+                        button {
+                            class: "lrn-btn lrn-btn-ghost",
+                            disabled: queue.pending(),
+                            onclick: move |_| {
+                                queue_cursor.set(queue_next.clone());
+                                let mut q = queue;
+                                q.restart();
+                            },
+                            "Load more assignments"
                         }
                     }
                 }
@@ -8232,6 +8378,12 @@ pub fn AssignmentRecord(
             let write_for_dismiss = write;
             Callback::new(move |_: ()| {
                 draft.set(None);
+                reason.set(String::new());
+                score_text_in.set(String::new());
+                evidence_text.set(String::new());
+                attach_text.set(String::new());
+                cert_from_text.set(String::new());
+                cert_until_text.set(String::new());
                 let mut r = write_for_dismiss;
                 r.restart();
             })
@@ -9170,6 +9322,42 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let mut picked = use_signal(|| None::<String>);
     let mut filter = use_signal(|| None::<String>);
     let mut search = use_signal(String::new);
+    let mut queue_cursor = use_signal(|| None::<AssignmentQueueCursor>);
+    let mut queue_seen = use_signal(Vec::<Assignment>::new);
+    let mut queue_seen_key = use_signal(String::new);
+    let fifth = port.clone();
+    let queue = use_resource(move || {
+        let p = fifth.clone();
+        let mut seen = queue_seen;
+        let mut seen_key = queue_seen_key;
+        async move {
+            let fetched = scope_sig.read().clone();
+            let query = assignment_queue_query_of(
+                &search.read().clone(),
+                filter.read().clone(),
+                queue_cursor.read().clone(),
+                true,
+            );
+            let key = format!(
+                "{}|{}|{}",
+                fetched,
+                query.search.as_deref().unwrap_or(""),
+                query.status.as_deref().unwrap_or("")
+            );
+            let out = { p.list_assignment_queue(&query).await };
+            let settled = settle_scope(move || (*scope_sig.peek()).clone(), fetched, out).await;
+            if let Ok(page) = &settled.1 {
+                let base = if seen_key.peek().as_str() == key.as_str() {
+                    seen.read().clone()
+                } else {
+                    Vec::new()
+                };
+                seen.set(assignment_queue_merge(&base, &page.items));
+                seen_key.set(key);
+            }
+            settled
+        }
+    });
     let mut action_pick = use_signal(|| AssignmentAction::Start);
     let mut attendance = use_signal(|| "attended".to_owned());
     let mut score_text_in = use_signal(String::new);
@@ -9224,6 +9412,7 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     if *scope_sig.peek() != scope_now {
         scope_sig.set(scope_now.clone());
         picked.set(None);
+        queue_cursor.set(None);
         draft.set(None);
     }
     let got = list.read();
@@ -9242,18 +9431,31 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         };
         (purchases_error, purchases_pending)
     };
-    let denied = matches!(purchases_error, Some(LearnError::Unauthorized));
+    let denied = matches!(purchases_error, Some(LearnError::Unauthorized | LearnError::Forbidden));
     let active_filter = filter.read().clone();
     let search_now = search.read().clone();
     let states = states_of(&items);
-    let rows = search_assignments(
-        &filter_assignments(&items, active_filter.as_deref()),
-        &search_now,
-    )
-    .iter()
-    .map(assignment_row)
-    .collect::<Vec<Row>>();
-    let rows = if denied || gate_pending { Vec::new() } else { rows };
+    let got_queue = queue.read();
+    let (queue_items, queue_error, queue_ready, queue_next) = match scoped_view((*got_queue).as_ref(), &scope_now) {
+        View::Ready(page) => (page.items.clone(), None, true, page.next.clone()),
+        View::Fail(error) => (Vec::new(), Some(error.clone()), true, None),
+        View::Wait => (Vec::new(), None, false, None),
+    };
+    let queue_key_now = format!(
+        "{}|{}|{}",
+        scope_now,
+        search_now.trim(),
+        active_filter.as_deref().unwrap_or("")
+    );
+    let queue_items = if queue_seen_key.read().as_str() == queue_key_now.as_str()
+        && !queue_seen.read().is_empty()
+    {
+        queue_seen.read().clone()
+    } else {
+        queue_items
+    };
+    let rows = queue_items.iter().map(assignment_row).collect::<Vec<Row>>();
+    let rows = if denied || gate_pending || !queue_ready { Vec::new() } else { rows };
     let want = picked.read().clone();
     let want = if denied || gate_pending { None } else { want };
     let got_record = record.read();
@@ -9347,10 +9549,15 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             })
         },
         refresh: Callback::new(move |_: ()| {
+            queue_cursor.set(None);
+            queue_seen.set(Vec::<Assignment>::new());
+            queue_seen_key.set(String::new());
             let mut r = record;
             r.restart();
             let mut l = list;
             l.restart();
+            let mut q = queue;
+            q.restart();
             draft.set(None);
             reason.set(String::new());
             score_text_in.set(String::new());
@@ -9384,16 +9591,40 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         },
         dismiss: {
             let write_for_dismiss = write;
+            let record_for_dismiss = record;
+            let list_for_dismiss = list;
+            let queue_for_dismiss = queue;
             Callback::new(move |_: ()| {
                 draft.set(None);
-                let mut r = write_for_dismiss;
+                reason.set(String::new());
+                score_text_in.set(String::new());
+                evidence_text.set(String::new());
+                attach_text.set(String::new());
+                cert_from_text.set(String::new());
+                cert_until_text.set(String::new());
+                queue_cursor.set(None);
+                queue_seen.set(Vec::<Assignment>::new());
+                queue_seen_key.set(String::new());
+                let mut r = record_for_dismiss;
                 r.restart();
+                let mut l = list_for_dismiss;
+                l.restart();
+                let mut q = queue_for_dismiss;
+                q.restart();
+                let mut w = write_for_dismiss;
+                w.restart();
             })
         },
     };
     let retry_list = Callback::new(move |_: ()| {
         let mut r = list;
         r.restart();
+        let mut q = queue;
+        q.restart();
+    });
+    let retry_queue = Callback::new(move |_: ()| {
+        let mut q = queue;
+        q.restart();
     });
     let retry_record = Callback::new(move |_: ()| {
         let mut r = record;
@@ -9402,10 +9633,13 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let retry_denied = Callback::new(move |_: ()| {
         let mut l = list;
         l.restart();
+        let mut q = queue;
+        q.restart();
         let mut p = purchases;
         p.restart();
     });
     let change_pick_held = replay_held(&draft.read().clone(), write_error.as_ref());
+    let mine_progress = progress_of(&items);
     rsx! {
         div { class: "lrn-root",
             style { "{CSS}" }
@@ -9413,12 +9647,21 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             section { class: "lrn-card", aria_label: "My learning",
                 h2 { class: "lrn-h2", "My learning" }
                 p { class: "lrn-muted", "Only your own enrollments are shown here." }
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
+                    div { class: "lrn-course-progress",
+                        h3 { class: "lrn-h3", "Course progress" }
+                        {progress_bar(&mine_progress)}
+                    }
+                }
                 if (waiting || gate_pending) && !denied && list_error.is_none() {
                     p { class: "lrn-muted", "Loading…" }
                 }
                 if !denied {
                     if let Some(error) = &list_error {
                         {fail_block(error, retry_list)}
+                    }
+                    if let Some(error) = &queue_error {
+                        {fail_block(error, retry_queue)}
                     }
                 }
                 if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() {
@@ -9431,7 +9674,12 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                             maxlength: "120",
                             placeholder: "Search this view",
                             value: "{search_now}",
-                            oninput: move |event| search.set(event.value()),
+                            oninput: move |event| {
+                                search.set(event.value());
+                                queue_cursor.set(None);
+                                let mut q = queue;
+                                q.restart();
+                            },
                         }
                     }
                 }
@@ -9440,7 +9688,12 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         button {
                             class: if active_filter.is_none() { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
                             aria_pressed: if active_filter.is_none() { "true" } else { "false" },
-                            onclick: move |_| filter.set(None),
+                            onclick: move |_| {
+                                filter.set(None);
+                                queue_cursor.set(None);
+                                let mut q = queue;
+                                q.restart();
+                            },
                             "All"
                         }
                         for state in states.clone() {
@@ -9453,7 +9706,12 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                                         key: "{state}",
                                         class: if active { "lrn-chip lrn-chip-active" } else { "lrn-chip" },
                                         aria_pressed: if active { "true" } else { "false" },
-                                        onclick: move |_| filter.set(Some(value.clone())),
+                                        onclick: move |_| {
+                                            filter.set(Some(value.clone()));
+                                            queue_cursor.set(None);
+                                            let mut q = queue;
+                                            q.restart();
+                                        },
                                         "{label}"
                                     }
                                 }
@@ -9467,10 +9725,10 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                         p { class: "lrn-muted", "Your enrollments will appear here as soon as they arrive." }
                     }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && !search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && queue_ready && !search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments match your search." }
                 }
-                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && search_now.trim().is_empty() {
+                if !waiting && list_error.is_none() && !denied && !gate_pending && !items.is_empty() && rows.is_empty() && queue_ready && search_now.trim().is_empty() {
                     p { class: "lrn-muted", "No enrollments in this state." }
                 }
                 if denied {
@@ -9504,6 +9762,20 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
                                 span { class: "lrn-row-sub", "{row.sub}" }
                             }
                             span { class: "lrn-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if !waiting && list_error.is_none() && !denied && !gate_pending && queue_error.is_none() && queue_next.is_some() {
+                    div { class: "lrn-actions",
+                        button {
+                            class: "lrn-btn lrn-btn-ghost",
+                            disabled: queue.pending(),
+                            onclick: move |_| {
+                                queue_cursor.set(queue_next.clone());
+                                let mut q = queue;
+                                q.restart();
+                            },
+                            "Load more assignments"
                         }
                     }
                 }
@@ -11969,6 +12241,60 @@ mod tests {
             &no_course_read,
             Some(&granted())
         ));
+    }
+
+    #[test]
+    fn assignment_queue_query_of_trims_and_maps() {
+        let plain = assignment_queue_query_of("  safety  ", None, None, true);
+        assert_eq!(plain.search.as_deref(), Some("safety"));
+        assert_eq!(plain.status, None);
+        assert!(plain.personal);
+        assert_eq!(plain.limit, ASSIGNMENT_QUEUE_DEFAULT_LIMIT);
+        assert_eq!(plain.cursor, None);
+        let empty = assignment_queue_query_of(
+            "   ",
+            Some("assigned".into()),
+            Some(AssignmentQueueCursor {
+                updated_at: 7,
+                id: "a1".into(),
+            }),
+            false,
+        );
+        assert_eq!(empty.search, None);
+        assert_eq!(empty.status.as_deref(), Some("assigned"));
+        assert!(!empty.personal);
+        assert_eq!(
+            empty.cursor,
+            Some(AssignmentQueueCursor {
+                updated_at: 7,
+                id: "a1".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn assignment_queue_merge_appends_page_and_refreshes_seen() {
+        let item = |id: &str| Assignment {
+            id: id.to_owned(),
+            course_id: "c1".to_owned(),
+            course_title: "Safety".to_owned(),
+            learner_name: "Niran".to_owned(),
+            due_date: "2026-01-15".to_owned(),
+            state: "assigned".to_owned(),
+            score_bps: None,
+        };
+        let mut done = item("a2");
+        done.state = "completed".to_owned();
+        done.score_bps = Some(9000);
+        let merged = assignment_queue_merge(&[item("a1"), item("a2")], &[done, item("a3")]);
+        assert_eq!(
+            merged.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            vec!["a1", "a2", "a3"]
+        );
+        assert_eq!(merged[1].state, "completed");
+        assert_eq!(merged[1].score_bps, Some(9000));
+        assert_eq!(assignment_queue_merge(&[], &[item("a1")]).len(), 1);
+        assert!(assignment_queue_merge(&[item("a1")], &[]).len() == 1);
     }
 
     #[test]

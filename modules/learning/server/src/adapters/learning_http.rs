@@ -13,7 +13,9 @@ use super::native_plan_sql::plan_kind_compiled;
 use super::record_scope::{LearningRecordScopeActor, LearningSourceScopeSurface, learning_source_read_scope_for_surface};
 use crate::domain::eligibility_facts::{BenefitConsumptionCommand, EligibilityQuery};
 use crate::domain::learning::{
-    AssignmentAction, AssignmentChange, AssignmentRequest, Attendance, CertificateRevocation,
+    AssignmentAction, AssignmentChange, AssignmentQueueCursor, AssignmentQueueQuery,
+    AssignmentRequest, Attendance, CertificateRevocation, DEFAULT_ASSIGNMENT_QUEUE_LIMIT,
+    MAX_ASSIGNMENT_QUEUE_LIMIT,
     CourseAction, CourseChange, CourseRequest, request_invalid, trim_js,
 };
 use erpx_platform_runtime_server::public::http_support::{
@@ -43,6 +45,10 @@ pub type LearningHttpFuture<'a, T> =
 pub enum LearningHttpCommand {
     Workspace {
         personal: bool,
+    },
+    AssignmentQueue {
+        personal: bool,
+        query: AssignmentQueueQuery,
     },
     Detail {
         assignment_id: String,
@@ -405,23 +411,75 @@ fn ensure_no_query(request: &Request) -> Result<(), BusinessError> {
         Some(_) => Err(malformed()),
     }
 }
-fn personal(request: &Request) -> Result<bool, BusinessError> {
+fn workspace_query(
+    request: &Request,
+) -> Result<(bool, Option<AssignmentQueueQuery>), BusinessError> {
     let Some(query) = request.uri().query().filter(|value| !value.is_empty()) else {
-        return Ok(false);
+        return Ok((false, None));
     };
+    if query.chars().count() > 8192 {
+        return Err(malformed());
+    }
     let mut personal = None;
+    let mut search = None;
+    let mut status = None;
+    let mut limit = None;
+    let mut after_updated_at = None;
+    let mut after_id = None;
     for pair in query.split('&') {
-        let (key, value) = pair.split_once('=').ok_or_else(malformed)?;
-        if key != "personal" || personal.is_some() {
+        if pair.is_empty() {
             return Err(malformed());
         }
-        personal = Some(match value {
-            "true" => true,
-            "false" => false,
+        let (key, value) = pair.split_once('=').ok_or_else(malformed)?;
+        match key {
+            "personal" if personal.is_none() => {
+                personal = Some(match value {
+                    "true" => true,
+                    "false" => false,
+                    _ => return Err(malformed()),
+                });
+            }
+            "q" if search.is_none() => search = Some(percent_decode(value)?),
+            "status" if status.is_none() => status = Some(percent_decode(value)?),
+            "limit" if limit.is_none() => {
+                limit = Some(value.parse::<i64>().map_err(|_| malformed())?);
+            }
+            "after_updated_at" if after_updated_at.is_none() => {
+                after_updated_at = Some(value.parse::<i64>().map_err(|_| malformed())?);
+            }
+            "after_id" if after_id.is_none() => after_id = Some(percent_decode(value)?),
             _ => return Err(malformed()),
-        });
+        }
     }
-    Ok(personal.unwrap_or(false))
+    let queued = search.is_some()
+        || status.is_some()
+        || limit.is_some()
+        || after_updated_at.is_some()
+        || after_id.is_some();
+    if !queued {
+        return Ok((personal.unwrap_or(false), None));
+    }
+    if after_updated_at.is_some() != after_id.is_some() {
+        return Err(malformed());
+    }
+    let term = search
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let queue_limit = limit.unwrap_or(DEFAULT_ASSIGNMENT_QUEUE_LIMIT as i64);
+    if !(1..=MAX_ASSIGNMENT_QUEUE_LIMIT as i64).contains(&queue_limit) {
+        return Err(malformed());
+    }
+    let queue = AssignmentQueueQuery {
+        search: term,
+        status,
+        limit: queue_limit as usize,
+        cursor: match (after_updated_at, after_id) {
+            (Some(updated_at), Some(id)) => Some(AssignmentQueueCursor { updated_at, id }),
+            _ => None,
+        },
+    };
+    queue.validate().map_err(|_| malformed())?;
+    Ok((personal.unwrap_or(false), Some(queue)))
 }
 fn eligibility_query(
     request: &Request,
@@ -675,16 +733,20 @@ async fn read_workspace(
 ) -> Response {
     let result = async move {
         let target = target(&state, request.headers(), &slug)?;
-        let personal = personal(&request)?;
+        let (personal, queue) = workspace_query(&request)?;
         let headers = request.headers().clone();
         ensure_empty_body(request).await?;
+        let command = match queue {
+            Some(query) => LearningHttpCommand::AssignmentQueue { personal, query },
+            None => LearningHttpCommand::Workspace { personal },
+        };
         target
             .backend
             .execute(LearningHttpRequest {
                 host: &target.host,
                 holding_slug: &target.holding_slug,
                 headers: &headers,
-                command: LearningHttpCommand::Workspace { personal },
+                command,
             })
             .await
     }

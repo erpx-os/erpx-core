@@ -20,9 +20,10 @@ use erpx_learning_server::public::eligibility_facts::{
     learning_eligibility_facts, lock_learning_benefit_sources,
 };
 use erpx_learning_server::public::learning::{
-    AssignmentChange, AssignmentRequest, CertificateRevocation, CourseChange, CourseRequest,
-    LearningActor, PgLearning, change_assignment, change_course, create_assignment, create_course,
-    learning_course, learning_detail, learning_workspace, revoke_certificate,
+    AssignmentChange, AssignmentQueueQuery, AssignmentRequest, CertificateRevocation,
+    CourseChange, CourseRequest, LearningActor, PgLearning, change_assignment, change_course,
+    create_assignment, create_course, learning_assignment_queue, learning_course, learning_detail,
+    learning_workspace, revoke_certificate,
 };
 use erpx_learning_server::public::learning_http::{
     LearningHttpBackend, LearningHttpCommand, LearningHttpFuture, LearningHttpMetricSource,
@@ -403,6 +404,58 @@ impl<C: Clock + Send + Sync + 'static> LearningService<C> {
                         let mut repository = PgLearning::new(connection);
                         let data = learning_workspace(&mut repository, &actor, personal, now.get())
                             .await?;
+                        Ok(LearningHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn assignment_queue<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        personal: bool,
+        query: AssignmentQueueQuery,
+    ) -> Result<LearningHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                LearningSources,
+                move |connection, current| {
+                    let configuration = configuration.clone();
+                    let query = query.clone();
+                    let now = clock.now();
+                    Box::pin(async move {
+                        if !configuration.allows(
+                            current.holding_id(),
+                            &current.selection().workspace().company_id,
+                        ) {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let actor = learning_actor(current)?;
+                        let mut repository = PgLearning::new(connection);
+                        let data = learning_assignment_queue(
+                            &mut repository,
+                            &actor,
+                            personal,
+                            &query,
+                            now.get(),
+                        )
+                        .await?;
                         Ok(LearningHttpResponse {
                             data,
                             context: context(current),
@@ -870,6 +923,17 @@ impl<C: Clock + Send + Sync + 'static> LearningHttpBackend for LearningBackend<C
                 LearningHttpCommand::Workspace { personal } => self
                     .service
                     .workspace(request.host, proof, move || Ok(selection), personal)
+                    .await
+                    .map_err(business),
+                LearningHttpCommand::AssignmentQueue { personal, query } => self
+                    .service
+                    .assignment_queue(
+                        request.host,
+                        proof,
+                        move || Ok(selection),
+                        personal,
+                        query,
+                    )
                     .await
                     .map_err(business),
                 LearningHttpCommand::Detail { assignment_id } => self

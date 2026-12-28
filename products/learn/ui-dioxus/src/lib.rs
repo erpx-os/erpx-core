@@ -3,6 +3,7 @@ pub mod screens;
 
 pub use port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
+    AssignmentQueueCursor, AssignmentQueuePage, AssignmentQueueQuery,
     AssignmentRequest, AuthorizedBytesTransport, BenefitConsumption, BenefitReceipt,
     BytesTransport, CAP_ASSIGNMENTS,
     CAP_CERTIFICATES, CAP_COURSES, CAP_LEARNER_REF, CAP_RESULTS, Certificate,
@@ -57,7 +58,8 @@ pub use screens::{
     plan_revoke_purchased,
     plan_submit, plan_cancel, readiness_text, replay_held, revoke_ok, review_selection,
     assignment_matches, course_matches, filter_courses, search_assignments,
-    same_company, worker_create_ok, worker_link_ok, worker_modes_for,
+    assignment_queue_merge, assignment_queue_query_of, same_company, worker_create_ok,
+    worker_link_ok, worker_modes_for,
     worker_placement_request, worker_preview_state, worker_reason_ok, worker_selection_changed,
     worker_source_of,
 };
