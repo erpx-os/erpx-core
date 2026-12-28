@@ -1445,7 +1445,7 @@ mod report_csv_tests {
         ReportTotals,
     };
 
-    fn sample() -> RangeReport {
+    fn fixture_report() -> RangeReport {
         RangeReport {
             property_id: "prop1".to_owned(),
             property_name: "Hotel One".to_owned(),
@@ -1553,7 +1553,7 @@ mod report_csv_tests {
     #[test]
     fn daily_csv_matches_next_text() {
         assert_eq!(
-            report_csv(&sample()),
+            report_csv(&fixture_report()),
             "Amounts in THB minor units\r\ndate,capacity,sold,roomRevenue,netRevenue,tax,refunds,cancellations,noShows\r\n2026-01-01,10,5,500000,540000,37800,0,1,0\r\n2026-01-02,10,8,800000,860000,60200,12000,0,1"
         );
     }
@@ -1561,10 +1561,10 @@ mod report_csv_tests {
     #[test]
     fn pace_csv_keeps_uncovered_row_empty() {
         assert_eq!(
-            pace_csv(&sample()),
+            pace_csv(&fixture_report()),
             "Observation,Covered,Reservations,Room nights,Quoted total (minor units)\r\n2025-12-27T00:00:00Z,false,,,\r\n2026-01-03T00:00:00Z,true,12,30,3000000"
         );
-        let mut empty = sample();
+        let mut empty = fixture_report();
         empty.pace = ReportPace {
             current: None,
             previous: None,
@@ -1578,7 +1578,7 @@ mod report_csv_tests {
 
     #[test]
     fn csv_href_and_filename_match_next_download() {
-        let report = sample();
+        let report = fixture_report();
         let href = report_csv_href(&report);
         assert!(
             href.starts_with("data:text/csv;charset=utf-8,%EF%BB%BFAmounts%20in%20THB"),
