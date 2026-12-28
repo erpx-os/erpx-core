@@ -958,17 +958,9 @@
 @source "../../../../modules/people-payroll/ui/src/lib/workforce-command-client.ts";
 @source "../../../../modules/people-payroll/ui/src/lib/workforce-controls.ts";
 @source "../../../../modules/people-payroll/ui/src/lib/workforce-evidence-client.ts";
-@source "../../../../modules/planning/server/src/adapters/attachments-operational-facts.ts";
-@source "../../../../modules/planning/server/src/adapters/attachments-policy-facts.ts";
-@source "../../../../modules/planning/server/src/adapters/attachments-service-facts.ts";
 @source "../../../../modules/planning/server/src/adapters/native-lane-36/client.ts";
 @source "../../../../modules/planning/server/src/adapters/native-planning-read.ts";
 @source "../../../../modules/planning/server/src/adapters/planning-read-tail-contract.ts";
-@source "../../../../modules/planning/server/src/adapters/purchase-sources.ts";
-@source "../../../../modules/planning/server/src/public/attachments-operational-facts.ts";
-@source "../../../../modules/planning/server/src/public/attachments-policy-facts.ts";
-@source "../../../../modules/planning/server/src/public/attachments-service-facts.ts";
-@source "../../../../modules/planning/server/src/public/purchase-sources.ts";
 @source "../../../../modules/platform-administration/server/src/adapters/attachments-finance-facts.ts";
 @source "../../../../modules/platform-administration/server/src/adapters/company-release-attachment-read-sources.ts";
 @source "../../../../modules/platform-administration/server/src/adapters/company-release-attachment-read.ts";
@@ -1507,6 +1499,3 @@
 @source "../../../../platform/workplace/src/routes/layout.tsx";
 @source "../../../../platform/workplace/src/routes/manifest.ts";
 @source "../../../../platform/workplace/src/routes/not-found.tsx";
-@source "../../../../products/booking/ui/src/routes/book/[holdingSlug]/[propertyId]/page.tsx";
-@source "../../../../products/booking/ui/src/routes/book/[holdingSlug]/manage/page.tsx";
-@source "../../../../products/booking/ui/src/routes/book/[holdingSlug]/page.tsx";
