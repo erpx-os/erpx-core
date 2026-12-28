@@ -3503,6 +3503,12 @@ fn w_job(status: &str, version: i64) -> String {
     )
 }
 
+fn w_recovery_detail(status: &str, action: &str, actor: &str, reason: &str) -> String {
+    format!(
+        r#"{{"data":{{"order":{{"id":"job1","version":5,"status":"{status}","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":0}},"spares":{{"stock":[],"lots":[]}},"parts":[],"consumptions":[],"history":[{{"id":"evt1","version":5,"action":"{action}","actor_id":"{actor}","reason":"{reason}","status":"{status}","technician_id":"tech1","scheduled_at":1700003600000}}],"canEditVisitFiles":false,"canUseParts":true,"billing":null}},"context":{{"companyId":"co1"}}}}"#
+    )
+}
+
 const W_EXC: &str = r#"{"data":{"row":{"id":"exc1","title":"Missed visit","issue":"No answer","status":"acknowledged","priority":"high","area":"field","source_id":"job1","version":4,"owner_id":"user1","policy_id":"pol1"},"history":[{"action":"acknowledge"}],"source":{"kind":"field_service_order","id":"job1","title":"Compressor fault","status":"open","version":3},"canWrite":true,"canReview":false,"actorId":"user1"},"context":{}}"#;
 const W_ACK_EXC: (u16, &str) = (200, r#"{"data":{"id":"exc1","status":"acknowledged","version":4},"context":{}}"#);
 const W_REOPEN_ACK: (u16, &str) = (200, r#"{"data":{"id":"exc1","status":"in_progress","version":6},"context":{}}"#);
@@ -3880,7 +3886,8 @@ fn http_complete_visit_rejects_partial_receipt_without_readback() {
 
 #[test]
 fn http_resume_visit_posts_then_rereads() {
-    let seq = SeqB::new(&[W_ACK, (200, &w_job("in_visit", 5))]);
+    let detail = w_recovery_detail("in_visit", "resume", "fresh-user", "Access restored");
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#), (200, &detail)]);
     let port = seq_http(seq.clone());
     let job = run(port.resume_visit("job1", 4, "Access restored", "kresume-1"))
         .expect("resumed job");
@@ -3897,6 +3904,23 @@ fn http_resume_visit_posts_then_rereads() {
     );
     assert_eq!(header(&calls[0].2, "idempotency-key"), Some("kresume-1"));
     assert_eq!(calls[1].0, "GET");
+}
+
+#[test]
+fn http_resume_visit_unverified_when_stored_actor_differs() {
+    let detail = w_recovery_detail("in_visit", "resume", "tech2", "Access restored");
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#), (200, &detail)]);
+    let port = seq_http(seq.clone()).with_context_user("tech1");
+    let err = run(port.resume_visit("job1", 4, "Access restored", "kresume-actor-1"))
+        .expect_err("stored actor mismatch must fail closed");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
 }
 
 #[test]
@@ -3930,7 +3954,7 @@ fn http_resume_visit_forbidden_stops_after_post() {
 
 #[test]
 fn http_resume_visit_result_unknown_when_reread_missing() {
-    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#), W_GONE_JOB]);
     let port = seq_http(seq.clone());
     let err = run(port.resume_visit("job1", 4, "Access restored", "kresume-unknown-1"))
         .expect_err("unverifiable resume must fail");
@@ -3946,7 +3970,8 @@ fn http_resume_visit_result_unknown_when_reread_missing() {
 
 #[test]
 fn http_report_visit_exception_posts_then_rereads() {
-    let seq = SeqB::new(&[W_ACK, (200, &w_job("exception", 5))]);
+    let detail = w_recovery_detail("exception", "exception", "fresh-user", "No access to plant room");
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"exception","version":5},"context":{}}"#), (200, &detail)]);
     let port = seq_http(seq.clone());
     let job = run(port.report_visit_exception(
         "job1",
@@ -4000,7 +4025,7 @@ fn http_report_visit_exception_forbidden_stops_after_post() {
 
 #[test]
 fn http_report_visit_exception_result_unknown_when_reread_missing() {
-    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"exception","version":5},"context":{}}"#), W_GONE_JOB]);
     let port = seq_http(seq.clone());
     let err = run(port.report_visit_exception(
         "job1",

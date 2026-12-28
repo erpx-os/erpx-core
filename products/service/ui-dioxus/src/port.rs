@@ -3463,6 +3463,43 @@ impl<T: Transport> HttpServicePort<T> {
         }
     }
 
+    fn saved_visit_recovery(
+        &self,
+        id: &str,
+        version: i64,
+        action: &str,
+        status: &str,
+        reason: &str,
+    ) -> Result<Job, ServiceError> {
+        let saved = || {
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".into(),
+            )
+        };
+        match self.job_detail_now(id) {
+            Ok(Some(detail))
+                if detail.job.id == id
+                    && detail.job.version == version
+                    && detail.job.status == status
+                    && visit_recovery_event_ok(
+                        &detail.history,
+                        version,
+                        action,
+                        status,
+                        reason.trim(),
+                        self.context_user.as_deref(),
+                        &detail.job.technician,
+                        detail.job.scheduled_at,
+                    ) =>
+            {
+                Ok(detail.job)
+            }
+            Ok(_) => Err(saved()),
+            Err(ServiceError::Unauthorized) => Err(ServiceError::Unauthorized),
+            Err(_) => Err(saved()),
+        }
+    }
+
     fn reservation_now(
         &self,
         id: &str,
@@ -8232,6 +8269,38 @@ fn complete_visit_readback_of(
     Ok(())
 }
 
+fn visit_recovery_event_ok(
+    history: &[Value],
+    version: i64,
+    action: &str,
+    status: &str,
+    reason: &str,
+    actor: Option<&str>,
+    technician_id: &str,
+    scheduled_at: Option<i64>,
+) -> bool {
+    let mut found = 0;
+    for row in history {
+        if req_text(row, "action").as_deref() != Some(action)
+            || req_int(row, "version") != Some(version)
+        {
+            continue;
+        }
+        found += 1;
+        let stored_actor = req_text(row, "actor_id").filter(|v| !v.is_empty());
+        if stored_actor.is_none()
+            || actor.is_some_and(|want| stored_actor.as_deref() != Some(want))
+            || req_text(row, "status").as_deref() != Some(status)
+            || req_text(row, "reason").as_deref() != Some(reason)
+            || req_text(row, "technician_id").as_deref() != Some(technician_id)
+            || opt_int(row, "scheduled_at") != Some(scheduled_at)
+        {
+            return false;
+        }
+    }
+    found == 1
+}
+
 fn issue_receipt_err() -> ServiceError {
     ServiceError::Unavailable(
         "Saved, but the spare-part issue receipt could not be verified. Refresh the job."
@@ -9981,8 +10050,9 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 return Err(ServiceError::Invalid("Idempotency key is required.".into()));
             }
             let body = resume_body(id, expected_version, reason)?;
-            self.post("", &body, key.trim())?;
-            self.saved_job(id, expected_version + 1, "in_visit")
+            let reply = self.post("", &body, key.trim())?;
+            check_job_receipt(&reply.body, id, "in_visit", expected_version + 1)?;
+            self.saved_visit_recovery(id, expected_version + 1, "resume", "in_visit", reason)
         })
     }
 
@@ -9999,8 +10069,9 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 return Err(ServiceError::Invalid("Idempotency key is required.".into()));
             }
             let body = visit_exception_body(id, expected_version, reason)?;
-            self.post("", &body, key.trim())?;
-            self.saved_job(id, expected_version + 1, "exception")
+            let reply = self.post("", &body, key.trim())?;
+            check_job_receipt(&reply.body, id, "exception", expected_version + 1)?;
+            self.saved_visit_recovery(id, expected_version + 1, "exception", "exception", reason)
         })
     }
 
@@ -10036,8 +10107,9 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 return Err(ServiceError::Invalid("Idempotency key is required.".into()));
             }
             let body = cancel_body(id, expected_version, reason)?;
-            self.post("", &body, key.trim())?;
-            self.saved_job(id, expected_version + 1, "cancelled")
+            let reply = self.post("", &body, key.trim())?;
+            check_job_receipt(&reply.body, id, "cancelled", expected_version + 1)?;
+            self.saved_visit_recovery(id, expected_version + 1, "cancel", "cancelled", reason)
         })
     }
 
@@ -13213,12 +13285,18 @@ mod tests {
 
     #[test]
     fn resume_visit_posts_then_rereads_job() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
-        );
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"evt1","version":5,"action":"resume","actor_id":"u-1","reason":"Access restored","status":"in_visit","technician_id":"tech1","scheduled_at":1700003600000}],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
         let job =
-            run(port(stub.clone()).resume_visit("job1", 4, "Access restored", "key-resume-1"))
+            run(seq_port(stub.clone()).resume_visit("job1", 4, "Access restored", "key-resume-1"))
                 .expect("job");
         assert_eq!(job.status, "in_visit");
         assert_eq!(job.version, 5);
@@ -13303,11 +13381,17 @@ mod tests {
 
     #[test]
     fn cancel_visit_posts_then_rereads_job() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"cancelled","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{}}"#,
-        );
-        let job = run(port(stub.clone()).cancel_visit(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"cancelled","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"cancelled","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"evt1","version":5,"action":"cancel","actor_id":"u-1","reason":"Customer withdrew the visit","status":"cancelled","technician_id":"tech1","scheduled_at":1700003600000}],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{}}"#,
+            ),
+        ]);
+        let job = run(seq_port(stub.clone()).cancel_visit(
             "job1",
             4,
             "Customer withdrew the visit",
@@ -13360,11 +13444,17 @@ mod tests {
 
     #[test]
     fn cancel_visit_result_unknown_when_reread_stale() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":4,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
-        );
-        let err = run(port(stub.clone()).cancel_visit(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"cancelled","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":4,"status":"open","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"billing":null}}"#,
+            ),
+        ]);
+        let err = run(seq_port(stub.clone()).cancel_visit(
             "job1",
             4,
             "Customer withdrew the visit",
@@ -13416,11 +13506,17 @@ mod tests {
 
     #[test]
     fn visit_exception_posts_then_rereads_job() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":5,"status":"exception","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":"No access to plant room"},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{}}"#,
-        );
-        let job = run(port(stub.clone()).report_visit_exception(
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"exception","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"exception","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":"No access to plant room"},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"evt1","version":5,"action":"exception","actor_id":"u-1","reason":"No access to plant room","status":"exception","technician_id":"tech1","scheduled_at":1700003600000}],"canEditVisitFiles":false,"canUseParts":false,"billing":null},"context":{}}"#,
+            ),
+        ]);
+        let job = run(seq_port(stub.clone()).report_visit_exception(
             "job1",
             4,
             "No access to plant room",
@@ -13925,7 +14021,7 @@ mod tests {
     #[test]
     fn resume_visit_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, r#"{"data":{}}"#),
+            (200, r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
@@ -13952,7 +14048,7 @@ mod tests {
 
     #[test]
     fn resume_visit_reread_unauthorized_stays_sign_in() {
-        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let stub = StubSeq::new(&[(200, r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#), (401, "{}")]);
         let err = run(seq_port(stub.clone()).resume_visit(
             "job1",
             4,
@@ -13966,7 +14062,7 @@ mod tests {
 
     #[test]
     fn resume_visit_reread_malformed_is_saved_but_unverified() {
-        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (200, "{}")]);
+        let stub = StubSeq::new(&[(200, r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#), (200, "{}")]);
         let err = run(seq_port(stub.clone()).resume_visit(
             "job1",
             4,
@@ -13987,7 +14083,7 @@ mod tests {
     #[test]
     fn visit_exception_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, r#"{"data":{}}"#),
+            (200, r#"{"data":{"id":"job1","status":"exception","version":5},"context":{}}"#),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
@@ -14014,7 +14110,7 @@ mod tests {
 
     #[test]
     fn visit_exception_reread_unauthorized_stays_sign_in() {
-        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let stub = StubSeq::new(&[(200, r#"{"data":{"id":"job1","status":"exception","version":5},"context":{}}"#), (401, "{}")]);
         let err = run(seq_port(stub.clone()).report_visit_exception(
             "job1",
             4,
@@ -14071,7 +14167,7 @@ mod tests {
     #[test]
     fn cancel_visit_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, r#"{"data":{}}"#),
+            (200, r#"{"data":{"id":"job1","status":"cancelled","version":5},"context":{}}"#),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
@@ -14098,7 +14194,7 @@ mod tests {
 
     #[test]
     fn cancel_visit_reread_unauthorized_stays_sign_in() {
-        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let stub = StubSeq::new(&[(200, r#"{"data":{"id":"job1","status":"cancelled","version":5},"context":{}}"#), (401, "{}")]);
         let err = run(seq_port(stub.clone()).cancel_visit(
             "job1",
             4,
@@ -14107,6 +14203,263 @@ mod tests {
         ))
         .expect_err("reread unauthorized after save must stay sign-in");
         assert_eq!(err, ServiceError::Unauthorized);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn resume_visit_rejects_wrong_receipt_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job1","status":"exception","version":5},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).resume_visit(
+            "job1",
+            4,
+            "Access restored",
+            "key-receipt-resume",
+        ))
+        .expect_err("wrong resume receipt must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the job receipt could not be verified. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn visit_exception_rejects_wrong_receipt_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).report_visit_exception(
+            "job1",
+            4,
+            "No access to plant room",
+            "key-receipt-exception",
+        ))
+        .expect_err("wrong exception receipt must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the job receipt could not be verified. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn cancel_visit_rejects_wrong_receipt_without_readback() {
+        let stub = StubSeq::new(&[(
+            200,
+            r#"{"data":{"id":"job1","status":"cancelled","version":6},"context":{}}"#,
+        )]);
+        let err = run(seq_port(stub.clone()).cancel_visit(
+            "job1",
+            4,
+            "Customer withdrew the visit",
+            "key-receipt-cancel",
+        ))
+        .expect_err("wrong cancel receipt must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the job receipt could not be verified. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn visit_recovery_event_requires_stored_actor_technician_schedule_reason_and_status() {
+        let row = |actor: &str, action: &str, status: &str, technician: &str, reason: &str| {
+            serde_json::json!({
+                "id": "evt1",
+                "version": 5,
+                "action": action,
+                "actor_id": actor,
+                "reason": reason,
+                "status": status,
+                "technician_id": technician,
+                "scheduled_at": 1700003600000_i64
+            })
+        };
+        let resumed = vec![row("tech1", "resume", "in_visit", "tech1", "Access restored")];
+        assert!(visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech1"),
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            None,
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech2"),
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech1"),
+            "tech2",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech1"),
+            "tech1",
+            Some(1700003600001)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech1"),
+            "tech1",
+            None
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            4,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech1"),
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            5,
+            "resume",
+            "in_visit",
+            "Other reason",
+            Some("tech1"),
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &[row("", "resume", "in_visit", "tech1", "Access restored")],
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            None,
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &[row("tech1", "resume", "exception", "tech1", "Access restored")],
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            None,
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &resumed,
+            5,
+            "cancel",
+            "cancelled",
+            "Access restored",
+            Some("tech1"),
+            "tech1",
+            Some(1700003600000)
+        ));
+        assert!(!visit_recovery_event_ok(
+            &[],
+            5,
+            "resume",
+            "in_visit",
+            "Access restored",
+            Some("tech1"),
+            "tech1",
+            Some(1700003600000)
+        ));
+    }
+
+    #[test]
+    fn resume_visit_posts_then_rereads_with_stored_event() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"evt1","version":5,"action":"resume","actor_id":"tech1","reason":"Access restored","status":"in_visit","technician_id":"tech1","scheduled_at":1700003600000}],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
+        let job = run(
+            seq_port(stub.clone())
+                .with_context_user("tech1")
+                .resume_visit("job1", 4, "Access restored", "key-resume-event-1"),
+        )
+        .expect("job");
+        assert_eq!(job.status, "in_visit");
+        assert_eq!(job.version, 5);
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn resume_visit_unverified_when_stored_actor_differs() {
+        let stub = StubSeq::new(&[
+            (
+                200,
+                r#"{"data":{"id":"job1","status":"in_visit","version":5},"context":{}}"#,
+            ),
+            (
+                200,
+                r#"{"data":{"order":{"id":"job1","version":5,"status":"in_visit","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"evt1","version":5,"action":"resume","actor_id":"tech2","reason":"Access restored","status":"in_visit","technician_id":"tech1","scheduled_at":1700003600000}],"canEditVisitFiles":false,"billing":null},"context":{"companyId":"co1"}}"#,
+            ),
+        ]);
+        let err = run(
+            seq_port(stub.clone())
+                .with_context_user("tech1")
+                .resume_visit("job1", 4, "Access restored", "key-resume-actor-1"),
+        )
+        .expect_err("stored actor mismatch must fail closed");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list."
+                    .to_owned()
+            )
+        );
         assert_eq!(stub.calls().len(), 2);
     }
 
