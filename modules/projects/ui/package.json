@@ -4,10 +4,6 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./components/task-source-record-backdrop": "./src/components/task-source-record-backdrop.tsx",
-    "./components/project-editor-boundary": "./src/components/project-editor-boundary.tsx",
-    "./components/use-project-editor-command": "./src/components/use-project-editor-command.ts",
-    "./components/purchase-context": "./src/components/purchase-context.tsx",
     "./lib/project-structure-command": "./src/lib/project-structure-command.ts",
     "./lib/worker-startup-command": "./src/lib/worker-startup-command.ts",
     "./lib/project-record-command": "./src/lib/project-record-command.ts",
