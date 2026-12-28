@@ -3425,6 +3425,8 @@ impl<T: Transport> HttpServicePort<T> {
         &self,
         id: &str,
         version: i64,
+        key: &str,
+        reason: &str,
     ) -> Result<BillingReleaseReceipt, ServiceError> {
         let saved = || {
             ServiceError::Unavailable(
@@ -3435,7 +3437,15 @@ impl<T: Transport> HttpServicePort<T> {
             Ok(Some(detail))
                 if detail.job.id == id
                     && detail.job.version == version
-                    && detail.job.status == "billed" =>
+                    && detail.job.status == "billed"
+                    && billing_release_detail_ok(
+                        &detail,
+                        id,
+                        version,
+                        key,
+                        reason,
+                        self.context_user.as_deref(),
+                    ) =>
             {
                 let invoice_href = detail
                     .billing
@@ -7901,6 +7911,78 @@ fn billing_release_body(
     .to_string())
 }
 
+fn billing_release_detail_ok(
+    detail: &JobDetail,
+    id: &str,
+    version: i64,
+    key: &str,
+    reason: &str,
+    user: Option<&str>,
+) -> bool {
+    let Some(billing) = detail.billing.as_ref() else {
+        return false;
+    };
+    let release_id = format!("field-billing-{key}");
+    let expected_invoice_id = format!("field-invoice-{key}");
+    if req_text(billing, "id").as_deref() != Some(release_id.as_str())
+        || req_text(billing, "order_id").as_deref() != Some(id)
+        || req_text(billing, "status").as_deref() != Some("released")
+        || req_int(billing, "source_order_version") != Some(version)
+        || req_text(billing, "reason").as_deref() != Some(reason)
+        || req_text(billing, "released_by").is_none_or(|value| value.is_empty())
+        || user.is_some_and(|expected| {
+            req_text(billing, "released_by").as_deref() != Some(expected)
+        })
+    {
+        return false;
+    }
+    if let Some(invoice_id) = req_text(billing, "invoice_id") {
+        if invoice_id != expected_invoice_id {
+            return false;
+        }
+    }
+    let mut release_events = 0;
+    let mut labor_ok = false;
+    for row in &detail.history {
+        if req_int(row, "version") == Some(version)
+            && req_text(row, "action").as_deref() == Some("release-billing")
+        {
+            release_events += 1;
+            if req_text(row, "status").as_deref() != Some("billed")
+                || req_text(row, "reason").as_deref() != Some(reason)
+                || req_text(row, "actor_id").is_none_or(|value| value.is_empty())
+                || user.is_some_and(|expected| {
+                    req_text(row, "actor_id").as_deref() != Some(expected)
+                })
+                || req_text(row, "technician_id").as_deref()
+                    != Some(detail.job.technician.as_str())
+                || opt_int(row, "scheduled_at") != Some(detail.job.scheduled_at)
+            {
+                return false;
+            }
+        }
+        if req_int(row, "version") == Some(version - 1)
+            && req_text(row, "action").as_deref() == Some("complete")
+        {
+            let details = req_text(row, "details_json")
+                .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+            labor_ok = details
+                .as_ref()
+                .and_then(|details| req_int(details, "laborMinutes"))
+                .is_some_and(|minutes| minutes >= 0)
+                && details
+                    .as_ref()
+                    .and_then(|details| req_text(details, "evidence"))
+                    .is_some_and(|value| !value.is_empty())
+                && details
+                    .as_ref()
+                    .and_then(|details| req_text(details, "customerConfirmation"))
+                    .is_some_and(|value| !value.is_empty());
+        }
+    }
+    release_events == 1 && labor_ok
+}
+
 fn cancel_body(id: &str, expected_version: i64, reason: &str) -> Result<String, ServiceError> {
     if id.is_empty() {
         return Err(ServiceError::Invalid("job id is required".into()));
@@ -9935,8 +10017,9 @@ impl<T: Transport + Send + Sync> ServicePort for HttpServicePort<T> {
                 return Err(ServiceError::Invalid("Idempotency key is required.".into()));
             }
             let body = billing_release_body(id, expected_version, reason)?;
-            self.post("", &body, key.trim())?;
-            self.saved_billing(id, expected_version + 1)
+            let reply = self.post("", &body, key.trim())?;
+            check_job_receipt(&reply.body, id, "billed", expected_version + 1)?;
+            self.saved_billing(id, expected_version + 1, key.trim(), reason.trim())
         })
     }
 
@@ -13452,11 +13535,11 @@ mod tests {
 
     #[test]
     fn billing_release_posts_then_rereads_job() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"open","invoice_id":null}},"context":{}}"#,
-        );
-        let receipt = run(port(stub.clone()).release_billing(
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":null}},"context":{}}"#),
+        ]);
+        let receipt = run(seq_port(stub.clone()).release_billing(
             "job1",
             5,
             "Evidence reviewed and priced",
@@ -13490,11 +13573,11 @@ mod tests {
 
     #[test]
     fn billing_release_carries_confirmed_invoice_href_with_finance_read() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"released","invoice_id":"field-invoice-k1"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#,
-        );
-        let receipt = run(port(stub).release_billing(
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":"field-invoice-key-billing-1"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#),
+        ]);
+        let receipt = run(seq_port(stub).release_billing(
             "job1",
             5,
             "Evidence reviewed and priced",
@@ -13504,17 +13587,17 @@ mod tests {
         assert_eq!(receipt.job.status, "billed");
         assert_eq!(
             receipt.invoice_href.as_deref(),
-            Some("/finance/invoices/field-invoice-k1")
+            Some("/finance/invoices/field-invoice-key-billing-1")
         );
     }
 
     #[test]
     fn billing_release_withholds_invoice_href_without_finance_read() {
-        let stub = Stub::new(
-            200,
-            r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"released","invoice_id":"field-invoice-k1"}},"context":{"companyId":"co1","permissions":["records.read"]}}"#,
-        );
-        let receipt = run(port(stub).release_billing(
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":"field-invoice-key-billing-1"}},"context":{"companyId":"co1","permissions":["records.read"]}}"#),
+        ]);
+        let receipt = run(seq_port(stub).release_billing(
             "job1",
             5,
             "Evidence reviewed and priced",
@@ -13580,6 +13663,114 @@ mod tests {
             .expect_err("invalid");
         assert!(matches!(err, ServiceError::Invalid(_)));
         assert!(stub.calls().is_empty());
+    }
+
+    #[test]
+    fn billing_release_rejects_wrong_receipt_without_readback() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":7},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":null}},"context":{}}"#),
+        ]);
+        let err = run(seq_port(stub.clone()).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect_err("wrong receipt must fail before reread");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the job receipt could not be verified. Refresh the jobs list.".to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 1);
+    }
+
+    #[test]
+    fn billing_release_unverified_when_release_row_differs() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-other-key","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":null}},"context":{}}"#),
+        ]);
+        let err = run(seq_port(stub.clone()).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect_err("foreign release row must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+            )
+        );
+        assert_eq!(stub.calls().len(), 2);
+    }
+
+    #[test]
+    fn billing_release_unverified_when_invoice_differs_from_release() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":"field-invoice-other"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#),
+        ]);
+        let err = run(seq_port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect_err("foreign invoice link must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn billing_release_unverified_when_reported_labor_missing() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":null}},"context":{}}"#),
+        ]);
+        let err = run(seq_port(stub).release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect_err("missing reported labor must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn billing_release_unverified_when_actor_differs_from_context_user() {
+        let stub = StubSeq::new(&[
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
+            (200, r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-key-billing-1","version":6,"action":"release-billing","status":"billed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-key-billing-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":null}},"context":{}}"#),
+        ]);
+        let http = seq_port(stub).with_context_user("reviewer1");
+        let err = run(http.release_billing(
+            "job1",
+            5,
+            "Evidence reviewed and priced",
+            "key-billing-1",
+        ))
+        .expect_err("foreign actor must fail");
+        assert_eq!(
+            err,
+            ServiceError::Unavailable(
+                "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+            )
+        );
     }
 
     #[test]
@@ -13838,7 +14029,7 @@ mod tests {
     #[test]
     fn billing_release_reread_forbidden_is_saved_but_unverified() {
         let stub = StubSeq::new(&[
-            (200, r#"{"data":{}}"#),
+            (200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#),
             (
                 403,
                 r#"{"error":{"code":"FORBIDDEN","message":"Forbidden"}}"#,
@@ -13865,7 +14056,7 @@ mod tests {
 
     #[test]
     fn billing_release_reread_unauthorized_stays_sign_in() {
-        let stub = StubSeq::new(&[(200, r#"{"data":{}}"#), (401, "{}")]);
+        let stub = StubSeq::new(&[(200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#), (401, "{}")]);
         let err = run(seq_port(stub.clone()).release_billing(
             "job1",
             5,

@@ -6652,16 +6652,18 @@ fn GeneratedWork(
 #[component]
 fn MaintenanceWorkPanel(
     port: AssignPort,
+    holding_slug: String,
     view: AssetDetailView,
     on_saved: Callback<()>,
     on_dirty: Callback<bool>,
 ) -> Element {
-    MaintenanceWork(port.0, view, on_saved, on_dirty)
+    MaintenanceWork(port.0, holding_slug, view, on_saved, on_dirty)
 }
 
 #[allow(non_snake_case)]
 fn MaintenanceWork(
     port: Arc<dyn AssetsPort>,
+    holding_slug: String,
     asset: AssetDetailView,
     on_saved: Callback<()>,
     on_dirty: Callback<bool>,
@@ -6815,6 +6817,12 @@ fn MaintenanceWork(
                                     panels.write().insert("actions".to_owned(), value);
                                 }
                             }),
+                        }
+                        SpareJournalPanel {
+                            key: "spare-journals-{detail.work.id}-v{detail.work.version}",
+                            port: AssignPort(port.clone()),
+                            holding_slug: holding_slug.clone(),
+                            work_id: detail.work.id.clone(),
                         }
                         DocPanel {
                             key: "work-docs-{detail.work.id}-v{detail.work.version}",
@@ -7468,7 +7476,7 @@ fn DocDocs(
                                     }
                                 }
                             }
-                            if link.source_id.is_some() {
+                            if doc_ready(&link) {
                                 if let Some(url) = port.doc_content_url(&link.id) {
                                     a { class: "ast-row-amount", href: "{url}", "Open file" }
                                 }
@@ -7495,7 +7503,7 @@ fn DocDocs(
                                     span { class: "ast-row-title", "{link.filename}" }
                                     span { class: "ast-row-sub", "{doc_link_row(&link).sub}" }
                                 }
-                                if link.source_id.is_some() {
+                                if doc_ready(&link) {
                                     if let Some(url) = port.doc_content_url(&link.id) {
                                         a { class: "ast-row-amount", href: "{url}", "Open file" }
                                     }
@@ -7967,13 +7975,8 @@ pub fn rate_row(rate: &RateOption) -> Row {
     }
 }
 
-fn disposal_sub(disposal: &FinancialDisposal, period_bit: &str) -> String {
+fn disposal_sub(disposal: &FinancialDisposal, period_bit: &str, proceeds_bit: &str) -> String {
     let evidence = disposal.evidence_ref.as_deref().unwrap_or("").trim();
-    let proceeds_account = disposal
-        .proceeds_account_id
-        .as_deref()
-        .map(|value| format!("Proceeds account {value}"))
-        .unwrap_or_default();
     let prepared_by = disposal
         .created_by
         .as_deref()
@@ -7987,7 +7990,7 @@ fn disposal_sub(disposal: &FinancialDisposal, period_bit: &str) -> String {
     join_bits(&[
         period_bit,
         evidence,
-        &proceeds_account,
+        proceeds_bit,
         &prepared_by,
         &decided_by,
     ])
@@ -8008,7 +8011,22 @@ pub fn disposal_record_text(view: &FinancialDetailView, disposal: &FinancialDisp
             format!("Period {label}")
         })
         .unwrap_or_default();
-    disposal_sub(disposal, &period_bit)
+    let proceeds_bit = disposal
+        .proceeds_account_id
+        .as_deref()
+        .map(|id| {
+            let label = view
+                .accounts
+                .iter()
+                .chain(view.prerequisites.accounts.iter())
+                .find(|account| account.id == id)
+                .map(|account| join_bits(&[&account.code, &account.name]))
+                .filter(|label| !label.is_empty())
+                .unwrap_or_else(|| id.to_owned());
+            format!("Proceeds account {label}")
+        })
+        .unwrap_or_default();
+    disposal_sub(disposal, &period_bit, &proceeds_bit)
 }
 
 pub fn disposal_rows(view: &FinancialDetailView) -> Vec<Row> {
@@ -8018,7 +8036,7 @@ pub fn disposal_rows(view: &FinancialDetailView) -> Vec<Row> {
             id: disposal.id.clone(),
             title: join_bits(&[&disposal.status, &disposal.entry_date]),
             sub: disposal_record_text(view, disposal),
-            amount: money(disposal.proceeds_minor, ""),
+            amount: money(disposal.proceeds_minor, &view.detail.currency),
         })
         .collect()
 }
@@ -8029,10 +8047,15 @@ pub fn disposal_row(disposal: &FinancialDisposal) -> Row {
         .as_deref()
         .map(|id| format!("Period {id}"))
         .unwrap_or_default();
+    let proceeds_bit = disposal
+        .proceeds_account_id
+        .as_deref()
+        .map(|value| format!("Proceeds account {value}"))
+        .unwrap_or_default();
     Row {
         id: disposal.id.clone(),
         title: join_bits(&[&disposal.status, &disposal.entry_date]),
-        sub: disposal_sub(disposal, &period_bit),
+        sub: disposal_sub(disposal, &period_bit, &proceeds_bit),
         amount: money(disposal.proceeds_minor, ""),
     }
 }
@@ -10512,6 +10535,7 @@ fn FinancialDisposalActions(
             if !record_text.is_empty() {
                 p { class: "ast-muted", "{record_text}" }
             }
+            p { class: "ast-muted", "Proceeds {money(disposal.proceeds_minor, &view.detail.currency)} · Book value {money(view.detail.book_value_minor, &view.detail.currency)}" }
             if let Some(done) = &receipt {
                 div { class: "ast-done", role: "status",
                     p { class: "ast-empty-title", "Disposal updated" }
@@ -11562,6 +11586,7 @@ fn AssetsHomeBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
                                 }
                                 MaintenanceWorkPanel {
                                     key: "home-maintenance-work-{detail.asset.id}",
+                                    holding_slug: holding_slug.clone(),
                                     port: AssignPort(detail_port.clone()),
                                     view: detail.clone(),
                                     on_saved: refresh_home,
@@ -12157,6 +12182,7 @@ fn AssetListBody(
                             }
                             MaintenanceWorkPanel {
                                 key: "maintenance-work-{detail.asset.id}",
+                                holding_slug: holding_slug.clone(),
                                 port: AssignPort(assign_port.clone()),
                                 view: detail.clone(),
                                 on_saved: refresh_record,
@@ -12305,6 +12331,7 @@ fn AssetRecordBody(port: Arc<dyn AssetsPort>, holding_slug: String, id: String) 
                         }
                         MaintenanceWorkPanel {
                             key: "maintenance-work-{detail.asset.id}",
+                            holding_slug: holding_slug.clone(),
                             port: AssignPort(assign_port.clone()),
                             view: detail.clone(),
                             on_saved: refresh_record,
@@ -16133,6 +16160,16 @@ mod pick_screen_tests {
             state: "closed".to_owned(),
             version: None,
         });
+        view.accounts.push(AccountOption {
+            id: "bank-1".to_owned(),
+            chart_id: "ch1".to_owned(),
+            code: "1101".to_owned(),
+            name: "Bank".to_owned(),
+            category: "asset".to_owned(),
+            currency: Some("THB".to_owned()),
+            control_kind: None,
+            status: Some("active".to_owned()),
+        });
         let disposal = FinancialDisposal {
             id: "d1".to_owned(),
             asset_id: "f1".to_owned(),
@@ -16152,14 +16189,22 @@ mod pick_screen_tests {
         };
         assert_eq!(
             disposal_record_text(&view, &disposal),
-            "Period Jan 2026 · Scrap certificate 7 · Proceeds account bank-1 · Prepared by u-prep"
+            "Period Jan 2026 · Scrap certificate 7 · Proceeds account 1101 · Bank · Prepared by u-prep"
         );
         assert_eq!(
             disposal_row(&disposal).sub,
             "Period p1 · Scrap certificate 7 · Proceeds account bank-1 · Prepared by u-prep"
         );
         view.disposals.push(disposal);
-        assert_eq!(disposal_rows(&view)[0].sub, disposal_row(&view.disposals[0]).sub.replace("Period p1", "Period Jan 2026"));
+        assert_eq!(disposal_rows(&view)[0].sub, disposal_row(&view.disposals[0]).sub.replace("Period p1", "Period Jan 2026").replace("Proceeds account bank-1", "Proceeds account 1101 · Bank"));
+        let unresolved = FinancialDisposal {
+            proceeds_account_id: Some("bank-9".to_owned()),
+            ..view.disposals[0].clone()
+        };
+        assert_eq!(
+            disposal_record_text(&view, &unresolved),
+            "Period Jan 2026 · Scrap certificate 7 · Proceeds account bank-9 · Prepared by u-prep"
+        );
         let legacy = FinancialDisposal {
             period_id: None,
             proceeds_account_id: None,

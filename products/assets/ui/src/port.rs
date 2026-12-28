@@ -6176,11 +6176,17 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
     }
 
     fn doc_content_url(&self, link_id: &str) -> Option<String> {
-        if self.slug.is_empty() || link_id.trim().is_empty() {
+        let link_id = link_id.trim();
+        if self.slug.is_empty()
+            || link_id.is_empty()
+            || link_id.encode_utf16().count() > 200
+            || link_id.chars().any(char::is_control)
+        {
             return None;
         }
         Some(format!(
-            "/api/v1/holdings/{}/attachment-links/{}/content?variant=original",
+            "{}/api/v1/holdings/{}/attachment-links/{}/content?variant=original",
+            self.base,
             escape(&self.slug),
             escape(link_id)
         ))
@@ -9012,6 +9018,64 @@ mod plan_contract_tests {
             Some("maintenance-assets-test-key-0001:work")
         );
         assert_eq!(outcome.next_due_at, Some(1_767_836_400_000));
+    }
+}
+
+#[cfg(test)]
+mod doc_content_url_tests {
+    use super::*;
+
+    struct Null;
+
+    impl Transport for Null {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: "{}".to_owned(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used".to_owned())
+        }
+    }
+
+    #[test]
+    fn doc_content_url_binds_api_base_and_rejects_unusable_link_ids() {
+        let port = HttpAssetsPort::new("http://127.0.0.1:4100/", "acme", vec![], Null);
+        assert_eq!(
+            port.doc_content_url(" link-1 "),
+            Some(
+                "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-links/link-1/content?variant=original"
+                    .to_owned()
+            )
+        );
+        assert_eq!(port.doc_content_url("  "), None);
+        assert_eq!(port.doc_content_url("a\u{1}b"), None);
+        assert_eq!(port.doc_content_url(&"a".repeat(201)), None);
+        let unscoped = HttpAssetsPort::new("http://127.0.0.1:4100", "", vec![], Null);
+        assert_eq!(unscoped.doc_content_url("link-1"), None);
     }
 }
 

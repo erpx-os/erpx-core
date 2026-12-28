@@ -11,12 +11,13 @@ use dioxus::dioxus_vdom::{AttributeValue, ElementId, Event, Mutation, Mutations,
 use dioxus::prelude::*;
 use erpx_assets_product_ui::port::{
     AccountOption, Asset, AssetDetailView, AssetEvent, AssetWorkspaceView, AssetsError, AssetsPort,
-    ChartOption, Consumption, DimensionOption, DimensionValueOption, FinanceOption, FinancialAsset,
+    ChartOption, Consumption, ConsumptionJournal, DimensionOption, DimensionValueOption, FinanceOption, FinancialAsset,
     FinancialDepreciation, FinancialDetail, FinancialDetailView, FinancialDisposal, FinancialEvent,
     FinancialLink, FinancialPage, FinancialPrerequisites, Fut, LinkedFinance, MaintenanceReference,
     NodeOption, Occurrence, PeriodOption, PersonOption, PlaceOutcome, PlaceRequest, Plan,
     PlanDetailView, PlanEvent, PlanPage, RateOption, SpareLotOption, SpareStockOption, Work,
-    WorkAssetOption, WorkDetail, WorkDetailView, WorkEvent, WorkPage, WorkWorkspaceView,
+    WorkAssetOption, WorkDetail, WorkDetailView, WorkEvent, WorkJournalView, WorkPage,
+    WorkWorkspaceView,
 };
 use erpx_assets_product_ui::screens::{
     AssetList, AssetRecord, AssetsHome, AssetsStandalone, FinancialList, FinancialRecord, PlanList,
@@ -709,6 +710,7 @@ struct Fake {
     financial_denied: Option<String>,
     financial_calls: Arc<AtomicUsize>,
     support_path: Option<String>,
+    work_journals: Option<WorkJournalView>,
 }
 
 impl Fake {
@@ -738,6 +740,7 @@ impl Fake {
             financial_denied: None,
             financial_calls: Arc::new(AtomicUsize::new(0)),
             support_path: None,
+            work_journals: None,
         }
     }
 
@@ -907,6 +910,20 @@ impl AssetsPort for Fake {
             match fail {
                 Some(error) => Err(error),
                 None => Ok(found),
+            }
+        })
+    }
+
+    fn get_work_journals<'a>(&'a self, _id: &'a str) -> Fut<'a, WorkJournalView> {
+        let found = self.work_journals.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(found.unwrap_or(WorkJournalView {
+                    can_read_finance: false,
+                    journals: Vec::new(),
+                })),
             }
         })
     }
@@ -1337,6 +1354,33 @@ fn work_record_renders_detail_history_and_spares() {
     assert_has(&rendered, "Bearing");
     assert_has(&rendered, "posted");
     assert_lacks(&rendered, "No history yet.");
+}
+
+#[test]
+fn asset_record_maintenance_shows_posted_spare_journal_links() {
+    let mut fake = Fake::sample();
+    fake.work_journals = Some(WorkJournalView {
+        can_read_finance: true,
+        journals: vec![ConsumptionJournal {
+            consumption_id: "c1".to_owned(),
+            journal_id: "j1".to_owned(),
+        }],
+    });
+    let mut live = Live::start(fake);
+    live.click_row("Fix pump");
+    assert!(
+        live.showing("Spare part accounting"),
+        "{}",
+        live.tree.text_of(0)
+    );
+    assert!(live.showing("Open journal"), "{}", live.tree.text_of(0));
+    let hrefs = live.hrefs();
+    assert!(
+        hrefs
+            .iter()
+            .any(|href| href == "/holdings/acme/finance/journals/j1"),
+        "{hrefs:?}"
+    );
 }
 
 #[test]

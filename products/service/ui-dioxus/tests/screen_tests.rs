@@ -4021,8 +4021,8 @@ fn http_report_visit_exception_result_unknown_when_reread_missing() {
 
 #[test]
 fn http_release_billing_posts_then_rereads() {
-    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-k1","currency":"THB","amount_minor":1500,"status":"open","invoice_id":null}},"context":{"companyId":"co1"}}"#;
-    let seq = SeqB::new(&[W_ACK, (200, detail)]);
+    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-kbilling-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-kbilling-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":null}},"context":{"companyId":"co1"}}"#;
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#), (200, detail)]);
     let port = seq_http(seq.clone());
     let receipt = run(port.release_billing(
         "job1",
@@ -4049,8 +4049,8 @@ fn http_release_billing_posts_then_rereads() {
 
 #[test]
 fn http_release_billing_carries_invoice_href_when_finance_read() {
-    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-kbilling-1","currency":"THB","amount_minor":1500,"status":"released","invoice_id":"field-invoice-kbilling-1"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#;
-    let seq = SeqB::new(&[W_ACK, (200, detail)]);
+    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-kbilling-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-kbilling-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":"field-invoice-kbilling-1"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#;
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#), (200, detail)]);
     let port = seq_http(seq.clone());
     let receipt = run(port.release_billing(
         "job1",
@@ -4100,7 +4100,7 @@ fn http_release_billing_forbidden_stops_after_post() {
 
 #[test]
 fn http_release_billing_result_unknown_when_reread_missing() {
-    let seq = SeqB::new(&[W_ACK, W_GONE_JOB]);
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#), W_GONE_JOB]);
     let port = seq_http(seq.clone());
     let err = run(port.release_billing(
         "job1",
@@ -4109,6 +4109,28 @@ fn http_release_billing_result_unknown_when_reread_missing() {
         "kbilling-unknown-1",
     ))
     .expect_err("unverifiable billing release must fail");
+    assert_eq!(
+        err,
+        ServiceError::Unavailable(
+            "Saved, but the updated job could not be re-read. Refresh the jobs list.".to_owned()
+        )
+    );
+    assert!(retryable(&err));
+    assert_eq!(seq.calls().len(), 2);
+}
+
+#[test]
+fn http_release_billing_unverified_when_invoice_differs_from_release() {
+    let detail = r#"{"data":{"order":{"id":"job1","version":6,"status":"billed","technician_id":"tech1","issue":"Compressor fault","site":"Plant 2","scheduled_at":1700003600000,"exception_reason":null,"can_work":1,"can_release_billing":1},"spares":{"stock":[],"lots":[]},"parts":[],"consumptions":[],"history":[{"id":"event-complete-1","version":5,"action":"complete","status":"completed","actor_id":"tech1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Work finished and tested","details_json":"{\"laborMinutes\":90,\"evidence\":\"Photo of repaired compressor\",\"customerConfirmation\":\"Site manager confirmed by phone\"}"},{"id":"service-order-event-kbilling-other-1","version":6,"action":"release-billing","status":"billed","actor_id":"reviewer1","technician_id":"tech1","scheduled_at":1700003600000,"reason":"Evidence reviewed and priced"}],"canEditVisitFiles":false,"canUseParts":false,"billing":{"id":"field-billing-kbilling-other-1","order_id":"job1","currency":"THB","amount_minor":1500,"status":"released","source_order_version":6,"released_by":"reviewer1","reason":"Evidence reviewed and priced","invoice_id":"field-invoice-other"}},"context":{"companyId":"co1","permissions":["finance.read"]}}"#;
+    let seq = SeqB::new(&[(200, r#"{"data":{"id":"job1","status":"billed","version":6},"context":{}}"#), (200, detail)]);
+    let port = seq_http(seq.clone());
+    let err = run(port.release_billing(
+        "job1",
+        5,
+        "Evidence reviewed and priced",
+        "kbilling-other-1",
+    ))
+    .expect_err("invoice from another release must fail");
     assert_eq!(
         err,
         ServiceError::Unavailable(
