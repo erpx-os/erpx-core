@@ -334,13 +334,13 @@ fn gateway_native_templates_match_pin_slice_exactly() {
         .iter()
         .map(|x| (x.family, x.method, x.path))
         .collect();
-    assert_eq!(actual.len(), 158);
+    assert_eq!(actual.len(), 159);
     assert_eq!(actual, expected);
     for (family, want) in [
         (GwFamily::Iam, 27),
         (GwFamily::Leave, 11),
         (GwFamily::Executive, 24),
-        (GwFamily::Commerce, 52),
+        (GwFamily::Commerce, 53),
         (GwFamily::Expenses, 20),
         (GwFamily::Invoicing, 14),
         (GwFamily::Calendar, 10),
@@ -402,7 +402,7 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
     assert!(!gw_template_matches("a/{id}/b", "a/%2e/b"));
     assert!(!gw_template_matches("a/{1bad}/b", "a/x/b"));
     let expanded = gw_expand("acme.jesadakorn.com", "acme");
-    assert_eq!(expanded.len(), 1 + 158 + 14);
+    assert_eq!(expanded.len(), 1 + 159 + 14);
     assert_eq!(
         expanded[0],
         "acme.jesadakorn.com|/api/v1/holdings/acme/calendar"
@@ -412,11 +412,11 @@ fn gateway_native_template_matching_mirrors_gateway_semantics() {
         "acme.jesadakorn.com|GET|/api/v1/holdings/acme/executive/connections"
     );
     assert_eq!(
-        expanded[134],
+        expanded[135],
         "acme.jesadakorn.com|GET|/api/v1/holdings/acme/iam/directory-operations"
     );
     assert_eq!(
-        expanded[135],
+        expanded[136],
         "acme.jesadakorn.com|GET|/api/v1/holdings/acme/iam/people-access"
     );
     assert_eq!(

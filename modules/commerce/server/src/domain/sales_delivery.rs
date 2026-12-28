@@ -8,8 +8,8 @@
 //! branch, warehouse, quantity, value or lot as authority.
 use crate::domain::order::{CommerceOrderActor, cp_len, js_trim, valid_date};
 use crate::domain::receipt::{
-    CommerceReceipt, CommerceReceiptLine, GoodsValuation, GoodsValuationPlan, MAX_ALLOCATIONS,
-    MAX_LINES, MAX_LOT_CODE, MAX_SAFE, MAX_SERIAL, RECEIPT_OPERATION, ReceiptFulfillmentLinePlan,
+    CommerceReceipt, GoodsValuation, GoodsValuationPlan, MAX_ALLOCATIONS, MAX_LINES,
+    MAX_LOT_CODE, MAX_SAFE, MAX_SERIAL, RECEIPT_OPERATION, ReceiptFulfillmentLinePlan,
     ReceiptOrder, ReceiptReadback, line_document_value,
 };
 use erpx_platform_shared_server::public::{
@@ -791,20 +791,13 @@ pub fn validate_sales_delivery_readback(
 }
 
 /// Owner-local fulfillment receipt wire document. It keeps the retained
-/// `{id, fulfillmentId, version, state}` shape and adds the delivered total and
-/// lines for the delivery UI.
+/// `{id, fulfillmentId, version, state}` shape.
 pub fn sales_delivery_wire(receipt: &CommerceReceipt) -> Value {
     json!({
         "id": receipt.order_id,
         "fulfillmentId": receipt.fulfillment_id,
         "state": receipt.state,
         "version": receipt.version,
-        "totalValueMinor": receipt.total_value_minor,
-        "lines": receipt.lines.iter().map(|line: &CommerceReceiptLine| json!({
-            "lineId": line.line_id,
-            "quantityMilli": line.quantity_milli,
-            "valueMinor": line.value_minor,
-        })).collect::<Vec<_>>(),
     })
 }
 

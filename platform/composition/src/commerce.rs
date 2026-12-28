@@ -10,7 +10,8 @@ use erpx_commerce_server::public::order::{
     SalesOrderLineRow, SalesOrderRow, SaveOrderCommand, SaveOrderInput, SaveOrderLinePlan,
     SaveOrderPlan, SaveOrderPriceList, SaveOrderProduct, SaveOrderWarehouse,
     ServiceCompletionCommand, ServiceCompletionLineInput, TransitionCommand, TransitionPlan,
-    fulfill_service_order, order_detail, save_order_outcome_native, transition_order_guarded,
+    fulfill_service_order, order_detail, order_fulfillments, save_order_outcome_native,
+    transition_order_guarded,
 };
 use erpx_commerce_server::public::order_http::ServiceCompletionInput;
 use erpx_commerce_server::public::order_http::{
@@ -859,6 +860,58 @@ impl<C: Clock + Send + Sync + 'static> CommerceService<C> {
                         let data = order_detail(&actor, &order_id, &mut repository, now).await?;
                         Ok(CommerceOrderHttpResponse {
                             data: data.to_wire(),
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn fulfillments<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        order_id: String,
+    ) -> Result<CommerceOrderHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let companies = self.configuration.companies.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input, false),
+                Self::access(),
+                CommerceSources {
+                    money: false,
+                    purchase: false,
+                },
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let companies = companies.clone();
+                    let order_id = order_id.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || !companies.contains(&current.selection().workspace().company_id)
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("commerce.read")?;
+                        let actor = commerce_actor(current)?;
+                        let mut repository = PgCommerceOrders::new(connection);
+                        let now = clock.now();
+                        let rows =
+                            order_fulfillments(&actor, &order_id, &mut repository, now).await?;
+                        Ok(CommerceOrderHttpResponse {
+                            data: serde_json::json!(
+                                rows.iter().map(|row| row.to_wire()).collect::<Vec<_>>()
+                            ),
                             context: context(current),
                         })
                     })
@@ -1939,6 +1992,16 @@ impl<C: Clock + Send + Sync + 'static> CommerceOrderHttpBackend for CommerceBack
                 CommerceOrderHttpCommand::Detail { order_id } => self
                     .service
                     .detail(
+                        request.host,
+                        proof,
+                        move || selection?.resolve_rendered_read(),
+                        order_id,
+                    )
+                    .await
+                    .map_err(business),
+                CommerceOrderHttpCommand::Fulfillments { order_id } => self
+                    .service
+                    .fulfillments(
                         request.host,
                         proof,
                         move || selection?.resolve_rendered_read(),

@@ -242,6 +242,7 @@ pub const GW_TEMPLATES: &[GwTemplate] = &[
         "commerce/orders/{id}/reservations",
     ),
     t(GwFamily::Commerce, "POST", "commerce/orders/{id}/fulfill"),
+    t(GwFamily::Commerce, "GET", "commerce/orders/{id}/fulfillments"),
     t(GwFamily::Commerce, "GET", "commerce/pricing"),
     t(GwFamily::Commerce, "POST", "commerce/returns/{id}/approve"),
     t(GwFamily::Commerce, "POST", "commerce/returns/{id}/complete"),
@@ -504,7 +505,7 @@ mod tests {
                 .count(),
             2
         );
-        assert_eq!(GW_TEMPLATES.len(), 158);
+        assert_eq!(GW_TEMPLATES.len(), 159);
         assert_eq!(gw_count(GwFamily::Iam), 27);
         assert!(!gw_is_native("POST", "iam/directory-operations"));
         assert!(!gw_is_native("POST", "iam/people-access"));

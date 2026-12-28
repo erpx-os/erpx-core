@@ -45,6 +45,9 @@ pub enum CommerceOrderHttpCommand {
     Detail {
         order_id: String,
     },
+    Fulfillments {
+        order_id: String,
+    },
     Transition {
         order_id: String,
         idempotency_key: String,
@@ -87,7 +90,9 @@ impl CommerceOrderHttpCommand {
     /// the full selected context with the appropriate read/mutation rules.
     pub fn selection_operation(&self) -> CommerceSelectionOperation {
         match self {
-            Self::Detail { .. } => CommerceSelectionOperation::RenderedRead,
+            Self::Detail { .. } | Self::Fulfillments { .. } => {
+                CommerceSelectionOperation::RenderedRead
+            }
             Self::Transition { .. } | Self::Save { .. } | Self::Fulfill { .. } => {
                 CommerceSelectionOperation::Mutation
             }
@@ -678,6 +683,50 @@ impl CommerceOrderHttpState {
         Ok(response.value())
     }
 
+    pub async fn fulfillments(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        order_id: &str,
+        query: Option<&str>,
+    ) -> Response {
+        match self
+            .fulfillments_inner(headers, holding_slug, order_id, query)
+            .await
+        {
+            Ok(value) => bounded(value),
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn fulfillments_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        order_id: &str,
+        query: Option<&str>,
+    ) -> Result<Value, BusinessError> {
+        if query.is_some_and(|value| !value.is_empty()) {
+            return Err(request_invalid());
+        }
+        let target = self.target(headers, holding_slug)?;
+        let order_id = Self::order_id(order_id)?;
+        let response = target
+            .target
+            .backend
+            .execute(CommerceOrderHttpRequest {
+                host: target.host,
+                holding_slug: &target.target.holding_slug,
+                headers,
+                command: CommerceOrderHttpCommand::Fulfillments { order_id },
+            })
+            .await?;
+        if !valid_fulfillment_list(&response.data) || !response.context.is_object() {
+            return Err(source_invalid());
+        }
+        Ok(response.value())
+    }
+
     /// Exact POST handler used by both the Router and owner tests.
     pub async fn transition(
         &self,
@@ -959,6 +1008,53 @@ fn valid_document(value: &Value) -> bool {
                         && rows.len() <= LINES_LIMIT
                         && rows.iter().all(Value::is_object)
                 })
+    })
+}
+
+fn valid_fulfillment_list(value: &Value) -> bool {
+    value.as_array().is_some_and(|rows| {
+        rows.len() <= 500
+            && rows.iter().all(|row| {
+                row.as_object().is_some_and(|object| {
+                    if object.len() != 6
+                        || !object.contains_key("id")
+                        || !object.contains_key("order_id")
+                        || !object.contains_key("fulfillment_date")
+                        || !object.contains_key("completion_kind")
+                        || !object.contains_key("version")
+                        || !object.contains_key("invoice_id")
+                    {
+                        return false;
+                    }
+                    let bounded_text = |key: &str| {
+                        object
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| !text.is_empty() && text.chars().count() <= 200)
+                    };
+                    bounded_text("id")
+                        && bounded_text("order_id")
+                        && object
+                            .get("fulfillment_date")
+                            .and_then(Value::as_str)
+                            .is_some_and(valid_date)
+                        && object
+                            .get("completion_kind")
+                            .and_then(Value::as_str)
+                            .is_some_and(|kind| matches!(kind, "goods" | "mixed" | "service"))
+                        && object
+                            .get("version")
+                            .and_then(Value::as_i64)
+                            .is_some_and(|version| (1..=MAX_SAFE).contains(&version))
+                        && match object.get("invoice_id") {
+                            Some(Value::Null) => true,
+                            Some(Value::String(text)) => {
+                                !text.is_empty() && text.chars().count() <= 200
+                            }
+                            _ => false,
+                        }
+                })
+            })
     })
 }
 
@@ -1562,6 +1658,10 @@ pub fn commerce_order_http_router_with_origin_policy_and_sales_delivery(
             post(fulfill_handler),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfillments",
+            get(fulfillments_handler),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/commerce/command-plan",
             post(command_plan_handler),
         )
@@ -1609,6 +1709,10 @@ pub fn commerce_order_http_router_with_origin_policy_and_sales_delivery_and_read
         .route(
             "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfill",
             post(fulfill_handler),
+        )
+        .route(
+            "/api/v1/holdings/{holding_slug}/commerce/orders/{order_id}/fulfillments",
+            get(fulfillments_handler),
         )
         .route(
             "/api/v1/holdings/{holding_slug}/commerce/command-plan",
@@ -1676,6 +1780,17 @@ async fn detail_handler(
     let (parts, _) = request.into_parts();
     state
         .detail(&parts.headers, &slug, &order_id, parts.uri.query())
+        .await
+}
+
+async fn fulfillments_handler(
+    State(state): State<Arc<CommerceOrderHttpState>>,
+    Path((slug, order_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    state
+        .fulfillments(&parts.headers, &slug, &order_id, parts.uri.query())
         .await
 }
 
@@ -1811,6 +1926,9 @@ mod tests {
                     CommerceOrderHttpCommand::Detail { order_id } => {
                         format!("detail|{}|{}", request.host, order_id)
                     }
+                    CommerceOrderHttpCommand::Fulfillments { order_id } => {
+                        format!("fulfillments|{}|{}", request.host, order_id)
+                    }
                     CommerceOrderHttpCommand::Transition {
                         order_id,
                         idempotency_key,
@@ -1856,6 +1974,20 @@ mod tests {
                                     "order":{"id":"order-1","company_id":"company","kind":"quote","state":"draft"},
                                     "lines":[{"id":"line-1","order_id":"order-1"}]
                                 })
+                            }
+                        }
+                        CommerceOrderHttpCommand::Fulfillments { order_id } => {
+                            if self.bad {
+                                serde_json::json!({"fulfillments": []})
+                            } else {
+                                serde_json::json!([{
+                                    "id": "fulfillment-1",
+                                    "order_id": order_id,
+                                    "fulfillment_date": "2026-11-12",
+                                    "completion_kind": "service",
+                                    "version": 1,
+                                    "invoice_id": null
+                                }])
                             }
                         }
                         CommerceOrderHttpCommand::Transition { .. } => {
@@ -2072,6 +2204,71 @@ mod tests {
     const SAVE_BODY: &str = r#"{"kind":"quote","partyId":"party-1","warehouseId":"","orderDate":"2026-11-10","dueDate":"2026-11-15","note":"","priceListId":"list-1","discountReason":"Reviewed","lines":[{"productId":"product-1","quantity":"1","price":"80","taxBps":700}]}"#;
     const SERVICE_BODY: &str = r#"{"completionMode":"service","expectedVersion":3,"date":"2026-11-12","evidenceNote":"Customer accepted","lines":[{"lineId":"line-1","quantity":"1"}]}"#;
     const GOODS_BODY: &str = r#"{"completionMode":"goods","expectedVersion":3,"date":"2026-11-12","lines":[{"lineId":"line-1","quantity":"1","allocations":[{"lotId":"lot-1","quantity":"1"}]}]}"#;
+
+    #[tokio::test]
+    async fn fulfillments_exact_body_and_bad_source_rejected() {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let router = commerce_order_http_router(vec![target(
+            "acme.example.test",
+            "acme",
+            seen.clone(),
+            None,
+            false,
+        )])
+        .unwrap();
+        let addr = server(router).await;
+        let base = "/api/v1/holdings/acme/commerce";
+        let (status, body, headers) = http(
+            addr,
+            get(
+                &format!("{base}/orders/order-1/fulfillments"),
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(
+            body,
+            exact(serde_json::json!({"context":{"userId":"user"},"data":[{
+                "completion_kind": "service",
+                "fulfillment_date": "2026-11-12",
+                "id": "fulfillment-1",
+                "invoice_id": null,
+                "order_id": "order-1",
+                "version": 1
+            }]}))
+        );
+        assert!(headers.contains("cache-control: private, no-store"), "{headers}");
+        assert_eq!(
+            seen.lock().unwrap().clone(),
+            vec!["fulfillments|acme.example.test|order-1".to_owned()]
+        );
+        let bad_seen = Arc::new(Mutex::new(Vec::new()));
+        let router = commerce_order_http_router(vec![target(
+            "acme.example.test",
+            "acme",
+            bad_seen,
+            None,
+            true,
+        )])
+        .unwrap();
+        let addr = server(router).await;
+        let (status, body, _) = http(
+            addr,
+            get(
+                &format!("{base}/orders/order-1/fulfillments"),
+                "acme.example.test",
+            ),
+        )
+        .await;
+        assert_eq!(
+            (status, body.as_str()),
+            (
+                503,
+                r#"{"error":{"code":"COMMERCE_ORDER_SOURCE_INVALID","message":"The current Commerce order source is invalid."}}"#
+            )
+        );
+    }
 
     #[tokio::test]
     async fn successes_exact_bodies_with_sales_delivery_mounted() {

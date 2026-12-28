@@ -17,8 +17,8 @@ use crate::domain::fulfillment::{
     ServiceCompletionLinePlan, ServiceCompletionPlan, ServiceLineFact,
 };
 use crate::domain::order::{
-    CommerceOrderActor, ConvertedReadback, OrderCommandReceipt, OrderKind, SalesOrderLineRow,
-    SalesOrderRow, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceItem, SaveOrderPriceList,
+    CommerceOrderActor, ConvertedReadback, OrderCommandReceipt, OrderKind,
+    SalesFulfillmentRow, SalesOrderLineRow, SalesOrderRow, SaveOrderLinePlan, SaveOrderPlan, SaveOrderPriceItem, SaveOrderPriceList,
     SaveOrderProduct, SaveOrderWarehouse, TransitionPlan, source_invalid,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
@@ -114,6 +114,19 @@ fn map_line(row: &sqlx::postgres::PgRow) -> Result<SalesOrderLineRow, sqlx::Erro
         tracking_mode: row
             .try_get::<Option<String>, _>("tracking_mode")?
             .unwrap_or_default(),
+    })
+}
+
+fn map_fulfillment(row: &sqlx::postgres::PgRow) -> Result<SalesFulfillmentRow, sqlx::Error> {
+    Ok(SalesFulfillmentRow {
+        id: row.try_get("id")?,
+        order_id: row.try_get("order_id")?,
+        fulfillment_date: row.try_get("fulfillment_date")?,
+        completion_kind: row
+            .try_get::<Option<String>, _>("completion_kind")?
+            .unwrap_or_default(),
+        version: row.try_get("version")?,
+        invoice_id: row.try_get("invoice_id")?,
     })
 }
 
@@ -236,6 +249,33 @@ impl<'c> PgCommerceOrders<'c> {
             .map_err(Into::into)
     }
 
+    async fn select_fulfillments(
+        &mut self,
+        actor: &CommerceOrderActor,
+        order_id: &str,
+    ) -> Result<Vec<SalesFulfillmentRow>, Error> {
+        self.ready().await?;
+        let (branch, department) = scope(actor);
+        let rows = sqlx::query(
+            "SELECT f.id,f.order_id,f.fulfillment_date,f.completion_kind,f.version,f.invoice_id \
+             FROM commerce_fulfillments f JOIN commerce_orders o ON o.id=f.order_id \
+             WHERE f.order_id=$1 AND o.company_id=$2 AND o.kind='sales' \
+             AND ($3::text IS NULL OR o.branch_id=$3) \
+             AND ($4::text IS NULL OR o.department_id=$4) \
+             ORDER BY f.fulfillment_date,f.created_at,f.id LIMIT 501",
+        )
+        .bind(order_id)
+        .bind(actor.company_id.as_str())
+        .bind(branch)
+        .bind(department)
+        .fetch_all(&mut *self.connection)
+        .await?;
+        rows.iter()
+            .map(map_fulfillment)
+            .collect::<Result<_, _>>()
+            .map_err(Into::into)
+    }
+
     async fn authority(
         &mut self,
         actor: &CommerceOrderActor,
@@ -310,6 +350,16 @@ impl CommerceOrderReadRepository for PgCommerceOrders<'_> {
         order_id: &'a str,
     ) -> CommerceOrderFuture<'a, Vec<SalesOrderLineRow>, Self::Error> {
         Box::pin(async move { PgCommerceOrders::select_lines(self, company, order_id).await })
+    }
+
+    fn fulfillments<'a>(
+        &'a mut self,
+        actor: &'a CommerceOrderActor,
+        order_id: &'a str,
+    ) -> CommerceOrderFuture<'a, Vec<SalesFulfillmentRow>, Self::Error> {
+        Box::pin(async move {
+            PgCommerceOrders::select_fulfillments(self, actor, order_id).await
+        })
     }
 }
 

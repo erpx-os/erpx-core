@@ -15,7 +15,8 @@ use crate::port::{
     DocReceipt, EcCart, EcChannel, EcLine, EcListing, EdView, FuAct, FuChange, FuCreate, FuDetail,
     FuEvent, FuItem,
     FuReceipt, FuView,
-    FulfillReceipt, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt, IsAct, IsBranch,
+    FulfillReceipt, FulRead, GdConfig, GdDefaultRef, GdIn, GdView, InvoiceReceipt, IsAct,
+    IsBranch,
     IsMasterReceipt, IsProduct, IsProductIn, IsReceipt, IsRecord, IsSeedIn, IsSeedReceipt,
     IsTransitionIn, IsView, IsWarehouse, IsWarehouseIn,
     Line, MAX_SAFE_VERSION, MkcCandidate, MkcDetail, MkcEvent, NT_CHANNELS, NotesView, NtAct, NtChange, NtCreate, NtCustomer,
@@ -1156,6 +1157,7 @@ struct DoneFul {
     id: String,
     fulfillment_id: String,
     date: String,
+    version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1170,6 +1172,22 @@ struct InvAttempt {
 
 fn invoice_text(receipt: &InvoiceReceipt) -> String {
     format!("Invoice created — invoice {}.", receipt.invoice_id)
+}
+
+fn invoice_candidate(rows: &[FulRead], order_id: &str) -> Option<DoneFul> {
+    rows.iter()
+        .filter(|row| row.order_id == order_id && row.invoice_id.is_none())
+        .min_by(|left, right| {
+            left.fulfillment_date
+                .cmp(&right.fulfillment_date)
+                .then_with(|| left.id.cmp(&right.id))
+        })
+        .map(|row| DoneFul {
+            id: row.order_id.clone(),
+            fulfillment_id: row.id.clone(),
+            date: row.fulfillment_date.clone(),
+            version: row.version,
+        })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1287,6 +1305,13 @@ fn begin_cn_queue(
     if cn_attempt.read().is_some() {
         return;
     }
+    if !(1..=MAX_SAFE_VERSION).contains(&done.version) {
+        let mut f = cn_failed;
+        f.set(Some(SalesError::Invalid(
+            "Reload the record before queuing a customer notification.".to_owned(),
+        )));
+        return;
+    }
     let note = match cn_note_result(&note_sig.read()) {
         Ok(held) => held,
         Err(message) => {
@@ -1304,9 +1329,9 @@ fn begin_cn_queue(
     a.set(Some(CnAttempt {
         id: done.id.clone(),
         fulfillment_id: done.fulfillment_id.clone(),
-        version: NEW_FULFILLMENT_VERSION,
+        version: done.version,
         note,
-        key: cn_queue_key(&done.fulfillment_id, NEW_FULFILLMENT_VERSION, &nonce),
+        key: cn_queue_key(&done.fulfillment_id, done.version, &nonce),
     }));
     let mut f = cn_failed;
     f.set(None);
@@ -1648,6 +1673,10 @@ fn begin_invoice(
         let mut f = inv_failed;
         f.set(Some(SalesError::Invalid(message)));
     };
+    if !(1..=MAX_SAFE_VERSION).contains(&done.version) {
+        fail("Reload the record before invoicing.".to_owned());
+        return;
+    }
     let entered = due_sig.read().trim().to_owned();
     let due_date = if entered.is_empty() {
         if valid_date(detail_due) && detail_due >= done.date.as_str() {
@@ -1671,10 +1700,10 @@ fn begin_invoice(
     a.set(Some(InvAttempt {
         id: done.id.clone(),
         fulfillment_id: done.fulfillment_id.clone(),
-        version: NEW_FULFILLMENT_VERSION,
+        version: done.version,
         date: done.date.clone(),
         due_date,
-        key: invoice_key(&done.fulfillment_id, NEW_FULFILLMENT_VERSION, &nonce),
+        key: invoice_key(&done.fulfillment_id, done.version, &nonce),
     }));
     let mut f = inv_failed;
     f.set(None);
@@ -3339,6 +3368,25 @@ fn list_screen(
             (want, result)
         }
     });
+    let fuls_port = port.clone();
+    let fuls = use_resource(move || {
+        let p = fuls_port.clone();
+        async move {
+            let current = match (*record.read()).clone() {
+                Some((Some(_), Ok(Some(detail)))) if kind == "sales" => {
+                    Some((detail.doc.id.clone(), detail.version))
+                }
+                _ => None,
+            };
+            match current {
+                Some(key) => {
+                    let key_id = key.0.clone();
+                    Some((key, p.order_fulfillments(&key_id).await))
+                }
+                None => None,
+            }
+        }
+    });
     let ninth = port.clone();
     let ed_opts = use_resource(move || {
         let p = ninth.clone();
@@ -3385,6 +3433,28 @@ fn list_screen(
     let c_attempt = use_signal(|| None::<DocAttempt>);
     let c_failed = use_signal(|| None::<SalesError>);
     let c_notice = use_signal(|| None::<String>);
+    use_effect(move || {
+        let Some(Some((came_key, result))) = (*fuls.read()).clone() else {
+            return;
+        };
+        if inv_attempt.read().is_some() {
+            return;
+        }
+        let current = match (*record.read()).clone() {
+            Some((Some(_), Ok(Some(detail)))) => {
+                Some((detail.doc.id.clone(), detail.version))
+            }
+            _ => None,
+        };
+        if current.as_ref() != Some(&came_key) {
+            return;
+        }
+        let Ok(rows) = result else {
+            return;
+        };
+        let mut df = done_ful;
+        df.set(invoice_candidate(&rows, &came_key.0));
+    });
     let pick_seen = use_signal(|| None::<String>);
     use_effect(move || {
         let now = picked.read().clone();
@@ -3632,6 +3702,7 @@ fn list_screen(
                     id: receipt.id.clone(),
                     fulfillment_id: receipt.fulfillment_id.clone(),
                     date: current.date.clone(),
+                    version: NEW_FULFILLMENT_VERSION,
                 }));
                 let mut idu = inv_due;
                 idu.set(String::new());
@@ -3723,6 +3794,7 @@ fn list_screen(
                     id: receipt.id.clone(),
                     fulfillment_id: receipt.fulfillment_id.clone(),
                     date: current.date.clone(),
+                    version: NEW_FULFILLMENT_VERSION,
                 }));
                 let mut idu = inv_due;
                 idu.set(String::new());
@@ -4653,6 +4725,25 @@ fn record_screen(
             }
         }
     });
+    let fuls_port = port.clone();
+    let fuls = use_resource(move || {
+        let p = fuls_port.clone();
+        async move {
+            let current = match (*record.read()).clone() {
+                Some((_, Ok(Some(detail)))) if kind == "sales" => {
+                    Some((detail.doc.id.clone(), detail.version))
+                }
+                _ => None,
+            };
+            match current {
+                Some(key) => {
+                    let key_id = key.0.clone();
+                    Some((key, p.order_fulfillments(&key_id).await))
+                }
+                None => None,
+            }
+        }
+    });
     let retry_ed_opts = Callback::new(move |_: ()| {
         let mut r = ed_opts;
         r.restart();
@@ -4690,6 +4781,26 @@ fn record_screen(
     let cn_note = use_signal(String::new);
     let cn_attempt = use_signal(|| None::<CnAttempt>);
     let cn_failed = use_signal(|| None::<SalesError>);
+    use_effect(move || {
+        let Some(Some((came_key, result))) = (*fuls.read()).clone() else {
+            return;
+        };
+        if inv_attempt.read().is_some() {
+            return;
+        }
+        let current = match (*record.read()).clone() {
+            Some((_, Ok(Some(detail)))) => Some((detail.doc.id.clone(), detail.version)),
+            _ => None,
+        };
+        if current.as_ref() != Some(&came_key) {
+            return;
+        }
+        let Ok(rows) = result else {
+            return;
+        };
+        let mut df = done_ful;
+        df.set(invoice_candidate(&rows, &came_key.0));
+    });
     let second = port.clone();
     let trans = use_resource(move || {
         let p = second.clone();
@@ -4839,6 +4950,7 @@ fn record_screen(
                     id: receipt.id.clone(),
                     fulfillment_id: receipt.fulfillment_id.clone(),
                     date: current.date.clone(),
+                    version: NEW_FULFILLMENT_VERSION,
                 }));
                 let mut idu = inv_due;
                 idu.set(String::new());
@@ -4909,6 +5021,7 @@ fn record_screen(
                     id: receipt.id.clone(),
                     fulfillment_id: receipt.fulfillment_id.clone(),
                     date: current.date.clone(),
+                    version: NEW_FULFILLMENT_VERSION,
                 }));
                 let mut idu = inv_due;
                 idu.set(String::new());
@@ -25987,6 +26100,44 @@ mod pl_write_screen_tests {
 #[cfg(test)]
 mod held_outcome_tests {
     use super::*;
+
+    #[test]
+    fn invoice_candidate_picks_earliest_uninvoiced_persisted_fulfillment() {
+        let rows = vec![
+            FulRead {
+                id: "ful-invoiced".to_owned(),
+                order_id: "o1".to_owned(),
+                fulfillment_date: "2026-11-01".to_owned(),
+                completion_kind: "goods".to_owned(),
+                version: 2,
+                invoice_id: Some("invoice-1".to_owned()),
+            },
+            FulRead {
+                id: "ful-late".to_owned(),
+                order_id: "o1".to_owned(),
+                fulfillment_date: "2026-12-05".to_owned(),
+                completion_kind: "service".to_owned(),
+                version: 1,
+                invoice_id: None,
+            },
+            FulRead {
+                id: "ful-early".to_owned(),
+                order_id: "o1".to_owned(),
+                fulfillment_date: "2026-12-01".to_owned(),
+                completion_kind: "service".to_owned(),
+                version: 3,
+                invoice_id: None,
+            },
+        ];
+        let got = invoice_candidate(&rows, "o1").expect("candidate");
+        assert_eq!(got.id, "o1");
+        assert_eq!(got.fulfillment_id, "ful-early");
+        assert_eq!(got.date, "2026-12-01");
+        assert_eq!(got.version, 3);
+        assert!(invoice_candidate(&rows, "other").is_none());
+        let invoiced_only = vec![rows[0].clone()];
+        assert!(invoice_candidate(&invoiced_only, "o1").is_none());
+    }
 
     #[test]
     fn held_deliver_retries_with_original_key_after_selection_change() {

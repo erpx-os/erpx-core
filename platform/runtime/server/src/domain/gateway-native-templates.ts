@@ -6,7 +6,7 @@
  * `scripts/local/native-api-paths.json` (holdingPaths, the `calendar`
  * holding prefix, platform executive). Order follows the pin file. Each
  * (method, path) has exactly one family: commerce fulfillments invoice is
- * invoicing, so commerce holds 52 and invoicing 14. Mirror of
+ * invoicing, so commerce holds 53 and invoicing 14. Mirror of
  * `gateway_native_templates.rs`; both are locked against the pin file.
  */
 export type GwFamily = 'iam' | 'leave' | 'executive' | 'commerce' | 'expenses' | 'invoicing' | 'calendar';
@@ -105,6 +105,7 @@ export const gwTemplates: readonly GwTemplate[] = [
   t('commerce', 'POST', 'commerce/orders/{id}/transition'),
   t('commerce', 'POST', 'commerce/orders/{id}/reservations'),
   t('commerce', 'POST', 'commerce/orders/{id}/fulfill'),
+  t('commerce', 'GET', 'commerce/orders/{id}/fulfillments'),
   t('commerce', 'GET', 'commerce/pricing'),
   t('commerce', 'POST', 'commerce/returns/{id}/approve'),
   t('commerce', 'POST', 'commerce/returns/{id}/complete'),

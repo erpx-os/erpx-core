@@ -23,6 +23,7 @@ use erpx_platform_shared_server::public::{
 use serde_json::{Value, json};
 
 pub const LINES_LIMIT: usize = 200;
+pub const FULFILLMENTS_LIMIT: usize = 500;
 pub const NOTE_LIMIT: usize = 2_000;
 pub const REASON_LIMIT: usize = 1_000;
 pub const PARTY_NAME_LIMIT: usize = 2_000;
@@ -459,6 +460,16 @@ pub struct SalesOrderLineRow {
 pub struct SalesOrderDocument {
     pub order: SalesOrderRow,
     pub lines: Vec<SalesOrderLineRow>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SalesFulfillmentRow {
+    pub id: String,
+    pub order_id: String,
+    pub fulfillment_date: String,
+    pub completion_kind: String,
+    pub version: i64,
+    pub invoice_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -963,6 +974,35 @@ impl SalesOrderDocument {
         json!({
             "order": self.order.to_wire(),
             "lines": self.lines.iter().map(SalesOrderLineRow::to_wire).collect::<Vec<_>>(),
+        })
+    }
+}
+
+impl SalesFulfillmentRow {
+    pub(crate) fn validate(&self, order: &SalesOrderRow) -> Result<(), BusinessError> {
+        if !valid_identifier(&self.id)
+            || self.order_id != order.id
+            || !valid_date(&self.fulfillment_date)
+            || !matches!(self.completion_kind.as_str(), "goods" | "mixed" | "service")
+            || !(1..=MAX_SAFE_INTEGER as i64).contains(&self.version)
+            || self
+                .invoice_id
+                .as_deref()
+                .is_some_and(|value| !valid_identifier(value))
+        {
+            return Err(source_invalid());
+        }
+        Ok(())
+    }
+
+    pub fn to_wire(&self) -> Value {
+        json!({
+            "id": self.id,
+            "order_id": self.order_id,
+            "fulfillment_date": self.fulfillment_date,
+            "completion_kind": self.completion_kind,
+            "version": self.version,
+            "invoice_id": self.invoice_id,
         })
     }
 }
@@ -2957,6 +2997,32 @@ mod tests {
             discount_approved_by: None,
             discount_approved_at: None,
         }
+    }
+
+    #[test]
+    fn fulfillment_row_wire_and_validation() {
+        let order = detail_order();
+        let row = SalesFulfillmentRow {
+            id: "fulfillment-1".to_owned(),
+            order_id: order.id.clone(),
+            fulfillment_date: "2026-12-01".to_owned(),
+            completion_kind: "service".to_owned(),
+            version: 2,
+            invoice_id: Some("invoice-1".to_owned()),
+        };
+        let wire = row.to_wire();
+        assert_eq!(wire.as_object().expect("object").len(), 6);
+        assert_eq!(wire["invoice_id"], "invoice-1");
+        assert!(row.validate(&order).is_ok());
+        let mut wrong_order = row.clone();
+        wrong_order.order_id = "order-2".to_owned();
+        assert!(wrong_order.validate(&order).is_err());
+        let mut bad_kind = row.clone();
+        bad_kind.completion_kind = "express".to_owned();
+        assert!(bad_kind.validate(&order).is_err());
+        let mut bad_version = row.clone();
+        bad_version.version = 0;
+        assert!(bad_version.validate(&order).is_err());
     }
 
     #[test]

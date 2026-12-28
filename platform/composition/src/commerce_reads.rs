@@ -585,11 +585,38 @@ mod tests {
         commerce_read_execute_router(vec![(target(), pool())]).expect("router")
     }
 
+    fn authorized_router() -> Router {
+        commerce_read_execute_router_with_session(
+            vec![(target(), pool())],
+            commerce_read_session(true),
+        )
+        .expect("router")
+    }
+
     async fn post(
         router: Router,
         uri: &str,
         host: Option<&str>,
         body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        post_with_headers(router, uri, host, body, None).await
+    }
+
+    async fn post_authorized(
+        router: Router,
+        uri: &str,
+        host: Option<&str>,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        post_with_headers(router, uri, host, body, Some(seeded_headers())).await
+    }
+
+    async fn post_with_headers(
+        router: Router,
+        uri: &str,
+        host: Option<&str>,
+        body: serde_json::Value,
+        headers: Option<HeaderMap>,
     ) -> (StatusCode, serde_json::Value) {
         let mut builder = Request::builder()
             .method("POST")
@@ -597,6 +624,11 @@ mod tests {
             .header("content-type", "application/json");
         if let Some(host) = host {
             builder = builder.header("host", host);
+        }
+        if let Some(headers) = headers {
+            for (name, value) in headers.iter() {
+                builder = builder.header(name.as_str(), value.as_bytes());
+            }
         }
         let response = router
             .oneshot(builder.body(Body::from(body.to_string())).unwrap())
@@ -610,8 +642,8 @@ mod tests {
         )
     }
 
-    #[test]
-    fn read_execute_router_rejects_empty_duplicate_and_invalid_targets() {
+    #[tokio::test]
+    async fn read_execute_router_rejects_empty_duplicate_and_invalid_targets() {
         assert_eq!(
             commerce_read_execute_router(vec![])
                 .map(|_| ())
@@ -670,8 +702,8 @@ mod tests {
 
     #[tokio::test]
     async fn read_execute_rejects_caller_sql_and_query_in_rust() {
-        let (status, body) = post(
-            router(),
+        let (status, body) = post_authorized(
+            authorized_router(),
             "/api/v1/holdings/acme/commerce/read-execute",
             Some("acme.example.test"),
             serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"], "sql": "SELECT 1"}),
@@ -680,8 +712,8 @@ mod tests {
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
         assert_eq!(body["error"]["code"], "COMMERCE_READ_INVALID");
         assert_eq!(body["data"], serde_json::Value::Null);
-        let (status, body) = post(
-            router(),
+        let (status, body) = post_authorized(
+            authorized_router(),
             "/api/v1/holdings/acme/commerce/read-execute?kind=commerce_rd_settings_by_company",
             Some("acme.example.test"),
             serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1"]}),
@@ -699,8 +731,8 @@ mod tests {
             serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": []}),
             serde_json::json!({"kind": "commerce_rd_settings_by_company", "values": ["company-1", "extra"]}),
         ] {
-            let (status, reply) = post(
-                router(),
+            let (status, reply) = post_authorized(
+                authorized_router(),
                 "/api/v1/holdings/acme/commerce/read-execute",
                 Some("acme.example.test"),
                 body,

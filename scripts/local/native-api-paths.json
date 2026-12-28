@@ -1537,6 +1537,10 @@
     },
     {
       "method": "GET",
+      "path": "commerce/orders/{id}/fulfillments"
+    },
+    {
+      "method": "GET",
       "path": "commerce"
     },
     {

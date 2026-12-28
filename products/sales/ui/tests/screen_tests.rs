@@ -3944,6 +3944,12 @@ fn quote_readback(state: &str, version: i64) -> String {
         .replace("\"version\":2", &format!("\"version\":{version}"))
 }
 
+fn order_readback(state: &str, version: i64) -> String {
+    ORDER_DETAIL
+        .replace("\"state\":\"confirmed\"", &format!("\"state\":\"{state}\""))
+        .replace("\"version\":3", &format!("\"version\":{version}"))
+}
+
 #[test]
 fn http_transition_shape_and_receipts() {
     let rec = PostRec::with_readback(
@@ -4230,9 +4236,9 @@ fn http_transition_forbidden_and_unknown_lock() {
 
 #[test]
 fn http_complete_service_shape_and_receipt() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-service-complete-1","version":4,"state":"fulfilled"},"context":{}}"#,
+        &order_readback("fulfilled", 4),
     );
     let port = http_post(rec.clone());
     let lines = vec![("l1".to_owned(), 1500), ("l2".to_owned(), 2000)];
@@ -4250,7 +4256,12 @@ fn http_complete_service_shape_and_receipt() {
     assert_eq!(receipt.version, 4);
     assert_eq!(receipt.state, "fulfilled");
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/commerce/orders/o1"),
+        "complete readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/fulfill"
@@ -4430,9 +4441,9 @@ fn http_complete_service_forbidden_and_unknown_lock() {
 
 #[test]
 fn http_invoice_fulfillment_shape_and_receipt() {
-    let rec = PostRec::new(
-        200,
+    let rec = PostRec::with_readback(
         r#"{"data":{"id":"inv1","invoiceId":"invoice-sales-invoice-test-1"},"context":{}}"#,
+        r#"{"data":{"id":"invoice-sales-invoice-test-1","invoice_number":"INV-9","party_name":"Party A","currency":"THB","status":"open","version":1,"invoice_date":"2026-01-10","outstanding_minor":1100,"total_minor":1100},"context":{}}"#,
     );
     let port = http_post(rec.clone());
     let receipt = run(port.invoice_fulfillment(
@@ -4446,7 +4457,12 @@ fn http_invoice_fulfillment_shape_and_receipt() {
     assert_eq!(receipt.id, "inv1");
     assert_eq!(receipt.invoice_id, "invoice-sales-invoice-test-1");
     let calls = rec.calls();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1].0, "GET");
+    assert!(
+        calls[1].1.ends_with("/finance/invoices/invoice-sales-invoice-test-1"),
+        "invoice readback calls: {calls:?}"
+    );
     assert_eq!(
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/fulfillments/ful1/invoice"
@@ -11322,6 +11338,7 @@ fn t_514e67892b9b_t_e4e8ae7149fb_pricing_record_failure_hides_detail() {
 struct DlSeqRec {
     log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
     posts: Arc<Mutex<VecDeque<u16>>>,
+    pending: Arc<Mutex<bool>>,
 }
 
 impl DlSeqRec {
@@ -11329,6 +11346,7 @@ impl DlSeqRec {
         Self {
             log: Arc::new(Mutex::new(Vec::new())),
             posts: Arc::new(Mutex::new(statuses.into_iter().collect())),
+            pending: Arc::new(Mutex::new(false)),
         }
     }
 
@@ -11350,9 +11368,14 @@ impl Transport for DlSeqRec {
             url.to_owned(),
             headers.to_vec(),
         ));
+        let pending = std::mem::take(&mut *self.pending.lock().expect("pending lock"));
         Ok(TransportResponse {
             status: 200,
-            body: ORDER_DETAIL.to_owned(),
+            body: if pending {
+                order_readback("fulfilled", 4)
+            } else {
+                ORDER_DETAIL.to_owned()
+            },
         })
     }
 
@@ -11375,6 +11398,7 @@ impl Transport for DlSeqRec {
             .unwrap_or(503);
         let body = match status {
             200 => {
+                *self.pending.lock().expect("pending lock") = true;
                 let key = header(headers, "idempotency-key").expect("delivery key header");
                 format!(
                     r#"{{"data":{{"id":"o1","fulfillmentId":"delivery-{key}","state":"fulfilled","version":4}},"context":{{}}}}"#

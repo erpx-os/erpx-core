@@ -132,6 +132,16 @@ pub struct FulfillReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FulRead {
+    pub id: String,
+    pub order_id: String,
+    pub fulfillment_date: String,
+    pub completion_kind: String,
+    pub version: i64,
+    pub invoice_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DlAllocationIn {
     pub lot_id: String,
     pub quantity_milli: i64,
@@ -2022,6 +2032,13 @@ pub trait SalesPort: Send + Sync {
         Box::pin(async move {
             Err(SalesError::Unavailable(
                 "fulfillment invoicing is not available from this source".into(),
+            ))
+        })
+    }
+    fn order_fulfillments<'a>(&'a self, _order_id: &'a str) -> Fut<'a, Vec<FulRead>> {
+        Box::pin(async move {
+            Err(SalesError::Unavailable(
+                "sales fulfillments are not available from this source".into(),
             ))
         })
     }
@@ -4459,6 +4476,64 @@ fn rt_lines_of(data: &Value) -> Result<Vec<RtLine>, SalesError> {
     }
     rows.iter()
         .map(rt_line_of)
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)
+}
+
+fn ful_read_of(row: &Value, order_id: &str) -> Option<FulRead> {
+    if !exact_keys(
+        row,
+        &[
+            "id",
+            "order_id",
+            "fulfillment_date",
+            "completion_kind",
+            "version",
+            "invoice_id",
+        ],
+    ) {
+        return None;
+    }
+    let id = text_req(row, &["id"])?;
+    let row_order = text_req(row, &["order_id"])?;
+    let fulfillment_date = text_req(row, &["fulfillment_date"])?;
+    let completion_kind = text_req(row, &["completion_kind"])?;
+    if !id_like(&id)
+        || row_order != order_id
+        || !valid_date(&fulfillment_date)
+        || !matches!(completion_kind.as_str(), "goods" | "mixed" | "service")
+    {
+        return None;
+    }
+    let version = num_req(row, "version")?;
+    if !(1..=MAX_SAFE_VERSION).contains(&version) {
+        return None;
+    }
+    let invoice_id = null_text(row, "invoice_id")?;
+    if invoice_id
+        .as_deref()
+        .is_some_and(|value| !id_like(value))
+    {
+        return None;
+    }
+    Some(FulRead {
+        id,
+        order_id: row_order,
+        fulfillment_date,
+        completion_kind,
+        version,
+        invoice_id,
+    })
+}
+
+fn ful_reads_of(data: &Value, order_id: &str) -> Result<Vec<FulRead>, SalesError> {
+    let bad = || SalesError::Unavailable("malformed sales fulfillments".into());
+    let rows = data.as_array().ok_or_else(bad)?;
+    if rows.len() > 500 {
+        return Err(bad());
+    }
+    rows.iter()
+        .map(|row| ful_read_of(row, order_id))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(bad)
 }
@@ -10656,7 +10731,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version, key)
+            let receipt = fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version, key)?;
+            self.fulfill_readback(id, &receipt).await?;
+            Ok(receipt)
         })
     }
 
@@ -10780,7 +10857,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version, key)
+            let receipt = fulfill_receipt_of(&data_of(&reply.body)?, id, expected_version, key)?;
+            self.fulfill_readback(id, &receipt).await?;
+            Ok(receipt)
         })
     }
 
@@ -10831,7 +10910,9 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
                     ("idempotency-key".to_owned(), key.to_owned()),
                 ],
             )?;
-            invoice_receipt_of(&data_of(&reply.body)?, key)
+            let receipt = invoice_receipt_of(&data_of(&reply.body)?, key)?;
+            self.invoice_readback(&receipt).await?;
+            Ok(receipt)
         })
     }
 
@@ -12602,6 +12683,20 @@ impl<T: Transport + Send + Sync> SalesPort for HttpSalesPort<T> {
         })
     }
 
+    fn order_fulfillments<'a>(&'a self, order_id: &'a str) -> Fut<'a, Vec<FulRead>> {
+        Box::pin(async move {
+            if order_id.is_empty() {
+                return Err(SalesError::Invalid("sales order id is required".into()));
+            }
+            if !seg_ok(order_id) {
+                return Err(SalesError::Invalid("invalid sales document id".into()));
+            }
+            let suffix = format!("/commerce/orders/{}/fulfillments", escape(order_id));
+            let reply = self.get(&suffix)?;
+            ful_reads_of(&data_of(&reply.body)?, order_id)
+        })
+    }
+
     fn invoice_facts<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StInvoice>> {
         Box::pin(async move {
             if id.is_empty() {
@@ -12937,6 +13032,51 @@ impl<T: Transport> HttpSalesPort<T> {
             }
         }
         Err(unknown())
+    }
+
+    async fn fulfill_readback(
+        &self,
+        id: &str,
+        receipt: &FulfillReceipt,
+    ) -> Result<(), SalesError> {
+        let unknown = || {
+            SalesError::Unavailable(
+                "fulfillment acknowledged but readback outcome unknown; retry with the same idempotency key"
+                    .into(),
+            )
+        };
+        match self.get_detail(id, "sales", "sales order id is required").await {
+            Ok(Some(detail))
+                if detail.doc.id == receipt.id
+                    && detail.doc.state == receipt.state
+                    && detail.version == receipt.version =>
+            {
+                Ok(())
+            }
+            _ => Err(unknown()),
+        }
+    }
+
+    async fn invoice_readback(&self, receipt: &InvoiceReceipt) -> Result<(), SalesError> {
+        let unknown = || {
+            SalesError::Unavailable(
+                "invoice acknowledged but readback outcome unknown; retry with the same idempotency key"
+                    .into(),
+            )
+        };
+        let suffix = format!("/finance/invoices/{}", escape(&receipt.invoice_id));
+        let reply = match self.get_opt(&suffix, &["INVOICE_NOT_FOUND"]) {
+            Ok(Some(reply)) => reply,
+            _ => return Err(unknown()),
+        };
+        let found = (|| {
+            let data = data_of(&reply.body)?;
+            st_invoice_of(&data, &receipt.invoice_id)
+        })();
+        match found {
+            Ok(invoice) if invoice.id == receipt.invoice_id => Ok(()),
+            _ => Err(unknown()),
+        }
     }
 
     async fn get_doc(
@@ -14481,6 +14621,7 @@ mod dl_tests {
     struct DlRec {
         log: Arc<Mutex<Vec<(String, String, Vec<(String, String)>)>>>,
         reply: Arc<(u16, String)>,
+        get_reply: Arc<Mutex<Option<(u16, String)>>>,
     }
 
     impl DlRec {
@@ -14488,7 +14629,12 @@ mod dl_tests {
             Self {
                 log: Arc::new(Mutex::new(Vec::new())),
                 reply: Arc::new((status, body.to_owned())),
+                get_reply: Arc::new(Mutex::new(None)),
             }
+        }
+
+        fn queue_get(&self, status: u16, body: &str) {
+            *self.get_reply.lock().expect("get lock") = Some((status, body.to_owned()));
         }
 
         fn calls(&self) -> Vec<(String, String, Vec<(String, String)>)> {
@@ -14499,10 +14645,24 @@ mod dl_tests {
     impl Transport for DlRec {
         fn get(
             &self,
-            _url: &str,
-            _headers: &[(String, String)],
+            url: &str,
+            headers: &[(String, String)],
         ) -> Result<TransportResponse, String> {
-            Err("get is not used by commands".to_owned())
+            self.log.lock().expect("log lock").push((
+                "GET".to_owned(),
+                url.to_owned(),
+                headers.to_vec(),
+            ));
+            let queued = self
+                .get_reply
+                .lock()
+                .expect("get lock")
+                .take()
+                .ok_or_else(|| "no get reply queued".to_owned())?;
+            Ok(TransportResponse {
+                status: queued.0,
+                body: queued.1,
+            })
         }
 
         fn post(
@@ -14568,6 +14728,38 @@ mod dl_tests {
 
     const KEY: &str = "sales-deliver-o1-v2-abcdef0123456789";
 
+    fn sales_detail_body(state: &str, version: i64) -> String {
+        serde_json::json!({
+            "data": {
+                "order": {
+                    "id": "o1", "kind": "sales", "company_id": "co1",
+                    "branch_id": "bkk", "department_id": Value::Null,
+                    "number": "ORD-1", "party_id": "p1", "party_name": "Party A",
+                    "state": state, "currency": "THB",
+                    "order_date": "2026-01-01", "due_date": "2026-01-15", "note": "",
+                    "version": version, "subtotal_minor": 1000, "tax_minor": 100,
+                    "discount_approval_required": 0,
+                },
+                "lines": [{
+                    "id": "line-1", "product_id": "prod-1", "sku": "S1",
+                    "description": "One", "quantity_milli": 2000,
+                    "fulfilled_milli": 2000, "price_minor": 500,
+                    "subtotal_minor": 1000, "tax_minor": 100, "ordinal": 0,
+                    "item_type": "stock", "unit": "pcs", "tax_bps": 1000,
+                }],
+            },
+            "context": {},
+        })
+        .to_string()
+    }
+
+    fn posts(rec: &DlRec) -> usize {
+        rec.calls()
+            .iter()
+            .filter(|call| call.0.starts_with("POST "))
+            .count()
+    }
+
     #[test]
     fn dl_http_goods_shape_and_receipt() {
         let rec = DlRec::new(
@@ -14575,6 +14767,7 @@ mod dl_tests {
             r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"partially_fulfilled","version":3},"context":{}}"#,
         );
         let port = dl_http(rec.clone());
+        rec.queue_get(200, &sales_detail_body("partially_fulfilled", 3));
         let lines = vec![line("line-1", 2000, Vec::new())];
         let got = run(port.deliver_goods(
             "o1",
@@ -14593,7 +14786,7 @@ mod dl_tests {
         assert_eq!(got.state, "partially_fulfilled");
         assert_eq!(got.version, 3);
         let calls = rec.calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         assert_eq!(
             calls[0].1,
             "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/fulfill"
@@ -14635,12 +14828,13 @@ mod dl_tests {
             r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"fulfilled","version":3},"context":{}}"#,
         );
         let port = dl_http(rec.clone());
+        rec.queue_get(200, &sales_detail_body("fulfilled", 3));
         let lines = vec![line("line-1", 1500, vec![lot("lot-1", 1500)])];
         let got = run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
             .expect("deliver tracked");
         assert_eq!(got.state, "fulfilled");
         let calls = rec.calls();
-        assert_eq!(calls.len(), 1);
+        assert_eq!(calls.len(), 2);
         assert!(calls[0].0.contains("\"lotId\":\"lot-1\""), "{}", calls[0].0);
         assert!(
             calls[0].0.contains("\"quantity\":\"1.5\""),
@@ -14777,6 +14971,196 @@ mod dl_tests {
         let err = run(Stub.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
             .expect_err("default must fail closed");
         assert!(matches!(err, SalesError::Unavailable(_)));
+    }
+
+    #[test]
+    fn dl_readback_failure_is_unknown_outcome_without_resubmission() {
+        let rec = DlRec::new(
+            200,
+            r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"fulfilled","version":3},"context":{}}"#,
+        );
+        rec.queue_get(
+            500,
+            r#"{"error":{"code":"INTERNAL","message":"boom"}}"#,
+        );
+        let port = dl_http(rec.clone());
+        let lines = vec![line("line-1", 2000, Vec::new())];
+        let err = run(port.deliver_goods("o1", 2, "2026-12-01", None, &lines, KEY))
+            .expect_err("failed readback must fail");
+        assert!(
+            matches!(&err, SalesError::Unavailable(message)
+                if message.contains("readback outcome unknown")
+                    && message.contains("same idempotency key")),
+            "{err:?}"
+        );
+        assert_eq!(posts(&rec), 1);
+    }
+
+    #[test]
+    fn service_completion_readback_success() {
+        let rec = DlRec::new(
+            200,
+            r#"{"data":{"id":"o1","fulfillmentId":"delivery-sales-deliver-o1-v2-abcdef0123456789","state":"fulfilled","version":3},"context":{}}"#,
+        );
+        rec.queue_get(200, &sales_detail_body("fulfilled", 3));
+        let port = dl_http(rec.clone());
+        let lines = vec![("line-1".to_owned(), 2000)];
+        let got = run(port.complete_service(
+            "o1",
+            2,
+            "2026-12-01",
+            "Customer confirmed completion",
+            &lines,
+            KEY,
+        ))
+        .expect("complete service");
+        assert_eq!(got.state, "fulfilled");
+        assert_eq!(got.version, 3);
+        assert_eq!(posts(&rec), 1);
+    }
+
+    #[test]
+    fn invoice_readback_success_and_failure() {
+        let key = "sales-invoice-ful1-v1-abcdef0123456789";
+        let invoice_id = format!("invoice-{key}");
+        let ack = format!(r#"{{"data":{{"id":"o1","invoiceId":"{invoice_id}"}},"context":{{}}}}"#);
+        let invoice_body = format!(
+            r#"{{"data":{{"id":"{invoice_id}","invoice_number":"INV-9","party_name":"Party A","currency":"THB","status":"open","version":1,"invoice_date":"2026-12-01","outstanding_minor":1100,"total_minor":1100}},"context":{{}}}}"#
+        );
+        let rec = DlRec::new(200, &ack);
+        rec.queue_get(200, &invoice_body);
+        let port = dl_http(rec.clone());
+        let got = run(port.invoice_fulfillment(
+            "delivery-sales-deliver-o1-v2-abcdef0123456789",
+            1,
+            "2026-12-01",
+            "2026-12-15",
+            key,
+        ))
+        .expect("invoice fulfillment");
+        assert_eq!(got.id, "o1");
+        assert_eq!(got.invoice_id, invoice_id);
+        assert_eq!(posts(&rec), 1);
+        let rec = DlRec::new(200, &ack);
+        rec.queue_get(
+            500,
+            r#"{"error":{"code":"INTERNAL","message":"boom"}}"#,
+        );
+        let port = dl_http(rec.clone());
+        let err = run(port.invoice_fulfillment(
+            "delivery-sales-deliver-o1-v2-abcdef0123456789",
+            1,
+            "2026-12-01",
+            "2026-12-15",
+            key,
+        ))
+        .expect_err("failed invoice readback must fail");
+        assert!(
+            matches!(&err, SalesError::Unavailable(message)
+                if message.contains("readback outcome unknown")
+                    && message.contains("same idempotency key")),
+            "{err:?}"
+        );
+        assert_eq!(posts(&rec), 1);
+    }
+
+    #[test]
+    fn order_fulfillments_http_parses_scoped_rows() {
+        let body = serde_json::json!({
+            "data": [
+                {
+                    "id": "ful-1", "order_id": "o1",
+                    "fulfillment_date": "2026-12-01",
+                    "completion_kind": "service", "version": 3,
+                    "invoice_id": null,
+                },
+                {
+                    "id": "ful-2", "order_id": "o1",
+                    "fulfillment_date": "2026-12-02",
+                    "completion_kind": "goods", "version": 2,
+                    "invoice_id": "invoice-9",
+                },
+            ],
+            "context": {},
+        })
+        .to_string();
+        let rec = DlRec::new(500, "unused");
+        rec.queue_get(200, &body);
+        let port = dl_http(rec.clone());
+        let rows = run(port.order_fulfillments("o1")).expect("fulfillments");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "ful-1");
+        assert_eq!(rows[0].version, 3);
+        assert_eq!(rows[0].invoice_id, None);
+        assert_eq!(rows[1].invoice_id.as_deref(), Some("invoice-9"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/commerce/orders/o1/fulfillments"
+        );
+    }
+
+    #[test]
+    fn order_fulfillments_http_rejects_malformed_rows_and_bad_ids() {
+        fn row(mutate: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)) -> String {
+            let mut value = serde_json::json!({
+                "id": "ful-1", "order_id": "o1",
+                "fulfillment_date": "2026-12-01",
+                "completion_kind": "service", "version": 1,
+                "invoice_id": null,
+            });
+            mutate(value.as_object_mut().expect("object"));
+            serde_json::json!({"data": [value], "context": {}}).to_string()
+        }
+        let bodies = [
+            row(&|object| {
+                object.insert("order_id".to_owned(), serde_json::json!("other"));
+            }),
+            row(&|object| {
+                object.remove("invoice_id");
+            }),
+            row(&|object| {
+                object.insert("extra".to_owned(), serde_json::json!(1));
+            }),
+            row(&|object| {
+                object.insert(
+                    "fulfillment_date".to_owned(),
+                    serde_json::json!("2026-02-30"),
+                );
+            }),
+            row(&|object| {
+                object.insert(
+                    "completion_kind".to_owned(),
+                    serde_json::json!("express"),
+                );
+            }),
+            row(&|object| {
+                object.insert("version".to_owned(), serde_json::json!(0));
+            }),
+        ];
+        for body in bodies {
+            let rec = DlRec::new(500, "unused");
+            rec.queue_get(200, &body);
+            let port = dl_http(rec.clone());
+            let err = run(port.order_fulfillments("o1")).expect_err("malformed must fail");
+            assert!(
+                matches!(&err, SalesError::Unavailable(message) if message.contains("malformed sales fulfillments")),
+                "{err:?} for {body}"
+            );
+        }
+        let rec = DlRec::new(500, "unused");
+        let port = dl_http(rec.clone());
+        assert!(matches!(
+            run(port.order_fulfillments("")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(port.order_fulfillments("a/b")),
+            Err(SalesError::Invalid(_))
+        ));
+        assert!(rec.calls().is_empty());
     }
 }
 

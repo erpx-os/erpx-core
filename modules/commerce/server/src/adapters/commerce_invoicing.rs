@@ -124,8 +124,8 @@ async fn write_receipt(c: &mut PgConnection, w: ReceiptWrite<'_>) -> Result<(), 
     .bind(actor_id)
     .bind(request_hash)
     .bind(record_id)
-    .bind(result)
-    .bind(&authority)
+    .bind(result.to_string())
+    .bind(authority.to_string())
     .bind(now)
     .execute(&mut *c)
     .await
@@ -239,13 +239,13 @@ pub async fn invoice_fulfillment(
             .into());
         }
         let amounts = sqlx::query(
-            "SELECT COALESCE(SUM(subtotal_minor),0) subtotal,COALESCE(SUM(tax_minor),0) tax \
+            "SELECT COALESCE(SUM(subtotal_minor),0)::bigint subtotal,COALESCE(SUM(tax_minor),0)::bigint tax \
              FROM commerce_fulfillment_lines WHERE fulfillment_id=$1",
         )
         .bind(source_id)
         .fetch_one(&mut *c)
         .await?;
-        let s: i64 = amounts.try_get("subtotal").unwrap_or(0);
+        let s: i64 = amounts.try_get("subtotal")?;
         // TS parity (`!amounts.subtotal`): a tax-only delivery is empty.
         if s == 0 {
             return Err(
