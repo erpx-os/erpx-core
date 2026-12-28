@@ -14,7 +14,9 @@ import {portalContext,portalSnapshot} from '@erpx/legal-server/adapters/legal/po
 import {portalPost} from '../../support/helpers/legal-portal-command';
 import {ApiError,errorResponse} from '@erpx/platform-runtime-server/public/http';
 import {nativeRequest} from '@erpx/platform-runtime-server/public/native-http';
-import LegalPortalPage from '@erpx/product-legal-portal-ui/routes/legal-portal/[holdingSlug]/page';
+import {existsSync,readFileSync} from 'node:fs';
+import {resolve} from 'node:path';
+const root=resolve(__dirname,'../../..');
 import {legalCommand,detail} from '@erpx/legal-server/public/legal/service';
 import {access} from '@erpx/legal-server/public/legal/access';
 import {uploadDocument} from '@erpx/legal-server/public/legal/documents';
@@ -89,12 +91,8 @@ it('checks actual normal Control expiry after the native detail view effect and 
  const response=await reading;expect(response.status).toBe(401);const body=await response.json();expect(body).toMatchObject({error:{code:'SESSION_REVOKED'}});expect(body).not.toHaveProperty('data');expect(await holding.prepare("SELECT count(*)::int n FROM legal_access_events WHERE document_id=? AND actor_id=? AND action='portal.view'").bind(source.documentId,account.userId).first('n')).toBe(0);
 });
 
-it('keeps initial Legal Portal server content inside the actual normal family and rolls selected view audit back when that child expires during rendering',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),name='legal_page_expiry_'+randomUUID().replaceAll('-',''),gate=await holding.pool.connect(),pid=Number((await gate.query<{pid:number}>('SELECT pg_backend_pid() pid')).rows[0].pid);await gate.query('SELECT pg_advisory_lock(hashtextextended($1,0))',[name]);await holding.exec(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='portal.view' AND NEW.actor_id='${account.userId}' THEN PERFORM pg_advisory_xact_lock(hashtextextended('${name}',0));END IF;RETURN NEW;END $$;CREATE TRIGGER ${name} BEFORE INSERT ON legal_access_events FOR EACH ROW EXECUTE FUNCTION ${name}()`);
- const actualNow=Date.now,started=actualNow(),deadline=started+10_000;let observedNow=started;const clock=vi.spyOn(Date,"now").mockImplementation(()=>observedNow);await control.prepare('UPDATE session SET "expiresAt"=? WHERE id=?').bind(new Date(deadline).toISOString(),account.sessionId).run();requestContext.headers=request(portal,`/legal-portal/test?share=${source.shareId}`,account.cookie).headers;const rendering=LegalPortalPage({params:Promise.resolve({holdingSlug:'test'}),searchParams:Promise.resolve({share:source.shareId})}).then(value=>({value,error:null}),error=>({value:null,error}));
- try{let entered=false;for(let i=0;i<100;i++){entered=!!await holding.prepare('SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND ?=ANY(pg_blocking_pids(pid)) LIMIT 1').bind(pid).first();if(entered)break;await new Promise(resolve=>setTimeout(resolve,10));}expect(entered).toBe(true);expect(actualNow()-started).toBeLessThan(5_000);expect(Date.now()).toBeLessThan(deadline);observedNow=deadline+50;}
- finally{try{await gate.query('SELECT pg_advisory_unlock(hashtextextended($1,0))',[name]);await rendering;gate.release();await holding.exec(`DROP TRIGGER ${name} ON legal_access_events;DROP FUNCTION ${name}()`);}finally{clock.mockRestore();}}
- const outcome=await rendering;expect(outcome.value).toBeNull();expect(outcome.error).toMatchObject({digest:expect.stringContaining('/login?next=')});expect(await holding.prepare("SELECT count(*)::int n FROM legal_access_events WHERE document_id=? AND actor_id=? AND action='portal.view'").bind(source.documentId,account.userId).first('n')).toBe(0);
+it('retires the TypeScript legal portal page and app',()=>{
+ for(const file of ['products/legal-portal/ui/src/routes/legal-portal/[holdingSlug]/page.tsx','products/legal-portal/ui/package.json','apps/legal-portal/src/app/legal-portal/[holdingSlug]/page.tsx','apps/legal-portal'])expect(existsSync(resolve(root,file)),file).toBe(false);
 });
 
 it('holds the actual normal family while the Legal share collection waits for its native source and returns no collection after a completed family sign-out',async()=>{
@@ -106,12 +104,10 @@ it('holds the actual normal family while the Legal share collection waits for it
  });expect(measured.metrics.deadlockFailures??0).toBe(0);expect(measured.metrics.serializationFailures??0).toBe(0);expect(measured.metrics.transactionRetries??0).toBe(0);
 });
 
-it('rolls the whole initial Legal collection and selected view back when a different originally readable share changes during its native view effect',async()=>{
- const account=await normalPortalAccount(),source=await sharedOriginal(account.email),other=await sharedOriginal(account.email),name='legal_page_collection_'+randomUUID().replaceAll('-','');requestContext.headers=request(portal,`/legal-portal/test?share=${source.shareId}`,account.cookie).headers;
- await holding.exec(`CREATE FUNCTION ${name}() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.action='portal.view' AND NEW.actor_id='${account.userId}' THEN UPDATE legal_shares SET revoked_at=floor(extract(epoch FROM clock_timestamp())*1000)::bigint,version=version+1 WHERE id='${other.shareId}';END IF;RETURN NEW;END $$;CREATE TRIGGER ${name} BEFORE INSERT ON legal_access_events FOR EACH ROW EXECUTE FUNCTION ${name}()`);
- try{await expect(LegalPortalPage({params:Promise.resolve({holdingSlug:'test'}),searchParams:Promise.resolve({share:source.shareId})})).rejects.toMatchObject({status:409,code:'LEGAL_SHARE_CHANGED'});}finally{await holding.exec(`DROP TRIGGER ${name} ON legal_access_events;DROP FUNCTION ${name}()`);}
- expect(await holding.prepare('SELECT revoked_at FROM legal_shares WHERE id=?').bind(other.shareId).first('revoked_at')).toBeNull();expect(await holding.prepare("SELECT count(*)::int n FROM legal_access_events WHERE actor_id=? AND action='portal.view'").bind(account.userId).first('n')).toBe(0);
- const page=await LegalPortalPage({params:Promise.resolve({holdingSlug:'test'}),searchParams:Promise.resolve({share:source.shareId})});expect(page.props.initial).toEqual(expect.arrayContaining([expect.objectContaining({id:source.shareId,name:'original-shared.pdf',version:1}),expect.objectContaining({id:other.shareId,name:'original-shared.pdf',version:1})]));expect(page.props.initialDetail).toMatchObject({shareId:source.shareId,doc:{name:'original-shared.pdf'}});expect(await holding.prepare("SELECT count(*)::int n FROM legal_access_events WHERE actor_id=? AND action='portal.view'").bind(account.userId).first('n')).toBe(1);
+it('keeps the Dioxus legal portal crate and launcher standalone entry',()=>{
+ expect(existsSync(resolve(root,'products/legal-portal/ui-dioxus/src/lib.rs'))).toBe(true);
+ expect(readFileSync(resolve(root,'apps/launcher/src/customer.rs'),'utf8')).toContain('pub fn CustomerStandalone');
+ expect(readFileSync(resolve(root,'apps/launcher/src/customer.rs'),'utf8')).toContain('LegalPortalEntry');
 });
 
 it('refuses a borrowed Legal collection snapshot before returning shared names or committing an original view audit',async()=>{

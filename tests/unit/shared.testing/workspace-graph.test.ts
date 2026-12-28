@@ -17,7 +17,7 @@ import {subscribeWorkspaceStyleSources,watchWorkspaceStyleSources,workspaceStyle
 const suite=(id:string,app:string,file:string):Suite=>({id,lane:'unit',owner:'shared.testing',modules:['finance'],files:[file],fixture:'none',requires:{jobs:false,scanner:false},apps:[app],packages:['@erpx/platform-contracts']});
 it('passes pinned toolchain paths through actual Turbo strict mode and binds their cache identity without admitting unrelated environment',()=>{
  const root=join(import.meta.dirname,'../../..');
- const run=(node:string,sensitive:string)=>JSON.parse(execFileSync(process.execPath,[join(root,'node_modules/turbo/bin/turbo'),'run','typecheck','--filter=@erpx/app-legal-portal','--dry=json'],{
+ const run=(node:string,sensitive:string)=>JSON.parse(execFileSync(process.execPath,[join(root,'node_modules/turbo/bin/turbo'),'run','typecheck','--filter=@erpx/app-apps','--dry=json'],{
   cwd:root,env:{NODE_ENV:'test',PATH:process.env.PATH,HOME:process.env.HOME,TMPDIR:process.env.TMPDIR,TURBO_TELEMETRY_DISABLED:'1',ERPX_NODE_BIN:node,ERPX_BUN_BIN:'/synthetic/pinned/bun',ERPX_UNDECLARED_SECRET:sensitive},encoding:'utf8',stdio:['ignore','pipe','ignore'],maxBuffer:8*1024*1024,
  }));
  const first=run('/synthetic/pinned/node','first-synthetic-value'),otherSecret=run('/synthetic/pinned/node','different-synthetic-value'),otherNode=run('/synthetic/other/node','first-synthetic-value');
@@ -27,6 +27,8 @@ it('passes pinned toolchain paths through actual Turbo strict mode and binds the
  expect(first.tasks[0].hash).toBe(otherSecret.tasks[0].hash);
  expect(first.tasks[0].hash).not.toBe(otherNode.tasks[0].hash);
  expect(JSON.stringify(first.globalCacheInputs.environmentVariables)).not.toContain('ERPX_UNDECLARED_SECRET');
+ expect(existsSync(join(root,'products/legal-portal/ui-dioxus/src/lib.rs'))).toBe(true);
+ expect(existsSync(join(root,'apps/legal-portal'))).toBe(false);
 });
 function sources(){return new Map([
  ['apps/finance/src/app/page.tsx','import "@erpx/platform-contracts/finance";'],
