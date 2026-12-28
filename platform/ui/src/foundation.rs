@@ -1288,7 +1288,7 @@ enum SalesRecord {
     Channel(String),
     Campaign(String, String),
     Lead(String),
-    Party(String),
+    Party(String, String),
     CustomerIdentityReviews,
     CustomerDuplicateReviews,
     Services,
@@ -1329,6 +1329,14 @@ fn campaign_source(href: &str) -> Option<String> {
 }
 
 fn overview_query_ok(href: &str) -> bool {
+    section_query_ok(href, "overview")
+}
+
+fn history_query_ok(href: &str) -> bool {
+    section_query_ok(href, "history")
+}
+
+fn section_query_ok(href: &str, want: &str) -> bool {
     let bare = href.split('#').next().unwrap_or_default();
     let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
         return true;
@@ -1351,7 +1359,7 @@ fn overview_query_ok(href: &str) -> bool {
         let Some(value) = pct_decode(raw_value) else {
             return false;
         };
-        if value != "overview" {
+        if value != want {
             return false;
         }
         section = Some(value);
@@ -1392,6 +1400,9 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
         | ["customers-sales", "customers", "records", "party", id, "overview"]
         | ["record-details", "party", id]
         | ["record-details", "party", id, "overview"] => (8, *id),
+        ["customers-sales", "customers", "directory", id]
+        | ["customers-sales", "customers", "directory", id, "overview"] => (14, *id),
+        ["customers-sales", "customers", "directory", id, "history"] => (15, *id),
         ["customers-sales", "customers", "reviews", "identity"] => (9, ""),
         ["customers-sales", "customers", "reviews", "duplicates"] => (11, ""),
         ["customers-sales", "sales", "settings", "services"] => (10, ""),
@@ -1461,11 +1472,23 @@ fn sales_record(row: &Row) -> Option<SalesRecord> {
             }
             SalesRecord::Lead(id)
         }
+        14 => {
+            if !overview_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Party(id, "overview".to_owned())
+        }
+        15 => {
+            if !history_query_ok(href) {
+                return None;
+            }
+            SalesRecord::Party(id, "history".to_owned())
+        }
         _ => {
             if !overview_query_ok(href) {
                 return None;
             }
-            SalesRecord::Party(id)
+            SalesRecord::Party(id, "overview".to_owned())
         }
     })
 }
@@ -6050,8 +6073,8 @@ fn SalesCustomersView(port: SalesPort, slug: String) -> Element {
 }
 
 #[component]
-fn SalesCustomerRecordView(port: SalesPort, slug: String, id: String) -> Element {
-    erpx_sales_product_ui::SalesCustomerRecord(port.0, slug, id, "overview".to_owned())
+fn SalesCustomerRecordView(port: SalesPort, slug: String, id: String, section: String) -> Element {
+    erpx_sales_product_ui::SalesCustomerRecord(port.0, slug, id, section)
 }
 
 #[component]
@@ -6075,7 +6098,7 @@ fn InvoiceSettlementView(port: SalesPort, slug: String) -> Element {
 }
 
 #[component]
-fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesRecord>) -> Element {
+fn SalesPanel(port: SalesPort, crm: CrmPort, engagement: EngagementPort, candidate_read: bool, slug: String, record: Option<SalesRecord>) -> Element {
     let mut screen = use_signal(|| SalesScreen::Home);
     let mut quote_text = use_signal(String::new);
     let mut quote_id = use_signal(|| None::<String>);
@@ -6593,10 +6616,15 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                     div { key: "sales-record-lead-{slug}-{id}",
                         LeadRecordView { port: crm.clone(), slug: slug.clone(), id: id.clone() }
                     }
+                    if candidate_read {
+                        div { key: "sales-record-candidate-{slug}-{id}",
+                            CandidateView { port: crm.clone(), engagement: engagement.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    }
                 },
-                Some(SalesRecord::Party(id)) => rsx! {
-                    div { key: "sales-record-party-{slug}-{id}",
-                        SalesCustomerRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                Some(SalesRecord::Party(id, section)) => rsx! {
+                    div { key: "sales-record-party-{slug}-{id}-{section}",
+                        SalesCustomerRecordView { port: port.clone(), slug: slug.clone(), id: id.clone(), section: section.clone() }
                     }
                 },
                 Some(SalesRecord::CustomerIdentityReviews) if now != SalesScreen::CustomerIdentityReviews => rsx! {
@@ -37267,7 +37295,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if sales_on {
                     div { key: "sales-{mount_stamp}",
-                        SalesPanel { port: sales.clone(), crm: crm.clone(), slug: panel_slug.clone(), record: active_sales_record.clone() }
+                        SalesPanel { port: sales.clone(), crm: crm.clone(), engagement: engagement.clone(), candidate_read, slug: panel_slug.clone(), record: active_sales_record.clone() }
                     }
                 }
                 if assets_on {
@@ -44862,7 +44890,7 @@ mod tests {
         ]);
         for row in &rows[..7] {
             let id = row.source_id.clone().unwrap_or_else(|| "party-2".to_owned());
-            assert_eq!(sales_record(row), Some(SalesRecord::Party(id)), "{}", row.title);
+            assert_eq!(sales_record(row), Some(SalesRecord::Party(id, "overview".to_owned())), "{}", row.title);
         }
         for row in &rows[7..11] {
             assert_eq!(sales_record(row), Some(SalesRecord::Lead("lead-1".to_owned())), "{}", row.title);
@@ -44872,9 +44900,50 @@ mod tests {
         }
         assert_eq!(sales_record(&rows[18]), Some(SalesRecord::Lead("lead-1".to_owned())));
         assert_eq!(sales_record(&rows[19]), Some(SalesRecord::Lead("lead-1".to_owned())));
-        assert_eq!(sales_record(&rows[21]), Some(SalesRecord::Party("😀".to_owned())));
+        assert_eq!(sales_record(&rows[21]), Some(SalesRecord::Party("😀".to_owned(), "overview".to_owned())));
         assert_eq!(sales_record(&rows[22]), Some(SalesRecord::Lead("😀".to_owned())));
         for index in [20, 23, 24, 25, 26] {
+            assert_eq!(sales_record(&rows[index]), None, "{}", rows[index].title);
+        }
+    }
+
+    #[test]
+    fn sales_record_wires_customer_directory_sections_exactly() {
+        let rows = snapshot(&[
+            fin_item(1, "Directory bare", "sales · party", Some("/customers-sales/customers/directory/party-1"), Some("party-1")),
+            fin_item(2, "Directory overview", "sales · party", Some("/customers-sales/customers/directory/party-1/overview"), Some("party-1")),
+            fin_item(3, "Directory overview query", "sales · party", Some("/customers-sales/customers/directory/party-1?recordSection=overview"), Some("party-1")),
+            fin_item(4, "Directory history", "sales · party", Some("/customers-sales/customers/directory/party-1/history"), Some("party-1")),
+            fin_item(5, "Directory history query", "sales · party", Some("/customers-sales/customers/directory/party-1/history?recordSection=history"), Some("party-1")),
+            fin_item(6, "Directory history section alias", "sales · party", Some("/customers-sales/customers/directory/party-1/history?page=2&section=history"), Some("party-1")),
+            fin_item(7, "Directory history mismatch", "sales · party", Some("/customers-sales/customers/directory/party-1/history"), Some("party-9")),
+            fin_item(8, "Directory history overview query", "sales · party", Some("/customers-sales/customers/directory/party-1/history?recordSection=overview"), Some("party-1")),
+            fin_item(9, "Directory history dup section", "sales · party", Some("/customers-sales/customers/directory/party-1/history?recordSection=history&section=history"), Some("party-1")),
+            fin_item(10, "Directory history encoded section key", "sales · party", Some("/customers-sales/customers/directory/party-1/history?%72ecordSection=history"), Some("party-1")),
+            fin_item(11, "Directory bogus section", "sales · party", Some("/customers-sales/customers/directory/party-1/bogus"), Some("party-1")),
+            fin_item(12, "Directory history extra", "sales · party", Some("/customers-sales/customers/directory/party-1/history/extra"), Some("party-1")),
+            fin_item(13, "Directory history encoded", "sales · party", Some("/customers-sales/customers/directory/%F0%9F%98%80/history"), Some("😀")),
+            fin_item(14, "Records party history", "sales · party", Some("/customers-sales/customers/records/party/party-1/history"), Some("party-1")),
+            fin_item(15, "Directory overview history query", "sales · party", Some("/customers-sales/customers/directory/party-1/overview?recordSection=history"), Some("party-1")),
+            fin_item(16, "Directory history encoded section alias", "sales · party", Some("/customers-sales/customers/directory/party-1/history?%73ection=history"), Some("party-1")),
+            fin_item(17, "Directory overview encoded section key", "sales · party", Some("/customers-sales/customers/directory/party-1/overview?%72ecordSection=overview"), Some("party-1")),
+            fin_item(18, "Directory history encoded section value", "sales · party", Some("/customers-sales/customers/directory/party-1/history?recordSection=%68istory"), Some("party-1")),
+            fin_item(19, "Directory history encoded wrong value", "sales · party", Some("/customers-sales/customers/directory/party-1/history?%72ecordSection=overview"), Some("party-1")),
+            fin_item(20, "Directory history encoded duplicate section", "sales · party", Some("/customers-sales/customers/directory/party-1/history?recordSection=history&%72ecordSection=history"), Some("party-1")),
+            fin_item(21, "Directory history bogus section value", "sales · party", Some("/customers-sales/customers/directory/party-1/history?recordSection=bogus"), Some("party-1")),
+        ]);
+        for row in &rows[..3] {
+            assert_eq!(sales_record(row), Some(SalesRecord::Party("party-1".to_owned(), "overview".to_owned())), "{}", row.title);
+        }
+        for row in &rows[3..6] {
+            assert_eq!(sales_record(row), Some(SalesRecord::Party("party-1".to_owned(), "history".to_owned())), "{}", row.title);
+        }
+        assert_eq!(sales_record(&rows[9]), Some(SalesRecord::Party("party-1".to_owned(), "history".to_owned())));
+        assert_eq!(sales_record(&rows[12]), Some(SalesRecord::Party("😀".to_owned(), "history".to_owned())));
+        assert_eq!(sales_record(&rows[15]), Some(SalesRecord::Party("party-1".to_owned(), "history".to_owned())));
+        assert_eq!(sales_record(&rows[16]), Some(SalesRecord::Party("party-1".to_owned(), "overview".to_owned())));
+        assert_eq!(sales_record(&rows[17]), Some(SalesRecord::Party("party-1".to_owned(), "history".to_owned())));
+        for index in [6, 7, 8, 10, 11, 13, 14, 18, 19, 20] {
             assert_eq!(sales_record(&rows[index]), None, "{}", rows[index].title);
         }
     }
@@ -45127,6 +45196,8 @@ mod tests {
     struct SalesSwitchRootProps {
         port: SalesPort,
         crm: CrmPort,
+        engagement: EngagementPort,
+        candidate_read: bool,
         slug: String,
     }
 
@@ -45135,7 +45206,7 @@ mod tests {
         let current = record.read().clone();
         rsx! {
             button { aria_label: "Switch quote record", onclick: move |_| record.set(Some(SalesRecord::Quote("q2".to_owned()))), "Switch quote" }
-            SalesPanel { port: props.port, crm: props.crm, slug: props.slug, record: current }
+            SalesPanel { port: props.port, crm: props.crm, engagement: props.engagement, candidate_read: props.candidate_read, slug: props.slug, record: current }
         }
     }
 
@@ -45152,6 +45223,8 @@ mod tests {
             SalesSwitchRootProps {
                 port: SalesPort(Arc::new(http)),
                 crm: live_crm_port(None),
+                engagement: live_engagement_port(None),
+                candidate_read: false,
                 slug: "local".to_owned(),
             },
         );
@@ -45159,6 +45232,27 @@ mod tests {
         live.click("Switch quote record");
         assert!(live.text().contains("QT-TWO"));
         assert!(!live.text().contains("QT-ONE"));
+    }
+
+    #[test]
+    fn sales_panel_lead_record_mounts_engagement_behind_candidate_read() {
+        let source = include_str!("foundation.rs");
+        let panel_start = source.find("fn SalesPanel(").expect("sales panel");
+        let panel_rest = &source[panel_start..];
+        let panel_end = panel_rest.find("\n#[derive(Clone)]\nstruct AssetPort").expect("sales panel end");
+        let panel = &panel_rest[..panel_end];
+        assert!(panel.contains("engagement: EngagementPort"));
+        assert!(panel.contains("candidate_read: bool"));
+        let lead_at = panel.find("Some(SalesRecord::Lead(id))").expect("lead record arm");
+        let lead = &panel[lead_at..];
+        assert!(lead.contains("LeadRecordView { port: crm.clone()"));
+        let gate_at = lead.find("if candidate_read").expect("candidate read gate");
+        let view_at = lead.find("CandidateView { port: crm.clone(), engagement: engagement.clone()").expect("candidate view");
+        assert!(gate_at < view_at);
+        assert!(source.contains("SalesPanel { port: sales.clone(), crm: crm.clone(), engagement: engagement.clone(), candidate_read, slug: panel_slug.clone(), record: active_sales_record.clone() }"));
+        assert!(source.contains("permission.as_str() == \"records.read\""));
+        assert!(source.contains("fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String)"));
+        assert!(source.contains("erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()))"));
     }
 
     struct SupportTicketTransport;
