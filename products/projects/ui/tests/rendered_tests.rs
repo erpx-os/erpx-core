@@ -272,6 +272,7 @@ fn sample_cost() -> CostAllocation {
         journal_line_id: "line-1".to_owned(),
         amount: "120.50".to_owned(),
         currency: "THB".to_owned(),
+        journal_status: "posted".to_owned(),
         state: "draft".to_owned(),
         version: 1,
         created_by: "user-1".to_owned(),

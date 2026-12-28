@@ -249,6 +249,7 @@ pub struct CostAllocation {
     pub journal_line_id: String,
     pub amount: String,
     pub currency: String,
+    pub journal_status: String,
     pub state: String,
     pub version: i64,
     pub created_by: String,
@@ -2205,6 +2206,13 @@ fn cost_allocation_of(row: &Value) -> Result<CostAllocation, ProjectsError> {
     if amount_minor.parse::<i64>().is_err() {
         return Err(malformed("cost allocation"));
     }
+    let journal_status = req_text(row, "journal_status", "cost allocation")?;
+    if !matches!(
+        journal_status.as_str(),
+        "draft" | "in_review" | "posted" | "reversed"
+    ) {
+        return Err(malformed("cost allocation"));
+    }
     let version = req_num(row, "version", "cost allocation")?;
     let created_at = req_num(row, "created_at", "cost allocation")?;
     let updated_at = req_num(row, "updated_at", "cost allocation")?;
@@ -2217,6 +2225,7 @@ fn cost_allocation_of(row: &Value) -> Result<CostAllocation, ProjectsError> {
         journal_line_id: req_nonempty(row, "journal_line_id", "cost allocation")?,
         amount: req_text(row, "amount", "cost allocation")?,
         currency: req_nonempty(row, "currency", "cost allocation")?,
+        journal_status,
         state,
         version,
         created_by: req_nonempty(row, "created_by", "cost allocation")?,

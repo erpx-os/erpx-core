@@ -4469,6 +4469,31 @@ pub fn graph_totals_line(graph: &ProjectGraph) -> String {
     }
 }
 
+pub fn actuals_work_log_totals_line(page: &WorkLogPage) -> String {
+    let minutes = page
+        .items
+        .iter()
+        .filter(|log| log.state == "approved")
+        .fold(0_i64, |total, log| total.saturating_add(log.minutes));
+    format!("{minutes} approved minutes")
+}
+
+pub fn actuals_cost_totals_line(page: &CostAllocationPage) -> String {
+    let mut totals: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for alloc in &page.items {
+        if alloc.state != "approved" || alloc.journal_status != "posted" {
+            continue;
+        }
+        let Some(minor) = amount_minor_of(&alloc.amount) else {
+            continue;
+        };
+        let entry = totals.entry(alloc.currency.clone()).or_insert(0);
+        *entry = entry.saturating_add(minor);
+    }
+    let costs: Vec<(String, i64)> = totals.into_iter().collect();
+    join_bits(&["Approved costs", &graph_cost_line(&costs)])
+}
+
 pub fn graph_cost_locked(graph: &ProjectGraph) -> bool {
     !graph.can_read_costs
 }
@@ -10600,6 +10625,7 @@ fn Actuals(
                             p { class: "proj-muted", "Logged time will appear here as soon as it is submitted." }
                         }
                     }
+                    p { class: "proj-muted", role: "status", "{actuals_work_log_totals_line(page)}" }
                     div { class: "proj-rows",
                         for row in work_log_rows(page) {
                             button {
@@ -10666,6 +10692,7 @@ fn Actuals(
                             p { class: "proj-muted", "Allocated costs will appear here as soon as they arrive." }
                         }
                     }
+                    p { class: "proj-muted", role: "status", "{actuals_cost_totals_line(page)}" }
                     div { class: "proj-rows",
                         for row in cost_rows(page) {
                             button {
@@ -17326,6 +17353,7 @@ mod tests {
             journal_line_id: "line-1".to_owned(),
             amount: amount.to_owned(),
             currency: "THB".to_owned(),
+            journal_status: "posted".to_owned(),
             state: "draft".to_owned(),
             version: 1,
             created_by: "user-2".to_owned(),
@@ -17467,6 +17495,30 @@ mod tests {
             decide_draft("project-1", &own_entry, "approve", "Checked diary", &key)
                 .expect_err("self review"),
             "Choose an action available for this time entry."
+        );
+    }
+
+    #[test]
+    fn actuals_totals_count_only_approved_and_posted() {
+        let logs = WorkLogPage {
+            items: vec![
+                log("approved", 2, true, false),
+                log("submitted", 1, false, true),
+                log("approved", 2, true, false),
+            ],
+        };
+        assert_eq!(actuals_work_log_totals_line(&logs), "960 approved minutes");
+        let mut approved = alloc("150.00");
+        approved.state = "approved".to_owned();
+        let mut reversed = alloc("50.00");
+        reversed.state = "approved".to_owned();
+        reversed.journal_status = "reversed".to_owned();
+        let page = CostAllocationPage {
+            items: vec![approved, reversed, alloc("75.00")],
+        };
+        assert_eq!(
+            actuals_cost_totals_line(&page),
+            "Approved costs \u{b7} THB 15000"
         );
     }
 
