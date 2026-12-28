@@ -25,11 +25,13 @@ pub use port::{
 pub use screens::{
     CU_AX_RECORD_DENIED, CU_AX_RECORD_SECTIONS, CU_DUP_RECORD_DENIED, CU_DUP_RECORD_SECTIONS,
     CU_RECORD_SECTIONS, ChooseWorkRole, CuAxRecord, CuDupRecord, MC_RECORD_DENIED,
-    MC_RECORD_SECTIONS, MKC_RECORD_DENIED, MKC_RECORD_SECTIONS, McRecord, QT_RECORD_SECTIONS,
+    MC_RECORD_SECTIONS, MKC_RECORD_DENIED, MKC_RECORD_SECTIONS, McRecord, OD_RECORD_DENIED,
+    OD_RECORD_SECTIONS, QT_RECORD_SECTIONS,
     CuRecord, DlForm, DocumentNotes, EcommerceCartRecord,
     EcommerceListingRecord, FollowupList,
     FollowupRecord, InitialStockRecord, InitialStockSettings,
     InvoiceSettlement, NotificationRecord, NotificationSettings, OrderList, OrderRecord,
+    SalesOrderDeepLink, SalesOrderRecord,
     PostingSettings, PricingList, PricingRecord, QuoteList, QuoteRecord,
     SalesCampaignSourcesRecord, SalesCustomerAccessRecord, SalesCustomerDuplicateRecord,
     SalesCustomerRecord, SalesCustomers, SalesHome, SalesMarketing,
@@ -45,7 +47,7 @@ pub use screens::{
     cu_ix_decide_actions, cu_ix_decide_input, cu_ix_decide_key, cu_record_ok, cu_row,
     cu_status_text, mc_campaign, mc_campaign_href, mc_landing_campaigns,
     mc_record, mc_record_ok, mc_source,
-    mc_source_text, mkc_record_ok, qt_record_ok,
+    mc_source_text, mkc_record_ok, od_record_ok, qt_record_ok, sales_order_deep_link,
     dl_form_input, dl_show,
     ed_apply_party, ed_apply_price_list, ed_apply_product, ed_next_product, ed_party_options,
     ed_price_for, ed_price_list_options, ed_product_options, ed_warehouse_options,
@@ -73,6 +75,9 @@ mod tests {
             super::SalesCampaignSourcesRecord;
         let _: fn(Arc<dyn SalesPort>, String, String, String) -> Element =
             super::SalesMarketingCandidateRecord;
+        let _: fn(Arc<dyn SalesPort>, String, String, String) -> Element =
+            super::SalesOrderRecord;
+        let _: fn(Arc<dyn SalesPort>, String, String) -> Element = super::SalesOrderDeepLink;
         let _: fn(Arc<dyn SalesPort>, String) -> Element = super::ServiceCatalogue;
         let _: fn(&str, &str) -> bool = super::qt_record_ok;
         let _: fn(&str, &str, &str) -> bool = super::mc_record_ok;
@@ -86,5 +91,14 @@ mod tests {
         assert!(!super::mc_record_ok("c1", "web", "lines"));
         assert!(super::mkc_record_ok("m1", "overview"));
         assert!(!super::mkc_record_ok("m 1", "overview"));
+        assert_eq!(super::OD_RECORD_SECTIONS, ["overview"]);
+        assert!(super::od_record_ok("o1", "overview"));
+        assert_eq!(
+            super::sales_order_deep_link(
+                Some("/holdings/acme/customers-sales/sales/documents/sales/o1/overview"),
+                "acme",
+            ),
+            Some("o1".to_owned()),
+        );
     }
 }

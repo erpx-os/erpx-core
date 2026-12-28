@@ -5748,6 +5748,115 @@ fn sales_id_trims_and_rejects_empty() {
     assert_eq!(sales_id("   "), None);
 }
 
+#[cfg(test)]
+#[test]
+fn sales_order_target_keeps_actual_order_on_exact_host_contract() {
+    for (raw, expected) in [
+        (
+            "/holdings/acme/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1",
+        ),
+        (
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+        ),
+        (
+            "/holdings/acme/@record/customers-sales/sales/documents/sales/o1/overview?recordSection=overview",
+            "/holdings/acme/@record/customers-sales/sales/documents/sales/o1/overview?recordSection=overview",
+        ),
+        (
+            "/holdings/acme/branches/main/departments/ops/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/main/departments/ops/customers-sales/sales/documents/sales/o1",
+        ),
+        (
+            "/holdings/acme/departments/ops/@record/customers-sales/sales/documents/sales/o%2D1",
+            "/holdings/acme/departments/ops/@record/customers-sales/sales/documents/sales/o%2D1",
+        ),
+        (
+            "/dom/holdings/acme/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1",
+        ),
+        (
+            "/blitz/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+        ),
+    ] {
+        assert_eq!(sales_order_target("acme", raw), Some(expected.to_owned()), "{raw}");
+    }
+    assert_eq!(
+        sales_order_target(
+            "acme",
+            "  /holdings/acme/customers-sales/sales/documents/sales/o1  "
+        ),
+        Some("/holdings/acme/customers-sales/sales/documents/sales/o1".to_owned())
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn sales_order_target_fails_closed_off_exact_host_contract() {
+    for (slug, raw) in [
+        ("acme", "/holdings/northstar/customers-sales/sales/documents/sales/o1"),
+        ("acme", "/customers-sales/sales/documents/sales/o1"),
+        ("acme", "/holdings/acme/customers-sales/sales/documents/quote/q1"),
+        ("acme", "/holdings/acme/customers-sales/sales/documents/sales/o1/history"),
+        (
+            "acme",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview/extra",
+        ),
+        (
+            "acme",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1?recordSection=history",
+        ),
+        ("acme", "/holdings/acme/customers-sales/sales/documents/sales/"),
+        ("acme", "/holdings/acme/customers-sales/sales/documents/sales/%2e%2e"),
+        ("acme", "/holdings/acme/services/assets/register/a1"),
+        ("acme", "/customer-portal/acme?order=binding-1"),
+        (
+            "acme",
+            "/holdings/acme/departments/ops/branches/main/customers-sales/sales/documents/sales/o1",
+        ),
+        ("acme", "/"),
+        ("acme", ""),
+    ] {
+        assert_eq!(sales_order_target(slug, raw), None, "{raw}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn sales_order_deep_link_view_routes_validated_location_into_product() {
+    let source = include_str!("foundation.rs");
+    assert!(source.contains("fn sales_order_target(slug: &str, raw: &str) -> Option<String>"));
+    assert!(source.contains("erpx_sales_product_ui::sales_order_deep_link(Some(stripped), slug)"));
+    assert!(source.contains("setting(\"ERPX_SALES_ROUTE\")"));
+    assert!(source.contains("sales_raw_route().and_then(|raw| sales_order_target(&slug, &raw))"));
+    assert!(source.contains("erpx_sales_product_ui::SalesOrderDeepLink(port.0, slug, target)"));
+    assert!(source.contains(
+        "SalesOrderDeepLinkView { port: port.clone(), slug: slug.clone(), target: target.clone() }"
+    ));
+    assert!(source.contains("erpx_portal_product_ui::PortalHomeDeepLink(port.0, slug, target)"));
+}
+
+fn sales_order_target(slug: &str, raw: &str) -> Option<String> {
+    let stripped = customer_strip_base(raw.trim());
+    match erpx_sales_product_ui::sales_order_deep_link(Some(stripped), slug) {
+        Some(_) => Some(stripped.to_owned()),
+        None => None,
+    }
+}
+
+fn sales_raw_route() -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(role_next())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        setting("ERPX_SALES_ROUTE")
+    }
+}
+
 #[component]
 fn SalesHomeView(port: SalesPort, slug: String) -> Element {
     erpx_sales_product_ui::SalesHome(port.0, slug)
@@ -5807,6 +5916,11 @@ fn OrderRecordView(port: SalesPort, slug: String, id: String) -> Element {
 #[component]
 fn SalesOrderRecordView(port: SalesPort, slug: String, id: String) -> Element {
     erpx_sales_product_ui::screens::SalesOrderRecord(port.0, slug, id, "overview".to_owned())
+}
+
+#[component]
+fn SalesOrderDeepLinkView(port: SalesPort, slug: String, target: String) -> Element {
+    erpx_sales_product_ui::SalesOrderDeepLink(port.0, slug, target)
 }
 
 #[component]
@@ -5941,6 +6055,12 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
     let notes = notes_id.read().clone();
     let notification = notification_id.read().clone();
     let stock = stock_id.read().clone();
+    let sales_target = sales_raw_route().and_then(|raw| sales_order_target(&slug, &raw));
+    let sales_deep_id = sales_target
+        .as_deref()
+        .and_then(|target| erpx_sales_product_ui::sales_order_deep_link(Some(target), &slug));
+    let sales_deep_link =
+        sales_target.filter(|_| !(now == SalesScreen::Order && order == sales_deep_id));
     rsx! {
         section { class: "fx-card", aria_label: "Sales",
             nav { class: "fx-tiles", aria_label: "Sales screens",
@@ -6378,7 +6498,7 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                         SalesQuoteRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                     }
                 },
-                Some(SalesRecord::Order(id)) if !(now == SalesScreen::Order && order.as_ref() == Some(id)) => rsx! {
+                Some(SalesRecord::Order(id)) if sales_deep_id.is_none() && !(now == SalesScreen::Order && order.as_ref() == Some(id)) => rsx! {
                     div { key: "sales-record-order-{slug}-{id}",
                         SalesOrderRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                     }
@@ -6444,6 +6564,11 @@ fn SalesPanel(port: SalesPort, crm: CrmPort, slug: String, record: Option<SalesR
                     }
                 },
                 _ => rsx! {},
+            }
+            if let Some(target) = &sales_deep_link {
+                div { key: "sales-deep-link-order-{slug}-{target}",
+                    SalesOrderDeepLinkView { port: port.clone(), slug: slug.clone(), target: target.clone() }
+                }
             }
         }
     }
@@ -34941,7 +35066,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         let slug = state.read().2.clone();
         match assets_entry(&slug, assets_raw_route(&slug)) {
             AssetsEntry::Link(_) | AssetsEntry::Tab(_) => Some("assets".to_owned()),
-            _ => None,
+            _ => sales_raw_route()
+                .and_then(|raw| sales_order_target(&slug, &raw))
+                .map(|_| "sales".to_owned()),
         }
     });
     let mut selected = use_signal(|| None::<u64>);

@@ -5595,6 +5595,152 @@ pub fn SalesOrderRecord(
     OrderRecord(port, holding_slug, id)
 }
 
+fn od_pct_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let lo = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            out.push((hi * 16 + lo) as u8);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn od_page_slug_ok(slug: &str) -> bool {
+    !slug.is_empty()
+        && slug.len() <= 128
+        && slug.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'
+        })
+}
+
+fn od_overview_query_ok(bare: &str) -> bool {
+    let Some(query) = bare.split_once('?').map(|(_, query)| query) else {
+        return true;
+    };
+    let mut section = None;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+        let Some(key) = od_pct_decode(raw_key) else {
+            return false;
+        };
+        if key != "recordSection" && key != "section" {
+            continue;
+        }
+        if section.is_some() {
+            return false;
+        }
+        let Some(value) = od_pct_decode(raw_value) else {
+            return false;
+        };
+        if value != "overview" {
+            return false;
+        }
+        section = Some(value);
+    }
+    true
+}
+
+pub fn sales_order_deep_link(value: Option<&str>, holding_slug: &str) -> Option<String> {
+    let target = value?;
+    if target.is_empty()
+        || target.starts_with("//")
+        || target.contains('\\')
+        || target
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return None;
+    }
+    let bare = target.split('#').next().unwrap_or_default();
+    if !od_overview_query_ok(bare) {
+        return None;
+    }
+    let path = bare.split('?').next().unwrap_or_default();
+    let mut segments = path.split('/');
+    if segments.next() != Some("") {
+        return None;
+    }
+    let raw: Vec<&str> = segments.collect();
+    if raw.iter().any(|part| part.is_empty()) {
+        return None;
+    }
+    let mut index = 0;
+    if raw.get(index) != Some(&"holdings") {
+        return None;
+    }
+    index += 1;
+    let slug = od_pct_decode(raw.get(index)?)?;
+    index += 1;
+    if slug != holding_slug || !od_page_slug_ok(&slug) {
+        return None;
+    }
+    if raw.get(index) == Some(&"branches") {
+        let branch = od_pct_decode(raw.get(index + 1)?)?;
+        if !od_page_slug_ok(&branch) {
+            return None;
+        }
+        index += 2;
+    }
+    if raw.get(index) == Some(&"departments") {
+        let department = od_pct_decode(raw.get(index + 1)?)?;
+        if !od_page_slug_ok(&department) {
+            return None;
+        }
+        index += 2;
+    }
+    if raw.get(index) == Some(&"@record") {
+        index += 1;
+    }
+    for literal in ["customers-sales", "sales", "documents", "sales"] {
+        if raw.get(index) != Some(&literal) {
+            return None;
+        }
+        index += 1;
+    }
+    let id = od_pct_decode(raw.get(index)?)?;
+    index += 1;
+    if raw.get(index) == Some(&"overview") {
+        index += 1;
+    }
+    if index != raw.len() || id == "." || id == ".." || !od_record_ok(&id, "overview") {
+        return None;
+    }
+    Some(id)
+}
+
+fn od_denied(holding_slug: &str) -> Element {
+    rsx! {
+        div { class: "sal-root",
+            style { "{CSS}" }
+            {head("Sales order", holding_slug)}
+            {od_denied_card()}
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn SalesOrderDeepLink(
+    port: Arc<dyn SalesPort>,
+    holding_slug: String,
+    target: String,
+) -> Element {
+    match sales_order_deep_link(Some(&target), &holding_slug) {
+        Some(id) => SalesOrderRecord(port, holding_slug, id, "overview".to_owned()),
+        None => od_denied(&holding_slug),
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn SalesQuoteRecord(
     port: Arc<dyn SalesPort>,
@@ -29324,6 +29470,88 @@ mod od_record_tests {
         assert!(source.contains("aria_label: \"Sales order record unavailable\""));
         assert!(source.contains("OrderRecord(port, holding_slug, id)"));
         assert!(!source.contains(concat!("get_order", "_detail(&id)")));
+    }
+
+    #[test]
+    fn sales_order_deep_link_accepts_only_exact_host_contract() {
+        for target in [
+            "/holdings/acme/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/@record/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/@record/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/branches/bkk/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/bkk/@record/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/departments/sales/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/departments/sales/@record/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/bkk/departments/sales/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/branches/bkk/departments/sales/@record/customers-sales/sales/documents/sales/o1/overview",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1?recordSection=overview",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1?x=1#top",
+            "/holdings/acme/customers-sales/sales/documents/sales/o%2D1/overview",
+            "/holdings/ac%6de/customers-sales/sales/documents/sales/o1",
+        ] {
+            let want = if target.contains("o%2D1") { "o-1" } else { "o1" };
+            assert_eq!(
+                sales_order_deep_link(Some(target), "acme"),
+                Some(want.to_owned()),
+                "{target}"
+            );
+        }
+        let long_id = "o".repeat(201);
+        for target in [
+            "/holdings/other/customers-sales/sales/documents/sales/o1",
+            "/holdings/ACME/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/customers-sales/sales/documents/quote/o1",
+            "/customers-sales/sales/documents/sales/o1",
+            "/commerce/orders/o1",
+            "/holdings/acme/customers-sales/sales/documents/sales",
+            "/holdings/acme/customers-sales/sales/documents/sales/",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/history",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1/overview/extra",
+            "/holdings/acme/customers-sales/sales/documents/sales/%2e%2e",
+            "/holdings/acme/customers-sales/sales/documents/sales/..",
+            "/holdings/acme/customers-sales/sales/documents/sales/a%2f1",
+            "/holdings/acme/customers-sales/sales/documents/sales/a%20b",
+            "/holdings/acme/customers-sales/sales/documents/sales/%zz",
+            "/holdings/acme/branches/BKK/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/departments/sales/branches/bkk/customers-sales/sales/documents/sales/o1",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1?recordSection=history",
+            "/holdings/acme/customers-sales/sales/documents/sales/o1?recordSection=overview&section=overview",
+            "//holdings/acme/customers-sales/sales/documents/sales/o1",
+            "https://acme.jesadakorn.com/holdings/acme/customers-sales/sales/documents/sales/o1",
+            "/holdings\\acme/customers-sales/sales/documents/sales/o1",
+        ] {
+            assert_eq!(sales_order_deep_link(Some(target), "acme"), None, "{target}");
+        }
+        assert_eq!(
+            sales_order_deep_link(
+                Some(&format!(
+                    "/holdings/acme/customers-sales/sales/documents/sales/{long_id}"
+                )),
+                "acme",
+            ),
+            None
+        );
+        assert_eq!(sales_order_deep_link(None, "acme"), None);
+        assert_eq!(
+            sales_order_deep_link(
+                Some("/holdings/acme/customers-sales/sales/documents/sales/o1"),
+                "",
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn sales_order_deep_link_wires_into_sales_order_record() {
+        let source = include_str!("screens.rs");
+        assert!(source.contains("pub fn sales_order_deep_link"));
+        assert!(source.contains("pub fn SalesOrderDeepLink"));
+        assert!(source.contains("sales_order_deep_link(Some(&target), &holding_slug)"));
+        assert!(source.contains(
+            "SalesOrderRecord(port, holding_slug, id, \"overview\".to_owned())"
+        ));
     }
 }
 
