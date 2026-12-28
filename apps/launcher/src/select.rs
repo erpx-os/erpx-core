@@ -1063,6 +1063,15 @@ fn admin_manage_erpx_entry_path(path: &str) -> bool {
     matches!(
         path.split('/').collect::<Vec<_>>().as_slice(),
         ["", "holdings", "erpx", "erpx-management"]
+            | ["", "holdings", "erpx", "erpx-management", "operations"]
+    )
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn admin_manage_erpx_operations_entry_path(path: &str) -> bool {
+    matches!(
+        path.split('/').collect::<Vec<_>>().as_slice(),
+        ["", "holdings", "erpx", "erpx-management", "operations"]
     )
 }
 
@@ -1344,6 +1353,7 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
     }
     if section_from_search(search).as_deref() == Some("operations")
         && !matches!(path, Some("" | "/" | "/product-entry"))
+        && !path.is_some_and(admin_manage_erpx_operations_entry_path)
     {
         return Selection::Invalid("?product=");
     }
@@ -5444,7 +5454,60 @@ mod tests {
                 ),
                 Selection::None
             );
+            let operations = "/holdings/erpx/erpx-management/operations";
+            for search in [
+                "",
+                "?product=manage_erpx",
+                "?product=operations",
+                "?product=operations&company=erpx&role=platform_admin",
+            ] {
+                assert_eq!(
+                    selection_from_search_path(search, Some(operations), host),
+                    Selection::Product(Product::Admin),
+                    "{search:?}"
+                );
+            }
+            assert_eq!(
+                selection_from_search_path("?product=finance", Some(operations), host),
+                Selection::Invalid("?product=")
+            );
+            assert_eq!(
+                selection_from_search_path("?product=operations", Some(manage), host),
+                Selection::Invalid("?product=")
+            );
+            assert_eq!(
+                selection_from_search_path(
+                    "?product=operations&product=operations",
+                    Some(operations),
+                    host
+                ),
+                Selection::Invalid("?product=")
+            );
+            for path in [
+                "/holdings/acme/erpx-management/operations",
+                "/holdings/erpx/erpx-management/operations/",
+                "/holdings/erpx/erpx-management/operations/records/r-1",
+            ] {
+                assert_eq!(
+                    selection_from_search_path("", Some(path), host),
+                    Selection::None,
+                    "{path}"
+                );
+                assert_eq!(
+                    selection_from_search_path("?product=operations", Some(path), host),
+                    Selection::Invalid("?product="),
+                    "{path}"
+                );
+            }
         }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=operations",
+                Some("/holdings/erpx/erpx-management/operations"),
+                Some("evil.example")
+            ),
+            Selection::None
+        );
         assert_eq!(
             selection_from_search_path("?product=manage_erpx", Some("/"), Some("evil.example")),
             Selection::None
