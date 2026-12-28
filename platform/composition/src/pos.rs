@@ -1741,12 +1741,10 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                                 }
                             }
                             PosCommandInput::RefundRequest(input) => {
-                                if hotel {
-                                    let sale = PgPosCommandRepository::new(connection).sale(&company, &input.id).await.map_err(business)?;
-                                    if let Some(sale) = sale {
-                                        let exists = PgPosHospitality::new(connection, company.clone()).room_charge_exists(&sale.id).await?;
-                                        room_charge = Some((sale.id.clone(), exists));
-                                    }
+                                let sale = PgPosCommandRepository::new(connection).sale(&company, &input.id).await.map_err(business)?;
+                                if let Some(sale) = sale {
+                                    let exists = PgPosHospitality::new(connection, company.clone()).room_charge_exists(&sale.id).await?;
+                                    room_charge = Some((sale.id.clone(), exists));
                                 }
                             }
                             PosCommandInput::SaleChargeToRoom(input) => {
@@ -1777,6 +1775,7 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                                 let request = PgPosCommandRepository::new(connection).reversal_request_locked(&input.id).await.map_err(business)?;
                                 if let Some(request) = request {
                                     let property = PgPosHospitality::new(connection, company.clone()).pms_property(&company, &request.property_id).await?;
+                                    let reversal_date = property.as_ref().map(|property| property.business_date.clone());
                                     properties.push((request.property_id.clone(), property));
                                     if command.operation() == "room_charge_reversal.approve_pms" {
                                         let sale = PgPosCommandRepository::new(connection).sale(&company, &request.sale_id).await.map_err(business)?;
@@ -1789,7 +1788,17 @@ impl<C: Clock + Send + Sync + 'static> PosService<C> {
                                                 if let Some(property_id) = &register.property_id {
                                                     let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &sale.branch_id, &business_date).await?;
                                                     days.push((property_id.clone(), sale.branch_id.clone(), business_date.clone(), open));
+                                                    if let Some(date) = &reversal_date {
+                                                        let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, property_id, &sale.branch_id, date).await?;
+                                                        days.push((property_id.clone(), sale.branch_id.clone(), date.clone(), open));
+                                                    }
                                                 }
+                                            }
+                                            let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, &request.property_id, &sale.branch_id, &business_date).await?;
+                                            days.push((request.property_id.clone(), sale.branch_id.clone(), business_date.clone(), open));
+                                            if let Some(date) = &reversal_date {
+                                                let open = PgPosHospitality::new(connection, company.clone()).hotel_day_open(&company, &request.property_id, &sale.branch_id, date).await?;
+                                                days.push((request.property_id.clone(), sale.branch_id.clone(), date.clone(), open));
                                             }
                                         }
                                     }
@@ -2487,6 +2496,40 @@ mod tests {
                 .unwrap_err();
             assert_eq!(error.code, "POS_HOSPITALITY_PORT_REQUIRED");
         }
+    }
+
+    #[tokio::test]
+    async fn hotel_day_open_answers_today_and_reversal_dates_for_same_property() {
+        let company = company();
+        let mut snapshot = snapshot(true);
+        snapshot.days = vec![
+            ("prop-1".into(), "branch-1".into(), "2026-01-01".into(), true),
+            ("prop-1".into(), "branch-1".into(), "2026-01-03".into(), false),
+            ("prop-2".into(), "branch-1".into(), "2026-01-03".into(), true),
+        ];
+        assert!(
+            snapshot
+                .hotel_day_open(&company, "prop-1", "branch-1", "2026-01-01")
+                .await
+                .unwrap()
+        );
+        assert!(
+            !snapshot
+                .hotel_day_open(&company, "prop-1", "branch-1", "2026-01-03")
+                .await
+                .unwrap()
+        );
+        assert!(
+            snapshot
+                .hotel_day_open(&company, "prop-2", "branch-1", "2026-01-03")
+                .await
+                .unwrap()
+        );
+        let error = snapshot
+            .hotel_day_open(&company, "prop-2", "branch-1", "2026-01-01")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "POS_HOSPITALITY_PORT_REQUIRED");
     }
 
     #[tokio::test]
