@@ -27499,23 +27499,17 @@ fn recruit_entry(slug: &str, raw: Option<String>) -> RecruitEntry {
         return RecruitEntry::Unavailable;
     }
     match parts[3] {
-        "requisition" if recruit_query_ok(&raw, None) => {
-            RecruitEntry::Link(RecruitLink::Requisition(id.to_owned(), None))
-        }
-        "application" if recruit_query_ok(&raw, None) => {
-            RecruitEntry::Link(RecruitLink::Application(id.to_owned(), None))
-        }
-        "candidate" if recruit_query_ok(&raw, None) => {
-            RecruitEntry::Link(RecruitLink::Candidate(id.to_owned(), None))
-        }
-        "privacy" if recruit_query_ok(&raw, None) => {
-            RecruitEntry::Link(RecruitLink::Privacy(id.to_owned(), None))
-        }
-        "handoff" if recruit_query_ok(&raw, None) => {
-            RecruitEntry::Link(RecruitLink::Handoff(id.to_owned(), None))
-        }
         "requisition" | "application" | "candidate" | "privacy" | "handoff" => {
-            RecruitEntry::Unavailable
+            match recruit_section_query(&raw) {
+                Ok(section) => RecruitEntry::Link(match parts[3] {
+                    "requisition" => RecruitLink::Requisition(id.to_owned(), section),
+                    "application" => RecruitLink::Application(id.to_owned(), section),
+                    "candidate" => RecruitLink::Candidate(id.to_owned(), section),
+                    "privacy" => RecruitLink::Privacy(id.to_owned(), section),
+                    _ => RecruitLink::Handoff(id.to_owned(), section),
+                }),
+                Err(()) => RecruitEntry::Unavailable,
+            }
         }
         _ => RecruitEntry::Nav,
     }
@@ -27624,9 +27618,9 @@ fn recruit_entry_holding(path: &str, slug: &str, raw: &str) -> RecruitEntry {
             return RecruitEntry::Unavailable;
         }
         if parts.len() == base + 5 {
-            return match recruit_query_ok(&raw, None) {
-                true => RecruitEntry::Link(RecruitLink::Privacy(id.to_owned(), None)),
-                false => RecruitEntry::Unavailable,
+            return match recruit_section_query(&raw) {
+                Ok(section) => RecruitEntry::Link(RecruitLink::Privacy(id.to_owned(), section)),
+                Err(()) => RecruitEntry::Unavailable,
             };
         }
         let Some(section) = priv_section(parts[base + 5]) else {
@@ -27707,6 +27701,13 @@ fn recruit_entry_holding(path: &str, slug: &str, raw: &str) -> RecruitEntry {
     } else {
         RecruitLink::Application(id.to_owned(), Some(section.to_owned()))
     })
+}
+
+fn recruit_record(row: &Row, slug: &str) -> Option<RecruitLink> {
+    match recruit_entry(slug, row.href.clone()) {
+        RecruitEntry::Link(link) => Some(link),
+        RecruitEntry::Nav | RecruitEntry::Unavailable => None,
+    }
 }
 
 fn recruit_raw_route() -> Option<String> {
@@ -28146,8 +28147,11 @@ fn RecHireHandoffRecordSectionView(port: RecruitPort, slug: String, id: String, 
 }
 
 #[component]
-fn RecruitPanel(port: RecruitPort, slug: String) -> Element {
-    let entry = recruit_entry(&slug, recruit_raw_route());
+fn RecruitPanel(port: RecruitPort, slug: String, record: Option<RecruitLink>) -> Element {
+    let entry = match &record {
+        Some(link) => RecruitEntry::Link(link.clone()),
+        None => recruit_entry(&slug, recruit_raw_route()),
+    };
     let linked_screen = match &entry {
         RecruitEntry::Link(RecruitLink::Requisition(..)) => RecruitScreen::Requisition,
         RecruitEntry::Link(RecruitLink::RequisitionPane(..)) => RecruitScreen::RequisitionPane,
@@ -36678,6 +36682,9 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         .as_ref()
         .and_then(|row| finance_record(row, &panel_slug));
     let active_support_record = active.as_ref().and_then(support_record);
+    let active_recruit_record = active
+        .as_ref()
+        .and_then(|row| recruit_record(row, &panel_slug));
     let active_pos_record = active.as_ref().and_then(|row| pos_record(row, &panel_slug));
     let active_sales_record = active.as_ref().and_then(sales_record);
     let active_service_record = active
@@ -37252,7 +37259,7 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
                 }
                 if recruit_on {
                     div { key: "recruit-{mount_stamp}",
-                        RecruitPanel { port: recruit.clone(), slug: panel_slug.clone() }
+                        RecruitPanel { port: recruit.clone(), slug: panel_slug.clone(), record: active_recruit_record.clone() }
                     }
                 }
                 if service_on {
@@ -51641,6 +51648,61 @@ mod tests {
     }
 
     #[test]
+    fn recruit_panel_honors_requested_section_from_shell_record() {
+        let rows = snapshot(&[
+            fin_item(1, "Application", "talent", Some("/recruit/local/application/app-1/overview"), Some("app-1")),
+            fin_item(2, "Requisition", "talent", Some("/recruit/local/requisition/req-1?section=overview"), Some("req-1")),
+            fin_item(3, "Candidate", "talent", Some("/holdings/local/@record/people-organization/talent/records/talent_candidate/cand-1/overview"), Some("cand-1")),
+        ]);
+        assert_eq!(
+            recruit_record(&rows[0], "local"),
+            Some(RecruitLink::Application("app-1".to_owned(), Some("overview".to_owned())))
+        );
+        assert_eq!(
+            recruit_record(&rows[1], "local"),
+            Some(RecruitLink::Requisition("req-1".to_owned(), Some("overview".to_owned())))
+        );
+        assert_eq!(
+            recruit_record(&rows[2], "local"),
+            Some(RecruitLink::CandidatePane("cand-1".to_owned(), "overview".to_owned()))
+        );
+        assert_eq!(
+            recruit_entry("local", Some("/recruit/local/requisition/req-1?section=overview".to_owned())),
+            RecruitEntry::Link(RecruitLink::Requisition("req-1".to_owned(), Some("overview".to_owned())))
+        );
+        let live = PanelLive::start(
+            recruit_root,
+            RecruitRootProps {
+                port: RecruitPort(Arc::new(erpx_recruit_product_ui::HttpRecruitPort::new(
+                    "https://localhost:57325", "local", Vec::new(), FailTransport,
+                ))),
+                slug: "local".to_owned(),
+                record: Some(RecruitLink::Application("app-1".to_owned(), Some("overview".to_owned()))),
+            },
+        );
+        assert!(
+            !live.text().contains("Enter an application ID to open the application."),
+            "{}",
+            live.text()
+        );
+        let pane = PanelLive::start(
+            recruit_root,
+            RecruitRootProps {
+                port: RecruitPort(Arc::new(erpx_recruit_product_ui::HttpRecruitPort::new(
+                    "https://localhost:57325", "local", Vec::new(), FailTransport,
+                ))),
+                slug: "local".to_owned(),
+                record: Some(RecruitLink::CandidatePane("cand-1".to_owned(), "overview".to_owned())),
+            },
+        );
+        assert!(
+            !pane.text().contains("Enter a candidate ID to open the candidate record pane."),
+            "{}",
+            pane.text()
+        );
+    }
+
+    #[test]
     fn recruit_panel_tile_switches_render_each_screen() {
         let http = erpx_recruit_product_ui::HttpRecruitPort::new("https://localhost:57325", "local", Vec::new(), FailTransport);
         let mut live = PanelLive::start(
@@ -51648,6 +51710,7 @@ mod tests {
             RecruitRootProps {
                 port: RecruitPort(Arc::new(http)),
                 slug: "local".to_owned(),
+                record: None,
             },
         );
         assert!(!live.text().is_empty());
@@ -52396,11 +52459,12 @@ mod tests {
     struct RecruitRootProps {
         port: RecruitPort,
         slug: String,
+        record: Option<RecruitLink>,
     }
 
     fn recruit_root(props: RecruitRootProps) -> Element {
         rsx! {
-            RecruitPanel { port: props.port, slug: props.slug }
+            RecruitPanel { port: props.port, slug: props.slug, record: props.record }
         }
     }
 
