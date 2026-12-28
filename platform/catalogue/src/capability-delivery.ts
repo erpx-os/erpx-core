@@ -177,7 +177,7 @@ const delivery: Record<string, ModuleDelivery> = {
         "gap": "Recorded 2026-10-03 engineering acceptance covers: Run reviewed additive Holding migrations; Reload durable migration receipt and replay. Off-machine durability, production RPO/RTO and physical provisioning acceptance require separate operational evidence. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision."
       },
       "feature-temporary-access": {
-        "ui": "products/account/ui/src/routes/security/page.tsx; platform/workplace/src/routes/security/security-form.tsx",
+        "ui": "products/account/ui/src/routes.rs; platform/workplace/src/routes/security/security-form.tsx",
         "api": "modules/identity-access/server/src/adapters/account_entry_http.rs",
         "service": "modules/identity-access/server/src/adapters/native-recovery.ts",
         "schema": "migrations/postgres/control/0006_iam.sql; migrations/postgres/holding-write/0020_iam.sql",
@@ -234,7 +234,7 @@ const delivery: Record<string, ModuleDelivery> = {
     "gap": "Recorded 2026-10-03 engineering acceptance covers: Review an ordered suspected duplicate pair independently; Choose the canonical identity; Merge safe source references and reload lineage/balances. External provider and production operation require separately scoped evidence. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision.",
     "overrides": {
       "access-history": {
-        "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/customer-access/[id]/screen.tsx, products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx",
+        "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/customer-access/[id]/screen.tsx, products/portal/ui-dioxus/src/screens.rs",
         "api": "modules/customer-authority/server/src/adapters/access_http.rs, modules/customer-360/server/src/adapters/portal_http.rs",
         "service": "modules/customer-360/server/src/public/customer_portal.rs",
         "schema": "migrations/postgres/holding-write/0221_customer_access.sql, migrations/postgres/holding-write/0267_customer_portal_actions.sql",
@@ -242,7 +242,7 @@ const delivery: Record<string, ModuleDelivery> = {
         "gap": "Recorded 2026-10-03 engineering acceptance covers: Independently approve portal authority; Bind the first verified identity; Read allowlisted documents and attempt a second account. External provider and production operation require separately scoped evidence. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision."
       },
       "feature-authority-bindings": {
-        "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/customer-access/screen.tsx, products/portal/ui/src/routes/customer-portal/[holdingSlug]/page.tsx",
+        "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/customer-access/screen.tsx, products/portal/ui-dioxus/src/screens.rs",
         "api": "modules/customer-authority/server/src/adapters/access_http.rs, modules/customer-360/server/src/adapters/portal_http.rs",
         "service": "modules/customer-authority/server/src/public/customer-access.ts, modules/customer-360/server/src/public/customer_portal.rs",
         "schema": "migrations/postgres/holding-write/0221_customer_access.sql, migrations/postgres/holding-write/0267_customer_portal_actions.sql",
@@ -438,7 +438,7 @@ const delivery: Record<string, ModuleDelivery> = {
   "assets": {
     "stage": 4,
     "status": "flow_accepted",
-    "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/assets/screen.tsx",
+    "ui": "products/assets/ui/src/screens.rs",
     "api": "modules/assets/server/src/adapters/asset_http.rs",
     "service": "modules/assets/server/src/public/asset_register.rs",
     "schema": "migrations/postgres/holding-write/0225_asset_maintenance.sql",
@@ -502,7 +502,7 @@ const delivery: Record<string, ModuleDelivery> = {
   "maintenance": {
     "stage": 4,
     "status": "flow_accepted",
-    "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/maintenance/screen.tsx",
+    "ui": "products/assets/ui/src/screens.rs",
     "api": "modules/maintenance/server/src/adapters/http.rs",
     "service": "modules/maintenance/server/src/adapters/read.rs; modules/maintenance/server/src/application/read.rs",
     "schema": "migrations/postgres/holding-write/0225_asset_maintenance.sql",
@@ -624,7 +624,7 @@ const delivery: Record<string, ModuleDelivery> = {
   "legal": {
     "stage": 4,
     "status": "flow_accepted",
-    "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/legal/screen.tsx",
+    "ui": "products/legal/ui/src/screens.rs",
     "api": "modules/legal/server/src/adapters/legal_catchall_http.rs, modules/legal/server/src/adapters/legal_http_downloads.rs, modules/legal/server/src/adapters/legal_http_auxiliary.rs",
     "service": "modules/legal/server/src/public/legal/service.ts",
     "schema": "migrations/postgres/holding-write",
@@ -632,7 +632,7 @@ const delivery: Record<string, ModuleDelivery> = {
     "gap": "Recorded 2026-10-03 engineering acceptance covers: Draft/version/review exact contract and signer route; Independently import/review signed original and activate. External legal acceptance, real portal/provider delivery and production operation require independent review. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision.",
     "overrides": {
       "feature-documents": {
-        "test": "tests/integration/legal/legal.test.ts; tests/integration/legal/legal-law-corpus.test.ts; tests/integration/legal/legal-g2.test.ts; tests/unit/legal/legal-body.test.ts; tests/integration/legal/legal-download-route.test.ts; tests/integration/legal/legal-citation-page.test.ts",
+        "test": "tests/integration/legal/legal.test.ts; tests/integration/legal/legal-law-corpus.test.ts; tests/integration/legal/legal-g2.test.ts; tests/unit/legal/legal-body.test.ts; tests/integration/legal/legal-portal-download-session.test.ts; tests/integration/legal/legal-citation-page.test.ts",
         "gap": "Recorded 2026-10-03 engineering acceptance covers: Import scanned immutable legal originals; Extract/independently review current source text and export; Upload a canonical private original through its native Legal owner; Reject oversized declared body before proxy truncation can hide its true length; Independently review retained document and law text; Open the exact source passage through installed Next Page params. External legal acceptance, real portal/provider delivery and production operation require independent review. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision."
       },
       "feature-legal-holds": {
@@ -640,7 +640,7 @@ const delivery: Record<string, ModuleDelivery> = {
         "gap": "Recorded 2026-10-03 engineering acceptance covers: Apply overlapping holds through typed linked evidence; Independently release one and retain the other. External legal acceptance, real portal/provider delivery and production operation require independent review. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision."
       },
       "feature-document-access": {
-        "test": "tests/integration/legal/legal.test.ts; tests/integration/legal/legal-law-corpus.test.ts; tests/integration/legal/legal-download-route.test.ts; tests/integration/legal/legal-citation-page.test.ts",
+        "test": "tests/integration/legal/legal.test.ts; tests/integration/legal/legal-law-corpus.test.ts; tests/integration/legal/legal-portal-download-session.test.ts; tests/integration/legal/legal-citation-page.test.ts",
         "gap": "Recorded 2026-10-03 engineering acceptance covers: Share only selected immutable document with authenticated recipient; Withdraw membership/share and re-read current evidence/citations; Authorize a confidential native member or immutable scoped external share; Download through the actual owner and portal route boundaries; Withdraw native member or exact share authority; Open a reviewed citation before and after current authority changes. External legal acceptance, real portal/provider delivery and production operation require independent review. Independent Company business/release acceptance remains separate; this result belongs to the recorded candidate, not every later source revision."
       },
       "feature-archive": {
@@ -796,7 +796,7 @@ const delivery: Record<string, ModuleDelivery> = {
   "projects": {
     "stage": 4,
     "status": "flow_accepted",
-    "ui": "platform/workplace/src/routes/holdings/[holdingSlug]/_presenters/projects/screen.tsx",
+    "ui": "products/projects/ui/src/screens.rs",
     "api": "modules/projects/server/src/adapters/project_catchall_http.rs, modules/projects/server/src/adapters/project_commands_http.rs",
     "service": "modules/operations/server/src/public/staff-tasks.ts; modules/projects/server/src/public/project-structure.ts",
     "schema": "migrations/postgres/holding-write/0001_baseline.sql",

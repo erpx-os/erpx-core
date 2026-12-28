@@ -383,7 +383,7 @@ Helpful drafts, accountable decisions. Owner module: `agent`; 7 catalogue capabi
 | Pools & routing | Register pools, replace members and inspect routing | Persisted Pools & routing lifecycle, authorized handoff and history remain correct after reload. | `tests/unit/agent/assistant-quota-dedupe.test.ts` |
 | Private sessions | Read private session records in the selected Company → Hold, release or expire an authorized private session | Private session records and retained invocation evidence remain owner-scoped. A held or expired session cannot silently reuse authority for a new invocation. | `tests/unit/agent/assistant-quota-dedupe.test.ts` |
 | Field suggestions | Generate cited owner-authorized field proposal → Review/apply explicit fields and invalidate changed source | Private proposals cannot authorize or silently change source records. | `tests/integration/agent/ai-providers.test.ts`; `tests/unit/people_payroll/expense-ai-draft.test.ts` |
-| Invocation evidence | Inspect attributable agent activity | Persisted Invocation evidence lifecycle, authorized handoff and history remain correct after reload. | `tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts` |
+| Invocation evidence | Inspect attributable agent activity | Persisted Invocation evidence lifecycle, authorized handoff and history remain correct after reload. | `tests/unit/agent/feature-invocation-evidence.test.ts` |
 
 ## Collaboration
 

@@ -5707,7 +5707,7 @@
         "Private session records and retained invocation evidence remain owner-scoped.",
         "A held or expired session cannot silently reuse authority for a new invocation."
       ],
-      "review": "pending",
+      "review": "reviewed",
       "cases": [
         {
           "runner": "vitest",
@@ -5757,18 +5757,28 @@
       "review": "reviewed",
       "cases": [
         {
-          "runner": "playwright",
-          "file": "tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts",
-          "title": "isolated reviewed field proposal needs human correction and preserves private evidence after hold and expiry",
-          "project": "desktop",
-          "proof": "Normal assigned operator replays a proposal generated with the approved prompt by the declared no-network adapter, sees no automatic task, corrects fields and creates through the owner form; holds and expires the private session, then retains exact succeeded evidence while expired proposal replay is rejected."
+          "runner": "vitest",
+          "file": "tests/unit/agent/feature-invocation-evidence.test.ts",
+          "title": "retains one invocation-evidence row per turn with company user and governance stamps",
+          "proof": "Pins the Rust ag_invocation_evidence_insert owner write (16 binds, ON CONFLICT(turn_id) DO NOTHING) and the TS delegation with company/user stamps and the ag-invocation turn key."
         },
         {
-          "runner": "playwright",
-          "file": "tests/journeys/shared.workplace-journeys/demo-workplace-platform-lifecycle.spec.ts",
-          "title": "isolated reviewed field proposal needs human correction and preserves private evidence after hold and expiry",
-          "project": "mobile",
-          "proof": "Normal assigned operator replays a proposal generated with the approved prompt by the declared no-network adapter, sees no automatic task, corrects fields and creates through the owner form; holds and expires the private session, then retains exact succeeded evidence while expired proposal replay is rejected."
+          "runner": "vitest",
+          "file": "tests/unit/agent/feature-invocation-evidence.test.ts",
+          "title": "stores digests and snapshots only, never question or prompt text",
+          "proof": "Pins sha256 question/sources/prompt digests, authority and governance snapshots, and succeeded/failed outcome mapping on the retained evidence row; raw question text is never bound."
+        },
+        {
+          "runner": "vitest",
+          "file": "tests/unit/agent/feature-invocation-evidence.test.ts",
+          "title": "reads invocation evidence company-bound newest-first within the retained projection",
+          "proof": "Pins the Rust workspace read projection (company and catalog tenant binds, newest-first, LIMIT 50, single-record read) and that TS authors no ai_invocation_evidence SQL."
+        },
+        {
+          "runner": "vitest",
+          "file": "tests/unit/agent/feature-invocation-evidence.test.ts",
+          "title": "fails closed on foreign company, bad digests, unknown outcomes and oversized evidence",
+          "proof": "Pins Rust evidence validation: 64-hex digests, succeeded/failed outcomes only, INVOCATION_LIMIT bound and unique ids, failing closed as source-invalid."
         }
       ],
       "moduleId": "agent",

@@ -2928,6 +2928,29 @@
       "framework": "vitest"
     },
     {
+      "lane": "unit",
+      "owner": "agent",
+      "modules": [
+        "agent"
+      ],
+      "fixture": "none",
+      "requires": {
+        "jobs": false,
+        "scanner": false
+      },
+      "ci": {
+        "critical": true,
+        "reason": "Agent invocation evidence retention must stay digest-only, company-bound and fail-closed in native Rust."
+      },
+      "apps": [],
+      "packages": [],
+      "id": "agent.feature-invocation-evidence.unit",
+      "files": [
+        "tests/unit/agent/feature-invocation-evidence.test.ts"
+      ],
+      "framework": "vitest"
+    },
+    {
       "id": "agent.workspace-assistant.integration",
       "lane": "integration",
       "owner": "agent",

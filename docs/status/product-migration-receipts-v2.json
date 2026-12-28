@@ -28,19 +28,6 @@
       "sha256": "b17a27a48916bacfd4a40f89e61f8b7ba5de8ac8c582a12e682b8d8763a071ef"
     },
     {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "implemented",
-      "candidateSha": "0e51dd17c604ee04aa4f837aa00ea88e68273d0c",
-      "runtimeFingerprint": "7f3b5823edca7a61c6e2b01ee4884bc497a093f3a06176f860ec14d7f6e5c8b7",
-      "verificationFingerprint": "6b132c3019e47edb9903b252abd597c95ad50ae977b0f310fde623a21b87a7ea",
-      "release": {
-        "id": "2026-10-22T03-08-31-371Z",
-        "fileManifestSha256": "8fac0bd4c7c54610bc9003c2c9e4df7c4309e854e5f2497d9f911be5da6fd6ef"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/0e51dd17c604ee04aa4f837aa00ea88e68273d0c-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-implemented.json",
-      "sha256": "3d5dbeaeba016264c1fe20ecf55ab43a41b09f09f85e918e5dfd22b2af144d83"
-    },
-    {
       "id": "portal:tenant-token-invitation-document-and-private-files",
       "phase": "implemented",
       "candidateSha": "a826d11f1d172dcc3e7ce43b3607b539b730d5cf",
@@ -67,19 +54,6 @@
       "sha256": "bb98c51d1b2a84138b0c318b843952be731fbd75b563b408d4489b147495ad03"
     },
     {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "implemented",
-      "candidateSha": "a826d11f1d172dcc3e7ce43b3607b539b730d5cf",
-      "runtimeFingerprint": "b330ea89843bd16f6f358de447283911cfc0a302b11bc1ec68f8666035a2cbcd",
-      "verificationFingerprint": "f6069f2c39522dcc489db844baa7ad702d937cde1b7b96e65e1d25cc7355ddc2",
-      "release": {
-        "id": "2026-10-22T04-54-29-019Z",
-        "fileManifestSha256": "59a82f3a4be0ed66395109d9075cd07d8ccaa2254494055a30eed98a3a5a9bd0"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/a826d11f1d172dcc3e7ce43b3607b539b730d5cf-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-implemented.json",
-      "sha256": "4fe34c287177c06ed3a41ce2c43f95f4b95e1e17f380300f6296b1a6ba5adbd7"
-    },
-    {
       "id": "portal:tenant-token-invitation-document-and-private-files",
       "phase": "verified",
       "candidateSha": "a826d11f1d172dcc3e7ce43b3607b539b730d5cf",
@@ -104,19 +78,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/a826d11f1d172dcc3e7ce43b3607b539b730d5cf-legal-portal-scoped-shared-version-access-and-revocation-e1c7cbf4a8e4cd81b0216e720e776ef4c90991907acf1bc3f2687be767718ecc-verified.json",
       "sha256": "f2220e3293dfde8e6093b856d196ecefd8fb534442e7dad07296c88dbc1ee039"
-    },
-    {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "verified",
-      "candidateSha": "a826d11f1d172dcc3e7ce43b3607b539b730d5cf",
-      "runtimeFingerprint": "b330ea89843bd16f6f358de447283911cfc0a302b11bc1ec68f8666035a2cbcd",
-      "verificationFingerprint": "f6069f2c39522dcc489db844baa7ad702d937cde1b7b96e65e1d25cc7355ddc2",
-      "release": {
-        "id": "2026-10-22T04-54-29-019Z",
-        "fileManifestSha256": "59a82f3a4be0ed66395109d9075cd07d8ccaa2254494055a30eed98a3a5a9bd0"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/a826d11f1d172dcc3e7ce43b3607b539b730d5cf-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-verified.json",
-      "sha256": "8c91596dce08fe90c7f4764b49c4fca2aeb5c0c37cd6c245d17423e22ee25d55"
     },
     {
       "id": "finance:sales-invoice-workspace",
@@ -275,19 +236,6 @@
       "sha256": "9e3242747f9206222af306d6d493311937963473e4eb63d0defa4c7bd122507d"
     },
     {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-implemented.json",
-      "sha256": "b02f531eb2672bd5835807eecadb301565411154685b20f0a30f33dd5041428a"
-    },
-    {
       "id": "portal:tenant-token-invitation-document-and-private-files",
       "phase": "verified",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -312,19 +260,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-legal-portal-scoped-shared-version-access-and-revocation-e1c7cbf4a8e4cd81b0216e720e776ef4c90991907acf1bc3f2687be767718ecc-verified.json",
       "sha256": "0f4c24e5c44566144eebcc2f3afd6bd6a3f0e305fbd74882316c87c00bed0a7a"
-    },
-    {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "verified",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-verified.json",
-      "sha256": "cba5543ec3053c12455b437941353922d8700d2e63744834f08df4fc44ecd721"
     },
     {
       "id": "brand/feature-draft-workspace",
@@ -444,19 +379,6 @@
       "sha256": "ac9b0fadaa40990581d9ae2dab514dd89abfd61ee07e100a02af6fb25905eabb"
     },
     {
-      "id": "identity_access/access-reviews",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-identity-access-access-reviews-73fb8e77566e6cf54725d6eec988e7820910c6c0b60aeaaf4a8b6d785d66a45a-implemented.json",
-      "sha256": "12d1bc17c1911dd3f7efb970fe4eb2241d1088b1ceaa19a1d8e4c0d489ea5aec"
-    },
-    {
       "id": "identity_access/feature-people-principals",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -509,19 +431,6 @@
       "sha256": "bb80f015c48d134b68f31e331c581ef97ce5eeb59f9b776c7999f2d02d680cde"
     },
     {
-      "id": "organization/organization-tree",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-organization-organization-tree-d63c33daadfb6ccd6ca315c2e5bdc1cb32a9ce433e572b8296a5b2cccaff0796-implemented.json",
-      "sha256": "cc0158ee6903eb79bee0a9205eea1b4b6056815ac26afdb605f59f47325015e9"
-    },
-    {
       "id": "organization/sharing",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -561,32 +470,6 @@
       "sha256": "19e45d1d322eb7da1ca68fcfebe2e2a374e1566b07804b842a499e8285cf0f0c"
     },
     {
-      "id": "platform_administration/provisioning",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-provisioning-2c931a77841670f92661ef94eeee9c0ad56108ff60fbc50b5bd1efa33029f95a-implemented.json",
-      "sha256": "3447af46edd58d829d066d31c31ef4bdd7ffeba9dcbe2d448e9272ca154e1e3f"
-    },
-    {
-      "id": "platform_administration/feature-holdings",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-holdings-3ecad703bf8807616c08336bb6813704523bf4fd79bd4e4337a6a606a7752660-implemented.json",
-      "sha256": "fb87346c3827d5146a9afe78b207a4bd580f1385b74550d76fd59a12ac4e3543"
-    },
-    {
       "id": "platform_administration/feature-connectors",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -598,19 +481,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-connectors-adfb6a4b145812065a6b6091f1cf2ac3d06e07bd5aa8b0fd68a584ebe6502d0a-implemented.json",
       "sha256": "b2f5cf39d2315269a47bc3801b8f38e924754b036bc388d29487c1193b8b90c7"
-    },
-    {
-      "id": "platform_administration/feature-infrastructure",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-infrastructure-a897277f1ae3aacb6c6eaca8827d79d9afd9a24b558c00c448a5cf02b8b0a5b6-implemented.json",
-      "sha256": "15df09065de966adc5643cb48dc424bc14f8093a733cac86cac53a1653a4f0b3"
     },
     {
       "id": "platform_administration/feature-backup-recovery",
@@ -626,32 +496,6 @@
       "sha256": "b5fd722c6ce1dbe0cd02f3db5377a205379d558773f8f5d254ec12d71463b4fa"
     },
     {
-      "id": "platform_administration/feature-projections-events",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-projections-events-d1f6c245b8fb8671831ffacefb4e2277807445b827424e4244a5f9316021468a-implemented.json",
-      "sha256": "11b74902ac040a50c6753e83cf5f5ccc05dd3bd27427850096912d5d139cbb0c"
-    },
-    {
-      "id": "platform_administration/feature-migration-runs",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-migration-runs-4b925c85436fac9c216ec0f0189c4fef23047397c2541e87d174bd5869382ea2-implemented.json",
-      "sha256": "e21b3bc28ed5d18d1e681eca5a82216b5b0ad849199a8a237f076b55c76ca345"
-    },
-    {
       "id": "platform_administration/feature-temporary-access",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -663,19 +507,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-temporary-access-62dd4871b561f3bea6a94b28113746ceb1fdb982411b4a490d2ce09eec676797-implemented.json",
       "sha256": "46c2af0a1640c536cec5da8d934b836b0df81cbf3e3a38a1e2881912fefd71c7"
-    },
-    {
-      "id": "platform_administration/feature-platform-audit",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-platform-administration-feature-platform-audit-5f07a9af2028a2427fe3d32d5c25e1f14b87e17cd3e5e77f161ac8cd54b3d5d0-implemented.json",
-      "sha256": "9ce0e502627afac7c4e6b0e64257079ffb3d7446e5de159ed076df6e34573eb0"
     },
     {
       "id": "customer_360/sales-summary",
@@ -704,19 +535,6 @@
       "sha256": "68866fb98f7dc03d18effc38586e44b79a488eda4b3f1126dc3eb4529ec8ab3c"
     },
     {
-      "id": "customer_360/feature-customer-profile",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-customer-360-feature-customer-profile-f1ca36eebdf2622dd83d7c66720def7ddafed1ebe25129cedab491d68c757ae6-implemented.json",
-      "sha256": "04620a8e9f041dae3804245f49b0cf5d6db71a5b707edcb59136809ce35b84c9"
-    },
-    {
       "id": "customer_360/feature-customer-notes",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -728,136 +546,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-customer-360-feature-customer-notes-e1686571f0700382049594381794e4f82bf7da7d96e66b4ac9111f791671fb17-implemented.json",
       "sha256": "f140c67318fab83d889aed9d376e6c9bbbe892ac0d8bc034d9bc59ddf2801130"
-    },
-    {
-      "id": "customer_authority/duplicate-review",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-customer-authority-duplicate-review-c169bf25c0dee7d6b258032ec06f2241d861e99147e293568fb7fb3e06659e06-implemented.json",
-      "sha256": "7ea6c1ddac14a5fbcc5dd1096913f8e55a3ba065ab1dab2d14f1f916dddef226"
-    },
-    {
-      "id": "customer_authority/access-history",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-customer-authority-access-history-6780eb194822b60d362c8ade84de1e8ebc28d9449d6e3bca49d3e2c519059435-implemented.json",
-      "sha256": "3649bcf966154393300e2cf407deed83b0018841e902bb9242b9254923c39c70"
-    },
-    {
-      "id": "customer_authority/feature-authority-bindings",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-customer-authority-feature-authority-bindings-8f76eb1525536f962f552d66be59e889ef282de5e01c250f38cc36d849ebfaca-implemented.json",
-      "sha256": "4c0653132d4ac9ee482b34a9a35246fe7b8dd373c0b32acd99511d8471fae076"
-    },
-    {
-      "id": "customer_authority/feature-identity-changes",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-customer-authority-feature-identity-changes-7800c42951f4f4fb406dcb67989b94c40f01d282114e6728bf3153393e5f9474-implemented.json",
-      "sha256": "52c32fd815b28c09efd491c426b9462e3e080ef7b20b5095e37de7ff8591f420"
-    },
-    {
-      "id": "support/tickets",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-support-tickets-21d08a89b793b22219ce21f723d803afe65b46003baedb31ceaed0c0c0320565-implemented.json",
-      "sha256": "5790f8d624129df534b88a06d7ffc43bb9c83da4993c0636414d9793851a1b22"
-    },
-    {
-      "id": "support/sla-watch",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-support-sla-watch-7f80fc507999f5d0b5d4b49ab3eab939c30fdfee7efd11acae0d2a90442e32ec-implemented.json",
-      "sha256": "83efd94ecf74cba5ed9b66627d5983340af4cfabfc159ecc33fbd7efd797a135"
-    },
-    {
-      "id": "support/incidents",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-support-incidents-35374716b263729163b62751197ece70811ea914172ba23d1028e9c2aa76098b-implemented.json",
-      "sha256": "c4bc33d8d87c71ffab2da51745499d6b4db232f9a0f2c7e74a6316e67b6be1bc"
-    },
-    {
-      "id": "support/feature-support-sessions",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-support-feature-support-sessions-8643a3595a1c92f14971c366d7e12dd2832e4913a18987137653f89f6bb1680a-implemented.json",
-      "sha256": "85711ddfbb0a57ca6e0c2d1d07109425930ed21af6716d3af6549af8e1b3a333"
-    },
-    {
-      "id": "support/feature-capabilities",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-support-feature-capabilities-b4101e0095e9e33996ee134c9aa95029ad9109dd83fea9a43c0909f23a7d4937-implemented.json",
-      "sha256": "390c6781c6f3895e5f0d76e8d8bbdcf5a9e5c33f3e4cfd5345cb8a1a431dfd3d"
-    },
-    {
-      "id": "support/feature-attachments",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-support-feature-attachments-0f976b8c5e5164cb65c43e215cfc0b66c75b596b47f5537ab023697b991236d6-implemented.json",
-      "sha256": "b2a069306bf977cc1c9a7ba416d54c7c649fbf241d467b1bfc1dc98d631da1c2"
     },
     {
       "id": "finance/journals",
@@ -884,19 +572,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-finance-payables-191b60f62eea4fdb9863a85342648f9721194b1a604a4b1a0c707299190e3297-implemented.json",
       "sha256": "44709cd6a8b5387eaf3e3db3ab7dea9bd141b62297bf786e4ed6d6796ee612b2"
-    },
-    {
-      "id": "finance/feature-chart-of-accounts",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-finance-feature-chart-of-accounts-22d400e966f208fde6b162e1b9cbf14bb2c863bece3126871cecb63965a71117-implemented.json",
-      "sha256": "7e31aebb1c14db9c5e2d756c3dd76856b7b276b93551fec57085398b29b01ea7"
     },
     {
       "id": "finance/feature-payments",
@@ -964,19 +639,6 @@
       "sha256": "6d66d60efc4c5f4e0f0b69485463e615534b163c2a983a57c0aa5c05762c3e35"
     },
     {
-      "id": "finance/feature-opening-balances",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-finance-feature-opening-balances-b266f972257dc539b8cd23796913f9455589446542e20618467513d5c7badd89-implemented.json",
-      "sha256": "b8cabd5fdab602d53f3379ca207e400a374cdc9ac998ccdaefeaafbf66af9861"
-    },
-    {
       "id": "pos/refunds",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -1001,19 +663,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-pos-feature-register-session-58713383c47fc2ed61f1f76e88340205b4d31febf45e110191f1dda6f3419c56-implemented.json",
       "sha256": "44e35774295d92fe2e33624424380e2a31d2077a8dadfe30859a968b4c4b6abd"
-    },
-    {
-      "id": "pos/feature-sales-baskets",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-pos-feature-sales-baskets-af05e48e265245b88da965ed5c34fafd43775817a32720c9e7f37f9f2364951c-implemented.json",
-      "sha256": "e91e70da78a9c542ed822040fad85b7f9227404519e6557a3cbaa27af5b4063b"
     },
     {
       "id": "pos/feature-payments-receipts",
@@ -1042,19 +691,6 @@
       "sha256": "49569e9f4804867c71e1ef75314369745c52ec4cf39c3b83516032d127b87743"
     },
     {
-      "id": "sales/quotes",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-sales-quotes-086d0660790981a12a8a1646a1c9a7b3a28b8fa4ae9046c40d19bd77a11e76c9-implemented.json",
-      "sha256": "49b147566cf3f7b07ef0a8cc28172b5afc80d6c4344f39b216609a86e70aaaf5"
-    },
-    {
       "id": "sales/orders",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -1066,19 +702,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-sales-orders-648dd810ddf13c7b107edcd4f0f118bc4b0fb11a3c2aea5086157187c4ce95e2-implemented.json",
       "sha256": "995c3b9df4f0ec3db312ff23432034f7a822972a2063638770061f228a9326df"
-    },
-    {
-      "id": "sales/fulfillment",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-sales-fulfillment-4f59db6bf6718fa88b776d3ed623f4984c6f5f4ebd3006ee4274c2c29c9faf77-implemented.json",
-      "sha256": "5ade68260eaf6b069ae015810bc166633e8217f8f96f7329337e253c606946a9"
     },
     {
       "id": "sales/feature-cancellations",
@@ -1185,19 +808,6 @@
       "sha256": "a74f1548cb571061d8358f98938e0d9bc011b9511de373494f58cd77bc17904d"
     },
     {
-      "id": "inventory/reservations",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-inventory-reservations-38a64887b9c312ad08cc27590aa4156ca664fee58883c6b23e20912166f81b43-implemented.json",
-      "sha256": "dab17f71ae5868517e7b95bee1cb839bcbcdc09f47aebbc9cda71edc02f4d081"
-    },
-    {
       "id": "inventory/feature-stock-register",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -1302,84 +912,6 @@
       "sha256": "acb33817612422252617fae52c1e925f4ec30d6545df7ff5acd4d8548409b829"
     },
     {
-      "id": "operations/feature-exception-queue",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-operations-feature-exception-queue-1f6340ec9b6d2db100d0c606f440d34586954669d63d2da36c860dee61cf3906-implemented.json",
-      "sha256": "2d7269b630c4d09fd0177195258212df93525cd19bc07798ade6c688565b64f2"
-    },
-    {
-      "id": "operations/feature-escalations",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-operations-feature-escalations-7cb76de32aa508c8b72e51ce6228fdca66527ea3c9e12f9b9d22acb4d9226f38-implemented.json",
-      "sha256": "c2da29a3a2e957eab1f758a4389e3249a977031e37b398f78c471a256453e1b7"
-    },
-    {
-      "id": "operations/feature-approval-decisions",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-operations-feature-approval-decisions-3c73c00e9423107e7ae2825bb6764b715b6c3c57d61a2e6ac146716543be5881-implemented.json",
-      "sha256": "97d54963fc078d936123ac6c8b134846c197d296a26522432faabddb5d8ab77e"
-    },
-    {
-      "id": "operations/feature-resolution",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-operations-feature-resolution-5a10d80cce7db8d86e37b8d0491f20fa506be5e2311d2d791f6e2b8c010cc521-implemented.json",
-      "sha256": "b842fce67dbf40d53d436173cf070de0db91143cc36874019fad760590acee01"
-    },
-    {
-      "id": "operations/feature-queue-policies",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-operations-feature-queue-policies-2c7d1169d58aa09df28a41f7dc8662883154cc6e99f292e5364bdc195e3d1615-implemented.json",
-      "sha256": "ecb8a8519654518154de5f5ef50fa3d7d78b74893496e412c9cc8957912f313e"
-    },
-    {
-      "id": "operations/feature-operations-summary",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-operations-feature-operations-summary-a72403457beefddd72f63527325d633df6d6c04cf89027afb71b0b46942aa0ba-implemented.json",
-      "sha256": "8bc592d5e1174e315d97d9507c699cacce92287a057096486ff32e1f09cb0cfc"
-    },
-    {
       "id": "procurement/requisitions",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -1445,19 +977,6 @@
       "sha256": "89560c061026399c5900322754642bd0cff2e48ee3264a5ed85436a6942e8b19"
     },
     {
-      "id": "quality/inspections",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-quality-inspections-5dbcbee4d50948aac6154ef471fc7732d55743d5f71ecbbcc18ca226269730ae-implemented.json",
-      "sha256": "ff1b65b84a86776ad818592f8ddbfbe5e9e167c79844438b90f27a827cde4c85"
-    },
-    {
       "id": "quality/results",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -1510,19 +1029,6 @@
       "sha256": "689a23c7e7c72c754f5641d91d407bcb6c08995410436d92a9b5e4cf95db57fc"
     },
     {
-      "id": "legal/feature-documents",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-legal-feature-documents-5f9628abf1d43fd209ae6c2e4b3f83078afbdc98a3a5cd7b0a1cf9d9c0a62208-implemented.json",
-      "sha256": "adf0fa0188201be761ae95ab718910292bc6780c9550c20e33b34b1e9656fea2"
-    },
-    {
       "id": "legal/feature-legal-holds",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -1534,19 +1040,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-legal-feature-legal-holds-d796cd8ad8e8fbf13a4eb9131c51fa4b3507a4132c81f06e22b729810273a189-implemented.json",
       "sha256": "48fb8cbfe5771377f0ca9b1110034f7af59b4f4fa513eaae6c763fbf4cc6dfdd"
-    },
-    {
-      "id": "legal/feature-document-access",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-legal-feature-document-access-360f2cdac3937521f67c7d1995c65f544b2f23946fb0c4cd8bf5b3e5bd63d23a-implemented.json",
-      "sha256": "97998ea74481fa830b1a5058cc7239069be8d12d69c9dbe15e4c0f85510acbcc"
     },
     {
       "id": "legal/feature-archive",
@@ -1612,19 +1105,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-people-payroll-feature-expenses-f437250f543f8db80b9c00cd3d27e2b2d278313e8ef7223c38be471229ebc665-implemented.json",
       "sha256": "9bf702cc9f074c5dd428933c7ae27ccf449d5ac92db57c00c7eb1c22b2e61136"
-    },
-    {
-      "id": "people_payroll/feature-payroll-runs",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-people-payroll-feature-payroll-runs-4571321eec23df61b40db2a53ff3c2e824ca66eeb1aea7c402e33ee79c45ffde-implemented.json",
-      "sha256": "fc344ab52fc681bd4b1910a265807be6ef36257194e00962ea7b4b1f4a8f6c43"
     },
     {
       "id": "crm/accounts",
@@ -1781,19 +1261,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-manufacturing-orders-c3a89c3b258b2311204b9a527348141e77a1f370dc358c16eec18372d8a3bcad-implemented.json",
       "sha256": "c442672560449349304311db570599347acc3d8e57a64ae955f95c616266e6e9"
-    },
-    {
-      "id": "manufacturing/material-readiness",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-manufacturing-material-readiness-e1ca2d8281fc0d22a45afef18b5e8dee784b1a4a162c6739499caa9cdd16f8c2-implemented.json",
-      "sha256": "fa5b03c273c3a6eb79b5e8250a64488a18eaf33617bd2af8e9bec9611836957e"
     },
     {
       "id": "manufacturing/quality-disposition",
@@ -2069,71 +1536,6 @@
       "sha256": "02fd60b0b6e47c3dc50026f46479c9456b48a0baa2e016dccf71d1120bf9cec8"
     },
     {
-      "id": "benefits/dependents",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-benefits-dependents-7187dae399d96be4270c2995e207c0e3c5eaa450b68f82b21d5d04e8d606a4a8-implemented.json",
-      "sha256": "8e1618bb1a067c81f11be97a6ba5b7357425e16aaf1f1088d337f32d9241ba25"
-    },
-    {
-      "id": "benefits/coverage",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-benefits-coverage-9d4b12c2fd50ae7cbe8ac40e0bbf5c41ea039d14fa87f2bf96e2ed2fa01e0f27-implemented.json",
-      "sha256": "6e838347511a5f53ec76cec33a9034df48d5f3d7f5b671bacc125b0c622b5657"
-    },
-    {
-      "id": "benefits/feature-plans",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-benefits-feature-plans-18f619d0ca7fac78c2c0359806e7249f887dbd879fda18ee3cacd19e8c7eb64f-implemented.json",
-      "sha256": "eb3e82f52a8b79f8026b52431bd56cdb2aa2ef87bcbf62d9bedc1332d55055b5"
-    },
-    {
-      "id": "benefits/feature-enrollment-windows",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-benefits-feature-enrollment-windows-494a84876819e9700df06c37a800be209285d94e9bd641a39aaad86dc7bcfd13-implemented.json",
-      "sha256": "a4fc5d05302f95fc6ea7bc6632a14584b2f619aff2067796e3779a6f53884860"
-    },
-    {
-      "id": "benefits/feature-provider-payroll",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-benefits-feature-provider-payroll-b8ca97204ea8cb65544e35e5c89c1e1e15ad8ed6dd5fc6fe8b8743df44e7e818-implemented.json",
-      "sha256": "06403198f2aaf6231276903d5a6611fa2177d15b2bf5c2bafb1af23800567d27"
-    },
-    {
       "id": "learning/course-catalog",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -2184,19 +1586,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-learning-feature-completion-4a128ce6adcacf5187a20130bfff082ce8a2188f2dd09d815850a2cae8538078-implemented.json",
       "sha256": "3261c1e12d49299922016a44c40bd7cfe2556e1fdb86adc03c5cf8b58311b60d"
-    },
-    {
-      "id": "learning/feature-eligibility-handoff",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-learning-feature-eligibility-handoff-6529f2b7f19c80eb1fa59708091b22e05cafc54d84112a7a16ddd85bd00941bd-implemented.json",
-      "sha256": "44fc06c082075e18bade2c788cbd78f0168bc3d08af49c33e9bea5bf95bb0b8e"
     },
     {
       "id": "talent/requisitions",
@@ -2277,19 +1666,6 @@
       "sha256": "b81232fdc2c584e10ef455935da39db4332bb2ab1d2d9fec882b636d6c0458a5"
     },
     {
-      "id": "field_service/service-orders",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-field-service-service-orders-0615745e21b3071800e6d516ba89ab842eaddc6ce3951c3fab914790e75749ad-implemented.json",
-      "sha256": "c24004f95b6b9d645b4771dfb0f41ab085ab1c9864fc4b32f363194f4a8bd4e4"
-    },
-    {
       "id": "field_service/feature-agreements",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -2353,97 +1729,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-field-service-feature-billing-release-3bee205557765162a1e53992124bf8c79cc0b2f3b40c7ebf73a9cc13abf71702-implemented.json",
       "sha256": "40eb97305f1eacb9cf37bb812d30f11ab38cb2ed05f676addf70df62ba4c1521"
-    },
-    {
-      "id": "agent/agent-catalog",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-agent-catalog-1a7d9fb6363ec34cb7bacf028d31353ee67ce74e851167c70e3072f7deb2294f-implemented.json",
-      "sha256": "6bf0b8ced2c1bd1dbf93eadf5346c750ce7313e3c1b287d74e03b287570cc77a"
-    },
-    {
-      "id": "agent/versions",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-versions-eb6876620954fe102103de64b078e521c0f576319e9790574bb57ed14e8011ad-implemented.json",
-      "sha256": "d48c99d5e1218dffaad9df215a9813154e449ece6de5d1c94b350e5f694134ad"
-    },
-    {
-      "id": "agent/assignments",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-assignments-792f81dc38c85d94c4254a99ba1743ae0e2630332b7ebd3ac215f9a5cb8645bf-implemented.json",
-      "sha256": "566afbcd1aedd991d3b5aaa77bf1e3ec08749c9a3bbf6c959355a4a30dbb9720"
-    },
-    {
-      "id": "agent/feature-pools-routing",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-feature-pools-routing-830bab1b8aa2bf8ba2e6d73130b0cdad58328c2832276cf328ef6ce0369c4921-implemented.json",
-      "sha256": "6200985683a507e796997ae9ef42f29ca8c63aa653d2c2d1e6027d288b4d7782"
-    },
-    {
-      "id": "agent/feature-private-sessions",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-feature-private-sessions-4d36ed5e4cf6c0204dc3ac6cc1bbfce58c4d9fb8afb251be7561ec936de4a22e-implemented.json",
-      "sha256": "a664e1fa657d44c3675ea6e5b896729a73f051cac1dc2f653d7e1269f95b936c"
-    },
-    {
-      "id": "agent/feature-field-suggestions",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-feature-field-suggestions-acef110fd9915135fd23d4b0f20d0e79a495cf3aa7f7af03ff1ef933ae7641ed-implemented.json",
-      "sha256": "d336474f6616305b73ecdeaa42269d4789fc30a94bd43ea8a21ac041707a76a9"
-    },
-    {
-      "id": "agent/feature-invocation-evidence",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-agent-feature-invocation-evidence-585e1dd2e66b563d9f83b0305675974ed880769dd66730e34d63359999af5076-implemented.json",
-      "sha256": "6b9b6c0c9129df3b0cdb7a3e12677d8779fdbaed34e0f8d1798a5e92c1c1f91f"
     },
     {
       "id": "collaboration/threads",
@@ -2654,19 +1939,6 @@
       "sha256": "ed8e4f93b1a7f355287622f2292f6db29bc63c2c314c771a3dbbe68d87856933"
     },
     {
-      "id": "manage_erpx/overview",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-manage-erpx-overview-b90a95f8ef7a7cc06482858c4d2f7254e02fdcb07f449379419c8b34b8fb941f-implemented.json",
-      "sha256": "237c61c004533b049069ead1d1d8ad468260c1f1d929babc30582f8c45c17227"
-    },
-    {
       "id": "manage_erpx/billing",
       "phase": "implemented",
       "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
@@ -2691,19 +1963,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-manage-erpx-iam-0a3026c86798fa1f630c7922d03f824275356a3c4aa8c65226eaa5f8172686da-implemented.json",
       "sha256": "84e62f7bca36924f87c4e86578d6924f8c199518d5b32410121a2351a464d885"
-    },
-    {
-      "id": "manage_erpx/executive",
-      "phase": "implemented",
-      "candidateSha": "b6905a3e4559d2de55b0173b9eee7840aa3b473f",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "e37b62b3756aef2bf9f0a522d187686593f3c9946a3c556b1ca1f326fbd2f9a4",
-      "release": {
-        "id": "2026-10-22T09-09-10-280Z",
-        "fileManifestSha256": "671c190906b847a20ff9192f27acd8518747fdb76a57ff49fac7dd92ac0a1349"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/b6905a3e4559d2de55b0173b9eee7840aa3b473f-manage-erpx-executive-92d8c7406057e3ee0cf94a43503266b888a1eedbc13b398af4d0a9908c4855bb-implemented.json",
-      "sha256": "bf9e59d096acee06e0193c5a6d48226067cd4233e933369508c6b700b0883a68"
     },
     {
       "id": "work:company-executive-and-scoped-mcp",
@@ -3018,19 +2277,6 @@
       "sha256": "81b1ed0e593d219cb5932699fd147a321a0b3f9a65bad94252b238aa724fa799"
     },
     {
-      "id": "identity_access/access-reviews",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-identity-access-access-reviews-73fb8e77566e6cf54725d6eec988e7820910c6c0b60aeaaf4a8b6d785d66a45a-implemented.json",
-      "sha256": "1b2dbc0ef1d3de9383a736e8dd3f5ddd01d43335fb228c0c837167fa72eaad15"
-    },
-    {
       "id": "identity_access/feature-people-principals",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3083,19 +2329,6 @@
       "sha256": "45491a4a35ab319e179f8030e3f6487caef3fbc73b59bd777a8132be7cf4ca5b"
     },
     {
-      "id": "organization/organization-tree",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-organization-organization-tree-d63c33daadfb6ccd6ca315c2e5bdc1cb32a9ce433e572b8296a5b2cccaff0796-implemented.json",
-      "sha256": "dc27b5d8ffdf4c142b28725078dc8f7b8c63a4ee827991a859e3652a1270d7c7"
-    },
-    {
       "id": "organization/sharing",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3135,32 +2368,6 @@
       "sha256": "9a8b43a20c9cd4ed350dc5bae5920da8a51da59cbd726a3e686d8aff74f31b77"
     },
     {
-      "id": "platform_administration/provisioning",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-provisioning-2c931a77841670f92661ef94eeee9c0ad56108ff60fbc50b5bd1efa33029f95a-implemented.json",
-      "sha256": "e65b1a6a808c84277377af762fc20fc6363b405b418a3c3f019f8b88d0ecbd03"
-    },
-    {
-      "id": "platform_administration/feature-holdings",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-holdings-3ecad703bf8807616c08336bb6813704523bf4fd79bd4e4337a6a606a7752660-implemented.json",
-      "sha256": "465fe4a2a6df1b42878c4accf80cf4ece74edee6a19500eed6b37e0c3ac43d96"
-    },
-    {
       "id": "platform_administration/feature-connectors",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3172,19 +2379,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-connectors-adfb6a4b145812065a6b6091f1cf2ac3d06e07bd5aa8b0fd68a584ebe6502d0a-implemented.json",
       "sha256": "b9b44d42c1dee7f1b28e11d057a42a7b3cb0136018c3ed4cf606c59dc7e84251"
-    },
-    {
-      "id": "platform_administration/feature-infrastructure",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-infrastructure-a897277f1ae3aacb6c6eaca8827d79d9afd9a24b558c00c448a5cf02b8b0a5b6-implemented.json",
-      "sha256": "07f875a34feb8db719e910eb1dfb1a29000c237fabd75894137efc6d292156d6"
     },
     {
       "id": "platform_administration/feature-backup-recovery",
@@ -3200,32 +2394,6 @@
       "sha256": "eaf29dba3188b7b26bfdb03a95f5c380fa94084e8f10860b953ab0360cfc672a"
     },
     {
-      "id": "platform_administration/feature-projections-events",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-projections-events-d1f6c245b8fb8671831ffacefb4e2277807445b827424e4244a5f9316021468a-implemented.json",
-      "sha256": "402b9bcb161f747c8df3ea9d01ce41194d62719ae191ff1bfe696d003634cf20"
-    },
-    {
-      "id": "platform_administration/feature-migration-runs",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-migration-runs-4b925c85436fac9c216ec0f0189c4fef23047397c2541e87d174bd5869382ea2-implemented.json",
-      "sha256": "af906e2892f734f8eb2045e8571c9e0156526b2b9f403ee65744d63f5f95c340"
-    },
-    {
       "id": "platform_administration/feature-temporary-access",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3237,19 +2405,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-temporary-access-62dd4871b561f3bea6a94b28113746ceb1fdb982411b4a490d2ce09eec676797-implemented.json",
       "sha256": "6150f7c3f45c05b147b2beedf5efbb06fb2d3767d9e2206b03031dd59b133f7c"
-    },
-    {
-      "id": "platform_administration/feature-platform-audit",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-platform-administration-feature-platform-audit-5f07a9af2028a2427fe3d32d5c25e1f14b87e17cd3e5e77f161ac8cd54b3d5d0-implemented.json",
-      "sha256": "e09ab8513cd9aaa039d82e8bb0e8d797b29de32ced1181c00b6470099e94653d"
     },
     {
       "id": "customer_360/sales-summary",
@@ -3278,19 +2433,6 @@
       "sha256": "3dad8b767eca59c9719d3fd0f12a8c6af8776b48c6ecb0468c12b1177c3bc251"
     },
     {
-      "id": "customer_360/feature-customer-profile",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-customer-360-feature-customer-profile-f1ca36eebdf2622dd83d7c66720def7ddafed1ebe25129cedab491d68c757ae6-implemented.json",
-      "sha256": "7a0d96fc774e50f726c2c5aba4d34f0437193a2b2dba798cae1ea14a477ae117"
-    },
-    {
       "id": "customer_360/feature-customer-notes",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3302,136 +2444,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-customer-360-feature-customer-notes-e1686571f0700382049594381794e4f82bf7da7d96e66b4ac9111f791671fb17-implemented.json",
       "sha256": "e02a3f3918f50f436f92cf1ebc5f0f1b2932226a3435419d27bbc1b6768910bb"
-    },
-    {
-      "id": "customer_authority/duplicate-review",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-customer-authority-duplicate-review-c169bf25c0dee7d6b258032ec06f2241d861e99147e293568fb7fb3e06659e06-implemented.json",
-      "sha256": "1d5585ca7b123260247d4073522b726c1108b0ab3a97205404f76fbb97c08106"
-    },
-    {
-      "id": "customer_authority/access-history",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-customer-authority-access-history-6780eb194822b60d362c8ade84de1e8ebc28d9449d6e3bca49d3e2c519059435-implemented.json",
-      "sha256": "725e0c8d241f21cf51dedc79dd215beec319a6bdd4c7edb7fb29b2dbf914c7b7"
-    },
-    {
-      "id": "customer_authority/feature-authority-bindings",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-customer-authority-feature-authority-bindings-8f76eb1525536f962f552d66be59e889ef282de5e01c250f38cc36d849ebfaca-implemented.json",
-      "sha256": "fcb5386ec43d859d6548962214d22546ffd5a284d53591c7b4f679cb3f80cf4d"
-    },
-    {
-      "id": "customer_authority/feature-identity-changes",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-customer-authority-feature-identity-changes-7800c42951f4f4fb406dcb67989b94c40f01d282114e6728bf3153393e5f9474-implemented.json",
-      "sha256": "b2f842af401ea3bd049513187967ceef8527eeecbc8ecea7f22e3489a1d85322"
-    },
-    {
-      "id": "support/tickets",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-support-tickets-21d08a89b793b22219ce21f723d803afe65b46003baedb31ceaed0c0c0320565-implemented.json",
-      "sha256": "55ba4d86af92673c22b0a522c37b285d3eb67eb603496b9b1fca843ba9f2ccd1"
-    },
-    {
-      "id": "support/sla-watch",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-support-sla-watch-7f80fc507999f5d0b5d4b49ab3eab939c30fdfee7efd11acae0d2a90442e32ec-implemented.json",
-      "sha256": "d49d9aa773f0a40041511ae3f056dc5677a2b162d8674f8d72ba4c64c2b7ab82"
-    },
-    {
-      "id": "support/incidents",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-support-incidents-35374716b263729163b62751197ece70811ea914172ba23d1028e9c2aa76098b-implemented.json",
-      "sha256": "1bdceef7c5649106a10ed6681f999dbdaf154f3698c5b186e305f28fc624e3d0"
-    },
-    {
-      "id": "support/feature-support-sessions",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-support-feature-support-sessions-8643a3595a1c92f14971c366d7e12dd2832e4913a18987137653f89f6bb1680a-implemented.json",
-      "sha256": "f0b8e8f7d4492034b42d6f0fe9fc0e7b5c88603514cc2b067a7f8173694e8042"
-    },
-    {
-      "id": "support/feature-capabilities",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-support-feature-capabilities-b4101e0095e9e33996ee134c9aa95029ad9109dd83fea9a43c0909f23a7d4937-implemented.json",
-      "sha256": "b73ce9665ce4af8e768199c70e1009aa816586424ee9a9fbd1ac8bf974dbd8a6"
-    },
-    {
-      "id": "support/feature-attachments",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-support-feature-attachments-0f976b8c5e5164cb65c43e215cfc0b66c75b596b47f5537ab023697b991236d6-implemented.json",
-      "sha256": "5add2e204cd41529849ab00fdbbaae15bed4595511c8f20d9c5ce70b55829677"
     },
     {
       "id": "finance/journals",
@@ -3458,19 +2470,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-finance-payables-191b60f62eea4fdb9863a85342648f9721194b1a604a4b1a0c707299190e3297-implemented.json",
       "sha256": "d2119851fac352d0139912eb586a06a96313f2113eb7ab7c81856c77bbf17295"
-    },
-    {
-      "id": "finance/feature-chart-of-accounts",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-finance-feature-chart-of-accounts-22d400e966f208fde6b162e1b9cbf14bb2c863bece3126871cecb63965a71117-implemented.json",
-      "sha256": "ab64138a5b3f6b67ed29d1d712be3af76d8c57e77e02395279977e9568feab20"
     },
     {
       "id": "finance/feature-payments",
@@ -3538,19 +2537,6 @@
       "sha256": "ef2c3f79746c481825dab20542b205cf5ce2f2603f2131f33efebdf5462b005d"
     },
     {
-      "id": "finance/feature-opening-balances",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-finance-feature-opening-balances-b266f972257dc539b8cd23796913f9455589446542e20618467513d5c7badd89-implemented.json",
-      "sha256": "99be0053e725c68f3795efda375209e2b8f65cdaac5cae2f9dbc8514d2641c56"
-    },
-    {
       "id": "pos/refunds",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3575,19 +2561,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-pos-feature-register-session-58713383c47fc2ed61f1f76e88340205b4d31febf45e110191f1dda6f3419c56-implemented.json",
       "sha256": "60d15c2ee5e44974979de8d853a7b97a86d7ec967e6d8d392234e35b31b580df"
-    },
-    {
-      "id": "pos/feature-sales-baskets",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-pos-feature-sales-baskets-af05e48e265245b88da965ed5c34fafd43775817a32720c9e7f37f9f2364951c-implemented.json",
-      "sha256": "bbf11db2bb7e465741f81ffbd1d42e7c0c8f95f04d896c27f267ad68a469bc3f"
     },
     {
       "id": "pos/feature-payments-receipts",
@@ -3616,19 +2589,6 @@
       "sha256": "3f5f1002d6f4fa0e4027ea3cdb72cde2a5bf20e1667dea0cafdeb9a7dbf0316f"
     },
     {
-      "id": "sales/quotes",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-sales-quotes-086d0660790981a12a8a1646a1c9a7b3a28b8fa4ae9046c40d19bd77a11e76c9-implemented.json",
-      "sha256": "27fb6063516e1b5920e5dea9205efa595a8574e4c3836eab45f77133ba2b2448"
-    },
-    {
       "id": "sales/orders",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3640,19 +2600,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-sales-orders-648dd810ddf13c7b107edcd4f0f118bc4b0fb11a3c2aea5086157187c4ce95e2-implemented.json",
       "sha256": "4f89d2b378e64c9c46a87a77b9ddc302b805922559be239c2c40d5e13bb85400"
-    },
-    {
-      "id": "sales/fulfillment",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-sales-fulfillment-4f59db6bf6718fa88b776d3ed623f4984c6f5f4ebd3006ee4274c2c29c9faf77-implemented.json",
-      "sha256": "90d75db282dd771a2510fc7db3fa314b6840725301d1151be0b597735ff59c00"
     },
     {
       "id": "sales/feature-cancellations",
@@ -3759,19 +2706,6 @@
       "sha256": "68062b96d75243d3c50d63a5d8c34d06dc58a4b3dc74be48534668c5369a7b9d"
     },
     {
-      "id": "inventory/reservations",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-inventory-reservations-38a64887b9c312ad08cc27590aa4156ca664fee58883c6b23e20912166f81b43-implemented.json",
-      "sha256": "7a6f776b25097b7c425c2bb12e60c21bdbfc055d09d8cd0e826d0eb7fdcda51a"
-    },
-    {
       "id": "inventory/feature-stock-register",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -3876,84 +2810,6 @@
       "sha256": "ddcb776a37db2ce8360f5804c53f5c7d707c928969e59939fd75f55030791f32"
     },
     {
-      "id": "operations/feature-exception-queue",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-operations-feature-exception-queue-1f6340ec9b6d2db100d0c606f440d34586954669d63d2da36c860dee61cf3906-implemented.json",
-      "sha256": "952ff3c00c39c2594ab0d614a8bc6b0270abf221f044dad96edab0218753be27"
-    },
-    {
-      "id": "operations/feature-escalations",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-operations-feature-escalations-7cb76de32aa508c8b72e51ce6228fdca66527ea3c9e12f9b9d22acb4d9226f38-implemented.json",
-      "sha256": "29253df3551a2f20a4460725d6f3409bdcd3c61678e90b171375d6a3592d4189"
-    },
-    {
-      "id": "operations/feature-approval-decisions",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-operations-feature-approval-decisions-3c73c00e9423107e7ae2825bb6764b715b6c3c57d61a2e6ac146716543be5881-implemented.json",
-      "sha256": "8ae5e6edab7f8bd3ee636a0b6b35c75f53181f766dd881508d39d6a648d5eda7"
-    },
-    {
-      "id": "operations/feature-resolution",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-operations-feature-resolution-5a10d80cce7db8d86e37b8d0491f20fa506be5e2311d2d791f6e2b8c010cc521-implemented.json",
-      "sha256": "18458ff6bb5d4acada4d9288e3571f095c005ddca1cf2af7e77a30ef343c3a05"
-    },
-    {
-      "id": "operations/feature-queue-policies",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-operations-feature-queue-policies-2c7d1169d58aa09df28a41f7dc8662883154cc6e99f292e5364bdc195e3d1615-implemented.json",
-      "sha256": "41af38e41b9d11c77cb1691ccc8e02fcb2d93e28370dab8c46acb7fafe8039bf"
-    },
-    {
-      "id": "operations/feature-operations-summary",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-operations-feature-operations-summary-a72403457beefddd72f63527325d633df6d6c04cf89027afb71b0b46942aa0ba-implemented.json",
-      "sha256": "d0fea2747f0ee39067c458096450141e2fff206b343701c110a487f192777dc8"
-    },
-    {
       "id": "procurement/requisitions",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -4019,19 +2875,6 @@
       "sha256": "cfbe02686859f16abb2782cd77a47dc399b3d6a3112f66f99cd0bb0018477bbb"
     },
     {
-      "id": "quality/inspections",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-quality-inspections-5dbcbee4d50948aac6154ef471fc7732d55743d5f71ecbbcc18ca226269730ae-implemented.json",
-      "sha256": "1e4298532c9fcecfd3708673337b0a932cba59d5031e9a1270c256b40ca50657"
-    },
-    {
       "id": "quality/results",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -4084,19 +2927,6 @@
       "sha256": "6c47459aa0d9b7be9bcbb193ecb62eaa53dd7fe7fc5bb2786bb8e0d89be0bb8b"
     },
     {
-      "id": "legal/feature-documents",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-legal-feature-documents-5f9628abf1d43fd209ae6c2e4b3f83078afbdc98a3a5cd7b0a1cf9d9c0a62208-implemented.json",
-      "sha256": "274c00dd29996c87e3d3b09542b96e75b82c021687271e47e4171105a6b530c6"
-    },
-    {
       "id": "legal/feature-legal-holds",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -4108,19 +2938,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-legal-feature-legal-holds-d796cd8ad8e8fbf13a4eb9131c51fa4b3507a4132c81f06e22b729810273a189-implemented.json",
       "sha256": "966211d264cb1028c7262cb3a9bfe97eaca883fe1a21808d66404f5daa99d39f"
-    },
-    {
-      "id": "legal/feature-document-access",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-legal-feature-document-access-360f2cdac3937521f67c7d1995c65f544b2f23946fb0c4cd8bf5b3e5bd63d23a-implemented.json",
-      "sha256": "873bb92230973e43e7080d5a5e4b99d094dfe8f3bcd09674e091939639851af8"
     },
     {
       "id": "legal/feature-archive",
@@ -4186,19 +3003,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-people-payroll-feature-expenses-f437250f543f8db80b9c00cd3d27e2b2d278313e8ef7223c38be471229ebc665-implemented.json",
       "sha256": "461dfd377d029872bcc0c74623fda1c5ce287cfdd923e7c031417c289e823987"
-    },
-    {
-      "id": "people_payroll/feature-payroll-runs",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-people-payroll-feature-payroll-runs-4571321eec23df61b40db2a53ff3c2e824ca66eeb1aea7c402e33ee79c45ffde-implemented.json",
-      "sha256": "b971976353a4bf504034d84c1f4d6e3fd7f79c5fbfaf17add07e6108984a2383"
     },
     {
       "id": "crm/accounts",
@@ -4355,19 +3159,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-manufacturing-orders-c3a89c3b258b2311204b9a527348141e77a1f370dc358c16eec18372d8a3bcad-implemented.json",
       "sha256": "bb04126c3c0a4b9a52445882d08403c23a66cd15ced20f5054282dbdb9757ca9"
-    },
-    {
-      "id": "manufacturing/material-readiness",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-manufacturing-material-readiness-e1ca2d8281fc0d22a45afef18b5e8dee784b1a4a162c6739499caa9cdd16f8c2-implemented.json",
-      "sha256": "16a87df8d96b204b06efdffeeabf40316d83bbeb80ac3355d5cf4372ba4bbee3"
     },
     {
       "id": "manufacturing/quality-disposition",
@@ -4643,71 +3434,6 @@
       "sha256": "b73d2df33f63a1e2d1ca475e30ef2f8d67964bc1c5e22af356aa896677a442bc"
     },
     {
-      "id": "benefits/dependents",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-benefits-dependents-7187dae399d96be4270c2995e207c0e3c5eaa450b68f82b21d5d04e8d606a4a8-implemented.json",
-      "sha256": "72204a26c468a8a2ddddbbb493f624b3c80e89ac0160fac289e50be5756e565c"
-    },
-    {
-      "id": "benefits/coverage",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-benefits-coverage-9d4b12c2fd50ae7cbe8ac40e0bbf5c41ea039d14fa87f2bf96e2ed2fa01e0f27-implemented.json",
-      "sha256": "a82b0b5402b3be1bb2c6ee2becf05f983613341b9808926bf4ced6323e0bdb36"
-    },
-    {
-      "id": "benefits/feature-plans",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-benefits-feature-plans-18f619d0ca7fac78c2c0359806e7249f887dbd879fda18ee3cacd19e8c7eb64f-implemented.json",
-      "sha256": "d940dee2729dad968c0436bf0a40e8a513298b94edcd7e3d50cacac7107596b9"
-    },
-    {
-      "id": "benefits/feature-enrollment-windows",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-benefits-feature-enrollment-windows-494a84876819e9700df06c37a800be209285d94e9bd641a39aaad86dc7bcfd13-implemented.json",
-      "sha256": "b874f62346790a5ac01eb64ffb8d774cb4f5867fbddd9c0a630434de8f15dbb7"
-    },
-    {
-      "id": "benefits/feature-provider-payroll",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-benefits-feature-provider-payroll-b8ca97204ea8cb65544e35e5c89c1e1e15ad8ed6dd5fc6fe8b8743df44e7e818-implemented.json",
-      "sha256": "77dde89ad05d45b6c6aa149571ce8ce242c057ca9dfaeb5f4b8bf9d9dd87a0e5"
-    },
-    {
       "id": "learning/course-catalog",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -4758,19 +3484,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-learning-feature-completion-4a128ce6adcacf5187a20130bfff082ce8a2188f2dd09d815850a2cae8538078-implemented.json",
       "sha256": "5a66369ca470c394f48665c19db15fe8f635fd42faa5e189254bb5daaa23c128"
-    },
-    {
-      "id": "learning/feature-eligibility-handoff",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-learning-feature-eligibility-handoff-6529f2b7f19c80eb1fa59708091b22e05cafc54d84112a7a16ddd85bd00941bd-implemented.json",
-      "sha256": "77fcc8889560a84dc2b89d2041a760675da8d429df5af1dc41a26f253105c8da"
     },
     {
       "id": "talent/requisitions",
@@ -4851,19 +3564,6 @@
       "sha256": "d517637028e7daafa9a30ba471680898ea73026073fa909853ecd06436a7551c"
     },
     {
-      "id": "field_service/service-orders",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-field-service-service-orders-0615745e21b3071800e6d516ba89ab842eaddc6ce3951c3fab914790e75749ad-implemented.json",
-      "sha256": "d98b92642aa0be40b8d25eb92e73cf65894b7ee90a41ec1b19f3bccfee858497"
-    },
-    {
       "id": "field_service/feature-agreements",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -4927,97 +3627,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-field-service-feature-billing-release-3bee205557765162a1e53992124bf8c79cc0b2f3b40c7ebf73a9cc13abf71702-implemented.json",
       "sha256": "b3d48216d1e6dd392c198695c07cce1f8335806d0fc758367cf01bd8a1953a0c"
-    },
-    {
-      "id": "agent/agent-catalog",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-agent-catalog-1a7d9fb6363ec34cb7bacf028d31353ee67ce74e851167c70e3072f7deb2294f-implemented.json",
-      "sha256": "bdf9b8a148806ea327f2aeade78ac7f504ecb3ce3a6f018e1d98286b9d52059c"
-    },
-    {
-      "id": "agent/versions",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-versions-eb6876620954fe102103de64b078e521c0f576319e9790574bb57ed14e8011ad-implemented.json",
-      "sha256": "fb684b30c495d0b1feb1c6a88e9e6b2981f060c6dbb3ea7f49eaf15a32233750"
-    },
-    {
-      "id": "agent/assignments",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-assignments-792f81dc38c85d94c4254a99ba1743ae0e2630332b7ebd3ac215f9a5cb8645bf-implemented.json",
-      "sha256": "93cc3d820c59acaee3c7a648e0414087eaa99d479961512f9f3a38da776a6523"
-    },
-    {
-      "id": "agent/feature-pools-routing",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-feature-pools-routing-830bab1b8aa2bf8ba2e6d73130b0cdad58328c2832276cf328ef6ce0369c4921-implemented.json",
-      "sha256": "d1ecf11294d7ea01ea41cf3c39d3f2854e8ec0fdfca2c4be51a5af64f9c4dbb7"
-    },
-    {
-      "id": "agent/feature-private-sessions",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-feature-private-sessions-4d36ed5e4cf6c0204dc3ac6cc1bbfce58c4d9fb8afb251be7561ec936de4a22e-implemented.json",
-      "sha256": "fd2e40b1f9fb515624137a6417328e6254bcaddc128382e456313b4eb0e77b47"
-    },
-    {
-      "id": "agent/feature-field-suggestions",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-feature-field-suggestions-acef110fd9915135fd23d4b0f20d0e79a495cf3aa7f7af03ff1ef933ae7641ed-implemented.json",
-      "sha256": "87b5f953e2a3c0848c9397ba464f114d5cf769f38c4059c799e9f545ca726eb5"
-    },
-    {
-      "id": "agent/feature-invocation-evidence",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-agent-feature-invocation-evidence-585e1dd2e66b563d9f83b0305675974ed880769dd66730e34d63359999af5076-implemented.json",
-      "sha256": "b950b1177f3b7923b31ed121d0c1550c6da2abe2f65a9f81bbaf981e698fc229"
     },
     {
       "id": "collaboration/threads",
@@ -5280,19 +3889,6 @@
       "sha256": "4d09ed7d44defa04ea3cb91284fc01b32e672b95172d6a69e9e0fad1e1f64fda"
     },
     {
-      "id": "manage_erpx/overview",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-manage-erpx-overview-b90a95f8ef7a7cc06482858c4d2f7254e02fdcb07f449379419c8b34b8fb941f-implemented.json",
-      "sha256": "611cb9717a2a73ca6c2f6aac8fd600a524d5d44dda69ab1646b345a86420dcfb"
-    },
-    {
       "id": "manage_erpx/billing",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -5317,19 +3913,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-manage-erpx-iam-0a3026c86798fa1f630c7922d03f824275356a3c4aa8c65226eaa5f8172686da-implemented.json",
       "sha256": "514eefab55abeed91f64bd294e70e6f4bec1a4a8e1aa0e362ab2aea9860f71a4"
-    },
-    {
-      "id": "manage_erpx/executive",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-manage-erpx-executive-92d8c7406057e3ee0cf94a43503266b888a1eedbc13b398af4d0a9908c4855bb-implemented.json",
-      "sha256": "759cfedfa9cf00a93cd25a7092c489010233ffb7b27b46558b0af63453b6e4b8"
     },
     {
       "id": "work:company-executive-and-scoped-mcp",
@@ -5553,19 +4136,6 @@
       "sha256": "004508088cc67467439335fa670d304db06344d3d7922b0c3f71aa2f19f60edf"
     },
     {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "implemented",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-implemented.json",
-      "sha256": "3e1eb17fe700946a3ee96f182ce3884c6a26e9b1938308d0317f77cd2f997570"
-    },
-    {
       "id": "forms:tenant-published-version-consent-submit-and-replay",
       "phase": "implemented",
       "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
@@ -5577,19 +4147,6 @@
       },
       "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-forms-tenant-published-version-consent-submit-and-replay-a7e3d6e7a7a07e8fb3a9f70c46ee3d1f0754d3abf2025892860cbfabe3963119-implemented.json",
       "sha256": "a1135215e89a8bd505496b8fbf2858e32fdbe2d7d1a746399fc963c3819688f1"
-    },
-    {
-      "id": "legal-portal:private-document-download-and-access-history",
-      "phase": "verified",
-      "candidateSha": "1dea690a9e4647e66ac3f5a9e4fe15246a165361",
-      "runtimeFingerprint": "4ef41bfd8b8a49e005fb0582e4748da1417c80211fb2e984ff0b5ddb075f714e",
-      "verificationFingerprint": "d1f706841e18f43c01e933b950f56d03f1395a45d3e0c49195f4d6bfcd2f98d7",
-      "release": {
-        "id": "2026-10-22T11-26-48-555Z",
-        "fileManifestSha256": "49ae089596e7e858f0a7e707c31a6c5582fdb99511dcabb733ce615d52446a8c"
-      },
-      "path": "docs/testing/evidence/product-migration-v2/1dea690a9e4647e66ac3f5a9e4fe15246a165361-legal-portal-private-document-download-and-access-history-0cf2cacace828e15c42c9f616ba30d12684cd3f40a96adce08b409b85021ac10-verified.json",
-      "sha256": "f2a5c8e0162872739412a0f0820d90a243e5f26664379b251b0c0117f9605715"
     },
     {
       "id": "legal-portal:scoped-shared-version-access-and-revocation",
