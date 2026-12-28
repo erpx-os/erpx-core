@@ -1,2 +1,0 @@
-import {DestinationIndex} from '@erpx/platform-workplace/components/destination-index';
-export default async function Page({params,searchParams}:{params:Promise<{holdingSlug:string;id:string;recordSection?:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>}) {const p={...await params,recordSection:"overview"};return <DestinationIndex appearance="standard" holdingSlug={p.holdingSlug} path="people-organization/talent"/>;}
