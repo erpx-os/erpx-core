@@ -1375,6 +1375,9 @@ pub fn parse_job_receipt(
 pub fn parse_refresh(body: &str) -> Result<DirRefresh, ItError> {
     let data = data_of(body).map_err(|_| uncertain("refresh"))?;
     let count = num_of(&data, "count", 0).ok_or_else(|| uncertain("refresh"))?;
+    if count > 10_000 {
+        return Err(uncertain("refresh"));
+    }
     let provider_version =
         text_of(&data, "providerVersion", 512).ok_or_else(|| uncertain("refresh"))?;
     let count = usize::try_from(count).map_err(|_| uncertain("refresh"))?;
@@ -1638,6 +1641,10 @@ pub fn directory_grant(data: Option<&Result<DirectoryData, ItError>>) -> crate::
         Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
         Some(Err(_)) => crate::screens::Grant::Unknown,
     }
+}
+
+pub fn dir_revoked(data: Option<&Result<DirectoryData, ItError>>) -> bool {
+    matches!(directory_grant(data), crate::screens::Grant::Denied)
 }
 
 fn stale() -> ItError {
@@ -1950,6 +1957,21 @@ fn DirectoryBody(port: Arc<dyn DirectoryPort>, holding_slug: String) -> Element 
     let member_action = use_signal(|| "add".to_owned());
     let reason = use_signal(String::new);
     let acked = use_signal(Vec::<String>::new);
+    use_effect(move || {
+        if !dir_revoked((*list.read()).as_ref()) {
+            return;
+        }
+        let mut a = attempt;
+        a.set(None);
+        let mut h = held;
+        h.set(None);
+        let mut m = notice;
+        m.set(None);
+        let mut f = failed;
+        f.set(None);
+        let mut k = acked;
+        k.set(Vec::new());
+    });
     let conn_edit = use_signal(String::new);
     let conn_name = use_signal(String::new);
     let conn_provider = use_signal(|| "active_directory".to_owned());
@@ -3650,6 +3672,41 @@ mod tests {
             parse_connection_disable(r#"{"id":"conn-1","status":"draft"}"#, "conn-1"),
             Err(ItError::Uncertain(_))
         ));
+    }
+
+    #[test]
+    fn refresh_parser_bounds_count_to_inventory_cap() {
+        let done = parse_refresh(r#"{"data":{"count":10000,"providerVersion":"p-9"}}"#)
+            .expect("refresh at cap");
+        assert_eq!(done.count, 10_000);
+        assert_eq!(done.provider_version, "p-9");
+        assert!(matches!(
+            parse_refresh(r#"{"data":{"count":10001,"providerVersion":"p-9"}}"#),
+            Err(ItError::Uncertain(_))
+        ));
+    }
+
+    #[test]
+    fn dir_revoked_matches_revoked_access_readback_set() {
+        assert!(!dir_revoked(None));
+        assert!(!dir_revoked(Some(&Ok(sample_data()))));
+        assert!(dir_revoked(Some(&Err(ItError::Unauthorized))));
+        assert!(dir_revoked(Some(&Err(ItError::Denied(
+            "revoked".to_owned()
+        )))));
+        assert!(dir_revoked(Some(&Err(ItError::NotFound))));
+        assert!(!dir_revoked(Some(&Err(ItError::Unavailable(
+            "down".to_owned()
+        )))));
+        assert!(!dir_revoked(Some(&Err(ItError::Invalid(
+            "bad".to_owned()
+        )))));
+        assert!(!dir_revoked(Some(&Err(ItError::Conflict(
+            "stale".to_owned()
+        )))));
+        assert!(!dir_revoked(Some(&Err(ItError::Uncertain(
+            "lost".to_owned()
+        )))));
     }
 
     #[test]
