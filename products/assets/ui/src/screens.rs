@@ -21,7 +21,8 @@ use crate::port::{
     LinkFinanceRequest, LotAllocation, MaintenanceReference, NodeOption, Occurrence, PeriodOption,
     PlaceRequest, Plan, PlanChangeRequest, PlanDetailView, PlanPage, RateOption, RetireRequest,
     RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work, WorkAssetOption,
-    WORK_DOCS, WorkChangeRequest, WorkDetailView, WorkEvent, WorkJournalView, WorkPage,
+    WORK_DOCS, WorkChangeRequest, WorkDetailView, WorkEvent, WorkJournalView, WorkOutcome,
+    WorkPage,
     WorkWorkspaceView,
     decimal_cost_ok,
     decimal_minor_exact, doc_file_error, doc_media, valid_date, valid_money, valid_rate_quote,
@@ -1409,6 +1410,16 @@ pub fn work_reason_error(reason: &str) -> Option<&'static str> {
     }
 }
 
+pub fn retained_block_reason(view: &WorkDetailView) -> Option<String> {
+    view.history
+        .iter()
+        .rev()
+        .find(|event| event.action == "block")
+        .map(|event| event.reason.trim())
+        .filter(|reason| !reason.is_empty())
+        .map(str::to_owned)
+}
+
 pub fn blocked_reason_text(view: &WorkDetailView) -> Option<String> {
     if view.work.state != "blocked" {
         return None;
@@ -1417,13 +1428,7 @@ pub fn blocked_reason_text(view: &WorkDetailView) -> Option<String> {
     if !field.is_empty() {
         return Some(field.to_owned());
     }
-    view.history
-        .iter()
-        .rev()
-        .find(|event| event.action == "block")
-        .map(|event| event.reason.trim())
-        .filter(|reason| !reason.is_empty())
-        .map(str::to_owned)
+    retained_block_reason(view)
 }
 
 pub fn completion_outcome(view: &WorkDetailView) -> Option<(String, String)> {
@@ -1435,6 +1440,39 @@ pub fn completion_outcome(view: &WorkDetailView) -> Option<(String, String)> {
         condition.to_owned(),
         view.work.completion_evidence.trim().to_owned(),
     ))
+}
+
+pub fn work_done_matches(done: &WorkOutcome, held: &WorkIntent, work_id: &str) -> bool {
+    done.id == work_id
+        && held.expected_version().checked_add(1) == Some(done.version)
+        && done.status == work_after_status(held.action())
+}
+
+pub fn resume_closed(
+    fresh: &WorkDetailView,
+    request: &WorkChangeRequest,
+    done: &WorkOutcome,
+) -> bool {
+    fresh.work.id == done.id
+        && fresh.work.version == done.version
+        && request.expected_version.checked_add(1) == Some(done.version)
+        && done.status == "in_progress"
+        && fresh.work.state == "in_progress"
+        && fresh.work.blocked_reason.trim().is_empty()
+        && blocked_reason_text(fresh).is_none()
+        && retained_block_reason(fresh).is_some()
+        && maintenance_retained_block_event(fresh).is_some()
+        && fresh
+            .history
+            .iter()
+            .rev()
+            .find(|event| event.action == "resume")
+            .is_some_and(|event| {
+                event.version == done.version
+                    && event.status == "in_progress"
+                    && event.reason.trim() == request.reason.trim()
+                    && !event.reason.trim().is_empty()
+            })
 }
 
 pub fn downtime_window(view: &WorkDetailView) -> Option<String> {
@@ -2870,6 +2908,43 @@ pub fn maintenance_blocked_readback(
         })
 }
 
+pub fn maintenance_resumed_event(view: &WorkDetailView) -> Option<&WorkEvent> {
+    if view.work.state.trim() != "in_progress" {
+        return None;
+    }
+    view.history.iter().rev().find(|event| {
+        event.action == "resume"
+            && event.status == "in_progress"
+            && event.version == view.work.version
+            && !event.reason.trim().is_empty()
+    })
+}
+
+pub fn maintenance_retained_block_event(view: &WorkDetailView) -> Option<&WorkEvent> {
+    view.history.iter().rev().find(|event| {
+        event.action == "block"
+            && event.status == "blocked"
+            && event.version < view.work.version
+            && !event.reason.trim().is_empty()
+    })
+}
+
+pub fn maintenance_resumed_readback(
+    reference: &MaintenanceReference,
+    view: &WorkDetailView,
+) -> bool {
+    maintenance_work_id(reference) == view.work.id.trim()
+        && reference.title == view.work.title
+        && reference.priority == view.work.priority
+        && reference.owner_id == view.work.owner_id
+        && reference.scheduled_at == view.work.scheduled_at
+        && reference.version < view.work.version
+        && view.work.blocked_reason.trim().is_empty()
+        && blocked_reason_text(view).is_none()
+        && maintenance_resumed_event(view).is_some()
+        && maintenance_retained_block_event(view).is_some()
+}
+
 pub fn selected_maintenance_history<'a>(
     view: &'a AssetDetailView,
     picked: &Option<String>,
@@ -2880,7 +2955,8 @@ pub fn selected_maintenance_history<'a>(
     (work_linked(selected, &view.asset.id)
         && (maintenance_detail_matches(reference, selected)
             || maintenance_terminal_readback(reference, selected)
-            || maintenance_blocked_readback(reference, selected)))
+            || maintenance_blocked_readback(reference, selected)
+            || maintenance_resumed_readback(reference, selected)))
         .then_some(selected)
 }
 
@@ -5020,6 +5096,7 @@ fn WorkActions(
     let mut lot_quantity = use_signal(HashMap::<String, String>::new);
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<WorkIntent>);
+    let mut confirm = use_signal(|| None::<WorkOutcome>);
     let mut validation = use_signal(|| None::<String>);
     let submit_id = view.work.id.clone();
     let submit = use_resource(move || {
@@ -5055,10 +5132,27 @@ fn WorkActions(
             }
         }
     });
+    let fresh_id = view.work.id.clone();
+    let fresh_src = fresh_id.clone();
+    let fresh = use_resource(move || {
+        let p = live_port.peek().clone();
+        let fresh_id = fresh_src.clone();
+        async move {
+            match confirm.read().clone() {
+                Some(done) => p
+                    .get_work_detail(&fresh_id)
+                    .await
+                    .map(|detail| detail.map(|view| (done, view))),
+                None => Ok(None),
+            }
+        }
+    });
     if !Arc::ptr_eq(&live_port.peek(), &port) {
         live_port.set(port.clone());
         let mut s = submit;
         s.restart();
+        let mut f = fresh;
+        f.restart();
     }
     let mut edit_reported = use_signal(|| None::<bool>);
     use_effect(move || {
@@ -5081,13 +5175,23 @@ fn WorkActions(
             on_dirty.call(dirty);
         }
     });
+    let confirm_id = fresh_id.clone();
+    use_effect(move || {
+        let wanted = match ((*submit.read()).as_ref(), intent.read().clone()) {
+            (Some(Ok(Some(done))), Some(held @ WorkIntent::Change("resume", _)))
+                if work_done_matches(done, &held, &confirm_id) =>
+            {
+                Some(done.clone())
+            }
+            _ => None,
+        };
+        if *confirm.read() != wanted {
+            confirm.set(wanted);
+        }
+    });
     let got_submit = submit.read();
     let (receipt, submit_error) = match ((*got_submit).as_ref(), intent.read().clone()) {
-        (Some(Ok(Some(done))), Some(held))
-            if done.id == view.work.id
-                && held.expected_version().checked_add(1) == Some(done.version)
-                && done.status == work_after_status(held.action()) =>
-        {
+        (Some(Ok(Some(done))), Some(held)) if work_done_matches(done, &held, &view.work.id) => {
             (Some(done.clone()), None)
         }
         (Some(Ok(Some(_))), Some(_)) => (
@@ -5099,8 +5203,61 @@ fn WorkActions(
         (Some(Err(error)), Some(_)) => (None, Some(error.clone())),
         _ => (None, None),
     };
+    let fresh_pair = match (&receipt, intent.read().clone()) {
+        (Some(done), Some(held @ WorkIntent::Change("resume", _))) => Some((done.clone(), held)),
+        _ => None,
+    };
+    let got_fresh = fresh.read();
+    let mut fresh_ok: Option<WorkDetailView> = None;
+    let mut fresh_error: Option<AssetsError> = None;
+    if let Some((done, held)) = &fresh_pair {
+        if view.work.version > done.version {
+            fresh_error = Some(AssetsError::Unavailable(
+                "work command receipt mismatch".into(),
+            ));
+        } else {
+            match got_fresh.as_ref() {
+                Some(Ok(Some((fresh_done, fresh_view)))) if fresh_done == done => {
+                    let closed = match held {
+                        WorkIntent::Change("resume", request) => {
+                            resume_closed(fresh_view, request, done)
+                        }
+                        _ => false,
+                    };
+                    if closed {
+                        fresh_ok = Some(fresh_view.clone());
+                    } else {
+                        fresh_error = Some(AssetsError::Unavailable(
+                            "work command receipt mismatch".into(),
+                        ));
+                    }
+                }
+                Some(Ok(Some(_))) => {
+                    fresh_error = Some(AssetsError::Unavailable(
+                        "work command receipt mismatch".into(),
+                    ));
+                }
+                Some(Ok(None)) => {
+                    if confirm.read().as_ref() == Some(done) {
+                        fresh_error = Some(AssetsError::Unavailable(
+                            "work command receipt mismatch".into(),
+                        ));
+                    }
+                }
+                Some(Err(error)) => fresh_error = Some(error.clone()),
+                None => {}
+            }
+        }
+    }
+    let fresh_line = match fresh_ok.as_ref() {
+        Some(fresh_view) => retained_block_reason(fresh_view)
+            .map(|reason| format!("Blocked reason retained in history: {reason}")),
+        None => None,
+    };
+    let form_error = fresh_error.clone().or_else(|| submit_error.clone());
+    let fresh_failed = fresh_error.is_some();
     let submitting = intent.read().is_some() && submit.pending();
-    let unknown_outcome = submit_error
+    let unknown_outcome = form_error
         .as_ref()
         .is_some_and(|error| !retry_after_reject(error));
     let action_now = action.read().clone();
@@ -5139,15 +5296,23 @@ fn WorkActions(
         let mut s = submit;
         s.restart();
     });
+    let retry_confirm = Callback::new(move |_: ()| {
+        let mut f = fresh;
+        f.restart();
+    });
     let refresh = Callback::new(move |_: ()| {
         intent.set(None);
+        confirm.set(None);
         validation.set(None);
         let mut s = submit;
         s.restart();
+        let mut f = fresh;
+        f.restart();
         on_saved.call(());
     });
     let reload_done = Callback::new(move |_: ()| {
         intent.set(None);
+        confirm.set(None);
         validation.set(None);
         owner.set(String::new());
         when_text.set(String::new());
@@ -5160,6 +5325,8 @@ fn WorkActions(
         reason.set(String::new());
         let mut s = submit;
         s.restart();
+        let mut f = fresh;
+        f.restart();
         on_saved.call(());
     });
     if let Some(blocker) = work_blocker(&view) {
@@ -5173,7 +5340,21 @@ fn WorkActions(
     rsx! {
         div { class: "ast-assign", aria_label: "Work actions",
             h3 { class: "ast-h3", "Work actions" }
-            if let Some(done) = &receipt {
+            if let Some(fresh_view) = &fresh_ok {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-empty-title", "Work updated" }
+                    p { class: "ast-muted", "Work {fresh_view.work.id} is now version {fresh_view.work.version} ({fresh_view.work.state}). Reload to review the updated work order." }
+                    if let Some(line) = &fresh_line {
+                        p { class: "ast-muted", "{line}" }
+                    }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| reload_done.call(()),
+                        "Reload record"
+                    }
+                }
+            } else if let Some(done) = receipt.as_ref().filter(|_| fresh_pair.is_none()) {
                 div { class: "ast-done", role: "status",
                     p { class: "ast-empty-title", "Work updated" }
                     p { class: "ast-muted", "Work {done.id} is now version {done.version} ({done.status}). Reload to review the updated work order." }
@@ -5184,9 +5365,19 @@ fn WorkActions(
                         "Reload record"
                     }
                 }
+            } else if fresh_pair.is_some() && fresh_error.is_none() {
+                div { class: "ast-done", role: "status",
+                    p { class: "ast-muted", "Confirming resumed work…" }
+                    button {
+                        class: "ast-btn ast-btn-ghost",
+                        type: "button",
+                        onclick: move |_| refresh.call(()),
+                        "Refresh work order"
+                    }
+                }
             } else {
                 p { class: "ast-muted", "Only the current owner or an eligible reviewer can record these actions. Your permission is checked again when the action is recorded." }
-                if let Some(error) = &submit_error {
+                if let Some(error) = &form_error {
                     div { class: "ast-load-error",
                         p { class: "ast-error", role: "alert", "{error_line(error)}" }
                         div { class: "ast-form-actions",
@@ -5194,7 +5385,13 @@ fn WorkActions(
                                 button {
                                     class: "ast-btn ast-btn-ghost",
                                     type: "button",
-                                    onclick: move |_| retry_same.call(()),
+                                    onclick: move |_| {
+                                        if fresh_failed {
+                                            retry_confirm.call(())
+                                        } else {
+                                            retry_same.call(())
+                                        }
+                                    },
                                     "Try again"
                                 }
                             }
@@ -16172,6 +16369,133 @@ mod asset_maintenance_tests {
             view
         }));
         assert!(selected_maintenance_history(&asset, &picked, Some(&foreign)).is_none());
+    }
+
+    #[test]
+    fn resume_closed_confirms_resumed_fresh_detail_and_refuses_stale_blocked_detail() {
+        fn resumed() -> WorkDetailView {
+            let mut block = event("block", "Waiting on seal", 3);
+            block.status = "blocked".to_owned();
+            let mut resume = event("resume", "Seal arrived", 4);
+            resume.status = "in_progress".to_owned();
+            let mut view = work_view(
+                "in_progress",
+                vec![event("start", "Started", 2), block, resume],
+            );
+            view.work.version = 4;
+            view
+        }
+        let request = WorkChangeRequest {
+            expected_version: 3,
+            reason: "Seal arrived".to_owned(),
+            idempotency_key: "resume-key".to_owned(),
+        };
+        let done = WorkOutcome {
+            id: "w1".to_owned(),
+            version: 4,
+            status: "in_progress".to_owned(),
+        };
+        assert!(resume_closed(&resumed(), &request, &done));
+        let mut blank_reason = resumed();
+        blank_reason.work.blocked_reason = "   ".to_owned();
+        assert!(resume_closed(&blank_reason, &request, &done));
+        let mut stale_blocked = resumed();
+        stale_blocked.work.state = "blocked".to_owned();
+        stale_blocked.work.blocked_reason = "Waiting on seal".to_owned();
+        assert!(!resume_closed(&stale_blocked, &request, &done));
+        let mut carrying_reason = resumed();
+        carrying_reason.work.blocked_reason = "Waiting on seal".to_owned();
+        assert!(!resume_closed(&carrying_reason, &request, &done));
+        let mut wrong_block_status = resumed();
+        wrong_block_status.history[1].status = "in_progress".to_owned();
+        assert!(!resume_closed(&wrong_block_status, &request, &done));
+        let mut wrong_block_version = resumed();
+        wrong_block_version.history[1].version = 4;
+        assert!(!resume_closed(&wrong_block_version, &request, &done));
+        let mut wrong_resume_status = resumed();
+        wrong_resume_status.history[2].status = "resume".to_owned();
+        assert!(!resume_closed(&wrong_resume_status, &request, &done));
+        let mut wrong_resume_reason = resumed();
+        wrong_resume_reason.history[2].reason = "Other reason".to_owned();
+        assert!(!resume_closed(&wrong_resume_reason, &request, &done));
+    }
+
+    #[test]
+    fn selected_maintenance_history_reads_back_resumed_detail_after_stale_blocked_reference() {
+        let mut reference = reference("w1");
+        reference.title = "Fix pump".to_owned();
+        reference.status = "in_progress".to_owned();
+        reference.version = 2;
+        let asset = asset_view(vec![reference]);
+        let picked = Some("w1".to_owned());
+        let mut block_event = event("block", "Waiting on seal", 3);
+        block_event.status = "blocked".to_owned();
+        let mut resume_event = event("resume", "Seal arrived", 4);
+        resume_event.status = "in_progress".to_owned();
+        let mut resumed = work_view(
+            "in_progress",
+            vec![event("start", "Started", 2), block_event, resume_event],
+        );
+        resumed.work.version = 4;
+        let got = Ok(Some(resumed.clone()));
+        assert!(
+            selected_maintenance_detail(&asset, &picked, Some(&got)).is_none(),
+            "strict selector keeps the stale blocked reference unmatched"
+        );
+        assert_eq!(
+            selected_maintenance_history(&asset, &picked, Some(&got))
+                .map(|detail| detail.work.state.as_str()),
+            Some("in_progress")
+        );
+        assert_eq!(
+            selected_maintenance_history(&asset, &picked, Some(&got))
+                .and_then(blocked_reason_text),
+            None
+        );
+        assert_eq!(
+            retained_block_reason(&resumed),
+            Some("Waiting on seal".to_owned())
+        );
+        let wrong_resume_status = Ok(Some({
+            let mut view = resumed.clone();
+            view.history[2].status = "resume".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&wrong_resume_status)).is_none()
+        );
+        let carrying_reason = Ok(Some({
+            let mut view = resumed.clone();
+            view.work.blocked_reason = "Waiting on seal".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&carrying_reason)).is_none()
+        );
+        let wrong_block_status = Ok(Some({
+            let mut view = resumed.clone();
+            view.history[1].status = "in_progress".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&wrong_block_status)).is_none()
+        );
+        let wrong_block_version = Ok(Some({
+            let mut view = resumed.clone();
+            view.history[1].version = 4;
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&wrong_block_version)).is_none()
+        );
+        let drifted_title = Ok(Some({
+            let mut view = resumed.clone();
+            view.work.title = "Other task".to_owned();
+            view
+        }));
+        assert!(
+            selected_maintenance_history(&asset, &picked, Some(&drifted_title)).is_none()
+        );
     }
 
     fn evidence(id: &str) -> DowntimeEvidence {

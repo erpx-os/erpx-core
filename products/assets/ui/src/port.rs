@@ -3129,9 +3129,12 @@ impl<T: Transport> HttpAssetsPort<T> {
             version: req_minor(&data, "version", "work command")?,
             status: req_text(&data, "status", "work command")?,
         };
+        let blocked_reason = field_text(&data, "blocked_reason", "work command")?;
+        let revocation_ok = action != "resume" || blocked_reason.trim().is_empty();
         if outcome.id != id
             || expected_version.checked_add(1) != Some(outcome.version)
             || outcome.status != expected_status
+            || !revocation_ok
         {
             return Err(AssetsError::Unavailable(
                 "work command receipt mismatch".into(),
