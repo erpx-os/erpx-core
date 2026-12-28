@@ -226,6 +226,7 @@ enum Entry {
     Nav,
     Public(PublicRoute),
     PortalHome(String),
+    Notes(String),
     Unavailable,
 }
 
@@ -288,8 +289,18 @@ pub(crate) fn launch_entry_path(path: &str) -> bool {
     strip_base(path) == "/public/launch"
 }
 
+pub(crate) fn customer_notes_entry_path(path: &str) -> bool {
+    matches!(
+        notes_deep_link(None, strip_base(path)),
+        Some(Entry::Notes(_))
+    )
+}
+
 pub(crate) fn customer_entry_path(path: &str) -> bool {
     let stripped = strip_base(path);
+    if customer_notes_entry_path(stripped) {
+        return true;
+    }
     if matches!(
         PublicRoute::parse(stripped),
         Ok(
@@ -614,6 +625,91 @@ fn ticket_fragment_entry(permitted: &str, stripped: &str) -> Option<Entry> {
     })
 }
 
+fn notes_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.trim() == id
+        && id.chars().count() <= 200
+        && !matches!(id, "." | "..")
+        && !id.chars()
+            .any(|ch| ch.is_control() || ch.is_whitespace() || matches!(ch, '/' | '\\'))
+}
+
+fn notes_deep_link(permitted: Option<&str>, stripped: &str) -> Option<Entry> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let raw_segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    if raw_segments.first() != Some(&"holdings") || raw_segments.len() < 4 {
+        return None;
+    }
+    let segments: Vec<String> = raw_segments.iter().map(|seg| decoded_segment(seg)).collect();
+    let slug = &segments[1];
+    let mut rest = &segments[2..];
+    if rest.first().map(String::as_str) == Some("branches") {
+        match rest.get(1) {
+            Some(branch) if erpx_client::slug(branch) => rest = &rest[2..],
+            _ => return Some(Entry::Unavailable),
+        }
+        if rest.first().map(String::as_str) == Some("departments") {
+            match rest.get(1) {
+                Some(department) if erpx_client::slug(department) => rest = &rest[2..],
+                _ => return Some(Entry::Unavailable),
+            }
+        }
+    } else if rest.first().map(String::as_str) == Some("departments") {
+        match rest.get(1) {
+            Some(department) if erpx_client::slug(department) => rest = &rest[2..],
+            _ => return Some(Entry::Unavailable),
+        }
+    }
+    if rest.first().map(String::as_str) == Some("@record") {
+        rest = &rest[1..];
+    }
+    if rest.first().map(String::as_str) != Some("customers") {
+        return None;
+    }
+    if rest.len() != 2 {
+        return Some(Entry::Unavailable);
+    }
+    let id = &rest[1];
+    if raw_segments.iter().any(|seg| seg.contains('%'))
+        || !erpx_client::slug(slug)
+        || permitted.is_some_and(|permitted| permitted != slug.as_str())
+        || !notes_id_ok(id)
+        || stripped.contains('#')
+    {
+        return Some(Entry::Unavailable);
+    }
+    if let Some(query) = stripped.split_once('?').map(|(_, query)| query) {
+        let mut section = false;
+        let mut cursor = false;
+        for pair in query.split('&') {
+            if let Some(value) = pair.strip_prefix("section=") {
+                if section || value != "history" {
+                    return Some(Entry::Unavailable);
+                }
+                section = true;
+            } else if let Some(value) = pair.strip_prefix("cursor=") {
+                if cursor
+                    || !section
+                    || value.is_empty()
+                    || value.chars().count() > 512
+                    || value
+                        .chars()
+                        .any(|ch| ch.is_control() || ch.is_whitespace())
+                {
+                    return Some(Entry::Unavailable);
+                }
+                cursor = true;
+            } else {
+                return Some(Entry::Unavailable);
+            }
+        }
+        if query.is_empty() {
+            return Some(Entry::Unavailable);
+        }
+    }
+    Some(Entry::Notes(id.clone()))
+}
+
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -623,6 +719,9 @@ fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
         return entry;
     }
     if let Some(entry) = ticket_fragment_entry(&stand.slug, stripped) {
+        return entry;
+    }
+    if let Some(entry) = notes_deep_link(Some(&stand.slug), stripped) {
         return entry;
     }
     match PublicRoute::parse(stripped) {
@@ -932,6 +1031,7 @@ pub fn CustomerStandalone() -> Element {
     let entry = entry_for(&stand, raw_route(&stand));
     let nav_entry = matches!(&entry, Entry::Nav);
     let portal_entry = matches!(&entry, Entry::PortalHome(_));
+    let notes_entry = matches!(&entry, Entry::Notes(_));
     let boot_base = stand.base.clone();
     let boot_slug = stand.slug.clone();
     let boot_headers = stand.headers.clone();
@@ -983,6 +1083,8 @@ pub fn CustomerStandalone() -> Element {
     let customer_id = use_signal(|| None::<String>);
     let notes_text = use_signal(String::new);
     let notes_id = use_signal(|| None::<String>);
+    let notes_entry_memo = use_signal(|| None::<String>);
+    let notes_dismissed = use_signal(|| None::<String>);
     let doc_text = use_signal(String::new);
     let doc_id = use_signal(|| None::<String>);
     let ticket_text = use_signal(String::new);
@@ -1012,7 +1114,7 @@ pub fn CustomerStandalone() -> Element {
         let key = port_key_now.clone();
         move || key
     });
-    if (nav_entry || portal_entry) && matches!(&decided_value, Gate::SignInRequired) {
+    if (nav_entry || portal_entry || notes_entry) && matches!(&decided_value, Gate::SignInRequired) {
         return rsx! {
             div { class: "cus-root",
                 section { class: "cus-card", aria_label: "Customer sign in required",
@@ -1089,7 +1191,9 @@ pub fn CustomerStandalone() -> Element {
         route_memo.set((port_key_now.clone(), wanted_route, ports));
     }
     let mut seen_key = seen_key;
+    let mut notes_reset = false;
     if *seen_key.read() != port_key_now {
+        notes_reset = true;
         seen_key.set(port_key_now.clone());
         screen.set(Screen::Home);
         let mut cleared = customer_text;
@@ -1135,6 +1239,32 @@ pub fn CustomerStandalone() -> Element {
         let mut cleared = share_id;
         cleared.set(None);
     }
+    let deep_notes = match &entry {
+        Entry::Notes(id) => Some(id.clone()),
+        _ => None,
+    };
+    let mut notes_entry_memo = notes_entry_memo;
+    if let Some(id) = &deep_notes {
+        let want = format!("{port_key_now}\u{1f}{id}");
+        if notes_reset {
+            let mut restored_text = notes_text;
+            restored_text.set(id.clone());
+            let mut restored_id = notes_id;
+            restored_id.set(Some(id.clone()));
+        }
+        if notes_dismissed.read().as_deref() == Some(id.as_str()) {
+            if notes_entry_memo.read().as_deref() != Some(want.as_str()) {
+                notes_entry_memo.set(Some(want));
+            }
+        } else if notes_entry_memo.read().as_deref() != Some(want.as_str()) {
+            notes_entry_memo.set(Some(want));
+            screen.set(Screen::Notes);
+            let mut cleared_text = notes_text;
+            cleared_text.set(id.clone());
+            let mut cleared_id = notes_id;
+            cleared_id.set(Some(id.clone()));
+        }
+    }
     let raw_active = *screen.read();
     let active = if portal_only && !raw_active.portal_surface() {
         Screen::Home
@@ -1170,6 +1300,7 @@ pub fn CustomerStandalone() -> Element {
     let enroll_value = enroll_memo.read().clone().1;
     let home_portal_value = home_portal_memo.read().clone().1;
     let view = Port(port.clone());
+    let notes_stamp = view.0.scope_stamp();
     let body = match active {
         Screen::Home if portal_only => rsx! {
             section { class: "cus-card",
@@ -1208,7 +1339,7 @@ pub fn CustomerStandalone() -> Element {
         Screen::Notes => {
             if let Some(id) = &open_notes {
                 rsx! {
-                    div { key: "cus-notes-{id}",
+                    div { key: "cus-notes-{id}-{notes_stamp}",
                         NotesView { port: view.clone(), customer_id: id.clone() }
                     }
                 }
@@ -1401,7 +1532,7 @@ pub fn CustomerStandalone() -> Element {
                 }
             }
         }
-        Entry::Nav => rsx! {
+        Entry::Nav | Entry::Notes(_) => rsx! {
             nav { class: "cus-nav", aria_label: "Customer screens",
                 ul { class: "cus-nav-list",
                     for tab in tabs {
@@ -1411,7 +1542,18 @@ pub fn CustomerStandalone() -> Element {
                                 class: if tab == active { "cus-btn" } else { "cus-btn cus-btn-ghost" },
                                 type: "button",
                                 aria_pressed: if tab == active { "true" } else { "false" },
-                                onclick: move |_| screen.set(tab),
+                                onclick: move |_| {
+                                    if tab == Screen::Notes {
+                                        let mut dismissed = notes_dismissed;
+                                        dismissed.set(None);
+                                    } else if *screen.read() == Screen::Notes {
+                                        if let Some(open) = notes_id.read().clone() {
+                                            let mut dismissed = notes_dismissed;
+                                            dismissed.set(Some(open));
+                                        }
+                                    }
+                                    screen.set(tab);
+                                },
                                 "{tab.label()}"
                             }
                         }
@@ -1816,7 +1958,8 @@ mod screen_tests {
     use std::sync::{Arc, Mutex};
 
     use super::{
-        Entry, Gate, Screen, boot_key, entry_for, gate, lookup_ready, port_key, portal_headers,
+        Entry, Gate, Screen, boot_key, customer_entry_path, customer_notes_entry_path, entry_for,
+        gate, lookup_ready, port_key, portal_headers,
         portal_home_slug, portal_open, public_headers, route_ports, synthesized_form_route,
         token_ready,
     };
@@ -1863,6 +2006,111 @@ mod screen_tests {
         assert!(!token_ready("   "));
         assert!(!token_ready("token\n1"));
         assert!(!token_ready(&"x".repeat(8001)));
+    }
+
+    #[test]
+    fn legacy_customer_detail_deep_link_opens_notes() {
+        let stand = stand("acme");
+        for raw in [
+            "/holdings/acme/customers/c1",
+            "/holdings/acme/@record/customers/c1",
+            "/holdings/acme/branches/main/customers/c1",
+            "/holdings/acme/departments/sales/customers/c1",
+            "/holdings/acme/branches/main/departments/sales/customers/c1",
+            "/holdings/acme/branches/main/departments/sales/@record/customers/c1",
+            "/holdings/acme/customers/c1?section=history",
+            "/holdings/acme/customers/c1?section=history&cursor=opaque-1",
+            "/dom/holdings/acme/customers/c1",
+            "/blitz/holdings/acme/customers/c1",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Notes("c1".to_owned()),
+                "{raw}"
+            );
+            assert!(customer_entry_path(raw), "{raw}");
+            assert!(customer_notes_entry_path(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn legacy_customer_detail_deep_link_rejects_wrong_scope_and_injection() {
+        let stand = stand("acme");
+        for raw in [
+            "/holdings/other/customers/c1",
+            "/holdings/ACME/customers/c1",
+            "/holdings/acme/customers/c%2D1",
+            "/holdings/acme/customers/has space",
+            "/holdings/acme/customers/c1/",
+            "/holdings/acme/customers/c1/extra",
+            "/holdings/acme/customers/c1?section=history&section=history",
+            "/holdings/acme/customers/c1?section=summary",
+            "/holdings/acme/customers/c1?cursor=opaque-1",
+            "/holdings/acme/customers/c1?foo=bar",
+            "/holdings/acme/customers/c1?",
+            "/holdings/acme/customers/c1#notes",
+            "/holdings/acme/branches//customers/c1",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(&stand, Some("/holdings/acme/customers".to_owned())),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/holdings/acme/customers-sales/customers/directory/party-1/overview".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert!(!customer_notes_entry_path(
+            "/holdings/acme/customers-sales/customers/directory/party-1/overview"
+        ));
+    }
+
+    #[test]
+    fn notes_deep_link_preselects_once_per_scope_and_keeps_stamp_guard() {
+        let source = include_str!("customer.rs");
+        let preselect = source
+            .find("notes_entry_memo.read().as_deref() != Some(want.as_str())")
+            .expect("notes entry preselect");
+        let reset = source
+            .find("let deep_notes = match &entry")
+            .expect("deep notes read");
+        assert!(reset < preselect);
+        assert!(source.contains("screen.set(Screen::Notes)"));
+        assert!(source.contains("Entry::Nav | Entry::Notes(_)"));
+        assert!(source.contains("cus-notes-{id}-{notes_stamp}"));
+        assert!(source.contains("let notes_stamp = view.0.scope_stamp();"));
+    }
+
+    #[test]
+    fn notes_deep_link_manual_nav_sticks_across_scope_round_trip() {
+        let source = include_str!("customer.rs");
+        assert!(source.contains("let notes_dismissed = use_signal(|| None::<String>);"));
+        assert!(source.contains("if tab == Screen::Notes"));
+        assert!(source.contains("*screen.read() == Screen::Notes"));
+        assert!(source.contains("dismissed.set(Some(open))"));
+        assert!(source.contains("dismissed.set(None)"));
+        let dismissed_gate = source
+            .find("notes_dismissed.read().as_deref() == Some(id.as_str())")
+            .expect("dismissed gate");
+        let preselect = source
+            .find("notes_entry_memo.read().as_deref() != Some(want.as_str())")
+            .expect("notes entry preselect");
+        assert!(dismissed_gate < preselect);
+        let reset_flag = source
+            .find("notes_reset = true;")
+            .expect("scope reset flag");
+        let restore = source
+            .find("restored_id.set(Some(id.clone()))")
+            .expect("selection restore");
+        assert!(reset_flag < restore && restore < preselect);
     }
 
     #[test]
