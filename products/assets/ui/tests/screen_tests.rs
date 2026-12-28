@@ -16,7 +16,8 @@ use erpx_assets_product_ui::port::{
     FinancialRateRequest, FinancialRecognizeRequest, Fut, HttpAssetsPort, IssuePartRequest,
     LIST_PAGE_SIZE, LinkFinanceRequest, LinkedFinance, LotAllocation, MaintenanceReference,
     NodeOption, PeriodOption, PersonOption, PlaceRequest, Plan, PlanChangeRequest, PlanDetailView,
-    PlanPage, RateOption, RetireRequest, RevisePlanRequest, ScheduleRequest, SpareLotOption,
+    PlanPage, RateOption, RetireOutcome, RetireRequest, RevisePlanRequest, ScheduleRequest,
+    SpareLotOption,
     SpareStockOption, Work, WorkAssetOption, WorkChangeRequest, WorkDetail, WorkDetailView,
     WorkPage, WorkWorkspaceView, page_items,
 };
@@ -51,7 +52,9 @@ use erpx_assets_product_ui::screens::{
     register_prompt_trusted,
     register_prompt_visible,
     retire_blocker,
-    retire_input_error, retire_key, retire_renewable, retry_after_reject, retryable, revise_blocker,
+    retire_input_error, retire_key, retire_reload_required, retire_renewable, retire_submit,
+    retire_submit_blocked, retirement_readback_confirmed, RETIRE_RELOAD_TEXT,
+    retry_after_reject, retryable, revise_blocker,
     same_create_financial, same_create_plan, same_create_work, same_financial_intent,
     same_financial_setup_intent, same_plan_intent, same_revise_plan, same_work_intent,
     schedule_input_error, scheduled_label, scheduled_text, selected_asset_detail,
@@ -2282,6 +2285,34 @@ fn retirement_review_blockers_enforce_independent_reviewer() {
     );
     view.asset.state = "retirement_pending".to_owned();
     view.retire_requester = "u2".to_owned();
+    assert!(
+        approve_blocker(&view)
+            .expect("disposal required")
+            .contains("post the linked asset disposal")
+    );
+    view.finance_asset_id = "fin1".to_owned();
+    view.linked_finance = Some(sample_linked_finance());
+    assert!(
+        approve_blocker(&view)
+            .expect("disposal not posted")
+            .contains("post the linked asset disposal")
+    );
+    view.linked_finance.as_mut().expect("linked finance").status = "retired".to_owned();
+    assert_eq!(approve_blocker(&view), None);
+    view.linked_finance
+        .as_mut()
+        .expect("linked finance")
+        .activation_journal_id = None;
+    assert!(
+        approve_blocker(&view)
+            .expect("unrecognized retired finance asset")
+            .contains("post the linked asset disposal")
+    );
+    view.linked_finance = None;
+    assert_eq!(approve_blocker(&view), None);
+    view.asset.cost_minor = 0;
+    view.linked_finance = None;
+    view.finance_asset_id = String::new();
     assert_eq!(approve_blocker(&view), None);
     assert!(
         retire_blocker(&view)
@@ -2310,6 +2341,218 @@ fn retirement_review_blockers_enforce_independent_reviewer() {
             .expect("unknown reviewer")
             .contains("confirm the current reviewer")
     );
+}
+
+#[test]
+fn retirement_readback_confirms_persisted_request_and_approval() {
+    fn event(version: i64, action: &str, actor: &str, reason: &str) -> AssetEvent {
+        AssetEvent {
+            id: format!("ev{version}"),
+            asset_id: "ast1".to_owned(),
+            version,
+            action: action.to_owned(),
+            actor_id: actor.to_owned(),
+            reason: reason.to_owned(),
+            condition: "good".to_owned(),
+            lifecycle_status: if action == "retire-approve" {
+                "retired".to_owned()
+            } else {
+                "retirement_pending".to_owned()
+            },
+            placement: Some("Bangkok bay 1".to_owned()),
+            custodian_id: Some("u1".to_owned()),
+            created_at: 1_735_689_600_000,
+        }
+    }
+    let mut view = sample_detail();
+    view.asset.state = "retirement_pending".to_owned();
+    view.version = 4;
+    view.retire_requester = "u9".to_owned();
+    view.history = vec![event(4, "retire-request", "u9", "End of life")];
+    let requested = RetireOutcome {
+        id: "ast1".to_owned(),
+        version: 4,
+        status: "retirement_pending".to_owned(),
+    };
+    assert!(retirement_readback_confirmed(&view, &requested, false));
+    assert!(!retirement_readback_confirmed(&view, &requested, true));
+    view.version = 5;
+    assert!(!retirement_readback_confirmed(&view, &requested, false));
+    view.version = 4;
+    view.history = vec![event(4, "retire-request", "u2", "End of life")];
+    assert!(!retirement_readback_confirmed(&view, &requested, false));
+    view.retire_requester = "u2".to_owned();
+    assert!(retirement_readback_confirmed(&view, &requested, false));
+    view.retire_requester = "u9".to_owned();
+    view.actor_id = "u7".to_owned();
+    assert!(view.asset.cost_minor > 0);
+    assert!(
+        approve_blocker(&view)
+            .expect("disposal required")
+            .contains("post the linked asset disposal")
+    );
+    view.finance_asset_id = "fin1".to_owned();
+    view.linked_finance = Some(sample_linked_finance());
+    assert!(
+        approve_blocker(&view)
+            .expect("disposal not posted")
+            .contains("post the linked asset disposal")
+    );
+    view.linked_finance
+        .as_mut()
+        .expect("linked finance")
+        .status = "retired".to_owned();
+    assert_eq!(approve_blocker(&view), None);
+    view.asset.state = "retired".to_owned();
+    view.version = 5;
+    view.asset.placement = String::new();
+    view.custodian_id = String::new();
+    view.history = vec![
+        event(4, "retire-request", "u9", "End of life"),
+        event(5, "retire-approve", "u7", "Reviewed and approved"),
+    ];
+    let approved = RetireOutcome {
+        id: "ast1".to_owned(),
+        version: 5,
+        status: "retired".to_owned(),
+    };
+    assert!(retirement_readback_confirmed(&view, &approved, true));
+    view.asset.placement = "Bangkok bay 1".to_owned();
+    assert!(!retirement_readback_confirmed(&view, &approved, true));
+    view.asset.placement = String::new();
+    view.history[1].actor_id = "u9".to_owned();
+    assert!(!retirement_readback_confirmed(&view, &approved, true));
+}
+
+#[derive(Clone)]
+struct RetireRec {
+    log: Arc<Mutex<Vec<String>>>,
+    detail: String,
+    post_down: bool,
+}
+
+impl RetireRec {
+    fn posts(&self) -> usize {
+        self.log
+            .lock()
+            .expect("retire log lock")
+            .iter()
+            .filter(|call| call.as_str() == "POST")
+            .count()
+    }
+}
+
+impl Transport for RetireRec {
+    fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.log
+            .lock()
+            .expect("retire log lock")
+            .push("GET".to_owned());
+        Ok(TransportResponse {
+            status: 200,
+            body: self.detail.clone(),
+        })
+    }
+
+    fn post(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.log
+            .lock()
+            .expect("retire log lock")
+            .push("POST".to_owned());
+        if self.post_down {
+            return Err("connection refused".to_owned());
+        }
+        Ok(TransportResponse {
+            status: 200,
+            body: r#"{"data":{"id":"ast1","version":4,"status":"retirement_pending"},"context":{}}"#
+                .to_owned(),
+        })
+    }
+
+    fn patch(
+        &self,
+        _url: &str,
+        _headers: &[(String, String)],
+        _body: &str,
+    ) -> Result<TransportResponse, String> {
+        Err("patch is not used by retirement recovery".to_owned())
+    }
+}
+
+fn retire_http(transport: RetireRec) -> HttpAssetsPort<RetireRec> {
+    HttpAssetsPort::new(
+        "http://127.0.0.1:4100",
+        "acme",
+        vec![("host".to_owned(), "acme.jesadakorn.com".to_owned())],
+        transport,
+    )
+    .with_context(ctx())
+}
+
+#[test]
+fn retire_readback_mismatch_forces_reload_without_second_post() {
+    let rec = RetireRec {
+        log: Arc::new(Mutex::new(Vec::new())),
+        detail: chained_detail_body(
+            3,
+            "good",
+            "in_service",
+            Some("Bangkok bay 1"),
+            Some("u1"),
+            "[]",
+        ),
+        post_down: false,
+    };
+    let port = retire_http(rec.clone());
+    let error = run(retire_submit(&port, "ast1", &retire_req(), false))
+        .expect_err("readback mismatch after committed post");
+    assert_eq!(
+        error,
+        AssetsError::Unavailable("asset retirement readback mismatch".to_owned())
+    );
+    assert_eq!(rec.posts(), 1);
+    assert!(retire_reload_required(&error));
+    assert!(retire_submit_blocked(Some(&error)));
+    assert!(!retire_reload_required(&AssetsError::Conflict(
+        "changed".to_owned()
+    )));
+    assert!(!retire_submit_blocked(None));
+    assert!(RETIRE_RELOAD_TEXT.contains("may already have been recorded"));
+    assert!(RETIRE_RELOAD_TEXT.contains("Reload the record"));
+    assert!(!RETIRE_RELOAD_TEXT.to_lowercase().contains("failed"));
+    assert_eq!(rec.posts(), 1);
+}
+
+#[test]
+fn retire_ambiguous_post_failure_forces_reload_without_second_post() {
+    let rec = RetireRec {
+        log: Arc::new(Mutex::new(Vec::new())),
+        detail: chained_detail_body(
+            3,
+            "good",
+            "in_service",
+            Some("Bangkok bay 1"),
+            Some("u1"),
+            "[]",
+        ),
+        post_down: true,
+    };
+    let port = retire_http(rec.clone());
+    let error = run(retire_submit(&port, "ast1", &retire_req(), false))
+        .expect_err("ambiguous post outcome");
+    assert_eq!(
+        error,
+        AssetsError::Unavailable("connection refused".to_owned())
+    );
+    assert_eq!(rec.posts(), 1);
+    assert!(retire_reload_required(&error));
+    assert!(retire_submit_blocked(Some(&error)));
+    assert_eq!(rec.posts(), 1);
 }
 
 #[test]

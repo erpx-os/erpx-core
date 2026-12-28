@@ -19,7 +19,8 @@ use crate::port::{
     FinancialPeriodRequest, FinancialPrepareOutcome, FinancialPrerequisites, FinancialRateRequest,
     FinancialRecognizeOutcome, FinancialRecognizeRequest, IssuePartRequest, LIST_PAGE_SIZE,
     LinkFinanceRequest, LotAllocation, MaintenanceReference, NodeOption, Occurrence, PeriodOption,
-    PlaceRequest, Plan, PlanChangeRequest, PlanDetailView, PlanPage, RateOption, RetireRequest,
+    PlaceRequest, Plan, PlanChangeRequest, PlanDetailView, PlanPage, RateOption, RetireOutcome,
+    RetireRequest,
     RevisePlanRequest, ScheduleRequest, SpareLotOption, SpareStockOption, Work, WorkAssetOption,
     WORK_DOCS, WorkChangeRequest, WorkDetailView, WorkEvent, WorkJournalView, WorkOutcome,
     WorkPage,
@@ -1146,6 +1147,80 @@ pub fn retire_stale_blocker(
         ));
     }
     None
+}
+
+pub fn retirement_readback_confirmed(
+    view: &AssetDetailView,
+    done: &RetireOutcome,
+    approve: bool,
+) -> bool {
+    let expected_status = if approve { "retired" } else { "retirement_pending" };
+    let expected_action = if approve {
+        "retire-approve"
+    } else {
+        "retire-request"
+    };
+    if view.asset.id != done.id
+        || view.version != done.version
+        || view.asset.state != expected_status
+        || done.status != expected_status
+        || view.retire_requester.trim().is_empty()
+    {
+        return false;
+    }
+    if approve
+        && (!view.custodian_id.trim().is_empty() || !view.asset.placement.trim().is_empty())
+    {
+        return false;
+    }
+    let Some(event) = view
+        .history
+        .iter()
+        .rev()
+        .find(|event| event.version == done.version)
+    else {
+        return false;
+    };
+    event.action == expected_action
+        && event.asset_id == done.id
+        && event.lifecycle_status == expected_status
+        && !event.actor_id.trim().is_empty()
+        && !event.reason.trim().is_empty()
+        && if approve {
+            event.actor_id != view.retire_requester
+        } else {
+            event.actor_id == view.retire_requester
+        }
+}
+
+pub const RETIRE_RELOAD_TEXT: &str = "This retirement change may already have been recorded. Reload the record to check the current detail before trying again.";
+
+pub fn retire_reload_required(error: &AssetsError) -> bool {
+    !retry_after_reject(error)
+}
+
+pub fn retire_submit_blocked(error: Option<&AssetsError>) -> bool {
+    error.is_some_and(retire_reload_required)
+}
+
+pub async fn retire_submit(
+    port: &dyn AssetsPort,
+    id: &str,
+    request: &RetireRequest,
+    approve: bool,
+) -> Result<RetireOutcome, AssetsError> {
+    let done = if approve {
+        port.approve_retirement(id, request).await?
+    } else {
+        port.request_retirement(id, request).await?
+    };
+    let readback = port.get_asset_detail(id).await?;
+    match readback {
+        Some(view) if retirement_readback_confirmed(&view, &done, approve) => Ok(done),
+        _ => Err(AssetsError::Unavailable(
+            "asset retirement readback mismatch".into(),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -3792,13 +3867,9 @@ fn RetireCustody(
         let submit_id = submit_id.clone();
         async move {
             match intent.read().clone() {
-                Some(request) => {
-                    if approve {
-                        p.approve_retirement(&submit_id, &request).await.map(Some)
-                    } else {
-                        p.request_retirement(&submit_id, &request).await.map(Some)
-                    }
-                }
+                Some(request) => retire_submit(&*p, &submit_id, &request, approve)
+                    .await
+                    .map(Some),
                 None => Ok(None),
             }
         }
@@ -3912,6 +3983,20 @@ fn RetireCustody(
     } else {
         None
     };
+    if retire_submit_blocked(submit_error.as_ref()) {
+        return rsx! {
+            div { class: "ast-assign", aria_label: "{title}",
+                h3 { class: "ast-h3", "{title}" }
+                p { class: "ast-muted", role: "status", "{RETIRE_RELOAD_TEXT}" }
+                button {
+                    class: "ast-btn ast-btn-ghost",
+                    type: "button",
+                    onclick: move |_| reload_done.call(()),
+                    "Reload record"
+                }
+            }
+        };
+    }
     if let Some(message) = &stale_blocker {
         let reload_receipt = receipt.is_some();
         return rsx! {
@@ -3950,7 +4035,7 @@ fn RetireCustody(
             if let Some(done) = &receipt {
                 div { class: "ast-done", role: "status",
                     p { class: "ast-empty-title", if approve { "Retirement approved" } else { "Retirement requested" } }
-                    p { class: "ast-muted", "Asset {done.id} is now version {done.version} ({done.status}). Reload to review the updated record." }
+                    p { class: "ast-muted", "Asset {done.id} is now version {done.version} ({done.status}) after the record was read back. Reload to review the current detail." }
                     button {
                         class: "ast-btn ast-btn-ghost",
                         type: "button",
