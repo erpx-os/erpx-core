@@ -7507,6 +7507,18 @@ fn link_id_ok(id: &str) -> bool {
         && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
 }
 
+pub fn customer_timeline_href(slug: &str, customer_id: &str) -> Option<String> {
+    let segment_ok = |value: &str| {
+        link_id_ok(value) && !value.contains(['/', '?', '#', ':'])
+    };
+    if !segment_ok(slug) || !segment_ok(customer_id) {
+        return None;
+    }
+    Some(format!(
+        "/holdings/{slug}/customers-sales/customers/directory/{customer_id}/history"
+    ))
+}
+
 pub fn record_link_of(href: &str, slug: &str) -> Option<RecordLink> {
     if slug.is_empty() {
         return None;
@@ -10321,6 +10333,7 @@ pub struct OrderHandlers {
 
 #[allow(clippy::too_many_arguments)]
 fn order_view(
+    holding_slug: &str,
     source: View<OrderCreateSource>,
     roster: View<DispatchRoster>,
     ticket_pick: &str,
@@ -10440,6 +10453,11 @@ fn order_view(
                                             for row in agreements.clone() {
                                                 option { key: "{row.id}", value: "{row.id}", "{row.title} · {row.customer_name}" }
                                             }
+                                        }
+                                    }
+                                    if let Some(href) = customer_timeline_href(holding_slug, &agreement_row.customer_id) {
+                                        p { class: "svc-muted",
+                                            a { href: "{href}", "Customer timeline" }
                                         }
                                     }
                                     if let Some(asset_code) = &agreement_row.asset_code {
@@ -10820,9 +10838,9 @@ fn order_create_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Elemen
         Some(Err(error)) => (false, None, Some(error.clone())),
         None => (order_draft.read().is_some() && created_pending, None, None),
     };
-    let _ = holding_slug;
     rsx! {
         {order_view(
+            &holding_slug,
             source_view,
             roster_view,
             &ticket_now,
@@ -10867,6 +10885,7 @@ pub struct AgreementHandlers {
 
 #[allow(clippy::too_many_arguments)]
 fn agreement_view(
+    holding_slug: &str,
     workspace: View<AgreementWorkspace>,
     branch: &str,
     department: &str,
@@ -10901,6 +10920,10 @@ fn agreement_view(
                     for agreement in current.agreements.clone() {
                         p { key: "{agreement.id}", class: "svc-muted",
                             "{agreement.title} · {agreement.status} · {agreement.customer_name} · {agreement.start_date} to {agreement.end_date} · {minor_label(agreement.visit_rate_minor)} {agreement.currency}"
+                            if let Some(href) = customer_timeline_href(holding_slug, &agreement.customer_id) {
+                                " · "
+                                a { href: "{href}", "Customer timeline" }
+                            }
                         }
                     }
                 }
@@ -11628,9 +11651,9 @@ fn agreement_body(port: Arc<dyn ServicePort>, holding_slug: String) -> Element {
     let create_error = if workspace_stale { None } else { create_error };
     let saved_review = if workspace_stale { None } else { saved_review };
     let review_error = if workspace_stale { None } else { review_error };
-    let _ = holding_slug;
     rsx! {
         {agreement_view(
+            &holding_slug,
             workspace_view,
             &branch_now,
             &department_now,
@@ -20804,6 +20827,24 @@ mod tests {
             record_link_of("/holdings/acme/services/field-service/job1", ""),
             None
         );
+    }
+
+    #[test]
+    fn customer_timeline_href_links_only_scoped_customer_ids() {
+        assert_eq!(
+            customer_timeline_href("acme", "party1").as_deref(),
+            Some("/holdings/acme/customers-sales/customers/directory/party1/history")
+        );
+        for bad in ["", " party1", "party1 ", "a/b", "a?b", "a#b", "a:b", ".", ".."] {
+            assert_eq!(customer_timeline_href("acme", bad), None, "{bad:?}");
+        }
+        for bad_slug in ["", " acme", "a/b", "a?b"] {
+            assert_eq!(
+                customer_timeline_href(bad_slug, "party1"),
+                None,
+                "{bad_slug:?}"
+            );
+        }
     }
 
     #[test]

@@ -1,4 +1,6 @@
-use crate::adapters::native_read_sql::{PlanClass, PlanStatement, plan_statement};
+use crate::adapters::native_read_sql::{
+    MAINTENANCE_RD_WORK_HISTORY, PlanClass, PlanStatement, plan_statement,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -439,6 +441,39 @@ pub fn scope_plan_values(
     Ok(scoped)
 }
 
+fn history_work_id<'a>(values: &'a [Value]) -> Result<&'a str, BusinessError> {
+    values
+        .first()
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(invalid)
+}
+
+async fn history_in_scope(
+    connection: &mut PgConnection,
+    access: &MaintenancePlanAccess,
+    work_id: &str,
+) -> Result<bool, BusinessError> {
+    let branch_id = access
+        .branch_id
+        .as_ref()
+        .map(|value| value.as_str().to_owned());
+    let department_id = access
+        .department_id
+        .as_ref()
+        .map(|value| value.as_str().to_owned());
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM maintenance_work_orders WHERE id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) AND ($4::text IS NULL OR department_id=$4))",
+    )
+    .bind(work_id)
+    .bind(access.company_id.as_str())
+    .bind(branch_id)
+    .bind(department_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|_| unavailable())
+}
+
 pub async fn execute_plan_statement_scoped(
     connection: &mut PgConnection,
     access: &MaintenancePlanAccess,
@@ -446,6 +481,13 @@ pub async fn execute_plan_statement_scoped(
     values: &[Value],
 ) -> Result<Value, BusinessError> {
     require_plan_access(access, statement)?;
+    if statement.kind == MAINTENANCE_RD_WORK_HISTORY {
+        let work_id = history_work_id(values)?;
+        if !history_in_scope(connection, access, work_id).await? {
+            return Ok(serde_json::json!({"rows": []}));
+        }
+        return execute_plan_statement(connection, statement, values).await;
+    }
     let values = scope_plan_values(statement, access, values)?;
     execute_plan_statement(connection, statement, &values).await
 }
@@ -467,6 +509,31 @@ impl PgMaintenancePlanExecutor {
     ) -> Result<Value, BusinessError> {
         let statement = resolve_plan(kind, values)?;
         require_plan_access(access, statement)?;
+        if statement.kind == MAINTENANCE_RD_WORK_HISTORY {
+            let work_id = history_work_id(values)?.to_owned();
+            let access = access.clone();
+            let values = values.to_vec();
+            let unit = PgUnitOfWork::new(self.pool.clone());
+            return unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let values = values.clone();
+                    let access = access.clone();
+                    let work_id = work_id.clone();
+                    Box::pin(async move {
+                        if !history_in_scope(connection, &access, &work_id)
+                            .await
+                            .map_err(PgTransactionError::Business)?
+                        {
+                            return Ok(serde_json::json!({"rows": []}));
+                        }
+                        execute_plan_statement(connection, statement, &values)
+                            .await
+                            .map_err(PgTransactionError::Business)
+                    })
+                })
+                .await
+                .map_err(persistence);
+        }
         let values = scope_plan_values(statement, access, values)?;
         let unit = PgUnitOfWork::new(self.pool.clone());
         unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
@@ -568,6 +635,16 @@ mod tests {
         let statement = resolve_plan("maintenance_rd_work_history", &[json!([1, 2])]).unwrap();
         assert_eq!(statement.class, PlanClass::Read);
         assert!(bind_values(&[json!([1, 2])]).is_err());
+    }
+
+    #[test]
+    fn history_work_id_requires_nonempty_first_string() {
+        assert_eq!(history_work_id(&[json!("work-1")]).unwrap(), "work-1");
+        assert!(history_work_id(&[]).is_err());
+        assert!(history_work_id(&[Value::Null]).is_err());
+        assert!(history_work_id(&[json!("")]).is_err());
+        assert!(history_work_id(&[json!(42)]).is_err());
+        assert!(history_work_id(&[json!(["work-1"])]).is_err());
     }
 
     #[test]
@@ -858,7 +935,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "MAINTENANCE_PLAN_TRANSACTION_REQUIRED");
         let mut tx = connection.begin().await.unwrap();
-        sqlx::query("CREATE TEMP TABLE maintenance_work_orders(id text,company_id text,version bigint,updated_at bigint)")
+        sqlx::query("CREATE TEMP TABLE maintenance_work_orders(id text,company_id text,branch_id text,department_id text,version bigint,updated_at bigint)")
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -882,7 +959,7 @@ mod tests {
             .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO maintenance_work_events(id,work_order_id,version,action)VALUES('event-2','work-1',2,'schedule'),('event-1','work-1',1,'create')")
+        sqlx::query("INSERT INTO maintenance_work_events(id,work_order_id,version,action)VALUES('event-2','work-1',2,'schedule'),('event-1','work-1',1,'create'),('event-3','work-2',1,'create')")
             .execute(&mut *tx)
             .await
             .unwrap();
@@ -928,6 +1005,62 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["action"], json!("create"));
         assert_eq!(rows[1]["action"], json!("schedule"));
+        let out_of_scope = execute_plan_statement_scoped(
+            &mut *tx,
+            &access(),
+            history,
+            &[json!("work-1")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(out_of_scope, json!({"rows": []}));
+        sqlx::query("UPDATE maintenance_work_orders SET branch_id='branch-1',department_id='dept-1' WHERE id IN ('work-1','work-2')")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let in_scope = execute_plan_statement_scoped(
+            &mut *tx,
+            &access(),
+            history,
+            &[json!("work-1")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(in_scope["rows"].as_array().unwrap().len(), 2);
+        let foreign_rows = execute_plan_statement(&mut *tx, history, &[json!("work-2")])
+            .await
+            .unwrap();
+        assert_eq!(foreign_rows["rows"].as_array().unwrap().len(), 1);
+        let foreign = execute_plan_statement_scoped(
+            &mut *tx,
+            &access(),
+            history,
+            &[json!("work-2")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(foreign, json!({"rows": []}));
+        let mut unscoped = access();
+        unscoped.branch_id = None;
+        unscoped.department_id = None;
+        let unscoped_rows = execute_plan_statement_scoped(
+            &mut *tx,
+            &unscoped,
+            history,
+            &[json!("work-1")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unscoped_rows["rows"].as_array().unwrap().len(), 2);
+        let unscoped_foreign = execute_plan_statement_scoped(
+            &mut *tx,
+            &unscoped,
+            history,
+            &[json!("work-2")],
+        )
+        .await
+        .unwrap();
+        assert_eq!(unscoped_foreign, json!({"rows": []}));
         assert!(execute_plan_statement(&mut *tx, lock, &[]).await.is_ok());
         tx.rollback().await.unwrap();
     }
