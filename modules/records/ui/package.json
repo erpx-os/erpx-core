@@ -139,7 +139,6 @@
   },
   "dependencies": {
     "@erpx/agent-ui": "workspace:*",
-    "@erpx/assets-ui": "workspace:*",
     "@erpx/benefits-ui": "workspace:*",
     "@erpx/billing-ui": "workspace:*",
     "@erpx/brand-ui": "workspace:*",
@@ -153,7 +152,6 @@
     "@erpx/identity-access-ui": "workspace:*",
     "@erpx/inventory-ui": "workspace:*",
     "@erpx/legal-ui": "workspace:*",
-    "@erpx/maintenance-ui": "workspace:*",
     "@erpx/manufacturing-ui": "workspace:*",
     "@erpx/marketing-ui": "workspace:*",
     "@erpx/operations-ui": "workspace:*",
