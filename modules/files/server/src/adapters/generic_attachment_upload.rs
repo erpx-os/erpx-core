@@ -23,7 +23,7 @@
 use crate::adapters::attachment_http::{
     AttachmentCommandHttpWithdrawRequest, AttachmentReadHttpBackend, AttachmentReadHttpFuture,
     AttachmentReadHttpListRequest, AttachmentReadHttpReply, AttachmentReadHttpStatusRequest,
-    AttachmentUploadHttpRequest,
+    AttachmentSetUploadHttpRequest, AttachmentUploadHttpRequest,
 };
 use crate::adapters::upload_peel_off::{UploadPeelOff, classify_upload_peel_off};
 use crate::application::attachment_upload::{
@@ -56,6 +56,13 @@ fn upload_missing() -> BusinessError {
         FailureKind::NotFound,
         "UPLOAD_NOT_FOUND",
         "Upload intent not found or expired.",
+    )
+}
+fn set_upload_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "ATTACHMENT_UPLOAD_NOT_FOUND",
+        "Upload intent not found.",
     )
 }
 fn reservation_changed() -> BusinessError {
@@ -583,6 +590,7 @@ async fn complete_bare_in_unit(
     actor: &GenericUploadActor,
     environment: &GenericUploadEnvironment,
     upload_id: &str,
+    expected_set_id: Option<&str>,
     content_type: Option<&str>,
     content_length: Option<&str>,
     bytes: &[u8],
@@ -613,6 +621,9 @@ async fn complete_bare_in_unit(
     let purpose_key: String = row.try_get("purpose_key")?;
     let expected_target_version: i64 = row.try_get("expected_target_version")?;
     let compatibility_adapter: bool = row.try_get("compatibility_adapter")?;
+    if expected_set_id.is_some_and(|expected| expected != attachment_set_id) {
+        return Err(set_upload_not_found().into());
+    }
     upload_contract::require_media_match(&media_type, content_type)
         .map_err(PgTransactionError::Business)?;
     if compatibility_adapter {
@@ -723,6 +734,74 @@ impl AttachmentReadHttpBackend for GenericUploadHttpBackend {
                             &actor,
                             &environment,
                             &upload_id,
+                            None,
+                            content_type.as_deref(),
+                            content_length.as_deref(),
+                            &bytes,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(business)?;
+            match outcome {
+                CompleteGenericUploadOutcome::NonCompatibility(data)
+                | CompleteGenericUploadOutcome::CompatibilityStage(data) => {
+                    Ok(AttachmentReadHttpReply {
+                        data,
+                        context: serde_json::json!({"holdingSlug": holding_slug}),
+                    })
+                }
+                CompleteGenericUploadOutcome::CompatibilityBind { .. } => Err(stage_pending()),
+            }
+        })
+    }
+    fn complete_set_upload<'a>(
+        &'a self,
+        request: AttachmentSetUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        let host = request.host;
+        let headers = request.headers;
+        let holding_slug_ref = request.holding_slug;
+        let holding_slug = request.holding_slug.to_owned();
+        let set_id = request.set_id.to_owned();
+        let upload_id = request.upload_id.to_owned();
+        let content_type = request.content_type.map(str::to_owned);
+        let content_length = request.content_length.map(str::to_owned);
+        let bytes = request.bytes.to_vec();
+        Box::pin(async move {
+            let facts = self.context.resolve(host, holding_slug_ref, headers).await?;
+            upload_contract::require_intake_open(facts.environment.v2_read_only)?;
+            let actor = facts.actor;
+            let environment = facts.environment;
+            let authority = self.authority.clone();
+            let writer = self.writer.clone();
+            let scanner = self.scanner.clone();
+            let now = (self.now)();
+            let unit = PgUnitOfWork::new(self.pool.clone());
+            let outcome = unit
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let authority = authority.clone();
+                    let writer = writer.clone();
+                    let scanner = scanner.clone();
+                    let actor = actor.clone();
+                    let environment = environment;
+                    let upload_id = upload_id.clone();
+                    let set_id = set_id.clone();
+                    let content_type = content_type.clone();
+                    let content_length = content_length.clone();
+                    let bytes = bytes.clone();
+                    Box::pin(async move {
+                        complete_bare_in_unit(
+                            connection,
+                            authority.as_ref(),
+                            writer.as_ref(),
+                            scanner.as_ref(),
+                            &actor,
+                            &environment,
+                            &upload_id,
+                            Some(&set_id),
                             content_type.as_deref(),
                             content_length.as_deref(),
                             &bytes,

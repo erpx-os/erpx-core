@@ -26,7 +26,7 @@ use erpx_files_server::public::attachment_content::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::{
-    attachment_http::{AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest, AttachmentContentHttpReply, AttachmentUploadHttpRequest, PmsRecordBindHttpError, PmsRecordBindHttpRequest, content_http_reply},
+    attachment_http::{AttachmentContentHttpByAttachmentRequest, AttachmentContentHttpByLinkRequest, AttachmentContentHttpReply, AttachmentSetUploadHttpRequest, AttachmentUploadHttpRequest, PmsRecordBindHttpError, PmsRecordBindHttpRequest, content_http_reply},
     canonical_original::LocalOriginalStore,
     project_attachment::{ProjectAttachmentContentVariant, project_attachment_link_target_id},
 };
@@ -4878,6 +4878,37 @@ impl AttachmentReadHttpBackend for GenericUploadMountBackend {
     ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
         Box::pin(async move {
             let reply = <GenericUploadHttpBackend as AttachmentReadHttpBackend>::complete_generic_upload(&self.inner, request).await?;
+            if let Some(source) = reply
+                .data
+                .get("sourceId")
+                .and_then(|value| value.as_str())
+                .map(str::to_owned)
+            {
+                let scanner = self.scanner.clone();
+                let unit = PgUnitOfWork::new(self.pool.clone());
+                let _ = unit
+                    .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                        let scanner = scanner.clone();
+                        let source = source.clone();
+                        Box::pin(async move {
+                            scanner
+                                .scan_now(connection, &source)
+                                .await
+                                .map_err(PgTransactionError::from)
+                        })
+                    })
+                    .await;
+            }
+            Ok(reply)
+        })
+    }
+
+    fn complete_set_upload<'a>(
+        &'a self,
+        request: AttachmentSetUploadHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            let reply = <GenericUploadHttpBackend as AttachmentReadHttpBackend>::complete_set_upload(&self.inner, request).await?;
             if let Some(source) = reply
                 .data
                 .get("sourceId")

@@ -781,6 +781,153 @@ pub struct StaffReceipt {
     pub version: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskEvidenceLink {
+    pub id: String,
+    pub source_id: Option<String>,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Option<i64>,
+    pub source_state: Option<String>,
+    pub link_state: String,
+    pub caption: Option<String>,
+    pub preview_available: bool,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub bound_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskEvidenceSet {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub component_kind: String,
+    pub component_ref: Option<String>,
+    pub purpose_key: String,
+    pub expected_target_version: i64,
+    pub policy_version: i64,
+    pub classification: String,
+    pub required_count: i64,
+    pub max_files: i64,
+    pub state: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub links: Vec<TaskEvidenceLink>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskEvidenceReserve {
+    pub upload_id: String,
+    pub link_id: String,
+    pub upload_url: String,
+    pub expires_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskEvidenceUpload {
+    pub set_id: String,
+    pub upload_id: String,
+    pub link_id: String,
+    pub media_type: String,
+    pub bytes: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskEvidenceReceipt {
+    pub upload_id: String,
+    pub link_id: String,
+    pub set_id: String,
+    pub source_id: String,
+    pub state: String,
+    pub status: String,
+}
+
+pub const TASK_EVIDENCE_MAX_BYTES: i64 = 10 * 1024 * 1024;
+
+pub const TASK_EVIDENCE_MEDIA_TYPES: [&str; 7] = [
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+    "application/pdf",
+    "text/csv",
+];
+
+pub trait BytesTransport: Send + Sync {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String>;
+}
+
+pub struct AuthorizedBytesTransport<F>
+where
+    F: Fn(&str, &[(String, String)], &[u8]) -> Result<TransportResponse, String> + Send + Sync,
+{
+    send: F,
+}
+
+impl<F> AuthorizedBytesTransport<F>
+where
+    F: Fn(&str, &[(String, String)], &[u8]) -> Result<TransportResponse, String> + Send + Sync,
+{
+    pub fn new(send: F) -> Self {
+        Self { send }
+    }
+}
+
+impl<F> BytesTransport for AuthorizedBytesTransport<F>
+where
+    F: Fn(&str, &[(String, String)], &[u8]) -> Result<TransportResponse, String> + Send + Sync,
+{
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        (self.send)(url, headers, body)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BytesTransport for erpx_client::Browser {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<TransportResponse, String> {
+        let xhr = web_sys::XmlHttpRequest::new().map_err(evidence_xhr_text)?;
+        xhr.open_with_async("PUT", url, false).map_err(evidence_xhr_text)?;
+        xhr.set_with_credentials(true);
+        for (name, value) in headers {
+            if !name.eq_ignore_ascii_case("cookie") {
+                xhr.set_request_header(name, value).map_err(evidence_xhr_text)?;
+            }
+        }
+        let array = web_sys::js_sys::Uint8Array::new_with_length(body.len() as u32);
+        array.copy_from(body);
+        xhr.send_with_opt_js_u8_array(Some(&array))
+            .map_err(evidence_xhr_text)?;
+        Ok(TransportResponse {
+            status: xhr.status().map_err(evidence_xhr_text)?,
+            body: xhr.response_text().map_err(evidence_xhr_text)?.unwrap_or_default(),
+        })
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn evidence_xhr_text(error: web_sys::wasm_bindgen::JsValue) -> String {
+    error
+        .as_string()
+        .unwrap_or_else(|| "browser request failed: network unavailable".to_owned())
+}
+
 pub const MSG_MAX_SEQ: i64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1649,11 +1796,64 @@ pub trait AppsPort: Send + Sync {
         _action: &'a str,
         _expected_version: i64,
         _note: &'a str,
+        _attachment_set_id: Option<&'a str>,
         _idempotency_key: &'a str,
     ) -> Fut<'a, StaffReceipt> {
         Box::pin(async move {
             Err(AppsError::Unavailable(
                 "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn list_task_evidence_sets<'a>(
+        &'a self,
+        _task_id: &'a str,
+        _expected_version: i64,
+    ) -> Fut<'a, Vec<TaskEvidenceSet>> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "task evidence is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn create_task_evidence_set<'a>(
+        &'a self,
+        _task_id: &'a str,
+        _task_state: &'a str,
+        _expected_version: i64,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, TaskEvidenceSet> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "task evidence is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn reserve_task_evidence_file<'a>(
+        &'a self,
+        _set_id: &'a str,
+        _filename: &'a str,
+        _media_type: &'a str,
+        _bytes: i64,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, TaskEvidenceReserve> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "task evidence is unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn complete_task_evidence_upload<'a>(
+        &'a self,
+        _input: &'a TaskEvidenceUpload,
+    ) -> Fut<'a, TaskEvidenceReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "evidence upload is unavailable".to_owned(),
             ))
         })
     }
@@ -1988,6 +2188,7 @@ pub struct HttpAppsPort<T: Transport> {
     context: Option<Context>,
     context_user: Option<String>,
     transport: T,
+    upload_transport: Option<std::sync::Arc<dyn BytesTransport>>,
 }
 
 impl<T: Transport> HttpAppsPort<T> {
@@ -2004,11 +2205,17 @@ impl<T: Transport> HttpAppsPort<T> {
             context: None,
             context_user: None,
             transport,
+            upload_transport: None,
         }
     }
 
     pub fn with_context(mut self, context: Context) -> Self {
         self.context = Some(context);
+        self
+    }
+
+    pub fn with_upload_transport(mut self, transport: std::sync::Arc<dyn BytesTransport>) -> Self {
+        self.upload_transport = Some(transport);
         self
     }
 
@@ -2124,6 +2331,39 @@ impl<T: Transport> HttpAppsPort<T> {
             .post(&self.url(suffix), &headers, body)
             .map_err(FetchError::Transport)
             .map_err(FetchError::into_error)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn put_upload(
+        &self,
+        suffix: &str,
+        media_type: &str,
+        body: &[u8],
+    ) -> Result<TransportResponse, AppsError> {
+        if self.slug.is_empty() {
+            return Err(AppsError::Invalid("holding slug is required".into()));
+        }
+        let transport = self.upload_transport.as_ref().ok_or_else(|| {
+            AppsError::Unavailable("evidence upload is unavailable".to_owned())
+        })?;
+        let mut headers = self.send_headers();
+        headers.retain(|(name, _)| {
+            !name.eq_ignore_ascii_case("content-type")
+                && !name.eq_ignore_ascii_case("idempotency-key")
+        });
+        headers.push(("content-type".to_owned(), media_type.to_owned()));
+        let reply = transport
+            .put_bytes(&self.url(suffix), &headers, body)
+            .map_err(AppsError::Unavailable)?;
         if (200..300).contains(&reply.status) {
             return Ok(reply);
         }
@@ -3975,6 +4215,218 @@ fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
         delegation_id,
         delegate_user_id,
     })
+}
+
+fn task_evidence_link_of(row: &Value) -> Option<TaskEvidenceLink> {
+    let created_at = req_int(row, "createdAt")?;
+    let expires_at = req_int(row, "expiresAt")?;
+    if created_at < 0 || expires_at < 0 {
+        return None;
+    }
+    let nonempty = |key: &str| -> Option<String> {
+        req_str(row, key).filter(|value| !value.is_empty() && value.chars().count() <= 180)
+    };
+    let present = |key: &str| -> Option<Option<String>> {
+        match row.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(value)) if !value.is_empty() => Some(Some(value.clone())),
+            Some(_) => None,
+        }
+    };
+    let number = |key: &str| -> Option<Option<i64>> {
+        match row.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::Number(value)) => value.as_i64().map(Some),
+            Some(_) => None,
+        }
+    };
+    Some(TaskEvidenceLink {
+        id: nonempty("id")?,
+        source_id: present("sourceId")?,
+        filename: req_str(row, "filename")?,
+        media_type: req_str(row, "mediaType")?,
+        bytes: number("bytes")?,
+        source_state: present("sourceState")?,
+        link_state: nonempty("linkState")?,
+        caption: present("caption")?,
+        preview_available: req_bool(row, "previewAvailable")?,
+        created_at,
+        expires_at,
+        bound_at: number("boundAt")?,
+    })
+}
+
+fn task_evidence_set_of(row: &Value) -> Option<TaskEvidenceSet> {
+    let state = req_str(row, "state")?;
+    if !matches!(state.as_str(), "draft" | "bound") {
+        return None;
+    }
+    let expected = req_int(row, "expectedTargetVersion")?;
+    let policy = req_int(row, "policyVersion")?;
+    let required = req_int(row, "requiredCount")?;
+    let max_files = req_int(row, "maxFiles")?;
+    let created_at = req_int(row, "createdAt")?;
+    let updated_at = req_int(row, "updatedAt")?;
+    if expected < 1
+        || policy < 1
+        || required < 0
+        || max_files < 1
+        || created_at < 0
+        || updated_at < 0
+    {
+        return None;
+    }
+    let links = row
+        .get("links")?
+        .as_array()?
+        .iter()
+        .map(task_evidence_link_of)
+        .collect::<Option<Vec<TaskEvidenceLink>>>()?;
+    let mut seen = std::collections::BTreeSet::new();
+    if links.iter().any(|link| !seen.insert(link.id.clone())) {
+        return None;
+    }
+    let nonempty = |key: &str| -> Option<String> {
+        req_str(row, key).filter(|value| !value.is_empty() && value.chars().count() <= 180)
+    };
+    let component_ref = match row.get("componentRef") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    Some(TaskEvidenceSet {
+        id: nonempty("id")?,
+        target_type: nonempty("targetType")?,
+        target_id: nonempty("targetId")?,
+        component_kind: nonempty("componentKind")?,
+        component_ref,
+        purpose_key: nonempty("purposeKey")?,
+        expected_target_version: expected,
+        policy_version: policy,
+        classification: req_str(row, "classification")?,
+        required_count: required,
+        max_files,
+        state,
+        created_at,
+        updated_at,
+        links,
+    })
+}
+
+fn task_evidence_scope_ok(set: &TaskEvidenceSet, task_id: &str, version: i64) -> bool {
+    set.target_type == "staff_task"
+        && set.target_id == task_id
+        && set.component_kind == "action"
+        && set.purpose_key == "task_evidence"
+        && set.expected_target_version == version
+}
+
+fn task_evidence_page_of(
+    data: &Value,
+    task_id: &str,
+    version: i64,
+) -> Option<Vec<TaskEvidenceSet>> {
+    let rows = data.as_array()?;
+    let mut items = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let set = task_evidence_set_of(row)?;
+        if !task_evidence_scope_ok(&set, task_id, version) || !seen.insert(set.id.clone()) {
+            return None;
+        }
+        items.push(set);
+    }
+    Some(items)
+}
+
+fn task_evidence_reserve_of(data: &Value, slug: &str, base: &str) -> Option<TaskEvidenceReserve> {
+    let upload_id = req_str(data, "uploadIntentId")?;
+    let link_id = req_str(data, "attachmentLinkId")?;
+    let upload_url = req_str(data, "uploadUrl")?;
+    let expires_at = req_int(data, "expiresAt")?;
+    if upload_id.is_empty()
+        || upload_id.chars().count() > 180
+        || link_id.is_empty()
+        || link_id.chars().count() > 180
+    {
+        return None;
+    }
+    let path = format!(
+        "/api/v1/holdings/{}/uploads/{}/content",
+        escape(slug),
+        escape(&upload_id)
+    );
+    let url_ok = upload_url == path || upload_url == format!("{base}{path}");
+    if expires_at < 1 || !url_ok {
+        return None;
+    }
+    Some(TaskEvidenceReserve {
+        upload_id,
+        link_id,
+        upload_url,
+        expires_at,
+    })
+}
+
+fn task_evidence_receipt_of(
+    data: &Value,
+    input: &TaskEvidenceUpload,
+) -> Option<TaskEvidenceReceipt> {
+    let upload_id = req_str(data, "uploadIntentId")?;
+    let link_id = req_str(data, "attachmentLinkId")?;
+    let source_id = req_str(data, "sourceId")?;
+    let state = req_str(data, "state")?;
+    let status = req_str(data, "status")?;
+    if upload_id != input.upload_id
+        || link_id != input.link_id
+        || source_id.is_empty()
+        || source_id.chars().count() > 180
+        || source_id.chars().any(char::is_control)
+        || state.is_empty()
+        || state.chars().count() > 80
+        || status != "scan_pending"
+    {
+        return None;
+    }
+    if let Some(set_id) = data.get("attachmentSetId") {
+        if set_id.as_str() != Some(input.set_id.as_str()) {
+            return None;
+        }
+    }
+    if let Some(id) = data.get("id") {
+        if id.as_str() != Some(source_id.as_str()) {
+            return None;
+        }
+    }
+    if let Some(scan) = data.get("scan") {
+        let attempts = scan.get("attempts")?.as_i64()?;
+        if attempts < 0 {
+            return None;
+        }
+    }
+    Some(TaskEvidenceReceipt {
+        upload_id,
+        link_id,
+        set_id: input.set_id.clone(),
+        source_id,
+        state,
+        status,
+    })
+}
+
+fn task_evidence_upload_of(input: &TaskEvidenceUpload) -> Result<(), AppsError> {
+    staff_id_of(&input.set_id, "evidence set is required")?;
+    staff_id_of(&input.upload_id, "upload reference is required")?;
+    staff_id_of(&input.link_id, "evidence link is required")?;
+    if !TASK_EVIDENCE_MEDIA_TYPES.contains(&input.media_type.as_str())
+        || input.bytes.is_empty()
+        || input.bytes.len() as i64 > TASK_EVIDENCE_MAX_BYTES
+    {
+        return Err(AppsError::Invalid(
+            "Reload the evidence upload and try again.".to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn staff_receipt_of(
@@ -7155,6 +7607,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         action: &'a str,
         expected_version: i64,
         note: &'a str,
+        attachment_set_id: Option<&'a str>,
         idempotency_key: &'a str,
     ) -> Fut<'a, StaffReceipt> {
         Box::pin(async move {
@@ -7172,11 +7625,24 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             if !key_ok(idempotency_key) {
                 return Err(AppsError::Invalid("a valid posting key is required".into()));
             }
+            let evidence_ids: Vec<&str> = match attachment_set_id {
+                Some(set_id) => {
+                    staff_id_of(set_id, "evidence set is required")?;
+                    if !matches!(action, "submit" | "save-progress" | "complete") {
+                        return Err(AppsError::Invalid(
+                            "Attach evidence only when submitting, saving progress, or completing the task."
+                                .into(),
+                        ));
+                    }
+                    vec![set_id]
+                }
+                None => Vec::new(),
+            };
             let sent = serde_json::json!({
                 "action": action,
                 "expectedVersion": expected_version,
                 "note": note,
-                "attachmentSetIds": [],
+                "attachmentSetIds": evidence_ids,
             })
             .to_string();
             let suffix = format!("/staff-tasks/{}/transition", escape(id));
@@ -7184,6 +7650,134 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             let data = data_of(&reply.body)?;
             staff_receipt_of(&data, Some(id), expected_version)
                 .ok_or_else(|| AppsError::Unavailable("malformed staff task receipt".into()))
+        })
+    }
+
+    fn list_task_evidence_sets<'a>(
+        &'a self,
+        task_id: &'a str,
+        expected_version: i64,
+    ) -> Fut<'a, Vec<TaskEvidenceSet>> {
+        Box::pin(async move {
+            self.check_record(task_id, "staff task reference is required")?;
+            staff_version_of(expected_version)?;
+            let suffix = format!(
+                "/attachment-sets?targetType=staff_task&targetId={}&purposeKey=task_evidence&componentKind=action&expectedTargetVersion={}",
+                escape(task_id),
+                expected_version
+            );
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            task_evidence_page_of(&data, task_id, expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed task evidence".into()))
+        })
+    }
+
+    fn create_task_evidence_set<'a>(
+        &'a self,
+        task_id: &'a str,
+        task_state: &'a str,
+        expected_version: i64,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, TaskEvidenceSet> {
+        Box::pin(async move {
+            self.check_record(task_id, "staff task reference is required")?;
+            if !staff_state_ok(task_state) {
+                return Err(AppsError::Invalid(
+                    "reload the task before adding evidence".into(),
+                ));
+            }
+            staff_version_of(expected_version)?;
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid(
+                    "a valid posting key is required".into(),
+                ));
+            }
+            let component_ref = format!("task:{task_state}");
+            let sent = serde_json::json!({
+                "targetType": "staff_task",
+                "targetId": task_id,
+                "componentKind": "action",
+                "componentRef": component_ref.clone(),
+                "purposeKey": "task_evidence",
+                "expectedTargetVersion": expected_version,
+            })
+            .to_string();
+            let reply = self.post_inner("/attachment-sets", &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            let set = task_evidence_set_of(&data)
+                .ok_or_else(|| AppsError::Unavailable("malformed task evidence".into()))?;
+            if set.target_type != "staff_task"
+                || set.target_id != task_id
+                || set.component_kind != "action"
+                || set.component_ref.as_deref() != Some(component_ref.as_str())
+                || set.purpose_key != "task_evidence"
+                || set.expected_target_version != expected_version
+            {
+                return Err(AppsError::Unavailable("malformed task evidence".into()));
+            }
+            Ok(set)
+        })
+    }
+
+    fn reserve_task_evidence_file<'a>(
+        &'a self,
+        set_id: &'a str,
+        filename: &'a str,
+        media_type: &'a str,
+        bytes: i64,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, TaskEvidenceReserve> {
+        Box::pin(async move {
+            staff_id_of(set_id, "evidence set is required")?;
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let filename = filename.trim();
+            if filename.is_empty()
+                || filename.chars().count() > 255
+                || filename.chars().any(char::is_control)
+                || !TASK_EVIDENCE_MEDIA_TYPES.contains(&media_type)
+                || !(1..=TASK_EVIDENCE_MAX_BYTES).contains(&bytes)
+            {
+                return Err(AppsError::Invalid(
+                    "choose a valid evidence file".into(),
+                ));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid(
+                    "a valid posting key is required".into(),
+                ));
+            }
+            let sent = serde_json::json!({
+                "filename": filename,
+                "mediaType": media_type,
+                "bytes": bytes,
+            })
+            .to_string();
+            let suffix = format!("/attachment-sets/{}/files", escape(set_id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            task_evidence_reserve_of(&data, &self.slug, &self.base)
+                .ok_or_else(|| AppsError::Unavailable("malformed evidence reserve".into()))
+        })
+    }
+
+    fn complete_task_evidence_upload<'a>(
+        &'a self,
+        input: &'a TaskEvidenceUpload,
+    ) -> Fut<'a, TaskEvidenceReceipt> {
+        Box::pin(async move {
+            task_evidence_upload_of(input)?;
+            let suffix = format!(
+                "/attachment-sets/{}/uploads/{}/content",
+                escape(&input.set_id),
+                escape(&input.upload_id)
+            );
+            let reply = self.put_upload(&suffix, &input.media_type, &input.bytes)?;
+            let data = data_of(&reply.body)?;
+            task_evidence_receipt_of(&data, input)
+                .ok_or_else(|| AppsError::Unavailable("malformed evidence receipt".into()))
         })
     }
 

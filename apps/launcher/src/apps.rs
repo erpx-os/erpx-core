@@ -13,7 +13,7 @@ use crate::workspace_choice::{
 use dioxus::prelude::*;
 use erpx_apps_product_ui::screens::error_line;
 use erpx_apps_product_ui::{
-    AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort,
+    AnnouncementCompose, Announcements, AppointmentCompose, Appointments, AppsHome, AppsPort, BytesTransport,
     Calendar, CalendarView, CalendarViewAt, Conversation, ConversationList, DailyPlan,
     ExecutiveList, ExecutiveRecord, HandbookCompose, HandbookEditorList, HandbookList,
     HandbookRecord, HierarchyList, HttpAppsPort, MenuForm, NoticeCompose, NoticeList, NoticeRecord,
@@ -53,6 +53,102 @@ fn port_scope(
         headers: headers.to_vec(),
         user: user.map(str::to_owned),
         context: context.cloned(),
+    }
+}
+
+struct AppsBytes {
+    base: String,
+}
+
+fn evidence_segment_ok(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    let mut decoded = segment.to_owned();
+    for _ in 0..8 {
+        if decoded == "." || decoded == ".." {
+            return false;
+        }
+        if decoded.chars().any(|ch| {
+            ch.is_control() || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '@'
+        }) {
+            return false;
+        }
+        let Some(next) = staff_pct_decode(&decoded) else {
+            return false;
+        };
+        if next == decoded {
+            return true;
+        }
+        decoded = next;
+    }
+    false
+}
+
+fn evidence_upload_ok(base: &str, url: &str) -> bool {
+    let base = base.trim_end_matches('/');
+    if url.is_empty()
+        || url.chars().any(|ch| {
+            ch.is_control()
+                || ch.is_whitespace()
+                || ch == '\\'
+                || ch == '@'
+                || ch == '?'
+                || ch == '#'
+        })
+    {
+        return false;
+    }
+    let rest = if base.is_empty() {
+        url
+    } else {
+        let Some(rest) = url.strip_prefix(base) else {
+            return false;
+        };
+        rest
+    };
+    rest.starts_with("/api/v1/holdings/")
+        && rest.contains("/uploads/")
+        && rest.ends_with("/content")
+        && rest.split('/').skip(1).all(evidence_segment_ok)
+}
+
+fn apps_bytes(base: String) -> Arc<dyn BytesTransport> {
+    Arc::new(AppsBytes { base })
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BytesTransport for AppsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        <erpx_client::Browser as BytesTransport>::put_bytes(
+            &erpx_client::Browser,
+            url,
+            headers,
+            body,
+        )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BytesTransport for AppsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        _headers: &[(String, String)],
+        _body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        Err("evidence upload unavailable on this client".to_owned())
     }
 }
 
@@ -1899,7 +1995,8 @@ pub fn AppsStandalone() -> Element {
                     scope.headers.clone(),
                     erpx_ui::live_transport(),
                 )
-                .with_context(context.clone());
+                .with_context(context.clone())
+                .with_upload_transport(apps_bytes(scope.base.clone()));
                 if let Some(user_id) = scope.user.clone() {
                     http = http.with_context_user(user_id);
                 }
@@ -2537,7 +2634,7 @@ pub fn AppsStandalone() -> Element {
 mod screen_tests {
     use super::{
         Entry, Gate, Link, Screen, account_login_href, authority_param_present, clean_id,
-        entry_for, follow, gate, id_ok, link_screen, live_done, live_nav, live_nav_proven,
+        entry_for, evidence_upload_ok, follow, gate, id_ok, link_screen, live_done, live_nav, live_nav_proven,
         login_expired, login_next, login_path, pick_current, port_scope, preview_role_key,
         extra_still_shown, role_key, role_scope_key, shown_screens, supplementary_entries,
     };
@@ -2551,6 +2648,37 @@ mod screen_tests {
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
             assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
         }
+    }
+
+    #[test]
+    fn evidence_upload_guard_allows_only_same_base_evidence_content_paths() {
+        let base = "https://acme.example.test";
+        let set_scoped = "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content";
+        assert!(evidence_upload_ok(base, set_scoped));
+        assert!(evidence_upload_ok(
+            base,
+            "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+        ));
+        assert!(evidence_upload_ok(
+            "",
+            "/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content"
+        ));
+        for denied in [
+            "https://evil.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content",
+            "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content?x=1",
+            "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content#x",
+            "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/../content",
+            "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/%2e%2e/content",
+            "https://acme.example.test/api/v1/holdings/acme/learning/courses",
+        ] {
+            assert!(!evidence_upload_ok(base, denied), "{denied}");
+        }
+        let source = include_str!("apps.rs");
+        let start = source.find("pub fn AppsStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains(".with_upload_transport(apps_bytes(scope.base.clone()))"));
     }
 
     #[test]

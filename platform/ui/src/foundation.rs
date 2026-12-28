@@ -29018,24 +29018,77 @@ impl PartialEq for AppsPort {
     }
 }
 
+struct AppsBytes {
+    inner: Live,
+    base: String,
+}
+
+fn evidence_upload_ok(base: &str, url: &str) -> bool {
+    learn_upload_ok(base, url)
+}
+
+fn apps_bytes(inner: Live, base: String) -> Arc<dyn erpx_apps_product_ui::BytesTransport> {
+    Arc::new(AppsBytes { inner, base })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl erpx_apps_product_ui::BytesTransport for AppsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        self.inner.send("PUT", url, headers, Some(body))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl erpx_apps_product_ui::BytesTransport for AppsBytes {
+    fn put_bytes(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &[u8],
+    ) -> Result<erpx_client::TransportResponse, String> {
+        if let Some(error) = &self.inner.blocked {
+            return Err(error.clone());
+        }
+        if !evidence_upload_ok(&self.base, url) {
+            return Err("evidence upload URL refused".to_owned());
+        }
+        <erpx_client::Browser as erpx_apps_product_ui::BytesTransport>::put_bytes(
+            &erpx_client::Browser,
+            url,
+            headers,
+            body,
+        )
+    }
+}
+
 fn live_apps_port(held: Option<erpx_client::Context>) -> AppsPort {
     let context = held_context(held);
     let headers = match setting("ERPX_INBOX_COOKIE") {
         Some(cookie) => vec![("cookie".to_owned(), cookie)],
         None => Vec::new(),
     };
-    let (base, slug, anchor, transport) = match live_config() {
+    let (base, slug, anchor, transport, bytes) = match live_config() {
         Ok(config) => (
             config.base.clone(),
             config.slug.clone(),
             config.anchor.clone(),
             client_transport(config.fingerprint.clone()),
+            apps_bytes(client_transport(config.fingerprint.clone()), config.base.clone()),
         ),
         Err(error) => (
             default_base(),
             String::new(),
             String::new(),
-            blocked_transport(error),
+            blocked_transport(error.clone()),
+            apps_bytes(blocked_transport(error), default_base()),
         ),
     };
     #[cfg(not(target_arch = "wasm32"))]
@@ -29049,11 +29102,82 @@ fn live_apps_port(held: Option<erpx_client::Context>) -> AppsPort {
     #[cfg(target_arch = "wasm32")]
     let _ = &anchor;
     let headers = with_selector_header(headers, context.as_ref(), stored_company_selector());
-    let mut http = erpx_apps_product_ui::HttpAppsPort::new(base, slug, headers, transport);
+    let mut http = erpx_apps_product_ui::HttpAppsPort::new(base, slug, headers, transport)
+        .with_upload_transport(bytes);
     if let Some(context) = context {
         http = http.with_context(context);
     }
     AppsPort(Arc::new(http))
+}
+
+#[cfg(test)]
+#[test]
+fn evidence_upload_ok_allows_only_same_origin_evidence_content() {
+    let base = "https://acme.example.test";
+    let good = "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content";
+    assert!(evidence_upload_ok(base, good));
+    assert!(evidence_upload_ok(
+        base,
+        "https://acme.example.test/api/v1/holdings/acme/uploads/intent-1/content"
+    ));
+    assert!(evidence_upload_ok(
+        "",
+        "/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content"
+    ));
+    for denied in [
+        "https://evil.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content",
+        "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content?x=1",
+        "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content#x",
+        "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/../content",
+        "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/%2e%2e/content",
+        "https://acme.example.test/api/v1/holdings/acme/learning/courses",
+        "https://acme.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1%2f..%2fcontent",
+    ] {
+        assert!(!evidence_upload_ok(base, denied), "{denied}");
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let bytes = AppsBytes {
+            inner: blocked_transport("config invalid".to_owned()),
+            base: base.to_owned(),
+        };
+        let denied = erpx_apps_product_ui::BytesTransport::put_bytes(
+            &bytes,
+            "https://evil.example.test/api/v1/holdings/acme/attachment-sets/set-1/uploads/intent-1/content",
+            &[],
+            b"%PDF-1.7",
+        );
+        assert_eq!(denied.err(), Some("evidence upload URL refused".to_owned()));
+        let allowed = erpx_apps_product_ui::BytesTransport::put_bytes(&bytes, good, &[], b"%PDF-1.7");
+        assert_eq!(allowed.err(), Some("config invalid".to_owned()));
+    }
+}
+#[cfg(test)]
+#[test]
+fn apps_shell_port_wires_upload_transport() {
+    let source = include_str!("foundation.rs");
+    let start = source.find("fn live_apps_port").expect("apps port builder");
+    let rest = &source[start..];
+    let end = rest.find("AppsPort(Arc::new(http))").expect("apps port value");
+    let builder = &rest[..end];
+    let err_at = builder.find("Err(error)").expect("invalid config arm");
+    let ok = &builder[..err_at];
+    let invalid = &builder[err_at..];
+    assert!(ok.contains("apps_bytes(client_transport(config.fingerprint.clone()), config.base.clone())"));
+    assert!(invalid.contains("apps_bytes(blocked_transport(error), default_base())"));
+    assert_eq!(builder.matches("apps_bytes(").count(), 2);
+    assert_eq!(
+        builder
+            .matches("client_transport(config.fingerprint.clone())")
+            .count(),
+        2
+    );
+    let port_at = builder.find("HttpAppsPort::new").expect("http apps port");
+    let bytes_at = builder
+        .find(".with_upload_transport(bytes)")
+        .expect("upload transport");
+    assert!(port_at < bytes_at);
+    assert_eq!(builder.matches(".with_upload_transport(bytes)").count(), 1);
 }
 
 const ROLE_CHANGED_TEXT: &str =

@@ -16709,6 +16709,7 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut portal_support_customer_targets = Vec::new();
         let mut portal_thread_targets = Vec::new();
+        let mut portal_binding_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut sales_notification_command_targets = Vec::new();
         let mut files_targets = Vec::new();
@@ -21521,6 +21522,54 @@ async fn assemble_checked(
                             backend: ack_backend,
                         },
                     );
+                    let binding_mode = crate::customer_portal_mode::resolve_portal_mode(
+                        std::env::var("ERPX_COMMERCE_PACKAGE_ENFORCEMENT").ok().as_deref(),
+                        || Ok(std::env::var("ERPX_ENVIRONMENT").unwrap_or_default()),
+                    )
+                    .map_err(|_| "PRIVATE_API_PORTAL_BINDING_CONFIGURATION_INVALID")?;
+                    let binding_backend = Arc::new(
+                        erpx_customer_authority_server::public::portal_binding::PortalBindingHttpBackend::new(
+                            erpx_customer_authority_server::public::portal_binding::PgPortalBindingActors::new(
+                                pools[0].clone(),
+                                std::collections::BTreeMap::from([(
+                                    holding.registration.slug.clone(),
+                                    pools[i + 1].clone(),
+                                )]),
+                                std::collections::BTreeMap::from([(
+                                    portal.host.clone(),
+                                    portal.audience.clone(),
+                                )]),
+                                config.policy.environment.clone(),
+                                clock.clone(),
+                            ),
+                            erpx_customer_authority_server::public::portal_binding::PgPortalBindingSources::new(
+                                std::collections::BTreeMap::from([(
+                                    holding.registration.slug.clone(),
+                                    pools[i + 1].clone(),
+                                )]),
+                            ),
+                            clock.clone(),
+                            match binding_mode {
+                                erpx_commercial_server::public::purchases::PackageEnforcementMode::Disabled => {
+                                    erpx_customer_authority_server::public::portal_binding::PortalPurchaseMode::Disabled
+                                }
+                                erpx_commercial_server::public::purchases::PackageEnforcementMode::Shadow => {
+                                    erpx_customer_authority_server::public::portal_binding::PortalPurchaseMode::Shadow
+                                }
+                                erpx_commercial_server::public::purchases::PackageEnforcementMode::Enforced => {
+                                    erpx_customer_authority_server::public::portal_binding::PortalPurchaseMode::Enforced
+                                }
+                            },
+                        ),
+                    );
+                    portal_binding_targets.push(
+                        erpx_customer_authority_server::public::portal_binding::PortalBindingTarget {
+                            host: portal.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: portal.origin.clone(),
+                            backend: binding_backend,
+                        },
+                    );
                     }
                 }
                 #[cfg(feature = "existing-business")]
@@ -21811,14 +21860,28 @@ async fn assemble_checked(
                     .ok()
                     .flatten();
                     let files_service = files_service.with_generic_content_store(store.clone());
-                    files_service.with_customer_ticket_preview(
+                    let files_service = files_service.with_customer_ticket_preview(
                         crate::files::CustomerTicketPreviewConfiguration {
-                            store,
+                            store: store.clone(),
                             scheduled_release: std::env::var("NODE_ENV")
                                 .map(|value| value == "production")
                                 .unwrap_or(config.environment != "development"),
                         },
-                    )
+                    );
+                    match current_package_catalogue() {
+                        Ok(catalogue) => files_service.with_support_ticket_content(
+                            crate::support_ticket_attachment_content::SupportTicketAttachmentContentConfiguration {
+                                store,
+                                catalogue: Arc::new(catalogue),
+                                modes: crate::support_ticket_attachment_policy::TicketAttachmentPackageModes::from_environment(config.environment()),
+                                scheduled_release: std::env::var("NODE_ENV")
+                                    .map(|value| value == "production")
+                                    .unwrap_or(config.environment != "development"),
+                                read_only: erpx_files_server::public::attachment_features::attachments_v2_read_only(),
+                            },
+                        ),
+                        Err(_) => files_service,
+                    }
                 };
                 #[cfg(all(feature = "existing-business", feature = "files-scan-worker"))]
                 let files_service = files_service.with_reserve_intake(
@@ -29334,6 +29397,15 @@ if !finance_payment_export_stub_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
+        if !portal_binding_targets.is_empty() {
+            router = router.merge(
+                erpx_customer_authority_server::public::portal_binding::portal_binding_router(
+                    portal_binding_targets,
+                )
+                .map_err(|_| "PRIVATE_API_PORTAL_BINDING_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
         if !sales_notification_command_targets.is_empty() {
             router = router.merge(
                 crate::sales_notification_commands::router(sales_notification_command_targets)
@@ -32142,6 +32214,12 @@ if !finance_payment_export_stub_targets.is_empty() {
         if !generic_upload_targets.is_empty() {
             router = router.merge(
                 erpx_files_server::public::attachment_http::attachment_upload_router(
+                    generic_upload_targets.clone(),
+                )
+                .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,
+            );
+            router = router.merge(
+                erpx_files_server::public::attachment_http::attachment_set_upload_router(
                     generic_upload_targets,
                 )
                 .map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?,

@@ -5,7 +5,8 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AppsError, AppsPort, STAFF_MAX_VERSION, StaffReceipt, StaffSave, StaffTask, StaffTaskDetail,
-    staff_time_ok,
+    TASK_EVIDENCE_MAX_BYTES, TASK_EVIDENCE_MEDIA_TYPES, TaskEvidenceReceipt,
+    TaskEvidenceSet, TaskEvidenceUpload, staff_time_ok,
 };
 use crate::screens::{
     Row, browse_cleared, fail_block, latch_after, list_cleared, menu_stamp, showing_line,
@@ -217,6 +218,106 @@ pub fn staff_transition_note(note: &str) -> Result<String, String> {
     Ok(note.to_owned())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UploadFile {
+    pub name: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffEvidenceUpload {
+    pub task_id: String,
+    pub task_state: String,
+    pub expected_version: i64,
+    pub set_id: String,
+    pub filename: String,
+    pub media_type: String,
+    pub bytes: Arc<Vec<u8>>,
+}
+
+pub fn staff_evidence_media(name: &str, content_type: Option<&str>) -> Option<String> {
+    if let Some(content_type) = content_type {
+        let lowered = content_type.trim().to_lowercase();
+        if TASK_EVIDENCE_MEDIA_TYPES.contains(&lowered.as_str()) {
+            return Some(lowered);
+        }
+    }
+    let lowered = name.to_lowercase();
+    let media = if lowered.ends_with(".pdf") {
+        "application/pdf"
+    } else if lowered.ends_with(".jpg") || lowered.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lowered.ends_with(".png") {
+        "image/png"
+    } else if lowered.ends_with(".webp") {
+        "image/webp"
+    } else if lowered.ends_with(".heic") {
+        "image/heic"
+    } else if lowered.ends_with(".heif") {
+        "image/heif"
+    } else if lowered.ends_with(".csv") {
+        "text/csv"
+    } else {
+        return None;
+    };
+    Some(media.to_owned())
+}
+
+pub fn staff_evidence_file_ok(file: &UploadFile) -> bool {
+    let name = file.name.trim();
+    !name.is_empty()
+        && name.encode_utf16().count() <= 255
+        && !name.chars().any(char::is_control)
+        && staff_evidence_media(&file.name, Some(&file.media_type)).as_deref()
+            == Some(file.media_type.as_str())
+        && !file.bytes.is_empty()
+        && file.bytes.len() as i64 <= TASK_EVIDENCE_MAX_BYTES
+}
+
+pub fn staff_evidence_binds(action: &str) -> bool {
+    matches!(action, "submit" | "save-progress" | "complete")
+}
+
+pub fn staff_evidence_ready_count(set: &TaskEvidenceSet) -> i64 {
+    set.links
+        .iter()
+        .filter(|link| {
+            link.link_state == "draft" && link.source_state.as_deref() == Some("available")
+        })
+        .count() as i64
+}
+
+fn staff_evidence_active_count(set: &TaskEvidenceSet) -> i64 {
+    set.links
+        .iter()
+        .filter(|link| link.link_state == "draft")
+        .count() as i64
+}
+
+pub fn staff_evidence_bindable(set: &TaskEvidenceSet) -> bool {
+    !set.id.is_empty()
+        && set.state == "draft"
+        && staff_evidence_active_count(set) >= 1
+        && staff_evidence_active_count(set) >= set.required_count
+        && staff_evidence_ready_count(set) == staff_evidence_active_count(set)
+}
+
+pub fn staff_evidence_options(sets: &[TaskEvidenceSet]) -> Vec<TaskEvidenceSet> {
+    sets.iter()
+        .filter(|set| staff_evidence_bindable(set))
+        .cloned()
+        .collect()
+}
+
+pub fn staff_evidence_pending(sets: &[TaskEvidenceSet]) -> bool {
+    sets.iter().any(|set| {
+        set.state == "draft"
+            && staff_evidence_active_count(set) >= 1
+            && !staff_evidence_bindable(set)
+    })
+}
+
 pub fn staff_delegate_draft(
     delegate_user_id: &str,
     expires_at: &str,
@@ -271,6 +372,7 @@ pub struct StaffActionIntent {
     pub action: String,
     pub expected_version: i64,
     pub note: String,
+    pub evidence_set_id: Option<String>,
 }
 
 pub fn same_staff_action_intent(
@@ -279,11 +381,13 @@ pub fn same_staff_action_intent(
     action: &str,
     expected_version: i64,
     note: &str,
+    evidence_set_id: Option<&str>,
 ) -> bool {
     held.id == id
         && held.action == action
         && held.expected_version == expected_version
         && held.note == note
+        && held.evidence_set_id.as_deref() == evidence_set_id
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1337,12 +1441,38 @@ pub fn StaffTaskActions(
     let mut validation = use_signal(String::new);
     let mut saved_line = use_signal(String::new);
     let mut latched = use_signal(|| false);
+    let mut picked_file = use_signal(|| None::<dioxus::html::FileData>);
+    let mut upload_file = use_signal(|| None::<UploadFile>);
+    let mut pick_error = use_signal(String::new);
+    let mut upload_intent = use_signal(|| None::<StaffEvidenceUpload>);
+    let mut upload_signature = use_signal(String::new);
+    let mut evidence_set_key = use_signal(String::new);
+    let mut evidence_reserve_key = use_signal(String::new);
+    let mut completed_evidence = use_signal(|| None::<TaskEvidenceReceipt>);
+    let mut chosen_evidence = use_signal(|| None::<String>);
+    let mut evidence_version = use_signal(|| version_now);
+    let mut evidence_state = use_signal(|| detail.task.state.clone());
     let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
     let mut live_port = use_signal(|| port.clone());
     let mut key_stamp = use_signal(|| stamp_now.clone());
     let mut applied_stamp = use_signal(|| stamp_now.clone());
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
+    }
+    if *evidence_version.read() != version_now {
+        evidence_version.set(version_now);
+        picked_file.set(None);
+        upload_file.set(None);
+        pick_error.set(String::new());
+        upload_intent.set(None);
+        upload_signature.set(String::new());
+        evidence_set_key.set(String::new());
+        evidence_reserve_key.set(String::new());
+        completed_evidence.set(None);
+        chosen_evidence.set(None);
+    }
+    if evidence_state.read().as_str() != detail.task.state.as_str() {
+        evidence_state.set(detail.task.state.clone());
     }
     let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
     if *key_stamp.read() != current_stamp {
@@ -1358,12 +1488,162 @@ pub fn StaffTaskActions(
                     &want.action,
                     want.expected_version,
                     &want.note,
+                    want.evidence_set_id.as_deref(),
                     &held,
                 )
                 .await
                 .map(Some)
             }
             None => Ok(None),
+        }
+    });
+    let evidence_task_id = task_id.clone();
+    let evidence_task = evidence_task_id.clone();
+    let evidence = use_resource(move || {
+        let wanted = evidence_task.clone();
+        async move {
+            let p = live_port.read().clone();
+            let version = *evidence_version.read();
+            p.list_task_evidence_sets(&wanted, version).await
+        }
+    });
+    let upload = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match upload_intent.read().clone() {
+            Some(want) => {
+                let set_key = evidence_set_key.read().clone();
+                let reserve_key = evidence_reserve_key.read().clone();
+                let set_id = if want.set_id.is_empty() {
+                    p.create_task_evidence_set(
+                        &want.task_id,
+                        &want.task_state,
+                        want.expected_version,
+                        &set_key,
+                    )
+                    .await?
+                    .id
+                } else {
+                    want.set_id.clone()
+                };
+                let reserved = p
+                    .reserve_task_evidence_file(
+                        &set_id,
+                        &want.filename,
+                        &want.media_type,
+                        want.bytes.len() as i64,
+                        &reserve_key,
+                    )
+                    .await?;
+                let input = TaskEvidenceUpload {
+                    set_id,
+                    upload_id: reserved.upload_id,
+                    link_id: reserved.link_id,
+                    media_type: want.media_type.clone(),
+                    bytes: (*want.bytes).clone(),
+                };
+                p.complete_task_evidence_upload(&input).await.map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    let picked_read = use_resource(move || {
+        let picked = picked_file;
+        async move {
+            match picked.read().clone() {
+                Some(data) => {
+                    let name = data.name();
+                    let size = data.size();
+                    match staff_evidence_media(&name, data.content_type().as_deref()) {
+                        Some(media_type)
+                            if (1..=(TASK_EVIDENCE_MAX_BYTES as u64)).contains(&size) =>
+                        {
+                            match data.read_bytes().await {
+                                Ok(bytes) => Ok(Some(UploadFile {
+                                    name,
+                                    media_type,
+                                    bytes: Arc::new(bytes.to_vec()),
+                                })),
+                                Err(_) => {
+                                    Err("The selected file could not be read.".to_owned())
+                                }
+                            }
+                        }
+                        _ => Err(
+                            "Select a JPEG, PNG, WebP, HEIC, HEIF, PDF, or CSV file up to 10 MB."
+                                .to_owned(),
+                        ),
+                    }
+                }
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || match &*picked_read.read() {
+        Some(Ok(Some(file))) => {
+            if upload_file.read().as_ref() != Some(file) {
+                let mut current = upload_file;
+                current.set(Some(file.clone()));
+            }
+            if !pick_error.read().is_empty() {
+                pick_error.set(String::new());
+            }
+            let version_at_pick = *evidence_version.read();
+            let signature = format!(
+                "{}:{}:{}:{}:{}",
+                evidence_task_id,
+                version_at_pick,
+                file.name,
+                file.bytes.len(),
+                file.media_type
+            );
+            if upload_signature.read().as_str() != signature.as_str() {
+                match (
+                    erpx_client::new_intent_nonce(),
+                    erpx_client::new_intent_nonce(),
+                ) {
+                    (Some(set_key), Some(reserve_key)) => {
+                        upload_signature.set(signature);
+                        evidence_set_key.set(set_key);
+                        evidence_reserve_key.set(reserve_key);
+                        completed_evidence.set(None);
+                        chosen_evidence.set(None);
+                        upload_intent.set(Some(StaffEvidenceUpload {
+                            task_id: evidence_task_id.clone(),
+                            task_state: evidence_state.read().clone(),
+                            expected_version: version_at_pick,
+                            set_id: String::new(),
+                            filename: file.name.clone(),
+                            media_type: file.media_type.clone(),
+                            bytes: file.bytes.clone(),
+                        }));
+                        let mut next = upload;
+                        next.restart();
+                    }
+                    _ => pick_error.set(
+                        "A secure saving key could not be created. Try again.".to_owned(),
+                    ),
+                }
+            }
+        }
+        Some(Err(message)) => {
+            if pick_error.read().as_str() != message.as_str() {
+                pick_error.set(message.clone());
+            }
+        }
+        _ => {}
+    });
+    use_effect(move || {
+        let got = upload.read();
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                completed_evidence.set(Some(receipt.clone()));
+                upload_intent.set(None);
+                evidence_set_key.set(String::new());
+                evidence_reserve_key.set(String::new());
+                let mut next = evidence;
+                next.restart();
+            }
+            _ => {}
         }
     });
     use_effect(move || {
@@ -1377,8 +1657,21 @@ pub fn StaffTaskActions(
         validation.set(String::new());
         saved_line.set(String::new());
         latched.set(false);
+        picked_file.set(None);
+        upload_file.set(None);
+        pick_error.set(String::new());
+        upload_intent.set(None);
+        upload_signature.set(String::new());
+        evidence_set_key.set(String::new());
+        evidence_reserve_key.set(String::new());
+        completed_evidence.set(None);
+        chosen_evidence.set(None);
         let mut next = apply;
         next.restart();
+        let mut next_evidence = evidence;
+        next_evidence.restart();
+        let mut next_upload = upload;
+        next_upload.restart();
     });
     use_effect(move || {
         let got = apply.read();
@@ -1393,6 +1686,14 @@ pub fn StaffTaskActions(
                 held_key.set(String::new());
                 latched.set(false);
                 validation.set(String::new());
+                completed_evidence.set(None);
+                chosen_evidence.set(None);
+                upload_intent.set(None);
+                upload_signature.set(String::new());
+                evidence_set_key.set(String::new());
+                evidence_reserve_key.set(String::new());
+                let mut next_evidence = evidence;
+                next_evidence.restart();
                 bump_shared_staff_revision(&key_stamp.read().clone());
             }
             Some(Err(error)) => {
@@ -1467,7 +1768,42 @@ pub fn StaffTaskActions(
             match staff_transition_note(&note.read()) {
                 Err(message) => validation.set(message),
                 Ok(note_text) => {
-                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_action_intent(want, &target, &action, version_now, &note_text));
+                    if upload_intent.read().is_some() {
+                        validation.set(
+                            "Finish the evidence upload, or retry it, before changing the task."
+                                .to_owned(),
+                        );
+                        return;
+                    }
+                    let evidence_rows = match &*evidence.read() {
+                        Some(Ok(page)) => page.clone(),
+                        _ => Vec::new(),
+                    };
+                    let bindable_now = staff_evidence_options(&evidence_rows);
+                    let evidence_set_id = if staff_evidence_binds(&action) {
+                        match completed_evidence.read().clone() {
+                            Some(done)
+                                if bindable_now.iter().any(|set| set.id == done.set_id) =>
+                            {
+                                Some(done.set_id.clone())
+                            }
+                            Some(_) if staff_evidence_pending(&evidence_rows) => {
+                                validation.set(
+                                    "Wait for every uploaded file to pass its security scan before changing the task."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                            Some(_) => None,
+                            None => chosen_evidence
+                                .read()
+                                .clone()
+                                .filter(|id| bindable_now.iter().any(|set| &set.id == id)),
+                        }
+                    } else {
+                        None
+                    };
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_action_intent(want, &target, &action, version_now, &note_text, evidence_set_id.as_deref()));
                     if !same || held_key.read().is_empty() {
                         match erpx_client::new_intent_nonce() {
                             Some(key) => held_key.set(key),
@@ -1487,6 +1823,7 @@ pub fn StaffTaskActions(
                         action: action.clone(),
                         expected_version: version_now,
                         note: note_text,
+                        evidence_set_id,
                     }));
                     let mut next = apply;
                     next.restart();
@@ -1504,9 +1841,45 @@ pub fn StaffTaskActions(
             }
         })
     };
+    let retry_evidence = Callback::new(move |_: ()| {
+        let mut next = evidence;
+        next.restart();
+    });
+    let retry_upload = Callback::new(move |_: ()| {
+        let mut next = upload;
+        next.restart();
+    });
     let any_transition = STAFF_TRANSITIONS
         .iter()
         .any(|action| permitted.iter().any(|seen| seen == action));
+    let evidence_rows = match &*evidence.read() {
+        Some(Ok(page)) => page.clone(),
+        _ => Vec::new(),
+    };
+    let evidence_error = match (*evidence.read()).as_ref() {
+        Some(Err(error)) => Some(error.clone()),
+        _ => None,
+    };
+    let bindable_sets = staff_evidence_options(&evidence_rows);
+    let evidence_pending_now = staff_evidence_pending(&evidence_rows);
+    let completed_now = completed_evidence.read().clone();
+    let effective_evidence = match &completed_now {
+        Some(done) if bindable_sets.iter().any(|set| set.id == done.set_id) => {
+            Some(done.set_id.clone())
+        }
+        _ => chosen_evidence
+            .read()
+            .clone()
+            .filter(|id| bindable_sets.iter().any(|set| &set.id == id)),
+    };
+    let upload_intent_now = upload_intent.read().clone();
+    let upload_error = match ((*upload.read()).as_ref(), &upload_intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let upload_file_now = upload_file.read().clone();
+    let pick_error_now = pick_error.read().clone();
+    let show_evidence = permitted.iter().any(|action| staff_evidence_binds(action));
     let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
     let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
     rsx! {
@@ -1529,6 +1902,87 @@ pub fn StaffTaskActions(
                             held_key.set(String::new());
                             saved_line.set(String::new());
                         },
+                    }
+                }
+            }
+            if show_evidence {
+                div { class: "app-form-field",
+                    label { r#for: "app-staff-evidence-file", "Task evidence (optional)" }
+                    input {
+                        id: "app-staff-evidence-file",
+                        class: "app-input",
+                        r#type: "file",
+                        accept: ".jpg,.jpeg,.png,.webp,.heic,.heif,.pdf,.csv",
+                        disabled: submitting || locked || upload_intent_now.is_some(),
+                        onchange: move |event| {
+                            if submitting || locked || upload_intent.read().is_some() {
+                                return;
+                            }
+                            if let Some(data) = event.files().into_iter().next() {
+                                picked_file.set(Some(data));
+                                held_key.set(String::new());
+                                intent.set(None);
+                            }
+                        },
+                    }
+                    if let Some(file) = &upload_file_now {
+                        p { class: "app-muted", "{file.name} · {file.bytes.len()} bytes" }
+                    }
+                    if !pick_error_now.is_empty() {
+                        p { class: "app-error", role: "alert", "{pick_error_now}" }
+                    }
+                    if upload_intent_now.is_some() {
+                        p { class: "app-muted", role: "status", "Uploading evidence…" }
+                    }
+                    if let Some(error) = &upload_error {
+                        {fail_block(error, retry_upload.clone())}
+                    }
+                    if let Some(done) = &completed_now {
+                        if bindable_sets.iter().any(|set| set.id == done.set_id) {
+                            p { class: "app-muted", role: "status", "Evidence uploaded and ready to attach." }
+                        } else {
+                            p { class: "app-muted", role: "status", "Evidence uploaded. Waiting for its security scan." }
+                        }
+                    }
+                    if let Some(error) = &evidence_error {
+                        {fail_block(error, retry_evidence.clone())}
+                    }
+                    if !bindable_sets.is_empty() {
+                        div { class: "app-compose-actions", role: "group", aria_label: "Task evidence",
+                            button {
+                                key: "staff-evidence-none",
+                                class: if effective_evidence.is_none() { "app-btn" } else { "app-btn app-btn-ghost" },
+                                disabled: submitting || locked,
+                                onclick: move |_| {
+                                    if submitting || locked {
+                                        return;
+                                    }
+                                    chosen_evidence.set(None);
+                                    held_key.set(String::new());
+                                    intent.set(None);
+                                },
+                                "No evidence"
+                            }
+                            for set in bindable_sets.clone() {
+                                button {
+                                    key: "staff-evidence-{set.id}",
+                                    class: if effective_evidence.as_deref() == Some(set.id.as_str()) { "app-btn" } else { "app-btn app-btn-ghost" },
+                                    disabled: submitting || locked,
+                                    onclick: move |_| {
+                                        if submitting || locked {
+                                            return;
+                                        }
+                                        chosen_evidence.set(Some(set.id.clone()));
+                                        held_key.set(String::new());
+                                        intent.set(None);
+                                    },
+                                    "{set.id} · {staff_evidence_ready_count(&set)} ready"
+                                }
+                            }
+                        }
+                    }
+                    if evidence_pending_now {
+                        p { class: "app-muted", role: "status", "Evidence files are waiting for their security scan." }
                     }
                 }
             }
@@ -2066,7 +2520,7 @@ pub fn StaffTaskRevokeForm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::port::HttpAppsPort;
+    use crate::port::{HttpAppsPort, TaskEvidenceLink};
     use erpx_client::{Transport, TransportResponse};
     use std::collections::VecDeque;
     use std::future::Future;
@@ -2286,9 +2740,18 @@ mod tests {
             action: "start".to_owned(),
             expected_version: 3,
             note: String::new(),
+            evidence_set_id: None,
         };
-        assert!(same_staff_action_intent(&action, "task-1", "start", 3, ""));
-        assert!(!same_staff_action_intent(&action, "task-1", "start", 4, ""));
+        assert!(same_staff_action_intent(&action, "task-1", "start", 3, "", None));
+        assert!(!same_staff_action_intent(&action, "task-1", "start", 4, "", None));
+        assert!(!same_staff_action_intent(
+            &action,
+            "task-1",
+            "start",
+            3,
+            "",
+            Some("set-1")
+        ));
         assert!(staff_action_locked(Some(&action), "k", Some(&down), false));
     }
 
@@ -2416,6 +2879,7 @@ mod tests {
             "start",
             3,
             "started",
+            None,
             "key-00000003",
         ))
         .expect("transition");
@@ -2436,6 +2900,331 @@ mod tests {
         assert!(calls[0].3.contains(r#""attachmentSetIds":[]"#));
         assert!(calls[1].1.ends_with("/staff-tasks/task-1/delegate"));
         assert!(calls[1].3.contains(r#""delegateUserId":"delegate""#));
+    }
+
+    struct BytesStub {
+        calls: Arc<Mutex<Vec<(String, Vec<(String, String)>, Vec<u8>)>>>,
+        replies: Arc<Mutex<VecDeque<TransportResponse>>>,
+    }
+
+    impl BytesStub {
+        fn new(replies: Vec<TransportResponse>) -> Self {
+            Self {
+                calls: Arc::new(Mutex::new(Vec::new())),
+                replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            }
+        }
+    }
+
+    impl crate::port::BytesTransport for BytesStub {
+        fn put_bytes(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &[u8],
+        ) -> Result<TransportResponse, String> {
+            self.calls.lock().expect("calls lock").push((
+                url.to_owned(),
+                headers.to_vec(),
+                body.to_vec(),
+            ));
+            self.replies
+                .lock()
+                .expect("replies lock")
+                .pop_front()
+                .ok_or_else(|| "no stub reply".to_owned())
+        }
+    }
+
+    fn evidence_set_body(target_id: &str, component_ref: &str, source_state: &str) -> String {
+        r#"{"id":"set-1","targetType":"staff_task","targetId":"TASKID","componentKind":"action","componentRef":"COMPONENTREF","purposeKey":"task_evidence","expectedTargetVersion":3,"policyVersion":1,"classification":"internal","requiredCount":1,"maxFiles":10,"state":"draft","createdAt":1768435200000,"updatedAt":1768435200000,"links":[{"id":"link-1","sourceId":"file-1","filename":"site.png","mediaType":"image/png","bytes":4096,"sourceState":"SOURCESTATE","linkState":"draft","caption":null,"previewAvailable":true,"createdAt":1768435200000,"expiresAt":1771113600000,"boundAt":null}]}"#
+            .replace("TASKID", target_id)
+            .replace("COMPONENTREF", component_ref)
+            .replace("SOURCESTATE", source_state)
+    }
+
+    fn evidence_link(source_state: &str) -> TaskEvidenceLink {
+        TaskEvidenceLink {
+            id: "link-1".to_owned(),
+            source_id: Some("file-1".to_owned()),
+            filename: "site.png".to_owned(),
+            media_type: "image/png".to_owned(),
+            bytes: Some(4096),
+            source_state: Some(source_state.to_owned()),
+            link_state: "draft".to_owned(),
+            caption: None,
+            preview_available: true,
+            created_at: 1,
+            expires_at: 2,
+            bound_at: None,
+        }
+    }
+
+    fn evidence_set(links: Vec<TaskEvidenceLink>) -> TaskEvidenceSet {
+        TaskEvidenceSet {
+            id: "set-1".to_owned(),
+            target_type: "staff_task".to_owned(),
+            target_id: "task-1".to_owned(),
+            component_kind: "action".to_owned(),
+            component_ref: Some("task:in_progress".to_owned()),
+            purpose_key: "task_evidence".to_owned(),
+            expected_target_version: 3,
+            policy_version: 1,
+            classification: "internal".to_owned(),
+            required_count: 1,
+            max_files: 10,
+            state: "draft".to_owned(),
+            created_at: 1,
+            updated_at: 2,
+            links,
+        }
+    }
+
+    fn evidence_upload() -> TaskEvidenceUpload {
+        TaskEvidenceUpload {
+            set_id: "set-1".to_owned(),
+            upload_id: "up-1".to_owned(),
+            link_id: "link-1".to_owned(),
+            media_type: "image/png".to_owned(),
+            bytes: vec![1, 2, 3],
+        }
+    }
+
+    #[test]
+    fn staff_evidence_helpers_classify_media_and_bindable_sets() {
+        assert_eq!(
+            staff_evidence_media("site.HEIC", None).as_deref(),
+            Some("image/heic")
+        );
+        assert_eq!(
+            staff_evidence_media("notes.csv", Some("text/csv")).as_deref(),
+            Some("text/csv")
+        );
+        assert_eq!(
+            staff_evidence_media("photo.png", Some("image/gif")).as_deref(),
+            Some("image/png")
+        );
+        assert_eq!(staff_evidence_media("anim.gif", Some("image/gif")), None);
+        let file = UploadFile {
+            name: "site.pdf".to_owned(),
+            media_type: "application/pdf".to_owned(),
+            bytes: Arc::new(vec![1, 2, 3]),
+        };
+        assert!(staff_evidence_file_ok(&file));
+        let empty = UploadFile {
+            bytes: Arc::new(Vec::new()),
+            ..file.clone()
+        };
+        assert!(!staff_evidence_file_ok(&empty));
+        assert!(staff_evidence_binds("submit"));
+        assert!(staff_evidence_binds("save-progress"));
+        assert!(staff_evidence_binds("complete"));
+        assert!(!staff_evidence_binds("start"));
+        let ready = evidence_set(vec![evidence_link("available")]);
+        assert!(staff_evidence_bindable(&ready));
+        assert_eq!(staff_evidence_ready_count(&ready), 1);
+        assert_eq!(staff_evidence_options(&[ready.clone()]).len(), 1);
+        let waiting = evidence_set(vec![evidence_link("quarantined")]);
+        assert!(!staff_evidence_bindable(&waiting));
+        assert!(staff_evidence_pending(&[waiting]));
+    }
+
+    #[test]
+    fn list_task_evidence_sets_binds_task_scope() {
+        let body = format!(
+            r#"{{"data":[{set}],"context":{{}}}}"#,
+            set = evidence_set_body("task-1", "task:in_progress", "available")
+        );
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let sets = run(port.list_task_evidence_sets("task-1", 3)).expect("evidence sets");
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].id, "set-1");
+        assert!(staff_evidence_bindable(&sets[0]));
+        let calls = calls.lock().expect("calls lock");
+        assert!(calls[0]
+            .1
+            .ends_with("/attachment-sets?targetType=staff_task&targetId=task-1&purposeKey=task_evidence&componentKind=action&expectedTargetVersion=3"));
+        let wrong_body = format!(
+            r#"{{"data":[{set}],"context":{{}}}}"#,
+            set = evidence_set_body("task-2", "task:in_progress", "available")
+        );
+        let wrong_port =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![reply(200, &wrong_body)]));
+        assert!(matches!(
+            run(wrong_port.list_task_evidence_sets("task-1", 3)),
+            Err(AppsError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn create_task_evidence_set_posts_scoped_body() {
+        let body = format!(
+            r#"{{"data":{set},"context":{{}}}}"#,
+            set = evidence_set_body("task-1", "task:in_progress", "available")
+        );
+        let stub = Stub::new(vec![reply(201, &body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let set = run(port.create_task_evidence_set(
+            "task-1",
+            "in_progress",
+            3,
+            "key-00000005",
+        ))
+        .expect("evidence set");
+        assert_eq!(set.id, "set-1");
+        let calls = calls.lock().expect("calls lock");
+        assert!(calls[0].1.ends_with("/attachment-sets"));
+        assert!(calls[0].3.contains(r#""targetType":"staff_task""#));
+        assert!(calls[0].3.contains(r#""componentRef":"task:in_progress""#));
+        assert!(calls[0].3.contains(r#""purposeKey":"task_evidence""#));
+        let wrong_body = format!(
+            r#"{{"data":{set},"context":{{}}}}"#,
+            set = evidence_set_body("task-1", "task:draft", "available")
+        );
+        let wrong_port =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![reply(201, &wrong_body)]));
+        assert!(matches!(
+            run(wrong_port.create_task_evidence_set("task-1", "in_progress", 3, "key-00000005")),
+            Err(AppsError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn reserve_task_evidence_file_pins_bare_upload_url() {
+        let body = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"/api/v1/holdings/acme/uploads/up-1/content","expiresAt":9999},"context":{}}"#;
+        let stub = Stub::new(vec![reply(201, body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let reserved = run(port.reserve_task_evidence_file(
+            "set-1",
+            "site.png",
+            "image/png",
+            4096,
+            "key-00000007",
+        ))
+        .expect("reserve");
+        assert_eq!(reserved.upload_id, "up-1");
+        assert_eq!(reserved.link_id, "link-1");
+        let calls = calls.lock().expect("calls lock");
+        assert!(calls[0].1.ends_with("/attachment-sets/set-1/files"));
+        assert!(calls[0].3.contains(r#""filename":"site.png""#));
+        for foreign in [
+            "/api/v1/holdings/northstar/uploads/up-1/content",
+            "https://evil.example.test/api/v1/holdings/acme/uploads/up-1/content",
+        ] {
+            let bad = format!(
+                r#"{{"data":{{"uploadIntentId":"up-1","attachmentLinkId":"link-1","uploadUrl":"{foreign}","expiresAt":9999}},"context":{{}}}}"#
+            );
+            let bad_port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![reply(201, &bad)]),
+            );
+            assert!(matches!(
+                run(bad_port.reserve_task_evidence_file(
+                    "set-1",
+                    "site.png",
+                    "image/png",
+                    4096,
+                    "key-00000007",
+                )),
+                Err(AppsError::Unavailable(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn complete_task_evidence_upload_puts_set_scoped_and_reads_receipt() {
+        let body = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","sourceId":"src-1","state":"quarantined","status":"scan_pending"},"context":{"holdingSlug":"acme"}}"#;
+        let bytes = BytesStub::new(vec![reply(202, body)]);
+        let calls = bytes.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]))
+            .with_upload_transport(Arc::new(bytes));
+        let receipt =
+            run(port.complete_task_evidence_upload(&evidence_upload())).expect("receipt");
+        assert_eq!(receipt.upload_id, "up-1");
+        assert_eq!(receipt.link_id, "link-1");
+        assert_eq!(receipt.set_id, "set-1");
+        assert_eq!(receipt.source_id, "src-1");
+        let calls = calls.lock().expect("calls lock");
+        assert_eq!(
+            calls[0].0,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets/set-1/uploads/up-1/content"
+        );
+        assert_eq!(calls[0].2, vec![1, 2, 3]);
+        assert!(calls[0]
+            .1
+            .iter()
+            .any(|(name, value)| name == "content-type" && value == "image/png"));
+        let compat = r#"{"data":{"id":"src-1","uploadIntentId":"up-1","attachmentLinkId":"link-1","attachmentSetId":"set-1","sourceId":"src-1","state":"available","status":"scan_pending"},"context":{}}"#;
+        let compat_port = HttpAppsPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![],
+            Stub::new(vec![]),
+        )
+        .with_upload_transport(Arc::new(BytesStub::new(vec![reply(202, compat)])));
+        assert!(run(compat_port.complete_task_evidence_upload(&evidence_upload())).is_ok());
+        for bad_body in [
+            r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","attachmentSetId":"set-9","sourceId":"src-1","state":"available","status":"scan_pending"},"context":{}}"#,
+            r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-9","sourceId":"src-1","state":"quarantined","status":"scan_pending"},"context":{}}"#,
+            r#"{"data":{"uploadIntentId":"up-9","attachmentLinkId":"link-1","sourceId":"src-1","state":"quarantined","status":"scan_pending"},"context":{}}"#,
+            r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","sourceId":"src-1","state":"available","status":"available"},"context":{}}"#,
+        ] {
+            let bad_port = HttpAppsPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![],
+                Stub::new(vec![]),
+            )
+            .with_upload_transport(Arc::new(BytesStub::new(vec![reply(202, bad_body)])));
+            assert!(matches!(
+                run(bad_port.complete_task_evidence_upload(&evidence_upload())),
+                Err(AppsError::Unavailable(_))
+            ));
+        }
+        let dry_port =
+            HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], Stub::new(vec![]));
+        assert!(matches!(
+            run(dry_port.complete_task_evidence_upload(&evidence_upload())),
+            Err(AppsError::Unavailable(message)) if message == "evidence upload is unavailable"
+        ));
+    }
+
+    #[test]
+    fn transition_with_evidence_binds_set_and_refuses_other_actions() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"task-1","state":"completed","version":4}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let refused = run(port.transition_staff_task(
+            "task-1",
+            "start",
+            3,
+            "started",
+            Some("set-1"),
+            "key-00000008",
+        ));
+        assert!(matches!(refused, Err(AppsError::Invalid(_))));
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+        let receipt = run(port.transition_staff_task(
+            "task-1",
+            "complete",
+            3,
+            "done",
+            Some("set-1"),
+            "key-00000008",
+        ))
+        .expect("transition");
+        assert_eq!(receipt.version, 4);
+        let calls = calls.lock().expect("calls lock");
+        assert!(calls[0].3.contains(r#""attachmentSetIds":["set-1"]"#));
     }
 
     #[test]
