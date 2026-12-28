@@ -12,7 +12,6 @@ import type {CapabilityPurpose} from "@erpx/commercial-server/public/rules/packa
 import {flushFinanceDeferredEffects} from "@erpx/finance-server/public/finance-transactions";
 import {isTransactionalSqlDatabase,type SqlDatabase,type SqlResult,type SqlStatement} from "@erpx/platform-runtime-server/public/runtime/types";
 import {ApiError} from "@erpx/platform-runtime-server/public/http";
-import {planningPurchaseSourceReadLocks} from "@erpx/planning-server/public/purchase-sources";
 import {manufacturingCommerceSourceReadLocks} from "@erpx/commerce-server/public/manufacturing-purchase-sources";
 import {manufacturingLockStatement,nativeManufacturingReadFirst,nativeManufacturingReadAll,planLockEffects} from "./native-manufacturing-read";
 export type ManufacturingPurchaseControls={newWork:boolean;settleExisting:boolean;history:boolean;revision:string};
@@ -36,18 +35,7 @@ async function runOwnerUnitEffects(database:SqlDatabase,companyId:string,key:str
  return observed;
 }
 export type ManufacturingPurchaseTarget={kind:"specification"|"scenario"|"recommendation"|"order"|"resource"|"accounting";id:string};
-/** Owner source snapshot for one Manufacturing purchase check. Writer commands
- * hold ROW SHARE (never SHARE/SHARE ROW EXCLUSIVE): the same unit flushes
- * native owner writes (planning recommendation review + manufacturing order
- * create) on a separate binary connection, and a self-conflicting table lock
- * would block the native flush behind this transaction until it times out.
- * Row locks, serializable snapshots and the before/after witness assertions
- * still serialize concurrent commands. Planning tables are locked here with
- * ROW SHARE directly (rather than planningPurchaseSourceReadLocks(writer))
- * because the planning helper only offers SHARE/SHARE ROW EXCLUSIVE, both of
- * which conflict with the native ROW EXCLUSIVE and would reintroduce the
- * 10s MANUFACTURING_OWNER_WRITE_UNAVAILABLE timeout. */
-export function manufacturingPurchaseSourceReadLocks(database:SqlDatabase,writer=false){if(!writer)return [...planningPurchaseSourceReadLocks(database,false),...manufacturingCommerceSourceReadLocks(database),manufacturingLockStatement("manufacturing_lock_sources",[],database)];return [manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database),...manufacturingCommerceSourceReadLocks(database),manufacturingLockStatement("manufacturing_lock_sources_row_share",[],database)];}
+export function manufacturingPurchaseSourceReadLocks(database:SqlDatabase,writer=false){if(!writer)return [manufacturingLockStatement("manufacturing_lock_planning_sources",[],database),...manufacturingCommerceSourceReadLocks(database),manufacturingLockStatement("manufacturing_lock_sources",[],database)];return [manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database),...manufacturingCommerceSourceReadLocks(database),manufacturingLockStatement("manufacturing_lock_sources_row_share",[],database)];}
 async function current(database:SqlDatabase,actor:WorkContext,key:string,permission:string,module?:"planning"|"manufacturing"){
  if(module&&!actor.modules.includes(module))throw new ApiError(403,"MANUFACTURING_ACCESS_CHANGED","Choose a current original production assignment.");
  for(const required of new Set([permission,...(module&&permission==="records.review"?["records.write"]:[])])){

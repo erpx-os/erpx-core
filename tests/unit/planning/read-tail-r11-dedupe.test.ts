@@ -54,10 +54,13 @@ describe('Planning read-tail r11 parameterized resource-allocation point-lookup 
     expect(existsSync(resolve(srcRoot, 'adapters/planning-scoped-list-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-scoped-row-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-calendar-source-sql.ts'))).toBe(false);
-    expect(src('executive-metric-projections.ts')).not.toContain('planningBranchDisplayLabelSql');
-    expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
-    expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
-    expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
+    const executiveMetrics = readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/metrics.ts'), 'utf8');
+    expect(executiveMetrics).not.toContain('planningBranchDisplayLabelSql');
+    expect(executiveMetrics).not.toContain('metricLabelCountProjection');
+    expect(executiveMetrics).toContain('execMetricKind');
+    const purchaseLocks = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
     expect(src('capacity.ts')).not.toMatch(/LOCK TABLE|FOR UPDATE|FOR SHARE|pg_advisory/i);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-guard-sql.ts'))).toBe(false);
 

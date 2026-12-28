@@ -31,15 +31,16 @@ describe('Planning read-tail r21 attachment-target version guard dedupe', () => 
   });
 
   test('the closed target callers now select fixed native guard kinds', () => {
-    const op = src('attachments-operational-facts.ts');
-    expect(op).toContain('versionGuard:');
-    expect(op).toContain('versionStep:');
+    const planningFacts = readFileSync(resolve(__dirname, '../../../modules/files/server/src/adapters/attachments/native-planning-facts.ts'), 'utf8');
+    const op = planningFacts;
+    expect(op).toContain('planningScenarioVersionGuard');
+    expect(op).toContain('planningScenarioVersionStep');
     expect(op).not.toContain('versionOwners');
     expect(op).not.toContain('planningAttachmentTargetVersionExists');
     expect(op).not.toContain('SELECT ');
-    const service = src('attachments-service-facts.ts');
-    expect(service).toContain('"attachments.planning-scenario-version-guard"');
-    expect(service).toContain('"attachments.planning-scenario-version-step"');
+    const service = planningFacts;
+    expect(service).toContain("'attachments.planning-scenario-version-guard'");
+    expect(service).toContain("'attachments.planning-scenario-version-step'");
     expect(service).toContain('[targetId, actor.companyId, version]');
     expect(service).not.toContain('planningAttachmentTargetVersionExists');
     expect(service).not.toContain('SELECT ');
@@ -49,7 +50,9 @@ describe('Planning read-tail r21 attachment-target version guard dedupe', () => 
     expect(existsSync(resolve(srcRoot, 'adapters/planning-guard-sql.ts'))).toBe(false);
     expect(readdirSync(resolve(srcRoot, 'adapters'))).not.toContain('planning-guard-sql.ts');
     expect(readdirSync(resolve(srcRoot, 'adapters'))).not.toContain('planning-select-from-sql.ts');
-    expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
+    const purchaseLocks = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
     let locks = 0;
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {

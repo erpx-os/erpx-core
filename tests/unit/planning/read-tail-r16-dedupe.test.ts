@@ -2,7 +2,6 @@ import { describe, expect, test } from 'vitest';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { planningPurchaseSourceReadLocks } from '../../../modules/planning/server/src/adapters/purchase-sources';
 
 const srcRoot = resolve(__dirname, '../../../modules/planning/server/src');
 const src = (name: string) => readFileSync(resolve(srcRoot, 'adapters', name), 'utf8');
@@ -63,21 +62,23 @@ describe('Planning read-tail r16 generalized source-row head', () => {
     expect(src('planning_read_tail_sources.rs')).toContain('SELECT a,b,');
   });
 
-  test('purchase locks stay untouched; source fragments are native kinds behind the barrel', () => {
-    const purchase = src('purchase-sources.ts');
+  test('purchase locks are manufacturing-owned descriptors; source fragments are native kinds', () => {
+    const purchase = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
     expect(selectCount(purchase)).toBe(0);
-    expect(purchase).toContain('export function planningPurchaseSourceReadLocks');
-    expect(purchase).toContain("planningReadTailSources.tableLockShare");
+    expect(purchase).toContain('export function manufacturingPurchaseSourceReadLocks');
+    expect(purchase).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchase).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
     expect(existsSync(resolve(srcRoot, 'adapters/attachment-read-sources.ts'))).toBe(false);
-    const barrel = readFileSync(resolve(srcRoot, 'public/purchase-sources.ts'), 'utf8');
-    expect(barrel).toContain('planningPurchaseSourceReadLocks');
-    expect(barrel).not.toContain('nativePlanningSourceSql');
-    expect(barrel).not.toContain('PLANNING_RD_PURCHASE_SCENARIO_SOURCE');
-    expect(barrel).not.toContain('PLANNING_RD_PURCHASE_RECOMMENDATION_SOURCE');
-    expect(barrel).not.toContain('PLANNING_RD_PURCHASE_RESOURCE_SOURCE');
+    expect(purchase).not.toContain('nativePlanningSourceSql');
+    expect(purchase).not.toContain('PLANNING_RD_PURCHASE_SCENARIO_SOURCE');
+    expect(purchase).not.toContain('PLANNING_RD_PURCHASE_RECOMMENDATION_SOURCE');
+    expect(purchase).not.toContain('PLANNING_RD_PURCHASE_RESOURCE_SOURCE');
     expect(purchase).not.toContain('.bind(');
+    expect(purchase).not.toContain('LOCK TABLE');
     expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
-    expect(planningPurchaseSourceReadLocks({ prepare: () => ({ bind: () => 'locked' }) } as never)).toEqual(['locked']);
+    const lockRegistry = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/public/native_command.rs'), 'utf8');
+    expect(lockRegistry).toContain('LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE MODE');
+    expect(lockRegistry).toContain('LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN ROW SHARE MODE');
   });
 
   test('five retired sources keep their exact byte digests', () => {
@@ -114,9 +115,10 @@ describe('Planning read-tail r16 generalized source-row head', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/planning-jsonb-row-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-jsonb-agg-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-package-fact-sql.ts'))).toBe(false);
-    expect(src('executive-metric-projections.ts')).not.toContain('planningBranchDisplayLabelSql');
-    expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
-    expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
+    const executiveMetrics = readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/metrics.ts'), 'utf8');
+    expect(executiveMetrics).not.toContain('planningBranchDisplayLabelSql');
+    expect(executiveMetrics).not.toContain('metricLabelCountProjection');
+    expect(executiveMetrics).toContain('execMetricKind');
 
     const nativeRead = readFileSync(resolve(srcRoot, 'adapters/planning_read.rs'), 'utf8');
     expect(nativeRead).toContain('pub async fn workspace');

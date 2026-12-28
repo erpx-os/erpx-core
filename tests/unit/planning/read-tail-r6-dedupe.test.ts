@@ -31,21 +31,22 @@ describe('Planning read-tail r6 parameterized attachment-target family', () => {
   });
 
   test('every former site selects a fixed native kind and keeps its binds', () => {
-    const op = src('attachments-operational-facts.ts');
+    const planningFacts = readFileSync(resolve(__dirname, '../../../modules/files/server/src/adapters/attachments/native-planning-facts.ts'), 'utf8');
+    const op = planningFacts;
     expect(op).toContain('"attachments.planning-scenario-operational"');
     expect(op).not.toContain('planningAttachmentTarget');
     expect(op).not.toContain('SELECT ');
-    expect(op).toContain('[facts.targetId,facts.companyId]');
+    expect(op).toContain('[facts.targetId, facts.companyId]');
 
-    const policy = src('attachments-policy-facts.ts');
+    const policy = planningFacts;
     expect(policy).toContain('"attachments.planning-scenario-descriptor"');
     expect(policy).not.toContain('planningAttachmentTarget');
     expect(policy).not.toContain('SELECT ');
-    expect(policy).toContain('[facts.targetId,facts.companyId]');
+    expect(policy).toContain('[facts.targetId, facts.companyId]');
 
-    const service = src('attachments-service-facts.ts');
-    expect(service).toContain('"attachments.planning-scenario-version-guard"');
-    expect(service).toContain('"attachments.planning-scenario-version-step"');
+    const service = planningFacts;
+    expect(service).toContain("'attachments.planning-scenario-version-guard'");
+    expect(service).toContain("'attachments.planning-scenario-version-step'");
     expect(service).not.toContain('planningAttachmentTarget');
     expect(service).not.toContain('SELECT ');
     expect(service).toContain('[targetId, actor.companyId, version]');
@@ -55,7 +56,9 @@ describe('Planning read-tail r6 parameterized attachment-target family', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/planning-guard-sql.ts'))).toBe(false);
     expect(src('native-planning-read.ts')).toContain('resources.guard-resource-version');
     expect(src('native-planning-read.ts')).not.toContain('resources.guard-calendar-version');
-    expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
+    const purchaseLocks = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
   });
 
   test('shared TS target module is deleted; native kinds own the statements', () => {

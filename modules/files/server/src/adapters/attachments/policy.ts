@@ -43,7 +43,7 @@ import { policyProjectsFacts } from "@erpx/projects-server/public/attachments-po
 import { policyFinanceFacts } from "@erpx/finance-server/public/attachments-policy-facts";
 import { policyCommerceFacts } from "@erpx/commerce-server/public/attachments-policy-facts";
 import { policyProcurementFacts } from "@erpx/procurement-server/public/attachments-policy-facts";
-import { policyPlanningFacts } from "@erpx/planning-server/public/attachments-policy-facts";
+import { planningScenarioDescriptor } from "./native-planning-facts";
 import { policyMaintenanceFacts } from "@erpx/maintenance-server/public/attachments-policy-facts";
 import { policyAssetsFacts } from "@erpx/assets-server/public/attachments-policy-facts";
 import { policyManufacturingFacts } from "@erpx/manufacturing-server/public/attachments-policy-facts";
@@ -72,7 +72,7 @@ function unit(db: SqlDatabase, cookie: string | null, actor: WorkContext): Attac
             case "asset": return policyAssetsFacts(db).readDescriptor(facts);
             case "maintenance_work": return policyMaintenanceFacts(db).readDescriptor(facts);
             case "production_run": return policyManufacturingFacts(db).readDescriptor(facts);
-            case "planning_scenario": return policyPlanningFacts(db).readDescriptor(facts);
+            case "planning_scenario": return planningScenarioDescriptor(db, facts);
             case "project": return policyProjectsFacts(db).readDescriptor(facts);
             default: return null;
         } },

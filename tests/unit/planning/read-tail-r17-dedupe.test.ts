@@ -88,10 +88,13 @@ describe('Planning read-tail r17 parameterized projection/FROM head', () => {
     expect(existsSync(resolve(srcRoot, 'adapters/planning-jsonb-agg-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-package-fact-sql.ts'))).toBe(false);
     expect(existsSync(resolve(srcRoot, 'adapters/planning-image-source-sql.ts'))).toBe(false);
-    expect(src('executive-metric-projections.ts')).not.toContain('planningBranchDisplayLabelSql');
-    expect(src('executive-metric-projections.ts')).not.toContain('metricLabelCountProjection');
-    expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
-    expect(src('purchase-sources.ts')).toContain('planningReadTailSources.tableLockShare');
+    const executiveMetrics = readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/metrics.ts'), 'utf8');
+    expect(executiveMetrics).not.toContain('planningBranchDisplayLabelSql');
+    expect(executiveMetrics).not.toContain('metricLabelCountProjection');
+    expect(executiveMetrics).toContain('execMetricKind');
+    const purchaseLocks = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchaseLocks).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
     expect(existsSync(resolve(srcRoot, 'adapters/package-obligations.ts'))).toBe(false);
     const read = src('scenarios.ts');
     expect(read).toContain('nativePlanningLane36Scenarios(companyId,branchId)');

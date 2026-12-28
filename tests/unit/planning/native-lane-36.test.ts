@@ -258,14 +258,13 @@ describe('Planning r3 native guard plan transport', () => {
   });
 
   it('moves the package table lock onto the native lock plan contract', () => {
-    const purchase = src('purchase-sources.ts');
+    const purchase = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/adapters/purchases.ts'), 'utf8');
     expect(purchase).not.toContain('LOCK TABLE');
-    expect(purchase).toContain('planningReadTailSources.tableLockShare');
-    expect(purchase).toContain('planningReadTailSources.tableLockShareRowExclusive');
-    expect(purchase).toContain('nativeStatement(database');
-    const contract = JSON.parse(src('planning-read-tail-sources.json')) as Record<string, string>;
-    expect(contract.tableLockShare).toBe('LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE MODE');
-    expect(contract.tableLockShareRowExclusive).toBe('LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE ROW EXCLUSIVE MODE');
+    expect(purchase).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources",[],database)');
+    expect(purchase).toContain('manufacturingLockStatement("manufacturing_lock_planning_sources_row_share",[],database)');
+    const lockRegistry = readFileSync(resolve(__dirname, '../../../modules/manufacturing/server/src/public/native_command.rs'), 'utf8');
+    expect(lockRegistry).toContain('LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN SHARE MODE');
+    expect(lockRegistry).toContain('LOCK TABLE planning_scenarios,planning_recommendations,planning_scenario_events,planning_resource_allocations,production_resources,production_resource_calendar IN ROW SHARE MODE');
     let locks = 0;
     for (const entry of readdirSync(resolve(srcRoot, 'adapters'))) {
       if (entry.endsWith('.ts')) locks += (src(entry).match(/LOCK TABLE/g) ?? []).length;
@@ -354,7 +353,7 @@ describe('Planning r3 fixed tail native retirement', () => {
     ];
     for (const [name, expected] of statements) expect(rustConst(name)).toBe(expected);
     expect(rustConst('SQL_WRITE_ATTACHMENT_SCENARIO_VERSION_STEP'))
-      .toBe('UPDATE planning_scenarios SET version=version+1,updated_at=? WHERE id=? AND version=?');
+      .toBe('UPDATE planning_scenarios SET version=version+1,updated_at=? WHERE id=? AND company_id=? AND version=?');
     expect(rustConst('SQL_GUARD_ATTACHMENT_SCENARIO_VERSION'))
       .toBe('EXISTS(SELECT 1 FROM planning_scenarios WHERE id=? AND company_id=? AND version=?)');
     for (const gone of ['planning-package-fact-sql.ts', 'planning-calendar-source-sql.ts', 'planning-resource-allocation-sql.ts', 'planning-guard-sql.ts', 'planning-command-guard-sql.ts', 'planning-attachment-target-sql.ts'])
@@ -368,7 +367,7 @@ describe('Planning r3 fixed tail native retirement', () => {
     expect(planBinds('capacity.calendar')).toBe('[BindField::ResourceId, BindField::WorkDate]');
     expect(planBinds('capacity.allocated-minutes')).toBe('[BindField::ResourceId, BindField::WorkDate]');
     expect(planBinds('package.obligations')).toBe('[BindField::CompanyId, BindField::Full]');
-    expect(planBinds('attachments.planning-scenario-version-step')).toBe('[BindField::Now, BindField::RecordId, BindField::Version]');
+    expect(planBinds('attachments.planning-scenario-version-step').replace(/\s+/g, ' ')).toBe('[ BindField::Now, BindField::RecordId, BindField::CompanyId, BindField::Version ]');
     expect(planBinds('attachments.planning-scenario-version-guard')).toBe('[BindField::RecordId, BindField::CompanyId, BindField::Version]');
   });
 
@@ -381,21 +380,22 @@ describe('Planning r3 fixed tail native retirement', () => {
 
     expect(existsSync(resolve(srcRoot, 'adapters', 'package-obligations.ts'))).toBe(false);
 
-    const operational = src('attachments-operational-facts.ts');
+    const planningFacts = readFileSync(resolve(__dirname, '../../../modules/files/server/src/adapters/attachments/native-planning-facts.ts'), 'utf8');
+    const operational = planningFacts;
     expect(operational).toContain('"attachments.planning-scenario-operational"');
-    expect(operational).toContain('[facts.targetId,facts.companyId]');
+    expect(operational).toContain('[facts.targetId, facts.companyId]');
     expect(operational).not.toMatch(/versionOwners|allowedTargets|planningAttachmentTarget|\.prepare\(/);
 
-    const policy = src('attachments-policy-facts.ts');
+    const policy = planningFacts;
     expect(policy).toContain('"attachments.planning-scenario-descriptor"');
-    expect(policy).toContain('[facts.targetId,facts.companyId]');
+    expect(policy).toContain('[facts.targetId, facts.companyId]');
     expect(policy).not.toMatch(/descriptors|planningAttachmentTarget|\.prepare\(/);
 
-    const service = src('attachments-service-facts.ts');
-    expect(service).toContain('"attachments.planning-scenario-version-guard"');
-    expect(service).toContain('"attachments.planning-scenario-version-step"');
+    const service = planningFacts;
+    expect(service).toContain("'attachments.planning-scenario-version-guard'");
+    expect(service).toContain("'attachments.planning-scenario-version-step'");
     expect(service).toContain('[targetId, actor.companyId, version]');
-    expect(service).toContain('[now, targetId, expectedVersion]');
+    expect(service).toContain('[now, targetId, companyId, expectedVersion]');
     expect(service).not.toMatch(/allowedTargets|recordVersionTables|planningAttachmentTarget|\.prepare\(|assertion\(/);
 
     const bridge = src('native-planning-read.ts');
@@ -422,9 +422,10 @@ describe('Planning r3 fixed tail native retirement', () => {
     walk(srcRoot);
     expect(prepares).toBe(0);
     expect(assertions).toBe(0);
-    expect(src('executive-metric-projections.ts')).not.toContain('.prepare(');
-    expect(src('executive-metric-projections.ts')).toContain('execMetricKind');
-    expect(src('executive-metric-projections.ts')).toContain('nativePlanningPlan(kind, values)');
+    const executiveMetrics = readFileSync(resolve(__dirname, '../../../platform/runtime/server/src/adapters/executive/metrics.ts'), 'utf8');
+    expect(executiveMetrics).not.toContain('.prepare(');
+    expect(executiveMetrics).toContain('execMetricKind');
+    expect(executiveMetrics).toContain('readPlanningExecutiveMetricProjection');
   });
 
   it('fails closed on unknown kinds before any owner call', async () => {
