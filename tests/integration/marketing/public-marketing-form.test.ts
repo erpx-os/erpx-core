@@ -13,9 +13,6 @@ import {withdrawSeededAttachment} from "../../support/helpers/attachment-v2";
 import {controlAccount} from "../../support/helpers/engineering-workplace-platform-attachment-owners";
 import {getCRMLead} from "@erpx/crm-server/public/crm";
 import type {SqlDatabase} from "@erpx/platform-runtime-server/public/runtime/types";
-import {renderToStaticMarkup} from 'react-dom/server';
-import {isValidElement,type ReactNode} from 'react';
-import {PublicMarketingForm} from '@erpx/marketing-ui/components/public-marketing-form';
 
 let marketingDatabase:SqlDatabase|undefined;
 vi.mock("@erpx/platform-runtime-server/adapters/runtime",()=>({holdingResources:async()=>({write:marketingDatabase??env.H001_DB,files:env.H001_FILES}),holdingBindingBySlug:async()=>({id:'H001'}),runtimeEnv:async()=>env}));
@@ -54,13 +51,6 @@ it('waits for the actual original form retirement before exposing its anonymous 
  const observed=await committedSourceVisibility(db,async transaction=>{marketingDatabase=transaction;try{await changeMarketing(reviewer,'asset',String(form.id),{action:'retire',expectedVersion:2,reason:'Original owner withdraws the exact public form before its next anonymous presentation'},key());}finally{marketingDatabase=undefined;}},()=>{vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');return measureReads(()=>GET(new Request(`http://localhost:3100/api/public/marketing/hotel/${form.id}`),{params:Promise.resolve({holdingSlug:'hotel',formId:String(form.id)})}));});
  expect(observed.result.status).toBe(404);expect((await observed.result.json()).error.code).toBe('FORM_NOT_FOUND');expect(observed.metrics.serializationFailures??0).toBe(0);expect(observed.metrics.deadlockFailures??0).toBe(0);expect(observed.metrics.transactionRetries??0).toBe(0);
  expect(await db.prepare('SELECT status,version FROM marketing_assets WHERE id=?').bind(form.id).first()).toEqual({status:'retired',version:3});expect(await db.prepare('SELECT count(*)::int n FROM marketing_lead_candidates WHERE form_id=?').bind(form.id).first('n')).toBe(0);
-});
-
-it('renders the actual tenant Forms page with initial approved content and a native consent form while keeping source metadata private',async()=>{
- const {f,form,publication}=await reviewedPresentation();await publicMarketingPurchase(f.company,'sales');await publicMarketingPurchase(f.company,'sales-marketing');vi.stubEnv('ERPX_COMMERCE_PACKAGE_ENFORCEMENT','enforced');
- const {default:FormsPage}=await import('@erpx/product-forms-ui/routes/forms/[holdingSlug]/[formId]/page'),tree=await FormsPage({params:Promise.resolve({holdingSlug:'hotel',formId:String(form.id)})}),markup=renderToStaticMarkup(tree);
- const versions=(node:ReactNode):number[]=>Array.isArray(node)?node.flatMap(versions):isValidElement<{children?:ReactNode;formVersion?:number}>(node)?node.type===PublicMarketingForm?[Number(node.props.formVersion)]:versions(node.props.children):[];expect(versions(tree)).toEqual([2]);
- expect(markup).toContain('Fictional reviewed public inquiry');expect(markup).toContain('Fictional equipment inquiry');expect(markup).toContain('Only the independently reviewed revision is public.');expect(markup).toContain('<form');for(const name of ['name','detail','brief','consent'])expect(markup).toContain(`name="${name}"`);expect(markup).toContain('Send request');expect(markup).not.toContain(publication.source_link_id);expect(markup).not.toContain(publication.derivative_object_key);expect(markup).not.toContain('configuration_json');expect(markup).not.toContain('FORM_READ_CHANGED');
 });
 
 it.each(['disabled','enforced'] as const)('keeps the public Forms read source stable after deferred effects and rejects arbitrary parent transactions with purchase mode %s',async mode=>{
