@@ -1122,9 +1122,13 @@ impl<C: Clock + Send + Sync + 'static> OperationsService<C> {
                                         .recipients
                                         .insert((owner.to_owned(), true), allowed);
                                 }
-                                for user in [Some(row.owner_id.as_str()), row.resolved_by.as_deref()]
-                                    .into_iter()
-                                    .flatten()
+                                for user in [
+                                    Some(row.owner_id.as_str()),
+                                    row.resolved_by.as_deref(),
+                                    Some(row.created_by.as_str()),
+                                ]
+                                .into_iter()
+                                .flatten()
                                 {
                                     let same = sqlx::query_scalar::<_, bool>(
                                         "SELECT iam_same_person($1,$2,$3)",

@@ -18,7 +18,7 @@ where
     F: FnOnce(DatabasePool) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    with_database_port(max_connections, false, test).await
+    with_database_port(max_connections, test).await
 }
 
 pub async fn with_staff_work_database<F, Fut>(max_connections: u32, test: F)
@@ -26,10 +26,10 @@ where
     F: FnOnce(DatabasePool) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
 {
-    with_database_port(max_connections, true, test).await
+    with_database_port(max_connections, test).await
 }
 
-async fn with_database_port<F, Fut>(max_connections: u32, staff_work: bool, test: F)
+async fn with_database_port<F, Fut>(max_connections: u32, test: F)
 where
     F: FnOnce(DatabasePool) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send + 'static,
@@ -41,18 +41,11 @@ where
         admin_options.get_host() == "127.0.0.1",
         "test admin must be local"
     );
-    if staff_work {
-        assert!(
-            matches!(admin_options.get_port(), 5432 | 49152),
-            "only the shared or staff work PostgreSQL port is authorized"
-        );
-    } else {
-        assert_eq!(
-            admin_options.get_port(),
-            5432,
-            "only existing shared PostgreSQL port is authorized"
-        );
-    }
+    assert_eq!(
+        admin_options.get_port(),
+        49152,
+        "only disposable test PostgreSQL port is authorized"
+    );
     assert_eq!(admin_options.get_database(), Some("postgres"));
     assert_eq!(admin_options.get_username(), "erpx_test_admin");
     let mut admin = PgConnection::connect_with(&admin_options)

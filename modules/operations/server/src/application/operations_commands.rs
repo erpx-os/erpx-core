@@ -331,6 +331,24 @@ where
             .map_err(R::Error::from)?,
         None => false,
     };
+    if matches!(
+        action,
+        crate::domain::field_exceptions::Action::Approve
+            | crate::domain::field_exceptions::Action::Reject
+    ) {
+        let same_person_creator = sources
+            .same_person(actor, &row.created_by)
+            .await
+            .map_err(R::Error::from)?;
+        if same_person_creator {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "OPERATIONS_INDEPENDENT_REVIEW",
+                "Another eligible reviewer must decide on this resolution.",
+            )
+            .into());
+        }
+    }
     let facts = transition_actor(actor, same_person_owner, same_person_resolver);
     let plan = transition(&facts, &row, &transition_input)?;
     let scope = CommandScope::from_exception(&row);
