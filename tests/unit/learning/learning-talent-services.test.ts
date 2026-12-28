@@ -277,7 +277,6 @@ import type {ReactElement} from 'react';
 afterEach(()=>vi.unstubAllGlobals());
 
 
-import {ApiError} from '@erpx/platform-runtime-server/public/http';
 
 
 test('Learning worker startup route retired: TS handlers absent and gateway pins live',async()=>{
@@ -419,43 +418,7 @@ it.each(['Work','source'] as const)('actual accepted-hire suppresses stale calle
 });
 
 
-// Existing Learning eligibility now reaches the original Benefits owner without
-// importing its business catalogue or requiring a general People purchase.
-import {learningBenefitContinuation} from '@erpx/learning-server/public/benefit-continuation';
 import {productNavigationHref as learningBenefitNavigation} from '@erpx/work-projection-ui/lib/product-navigation';
-const learningBenefitPort=vi.hoisted(()=>({read:vi.fn()}));
-vi.mock("@erpx/benefits-server/public/purchases",()=>({benefitPurchaseControls:learningBenefitPort.read}));
-function learningControls(newWork=true,settleExisting=true){const access={newWork,settleExisting,history:true,revision:'minimal-learning-observation'};return {'learn.courses':access,'learn.assignments':access,'learn.results':access,'learn.certificates':access,'people.learner-reference':access};}
-function learningContinuationDetail(){
- const row={...assignment,id:'completed-learning-source',company_id:'company',learner_id:sourceActor.userId,status:'completed'};
- return {...workspace,actorId:sourceActor.userId,assignment:row,assignments:[row],history:[],courses:[],handoff:{id:'eligibility-source',assignment_id:row.id,company_id:'company',person_id:'learner-person',eligibility_code:'safety',source_assignment_version:4},certificate:{...certificate,id:'certificate-source',handoff_id:'eligibility-source',company_id:'company',person_id:'learner-person',assignment_id:row.id,source_assignment_version:4,revocation_id:null},purchases:learningControls(false,true)};
-}
-it('Learning-only source and a role without original read authority never enter the Benefits owner',async()=>{
- learningBenefitPort.read.mockReset();const source=learningContinuationDetail();
- expect(await learningBenefitContinuation(sourcePresentationActor(['learning'],['records.read']),source)).toBeNull();
- expect(await learningBenefitContinuation(sourcePresentationActor(['learning','benefits'],[]),source)).toBeNull();
- expect(learningBenefitPort.read).not.toHaveBeenCalled();
-});
-it('Learning continuation requires the exact current learner, Company, assignment and immutable certificate handoff before any Benefits read',async()=>{
- learningBenefitPort.read.mockReset();const current=sourcePresentationActor(['learning','benefits'],['records.read']),source=learningContinuationDetail();
- for(const changed of [
-  {...source,assignment:{...source.assignment,learner_id:'another-learner'}},
-  {...source,certificate:{...source.certificate,company_id:'another-company'}},
-  {...source,certificate:{...source.certificate,assignment_id:'another-assignment'}},
-  {...source,handoff:{...source.handoff,person_id:'another-person'}},
-  {...source,handoff:{...source.handoff,source_assignment_version:3}},
-  {...source,assignment:{...source.assignment,version:5}},
-  {...source,certificate:null},
-  {...source,purchases:{...source.purchases,'learn.certificates':{newWork:false,settleExisting:false,history:false,revision:'absent'}}},
- ])expect(await learningBenefitContinuation(current,changed)).toBeNull();
- expect(learningBenefitPort.read).not.toHaveBeenCalled();
-});
-it('Learning continuation keeps native Benefits history denial honest and never swallows a failed owner reader',async()=>{
- const current=sourcePresentationActor(['learning','benefits'],['records.read']),source=learningContinuationDetail();learningBenefitPort.read.mockReset();learningBenefitPort.read.mockResolvedValue({newWork:false,settleExisting:false,history:false,revision:'no-history'});expect(await learningBenefitContinuation(current,source)).toBeNull();
- for(const status of [403,404]){learningBenefitPort.read.mockRejectedValueOnce(new ApiError(status,'PACKAGE_REQUIRED','Benefits is unavailable.'));expect(await learningBenefitContinuation(current,source)).toBeNull();}
- const unavailable=new ApiError(503,'NATIVE_READER_UNAVAILABLE','Current source cannot be read.');learningBenefitPort.read.mockRejectedValueOnce(unavailable);await expect(learningBenefitContinuation(current,source)).rejects.toBe(unavailable);
- learningBenefitPort.read.mockResolvedValueOnce(undefined);expect(await learningBenefitContinuation(current,source)).toEqual({eligibilityCode:'safety'});
-});
 it('Learning continuation uses the existing Company-bound People SSO handoff instead of a local Benefits API or automatic role selection',()=>{
  productSourceEnvironment();try{
   const target=learningBenefitNavigation('/holdings/holding/people-organization/benefits/enrollments',{audience:'learn',companyId:'company',workspaceBase:'/holdings/holding'}),url=new URL(target.href);expect(target.handoff).toBe(true);expect(url.origin).toBe('https://people-dev-erpx.jesadakorn.com');expect(url.pathname).toBe('/sso/start');

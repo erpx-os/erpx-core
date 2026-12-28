@@ -98,14 +98,11 @@ const fam4Files = [
   'adapters/executive-evidence-sources.ts',
   'adapters/executive-metric-projections.ts',
   'adapters/learning.ts',
-  'adapters/benefit-continuation.ts',
   'application/learning.ts',
   'domain/learning.ts',
-  'domain/benefit-continuation.ts',
   'public/executive-evidence-sources.ts',
   'public/executive-metric-projections.ts',
   'public/learning.ts',
-  'public/benefit-continuation.ts',
   'adapters/record-purchases.ts',
   'public/record-purchases.ts',
 ] as const;
@@ -119,7 +116,6 @@ const fam4Callers: Readonly<Record<string, readonly string[]>> = {
   'public/learning.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts', 'modules/work-projection/server/src/adapters/work-items.ts'],
   'public/executive-evidence-sources.ts': ['platform/runtime/server/src/adapters/executive/learning-evidence.ts'],
   'public/executive-metric-projections.ts': ['platform/runtime/server/src/adapters/executive/metrics.ts'],
-  'public/benefit-continuation.ts': [],
   'public/record-purchases.ts': ['modules/collaboration/server/src/adapters/staff-notifications.ts', 'modules/workflow/server/src/adapters/flow-work.ts'],
 };
 const fam4Specifier: Readonly<Record<string, string>> = {
@@ -127,7 +123,6 @@ const fam4Specifier: Readonly<Record<string, string>> = {
   'public/learning.ts': '@erpx/learning-server/public/learning',
   'public/executive-evidence-sources.ts': '@erpx/learning-server/public/executive-evidence-sources',
   'public/executive-metric-projections.ts': '@erpx/learning-server/public/executive-metric-projections',
-  'public/benefit-continuation.ts': '@erpx/learning-server/public/benefit-continuation',
   'public/record-purchases.ts': '@erpx/learning-server/public/record-purchases',
 };
 
@@ -164,7 +159,6 @@ describe('native Learning fam4 zero-guard (verify-only)', () => {
     expect(fam4Text('adapters/executive-evidence-sources.ts')).toContain('./native-lane-31/client');
     expect(fam4Text('adapters/learning.ts')).toContain('./native-lane-31/client');
     expect(fam4Text('adapters/record-purchases.ts')).toContain('@erpx/learning-server/public/learning');
-    expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/adapters/benefit-continuation');
   });
   test('fail-closed transport codes retained until caller cutover', () => {
     expect(fam4Text('public/native-learning.ts')).toContain('NATIVE_LEARNING_UNAVAILABLE');
@@ -198,9 +192,6 @@ describe('native Learning fam4 zero-guard (verify-only)', () => {
 // benefitPurchaseControls or people-evaluation-facts cuts to the Rust
 // planners, a census pin below fails and that file moves to a deletion stamp.
 const fam5Files = [
-  'adapters/benefit-continuation.ts',
-  'public/benefit-continuation.ts',
-  'domain/benefit-continuation.ts',
   'adapters/evaluation-source-policy.ts',
   'public/evaluation-source-policy.ts',
 ] as const;
@@ -222,12 +213,6 @@ describe('native Learning fam5 terminal zero-guard (verify-only)', () => {
       expect(text, file).not.toContain('"ECT"');
       expect(text.match(/\.split\(/g) ?? [], file).toEqual([]);
     }
-  });
-  test('benefit triple retained: purchase-reader successor stays pinned', () => {
-    expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/adapters/benefit-continuation');
-    expect(fam4Text('public/benefit-continuation.ts')).toContain('@erpx/learning-server/domain/benefit-continuation');
-    expect(fam4Text('adapters/benefit-continuation.ts')).toContain('@erpx/learning-server/domain/benefit-continuation');
-    expect(fam4Text('adapters/benefit-continuation.ts')).toContain('benefitPurchaseControls');
   });
   test('evaluation pair retained: sole consumer still dispatches through the policy scope', () => {
     const facts = src('people-evaluation-facts.ts');
@@ -251,13 +236,10 @@ describe('native Learning fam5 terminal zero-guard (verify-only)', () => {
     const nativeRust = readFileSync(resolve(srcRoot, 'adapters/learning_native_sources.rs'), 'utf8');
     expect(nativeRust).toContain('include_str!("learning-native-sources.json")');
   });
-  test('package exports retained at 32: no pruning while every fam5 caller lives', () => {
+  test('package exports retained at 29: no pruning while every fam5 caller lives', () => {
     const pkg = JSON.parse(repoText('modules/learning/server/package.json')) as { exports: Record<string, string> };
-    expect(Object.keys(pkg.exports)).toHaveLength(32);
+    expect(Object.keys(pkg.exports)).toHaveLength(29);
     for (const entry of [
-      './adapters/benefit-continuation',
-      './public/benefit-continuation',
-      './domain/benefit-continuation',
       './adapters/evaluation-source-policy',
       './public/evaluation-source-policy',
     ]) expect(pkg.exports, entry).toHaveProperty(entry);
