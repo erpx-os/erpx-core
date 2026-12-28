@@ -55,9 +55,11 @@ use erpx_operations_server::public::staff_tasks::{
     PgStaffTasks, PostFact, ProjectFact, RouteFact, StaffFact, StaffTaskActor,
     StaffTaskFactDelegates, StaffTaskFuture, StaffTaskRepository, StoredTaskReceipt, TaskAction,
     TaskDetail,
-    TaskReceipt, TaskRow, TaskScope, delegate_task, list_tasks, lock_staff_task_sources,
-    notify_staff_task_approval, revoke_task_delegation, save_task, task_detail, task_record_id,
-    transition_task,
+    TaskReceipt, TaskRow, TaskScope, assigned_tasks, delegate_task, list_tasks,
+    lock_staff_task_sources, notify_staff_task_approval, reassign_task, reopen_task, reschedule_task,
+    revoke_task_delegation, save_task, set_project_task, staff_task_work_rows, task_detail,
+    task_record_id, task_timeline,
+    transition_task, unblock_task,
 };
 use erpx_operations_server::public::staff_work_http::{
     StaffWorkHttpBackend, StaffWorkHttpCommand, StaffWorkHttpCommandRequest, StaffWorkHttpFuture,
@@ -3517,8 +3519,47 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                     .await?
                                 };
                                 repository.set_project_history(project_list_include(axes));
+                                let mut rows = list_tasks(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    project_id.as_deref(),
+                                    now,
+                                )
+                                .await?;
+                                let decorated = staff_task_work_rows(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    now,
+                                )
+                                .await?;
+                                for work_row in &decorated {
+                                    if let Some(blocked_reason) = &work_row.blocked_reason {
+                                        if let Some(row) =
+                                            rows.iter_mut().find(|row| row.id == work_row.id)
+                                        {
+                                            row.blocked_reason = Some(blocked_reason.clone());
+                                        }
+                                    }
+                                }
+                                serde_json::to_value(&rows).map_err(|_| unavailable())?
+                            }
+                            StaffWorkHttpReadKind::Inbox { project_id } => {
+                                let axes = {
+                                    let connection =
+                                        repository.connection().ok_or_else(unavailable)?;
+                                    OperationsPurchaseHistoryAdapter::project_task_axes(
+                                        connection,
+                                        current.holding_id(),
+                                        &actor.company_id,
+                                        now,
+                                    )
+                                    .await?
+                                };
+                                repository.set_project_history(project_list_include(axes));
                                 serde_json::to_value(
-                                    list_tasks(
+                                    assigned_tasks(
                                         &actor,
                                         &mut repository,
                                         &mut sources,
@@ -3533,6 +3574,14 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 let mut detail =
                                     task_detail(&actor, &mut repository, &mut sources, &id, now)
                                         .await?;
+                                let timeline = task_timeline(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    &id,
+                                    now,
+                                )
+                                .await?;
                                 let connection =
                                     repository.connection().ok_or_else(unavailable)?;
                                 let axes = if detail.task.project_id.is_some() {
@@ -3554,6 +3603,11 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                         .await?;
                                 if let Some(object) = data.as_object_mut() {
                                     object.insert("options".to_owned(), options);
+                                    object.insert(
+                                        "timeline".to_owned(),
+                                        serde_json::to_value(&timeline)
+                                            .map_err(|_| unavailable())?,
+                                    );
                                 }
                                 data
                             }
@@ -3757,6 +3811,46 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 }
                                 serde_json::to_value(value).map_err(|_| unavailable())?
                             }
+                            StaffWorkHttpCommand::Reschedule { id, command } => {
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &["task.reschedule"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
+                                let value = reschedule_task(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    &id,
+                                    &command,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
+                                serde_json::to_value(value).map_err(|_| unavailable())?
+                            }
                             StaffWorkHttpCommand::Revoke { id, command, .. } => {
                                 let record_id = revoke_record_id(&id, &command.delegation_id);
                                 let gate = project_gate_pre(
@@ -3775,6 +3869,166 @@ impl<C: Clock + Send + Sync + 'static> StaffWorkService<C> {
                                 )
                                 .await?;
                                 let value = revoke_task_delegation(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    &id,
+                                    &command,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
+                                serde_json::to_value(value).map_err(|_| unavailable())?
+                            }
+                            StaffWorkHttpCommand::Reassign { id, command } => {
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &["task.reassign"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
+                                let value = reassign_task(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    &id,
+                                    &command,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
+                                serde_json::to_value(value).map_err(|_| unavailable())?
+                            }
+                            StaffWorkHttpCommand::Reopen { id, command } => {
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &["task.reopen"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
+                                let value = reopen_task(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    &id,
+                                    &command,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
+                                serde_json::to_value(value).map_err(|_| unavailable())?
+                            }
+                            StaffWorkHttpCommand::SetProject { id, command } => {
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &["task.set_project"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
+                                let value = set_project_task(
+                                    &actor,
+                                    &mut repository,
+                                    &mut sources,
+                                    &id,
+                                    &command,
+                                    key.as_str(),
+                                    now,
+                                )
+                                .await?;
+                                if let Some(gate) = gate.as_ref() {
+                                    project_gate_post(
+                                        &mut repository,
+                                        current,
+                                        &actor,
+                                        current.holding_id(),
+                                        gate,
+                                        &value,
+                                        now,
+                                    )
+                                    .await?;
+                                }
+                                serde_json::to_value(value).map_err(|_| unavailable())?
+                            }
+                            StaffWorkHttpCommand::Unblock { id, command } => {
+                                let gate = project_gate_pre(
+                                    &mut repository,
+                                    current,
+                                    &actor,
+                                    current.holding_id(),
+                                    key.as_str(),
+                                    &id,
+                                    &id,
+                                    &["task.unblock"],
+                                    None,
+                                    ProjectPurpose::SettleExisting,
+                                    false,
+                                    now,
+                                )
+                                .await?;
+                                let value = unblock_task(
                                     &actor,
                                     &mut repository,
                                     &mut sources,

@@ -7,10 +7,13 @@
 //! record, request fingerprint and selected scope all agree.
 use crate::domain::staff_tasks::{
     ActiveDelegation, ApprovalView, AttachmentRow, DecisionFact, DelegateTaskCommand,
-    DelegationHistoryRow, MAX_ALERTS, MAX_LIST, RevokeTaskDelegationCommand, SaveTaskCommand,
+    DelegationHistoryRow, MAX_ALERTS, MAX_LIST, ReassignTaskCommand, ReopenTaskCommand,
+    RescheduleTaskCommand,
+    RevokeTaskDelegationCommand, SaveTaskCommand, SetProjectTaskCommand,
     StaffTaskActor, StaffTaskAlertResult, StoredTaskReceipt, TaskAccessFacts, TaskAction,
-    TaskDetail, TaskReceipt, TaskRow, TaskScope, TaskSourceWitness, TransitionPlan,
-    TransitionTaskCommand, can_attach, can_configure, delegation_record_id, delegation_required,
+    TaskDetail, TaskReceipt, TaskRow, TaskScope, TaskSourceWitness, TaskTimelineRow,
+    TransitionPlan, TransitionTaskCommand, UnblockTaskCommand, can_attach, can_configure,
+    delegation_active, delegation_record_id, delegation_required,
     fingerprint_json, idempotency_conflict, incomplete_receipt, invalid_receipt, is_assigned,
     missing_delegation, permitted_actions, plan_transition, require_scope, scope_mismatch,
     task_access_denied, task_not_found, task_record_id,
@@ -191,6 +194,24 @@ pub struct RevokeDelegationPlan {
     pub receipt: TaskReceipt,
 }
 #[derive(Clone, Debug)]
+pub struct ReassignTaskPlan {
+    pub key: CommandKey,
+    pub operation: String,
+    pub record_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub task_id: String,
+    pub assignee_user_id: String,
+    pub state: String,
+    pub version: i64,
+    pub now: i64,
+    pub request_fingerprint: String,
+    pub receipt: TaskReceipt,
+}
+#[derive(Clone, Debug)]
 pub struct AlertPlan {
     pub company_id: String,
     pub task_id: String,
@@ -200,7 +221,83 @@ pub struct AlertPlan {
     pub version: i64,
     pub now: i64,
 }
+#[derive(Clone, Debug)]
+pub struct RescheduleTaskPlan {
+    pub key: CommandKey,
+    pub operation: String,
+    pub record_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub task_id: String,
+    pub assignee_user_id: String,
+    pub due_at: Option<i64>,
+    pub state: String,
+    pub version: i64,
+    pub now: i64,
+    pub request_fingerprint: String,
+    pub receipt: TaskReceipt,
+}
 
+#[derive(Clone, Debug)]
+pub struct ReopenTaskPlan {
+    pub key: CommandKey,
+    pub operation: String,
+    pub record_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub task_id: String,
+    pub assignee_user_id: String,
+    pub state: String,
+    pub version: i64,
+    pub now: i64,
+    pub request_fingerprint: String,
+    pub receipt: TaskReceipt,
+}
+
+#[derive(Clone, Debug)]
+pub struct UnblockTaskPlan {
+    pub key: CommandKey,
+    pub operation: String,
+    pub record_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub task_id: String,
+    pub assignee_user_id: String,
+    pub state: String,
+    pub version: i64,
+    pub now: i64,
+    pub request_fingerprint: String,
+    pub receipt: TaskReceipt,
+}
+
+#[derive(Clone, Debug)]
+pub struct SetProjectTaskPlan {
+    pub key: CommandKey,
+    pub operation: String,
+    pub record_id: String,
+    pub company_id: String,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub actor_id: String,
+    pub assignment_id: String,
+    pub task_id: String,
+    pub project_id: Option<String>,
+    pub assignee_user_id: String,
+    pub state: String,
+    pub version: i64,
+    pub now: i64,
+    pub request_fingerprint: String,
+    pub receipt: TaskReceipt,
+}
 /// Owner persistence boundary. Implementations must use the caller's retained
 /// serializable unit and write the command receipt, audit/outbox and owner rows
 /// atomically. A key may never commit a second time.
@@ -233,6 +330,21 @@ pub trait StaffTaskRepository: Send {
         actor: &'a StaffTaskActor,
         project_id: Option<&'a str>,
     ) -> StaffTaskFuture<'a, Vec<TaskRow>, Self::Error>;
+    fn inbox<'a>(
+        &'a mut self,
+        actor: &'a StaffTaskActor,
+        project_id: Option<&'a str>,
+    ) -> StaffTaskFuture<'a, Vec<TaskRow>, Self::Error> {
+        let _ = (actor, project_id);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_INBOX_REQUIRED",
+                "Staff Work requires the assigned inbox query, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
     fn delegation<'a>(
         &'a mut self,
         company_id: &'a str,
@@ -245,6 +357,21 @@ pub trait StaffTaskRepository: Send {
         company_id: &'a str,
         task_id: &'a str,
     ) -> StaffTaskFuture<'a, Vec<DelegationHistoryRow>, Self::Error>;
+    fn timeline<'a>(
+        &'a mut self,
+        company_id: &'a str,
+        task_id: &'a str,
+    ) -> StaffTaskFuture<'a, Vec<TaskTimelineRow>, Self::Error> {
+        let _ = (company_id, task_id);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_TIMELINE_REQUIRED",
+                "Staff Work requires the persisted task timeline query, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
     fn save<'a>(&'a mut self, plan: SaveTaskPlan) -> StaffTaskFuture<'a, TaskReceipt, Self::Error>;
     fn transition<'a>(
         &'a mut self,
@@ -258,12 +385,82 @@ pub trait StaffTaskRepository: Send {
         &'a mut self,
         plan: RevokeDelegationPlan,
     ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error>;
+    fn reassign<'a>(
+        &'a mut self,
+        plan: ReassignTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        let _ = plan;
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_REASSIGN_REQUIRED",
+                "Staff Work requires the persisted task reassign command, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
     fn alert_rows<'a>(
         &'a mut self,
         now: i64,
         warning_window_ms: i64,
     ) -> StaffTaskFuture<'a, Vec<crate::domain::staff_tasks::AlertTask>, Self::Error>;
     fn stage_alert<'a>(&'a mut self, plan: AlertPlan) -> StaffTaskFuture<'a, bool, Self::Error>;
+    fn reopen<'a>(
+        &'a mut self,
+        plan: ReopenTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        let _ = plan;
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_REOPEN_REQUIRED",
+                "Staff Work requires the persisted task reopen command, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
+    fn unblock<'a>(
+        &'a mut self,
+        plan: UnblockTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        let _ = plan;
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_UNBLOCK_REQUIRED",
+                "Staff Work requires the persisted task unblock command, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
+    fn set_project<'a>(
+        &'a mut self,
+        plan: SetProjectTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        let _ = plan;
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_SET_PROJECT_REQUIRED",
+                "Staff Work requires the persisted task project command, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
+    fn reschedule<'a>(
+        &'a mut self,
+        plan: RescheduleTaskPlan,
+    ) -> StaffTaskFuture<'a, TaskReceipt, Self::Error> {
+        let _ = plan;
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_RESCHEDULE_REQUIRED",
+                "Staff Work requires the persisted task reschedule command, which this repository has not mounted.",
+            )
+            .into())
+        })
+    }
 }
 
 /// Current cross-owner facts and effects. None of these implementations live in
@@ -549,11 +746,46 @@ where
     S: StaffTaskSources,
     R::Error: From<S::Error> + From<BusinessError>,
 {
+    visible_tasks(actor, repository, sources, project_id, now, false).await
+}
+
+pub async fn assigned_tasks<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    project_id: Option<&str>,
+    now: i64,
+) -> Result<Vec<TaskRow>, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    visible_tasks(actor, repository, sources, project_id, now, true).await
+}
+
+async fn visible_tasks<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    project_id: Option<&str>,
+    now: i64,
+    assigned_only: bool,
+) -> Result<Vec<TaskRow>, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
     actor.require_read(now)?;
     if let Some(project_id) = project_id {
         crate::domain::field_policy::identifier(project_id)?;
     }
-    let rows = repository.list(actor, project_id).await?;
+    let rows = if assigned_only {
+        repository.inbox(actor, project_id).await?
+    } else {
+        repository.list(actor, project_id).await?
+    };
     let mut visible = Vec::new();
     for row in rows {
         if row.company_id != actor.company_id
@@ -563,7 +795,7 @@ where
             continue;
         }
         let access = facts(actor, &row, repository, sources).await?;
-        if access.can_read() {
+        if access.can_read() && (!assigned_only || is_assigned(&access)) {
             // Retained `listTasks` source filter (TS staff-tasks.ts:75-76):
             // a collaboration-sourced row whose post is no longer readable
             // by this actor is skipped exactly like a 404 `readablePost`;
@@ -790,6 +1022,54 @@ where
         delegation_history,
         attachments,
     })
+}
+
+pub async fn task_timeline<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    id: &str,
+    now: i64,
+) -> Result<Vec<TaskTimelineRow>, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    actor.require_read(now)?;
+    crate::domain::field_policy::identifier(id)?;
+    let row = repository
+        .task(actor, id, now)
+        .await?
+        .ok_or_else(task_not_found)?;
+    require_visible(actor, &row, repository, sources).await?;
+    if let Some(post_id) = row.source_post_id.as_deref() {
+        let fact = sources
+            .readable_post(repository.connection(), actor, post_id)
+            .await?;
+        if fact.is_none() {
+            return Err(BusinessError::new(
+                FailureKind::NotFound,
+                "POST_NOT_FOUND",
+                "This post is unavailable.",
+            )
+            .into());
+        }
+    }
+    let mut timeline = repository.timeline(&actor.company_id, id).await?;
+    for entry in &mut timeline {
+        if let Some(name) = sources
+            .person_name(
+                repository.connection(),
+                &actor.company_id,
+                &entry.actor_user_id,
+            )
+            .await?
+        {
+            entry.actor_name = name;
+        }
+    }
+    Ok(timeline)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1404,6 +1684,9 @@ where
         )
         .into());
     }
+    if row.active_delegation_id.is_some() {
+        return Err(delegation_active().into());
+    }
     if sources
         .same_person(repository.connection(), actor, &input.delegate_user_id)
         .await?
@@ -1537,6 +1820,119 @@ where
     check_receipt(committed, id, "revoked", version).map_err(Into::into)
 }
 
+pub async fn reassign_task<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    id: &str,
+    input: &ReassignTaskCommand,
+    key: &str,
+    now: i64,
+) -> Result<TaskReceipt, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    actor.require_write(now)?;
+    input.validate()?;
+    crate::domain::field_policy::identifier(id)?;
+    let key = CommandKey::new(key)?;
+    let operation = "task.reassign";
+    let fingerprint = fingerprint_json(operation, id, input)?;
+    if let Some(receipt) = replay(
+        repository.stored_receipt(key.as_str()).await?,
+        operation,
+        id,
+        &fingerprint,
+        actor,
+    )? {
+        return Ok(receipt);
+    }
+    let row = repository
+        .task(actor, id, now)
+        .await?
+        .ok_or_else(task_not_found)?;
+    require_manage(actor, &row, repository, sources).await?;
+    if row.is_terminal() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_TERMINAL",
+            "Completed or cancelled tasks cannot be changed.",
+        )
+        .into());
+    }
+    if row.version != input.expected_version {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_VERSION_CHANGED",
+            "The task changed. Reload it and review again.",
+        )
+        .into());
+    }
+    if sources
+        .same_person_between(
+            repository.connection(),
+            &actor.company_id,
+            &input.assignee_user_id,
+            &row.assignee_user_id,
+        )
+        .await?
+    {
+        return Err(BusinessError::invalid(
+            "TASK_REASSIGN_INVALID",
+            "Choose a different active staff member as the assignee.",
+        )
+        .into());
+    }
+    if row
+        .approvers()?
+        .iter()
+        .any(|user| user == &input.assignee_user_id)
+    {
+        return Err(BusinessError::invalid(
+            "TASK_REASSIGN_INDEPENDENCE",
+            "A configured approver cannot also receive this task.",
+        )
+        .into());
+    }
+    sources
+        .active_staff(
+            repository.connection(),
+            &actor.company_id,
+            &input.assignee_user_id,
+        )
+        .await?
+        .ok_or_else(|| {
+            BusinessError::invalid(
+                "TASK_ASSIGNEE_INVALID",
+                "Choose a current active staff member as the assignee.",
+            )
+        })?;
+    let version = input.expected_version + 1;
+    let receipt = TaskReceipt::new(id, row.state.as_str(), version);
+    let committed = repository
+        .reassign(ReassignTaskPlan {
+            key,
+            operation: operation.into(),
+            record_id: id.to_owned(),
+            company_id: actor.company_id.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            actor_id: actor.user_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            task_id: id.to_owned(),
+            assignee_user_id: input.assignee_user_id.clone(),
+            state: row.state.clone(),
+            version,
+            now,
+            request_fingerprint: fingerprint,
+            receipt,
+        })
+        .await?;
+    check_receipt(committed, id, &row.state, version).map_err(Into::into)
+}
+
 pub async fn escalate_staff_tasks<R, S>(
     repository: &mut R,
     sources: &mut S,
@@ -1627,6 +2023,406 @@ where
         }
     }
     Ok(StaffTaskAlertResult { due_soon, overdue })
+}
+
+pub async fn set_project_task<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    id: &str,
+    input: &SetProjectTaskCommand,
+    key: &str,
+    now: i64,
+) -> Result<TaskReceipt, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    actor.require_write(now)?;
+    input.validate()?;
+    crate::domain::field_policy::identifier(id)?;
+    let key = CommandKey::new(key)?;
+    let operation = "task.set_project";
+    let fingerprint = fingerprint_json(operation, id, input)?;
+    if let Some(receipt) = replay(
+        repository.stored_receipt(key.as_str()).await?,
+        operation,
+        id,
+        &fingerprint,
+        actor,
+    )? {
+        return Ok(receipt);
+    }
+    let row = repository
+        .task(actor, id, now)
+        .await?
+        .ok_or_else(task_not_found)?;
+    require_manage(actor, &row, repository, sources).await?;
+    if row.is_terminal() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_TERMINAL",
+            "Completed or cancelled tasks cannot be changed.",
+        )
+        .into());
+    }
+    if row.version != input.expected_version {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_VERSION_CHANGED",
+            "The task changed. Reload it and review again.",
+        )
+        .into());
+    }
+    if row.project_id == input.project_id {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_PROJECT_INVALID",
+            "Choose a different project for this task.",
+        )
+        .into());
+    }
+    if let Some(project_id) = input.project_id.as_deref() {
+        sources
+            .project(repository.connection(), &actor.company_id, project_id)
+            .await?
+            .ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "TASK_PROJECT_NOT_FOUND",
+                    "Project not found.",
+                )
+            })?;
+    }
+    let version = input.expected_version + 1;
+    let receipt = TaskReceipt::new(id, row.state.as_str(), version);
+    let committed = repository
+        .set_project(SetProjectTaskPlan {
+            key,
+            operation: operation.into(),
+            record_id: id.to_owned(),
+            company_id: actor.company_id.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            actor_id: actor.user_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            task_id: id.to_owned(),
+            project_id: input.project_id.clone(),
+            assignee_user_id: row.assignee_user_id.clone(),
+            state: row.state.clone(),
+            version,
+            now,
+            request_fingerprint: fingerprint,
+            receipt,
+        })
+        .await?;
+    check_receipt(committed, id, &row.state, version).map_err(Into::into)
+}
+
+pub async fn unblock_task<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    id: &str,
+    input: &UnblockTaskCommand,
+    key: &str,
+    now: i64,
+) -> Result<TaskReceipt, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    actor.require_write(now)?;
+    input.validate()?;
+    crate::domain::field_policy::identifier(id)?;
+    let key = CommandKey::new(key)?;
+    let operation = "task.unblock";
+    let fingerprint = fingerprint_json(operation, id, input)?;
+    if let Some(receipt) = replay(
+        repository.stored_receipt(key.as_str()).await?,
+        operation,
+        id,
+        &fingerprint,
+        actor,
+    )? {
+        return Ok(receipt);
+    }
+    let row = repository
+        .task(actor, id, now)
+        .await?
+        .ok_or_else(task_not_found)?;
+    require_manage(actor, &row, repository, sources).await?;
+    if row.is_terminal() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_TERMINAL",
+            "Completed or cancelled tasks cannot be changed.",
+        )
+        .into());
+    }
+    if row
+        .blocked_reason
+        .as_deref()
+        .is_none_or(|value| value.trim().is_empty())
+    {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_UNBLOCK_INVALID",
+            "Only a blocked task can be unblocked.",
+        )
+        .into());
+    }
+    if row.version != input.expected_version {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_VERSION_CHANGED",
+            "The task changed. Reload it and review again.",
+        )
+        .into());
+    }
+    if let Some(project_id) = row.project_id.as_deref() {
+        sources
+            .project(repository.connection(), &actor.company_id, project_id)
+            .await?
+            .ok_or_else(|| {
+                BusinessError::new(
+                    FailureKind::NotFound,
+                    "TASK_PROJECT_NOT_FOUND",
+                    "Project not found.",
+                )
+            })?;
+    }
+    let approval = sources
+        .approval_view(repository.connection(), actor, &row)
+        .await?;
+    if approval.blocked_reason.is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_BLOCKER_UNRESOLVED",
+            "The task is still blocked by an unresolved dependency.",
+        )
+        .into());
+    }
+    let phases: &[&str] = match row.state.as_str() {
+        "draft" => &["start", "completion"],
+        "ready" | "in_progress" | "rework" | "start_approval" => &["completion"],
+        _ => &[],
+    };
+    for phase in phases {
+        let approvers = if *phase == "start" {
+            row.start_approvers()?
+        } else {
+            row.completion_approvers()?
+        };
+        let route = sources
+            .task_route(
+                repository.connection(),
+                &row.scope(),
+                &row.creator_user_id,
+                &row.assignee_user_id,
+                phase,
+                &approvers,
+                row.is_service_task(),
+            )
+            .await?;
+        if route.blocked_reason.is_some() {
+            return Err(BusinessError::invalid(
+                "TASK_ROUTE_INVALID",
+                "The approval route is invalid for the selected scope.",
+            )
+            .into());
+        }
+    }
+    let version = input.expected_version + 1;
+    let receipt = TaskReceipt::new(id, row.state.as_str(), version);
+    let committed = repository
+        .unblock(UnblockTaskPlan {
+            key,
+            operation: operation.into(),
+            record_id: id.to_owned(),
+            company_id: actor.company_id.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            actor_id: actor.user_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            task_id: id.to_owned(),
+            assignee_user_id: row.assignee_user_id.clone(),
+            state: row.state.clone(),
+            version,
+            now,
+            request_fingerprint: fingerprint,
+            receipt,
+        })
+        .await?;
+    check_receipt(committed, id, &row.state, version).map_err(Into::into)
+}
+
+
+pub async fn reschedule_task<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    id: &str,
+    input: &RescheduleTaskCommand,
+    key: &str,
+    now: i64,
+) -> Result<TaskReceipt, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    actor.require_write(now)?;
+    let due_at = input.validate()?;
+    crate::domain::field_policy::identifier(id)?;
+    let key = CommandKey::new(key)?;
+    let operation = "task.reschedule";
+    let fingerprint = fingerprint_json(operation, id, input)?;
+    if let Some(receipt) = replay(
+        repository.stored_receipt(key.as_str()).await?,
+        operation,
+        id,
+        &fingerprint,
+        actor,
+    )? {
+        return Ok(receipt);
+    }
+    let row = repository
+        .task(actor, id, now)
+        .await?
+        .ok_or_else(task_not_found)?;
+    require_manage(actor, &row, repository, sources).await?;
+    if row.is_terminal() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_TERMINAL",
+            "Completed or cancelled tasks cannot be changed.",
+        )
+        .into());
+    }
+    if row.version != input.expected_version {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_VERSION_CHANGED",
+            "The task changed. Reload it and review again.",
+        )
+        .into());
+    }
+    if due_at.is_none()
+        && (!row.start_approvers()?.is_empty() || !row.completion_approvers()?.is_empty())
+    {
+        return Err(BusinessError::invalid(
+            "TASK_DUE_REQUIRED",
+            "Set a due date for work that requires approval.",
+        )
+        .into());
+    }
+    if due_at == row.due_at {
+        return Err(BusinessError::invalid(
+            "TASK_DUE_INVALID",
+            "Choose a different due date for this task.",
+        )
+        .into());
+    }
+    let version = input.expected_version + 1;
+    let receipt = TaskReceipt::new(id, row.state.as_str(), version);
+    let committed = repository
+        .reschedule(RescheduleTaskPlan {
+            key,
+            operation: operation.into(),
+            record_id: id.to_owned(),
+            company_id: actor.company_id.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            actor_id: actor.user_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            task_id: id.to_owned(),
+            assignee_user_id: row.assignee_user_id.clone(),
+            due_at,
+            state: row.state.clone(),
+            version,
+            now,
+            request_fingerprint: fingerprint,
+            receipt,
+        })
+        .await?;
+    check_receipt(committed, id, &row.state, version).map_err(Into::into)
+}
+
+pub async fn reopen_task<R, S>(
+    actor: &StaffTaskActor,
+    repository: &mut R,
+    sources: &mut S,
+    id: &str,
+    input: &ReopenTaskCommand,
+    key: &str,
+    now: i64,
+) -> Result<TaskReceipt, R::Error>
+where
+    R: StaffTaskRepository,
+    S: StaffTaskSources,
+    R::Error: From<S::Error> + From<BusinessError>,
+{
+    actor.require_write(now)?;
+    input.validate()?;
+    crate::domain::field_policy::identifier(id)?;
+    let key = CommandKey::new(key)?;
+    let operation = "task.reopen";
+    let fingerprint = fingerprint_json(operation, id, input)?;
+    if let Some(receipt) = replay(
+        repository.stored_receipt(key.as_str()).await?,
+        operation,
+        id,
+        &fingerprint,
+        actor,
+    )? {
+        return Ok(receipt);
+    }
+    let row = repository
+        .task(actor, id, now)
+        .await?
+        .ok_or_else(task_not_found)?;
+    require_manage(actor, &row, repository, sources).await?;
+    if row.state != "completed" {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_REOPEN_INVALID",
+            "Only a completed task can be reopened.",
+        )
+        .into());
+    }
+    if row.version != input.expected_version {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "TASK_VERSION_CHANGED",
+            "The task changed. Reload it and review again.",
+        )
+        .into());
+    }
+    let version = input.expected_version + 1;
+    let receipt = TaskReceipt::new(id, "in_progress", version);
+    let committed = repository
+        .reopen(ReopenTaskPlan {
+            key,
+            operation: operation.into(),
+            record_id: id.to_owned(),
+            company_id: actor.company_id.clone(),
+            branch_id: row.branch_id.clone(),
+            department_id: row.department_id.clone(),
+            actor_id: actor.user_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            task_id: id.to_owned(),
+            assignee_user_id: row.assignee_user_id.clone(),
+            state: "in_progress".into(),
+            version,
+            now,
+            request_fingerprint: fingerprint,
+            receipt,
+        })
+        .await?;
+    check_receipt(committed, id, "in_progress", version).map_err(Into::into)
 }
 
 pub fn can_attach_task(task: &TaskRow, facts: &TaskAccessFacts) -> Result<bool, BusinessError> {

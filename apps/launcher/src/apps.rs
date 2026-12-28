@@ -375,6 +375,7 @@ enum Link {
     Plan(String),
     StaffTasks(&'static str, String, bool),
     StaffTask(String),
+    Notifications,
 }
 
 const EXECUTIVE_SECTION: &str = "overview";
@@ -594,8 +595,11 @@ fn staff_tasks_query(query: Option<&str>) -> Option<(&'static str, String, bool)
                     queue = Some(match value.as_str() {
                         "todo" => "todo",
                         "waiting" => "waiting",
+                        "blocked" => "blocked",
+                        "delegated" => "delegated",
                         "completed" => "completed",
                         "all" => "all",
+                        "assigned" => "assigned",
                         _ => return None,
                     });
                 }
@@ -730,6 +734,56 @@ fn executive_report_entry(slug: &str, raw: &str) -> Entry {
     Entry::Link(Link::Executive(id, EXECUTIVE_SECTION))
 }
 
+fn notifications_entry(slug: &str, raw: &str) -> Entry {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 5
+        || parts[1] != "holdings"
+        || parts[3] != "inbox"
+        || parts[4] != "notifications"
+    {
+        return Entry::Nav;
+    }
+    if !erpx_ui::valid_return_path(raw) || !erpx_ui::safe_nav_href(raw) {
+        return Entry::Unavailable;
+    }
+    if authority_param_present(raw) {
+        return Entry::Unavailable;
+    }
+    if parts[2].is_empty() || parts[2] != slug {
+        return Entry::Unavailable;
+    }
+    if parts.len() != 5 && !(parts.len() == 6 && parts[5].is_empty()) {
+        return Entry::Unavailable;
+    }
+    if let Some(query) = query {
+        if !query.is_empty() {
+            let mut seen = false;
+            for pair in query.split('&') {
+                if pair.is_empty() {
+                    continue;
+                }
+                let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+                let Some(key) = staff_pct_decode(&raw_key.replace('+', " ")) else {
+                    return Entry::Unavailable;
+                };
+                let Some(value) = staff_pct_decode(&raw_value.replace('+', " ")) else {
+                    return Entry::Unavailable;
+                };
+                if key != "tab" || value != "updates" || seen {
+                    return Entry::Unavailable;
+                }
+                seen = true;
+            }
+        }
+    }
+    Entry::Link(Link::Notifications)
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -757,6 +811,12 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return Entry::Unavailable;
         }
         return Entry::Link(Link::Post(id.to_owned()));
+    }
+    if holding_parts.get(1) == Some(&"holdings") && holding_parts.get(3) == Some(&"inbox") {
+        let notifications = notifications_entry(slug, &raw);
+        if notifications != Entry::Nav {
+            return notifications;
+        }
     }
     if holding_parts.get(1) == Some(&"holdings")
         && holding_parts.get(3) == Some(&"staff-tasks")
@@ -837,6 +897,7 @@ fn link_screen(link: &Link) -> Screen {
         Link::Executive(..) => Screen::ExecutiveRecord,
         Link::Plan(_) => Screen::DailyPlan,
         Link::StaffTasks(..) => Screen::StaffTasks,
+        Link::Notifications => Screen::Notifications,
         Link::StaffTask(_) => Screen::StaffTaskRecord,
     }
 }
@@ -2164,6 +2225,7 @@ pub fn AppsStandalone() -> Element {
         Entry::Link(Link::Executive(..)) => Screen::ExecutiveRecord,
         Entry::Link(Link::Plan(_)) => Screen::DailyPlan,
         Entry::Link(Link::StaffTasks(..)) => Screen::StaffTasks,
+        Entry::Link(Link::Notifications) => Screen::Notifications,
         Entry::Link(Link::StaffTask(_)) => Screen::StaffTaskRecord,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
@@ -2339,6 +2401,7 @@ pub fn AppsStandalone() -> Element {
                         staff_task_id.set(Some(id));
                     }
                     Some(Link::Posts) => {}
+                    Some(Link::Notifications) => {}
                     Some(Link::StaffTasks(queue, search, create)) => {
                         staff_queue.set(queue);
                         staff_search.set(search);
@@ -3897,6 +3960,26 @@ mod screen_tests {
                 ("todo", String::new(), false),
             ),
             (
+                "/holdings/acme/staff-tasks?queue=blocked".to_owned(),
+                ("blocked", String::new(), false),
+            ),
+            (
+                "/holdings/acme/staff-tasks?queue=blocked&q=Dock+check".to_owned(),
+                ("blocked", "Dock check".to_owned(), false),
+            ),
+            (
+                "/holdings/acme/staff-tasks?queue=delegated".to_owned(),
+                ("delegated", String::new(), false),
+            ),
+            (
+                "/holdings/acme/staff-tasks?queue=assigned".to_owned(),
+                ("assigned", String::new(), false),
+            ),
+            (
+                "/holdings/acme/staff-tasks?queue=assigned&new=task".to_owned(),
+                ("assigned", String::new(), true),
+            ),
+            (
                 "/holdings/acme/staff-tasks?queue=waiting&q=Inspect".to_owned(),
                 ("waiting", "Inspect".to_owned(), false),
             ),
@@ -3944,6 +4027,9 @@ mod screen_tests {
             "/holdings/acme/staff-tasks?recordSection=overview&section=record".to_owned(),
             "/holdings/acme/staff-tasks?q=%00".to_owned(),
             "/holdings/acme/staff-tasks?queue=%zz".to_owned(),
+            "/holdings/acme/staff-tasks?queue=Blocked".to_owned(),
+            "/holdings/acme/staff-tasks?queue=blocked&queue=blocked".to_owned(),
+            "/holdings/acme/staff-tasks?queue=assigned&queue=todo".to_owned(),
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.clone())),
@@ -4444,6 +4530,55 @@ mod screen_tests {
                 &Entry::Link(Link::Post("p1".to_owned()))
             ),
             Some((Screen::Post, Some(Link::Post("p1".to_owned()))))
+        );
+    }
+
+    #[test]
+    fn holdings_notifications_index_opens_notification_list() {
+        for raw in [
+            "/holdings/acme/inbox/notifications",
+            "/holdings/acme/inbox/notifications/",
+            "/holdings/acme/inbox/notifications?tab=updates",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::Notifications),
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/other/inbox/notifications",
+            "/holdings/%61cme/inbox/notifications",
+            "/holdings//inbox/notifications",
+            "/holdings/acme/inbox/notifications/extra",
+            "/holdings/acme/inbox/notifications?companyId=co-other",
+            "/holdings/acme/inbox/notifications?token=secret",
+            "/holdings/acme/inbox/notifications?person=p1",
+            "/holdings/acme/inbox/notifications?room=r1",
+            "/holdings/acme/inbox/notifications?tab=chats",
+            "/holdings/acme/inbox/notifications?tab=updates&tab=updates",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            "/holdings/acme/inbox",
+            "/holdings/acme/inbox/messages",
+            "/holdings/acme/inbox/teams",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
+        assert_eq!(link_screen(&Link::Notifications), Screen::Notifications);
+        assert_eq!(
+            follow(&Entry::Nav, &Entry::Link(Link::Notifications)),
+            Some((Screen::Notifications, Some(Link::Notifications)))
         );
     }
 

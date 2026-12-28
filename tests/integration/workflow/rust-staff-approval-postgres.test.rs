@@ -57,11 +57,31 @@ async fn setup(pool: &DatabasePool) {
         .await
         .unwrap();
     sqlx::raw_sql(
-        "INSERT INTO hr_people\
+        "INSERT INTO iam_roles(company_id,id,name,built_in,published_revision,status) VALUES \
+         ('*','staff_approval_actor','Staff approval actor',false,1,'active');\
+         INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) VALUES \
+         ('*','staff_approval_actor',1,'[]','[]','[\"holding\",\"branch\",\"department\"]','system',0);\
+         INSERT INTO hr_people\
          (id,user_id,company_id,legal_name,country_code,status,version,created_by,created_at,updated_at) VALUES \
          ('person-alice','alice','company','Alice Approver','TH','active',1,'system',1,1),\
          ('person-bob','bob','company','Bob Reviewer','TH','active',1,'system',1,1),\
-         ('person-carol','carol','company','Carol Reviewer','TH','active',1,'system',1,1);",
+         ('person-carol','carol','company','Carol Reviewer','TH','active',1,'system',1,1),\
+         ('person-requester','requester','company','Requester','TH','active',1,'system',1,1),\
+         ('person-assignee','assignee','company','Assignee','TH','active',1,'system',1,1);\
+         INSERT INTO hr_engagements\
+         (id,person_id,company_id,worker_type,employment_type,status,start_date,end_date,job_title,currency,version,created_by,created_at,updated_at) VALUES \
+         ('engagement-alice','person-alice','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-bob','person-bob','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-carol','person-carol','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-requester','person-requester','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1),\
+         ('engagement-assignee','person-assignee','company','employee','salaried','active','2000-01-01','2999-12-31','Staff','THB',1,'system',1,1);\
+         INSERT INTO assignments\
+         (id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,version,scope_kind,scope_node_id,parent_id,source,source_id) VALUES \
+         ('assignment-alice','alice','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-bob','bob','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-carol','carol','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-requester','requester','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL),\
+         ('assignment-assignee','assignee','staff_approval_actor','[]','company',NULL,0,9000000000000,NULL,1,'holding',NULL,NULL,'manual',NULL);",
     )
     .execute(pool.raw())
     .await

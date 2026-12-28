@@ -124,7 +124,10 @@ fn list_query_ok(query: Option<&str>) -> bool {
         match key.as_str() {
             "queue" => {
                 if queue_seen
-                    || !matches!(value.as_str(), "todo" | "waiting" | "completed" | "all")
+                    || !matches!(
+                        value.as_str(),
+                        "todo" | "waiting" | "blocked" | "delegated" | "completed" | "all" | "assigned"
+                    )
                 {
                     return false;
                 }
@@ -488,6 +491,16 @@ mod tests {
             ("/holdings/acme/staff-tasks", Some("queue=todo")),
             ("/holdings/acme/staff-tasks", Some("queue=waiting&q=Dock+check")),
             ("/holdings/acme/staff-tasks", Some("queue=completed&q=%44ock&new=task")),
+            ("/holdings/acme/staff-tasks", Some("queue=blocked")),
+            (
+                "/holdings/acme/staff-tasks",
+                Some("queue=blocked&q=Dock+check"),
+            ),
+            ("/holdings/acme/staff-tasks", Some("queue=delegated")),
+            (
+                "/holdings/acme/staff-tasks",
+                Some("queue=assigned&new=task"),
+            ),
             ("/holdings/acme/staff-tasks", Some("new=")),
             ("/holdings/acme/staff-tasks", Some("recordSection=overview")),
             ("/holdings/acme/staff-tasks", Some("section=record")),
@@ -521,6 +534,11 @@ mod tests {
             ("/holdings/acme/staff-tasks", Some("queue=bogus")),
             ("/holdings/acme/staff-tasks", Some("queue=")),
             ("/holdings/acme/staff-tasks", Some("queue=todo&queue=all")),
+            ("/holdings/acme/staff-tasks", Some("queue=Blocked")),
+            (
+                "/holdings/acme/staff-tasks",
+                Some("queue=blocked&queue=blocked"),
+            ),
             ("/holdings/acme/staff-tasks", Some("q=a&q=b")),
             ("/holdings/acme/staff-tasks", Some("new=a&new=b")),
             ("/holdings/acme/staff-tasks", Some("unknown=x")),
@@ -665,6 +683,10 @@ mod tests {
             "/holdings/acme/staff-tasks?queue=todo",
             "/holdings/acme/staff-tasks?queue=waiting&q=Dock+check",
             "/holdings/acme/staff-tasks?queue=completed&q=%44ock&new=task",
+            "/holdings/acme/staff-tasks?queue=blocked",
+            "/holdings/acme/staff-tasks?queue=blocked&q=Dock+check",
+            "/holdings/acme/staff-tasks?queue=delegated",
+            "/holdings/acme/staff-tasks?queue=assigned&new=task",
             "/holdings/acme/staff-tasks?new=",
             "/holdings/acme/staff-tasks?recordSection=overview",
             "/holdings/acme/staff-tasks?section=record",
@@ -766,6 +788,11 @@ mod tests {
             (format!("{list}?queue="), vec!["acme.example.test"]),
             (
                 format!("{list}?queue=todo&queue=all"),
+                vec!["acme.example.test"],
+            ),
+            (format!("{list}?queue=Blocked"), vec!["acme.example.test"]),
+            (
+                format!("{list}?queue=blocked&queue=blocked"),
                 vec!["acme.example.test"],
             ),
             (format!("{list}?q=a&q=b"), vec!["acme.example.test"]),

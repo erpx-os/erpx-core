@@ -5,7 +5,9 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AppsError, AppsPort, STAFF_MAX_VERSION, StaffApprovalStep, StaffReceipt, StaffSave, StaffTask,
-    StaffTaskDetail, StaffTaskFlow, TASK_EVIDENCE_MAX_BYTES,
+    StaffTaskAttachment, StaffTaskDetail, StaffTaskDelegationHistory, StaffTaskFlow,
+    StaffTaskFlowHistory, StaffTaskTimelineEntry,
+    TASK_EVIDENCE_MAX_BYTES,
     TASK_EVIDENCE_MEDIA_TYPES, TaskEvidenceLink, TaskEvidenceReceipt, TaskEvidenceSet, TaskEvidenceUpload,
     staff_time_ok,
 };
@@ -67,14 +69,45 @@ pub fn staff_action_label(action: &str) -> &'static str {
     }
 }
 
+pub fn staff_delegate_line(task: &StaffTask) -> Option<String> {
+    let delegate = task.active_delegate_user_id.as_deref()?;
+    let name = task
+        .active_delegate_name
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or(delegate);
+    let mut line = format!(
+        "Delegated to {name} \u{b7} accountable {}",
+        task.assignee_user_id
+    );
+    if let Some(expires_at) = task.active_delegate_expires_at {
+        line.push_str(&format!(" \u{b7} until {expires_at}"));
+    }
+    Some(line)
+}
+
+pub fn staff_blocked_line(task: &StaffTask) -> Option<String> {
+    let reason = task.blocked_reason.as_deref()?.trim();
+    if reason.is_empty() {
+        None
+    } else {
+        Some(format!("Blocked: {reason}"))
+    }
+}
+
 pub fn staff_row(task: &StaffTask) -> Row {
     Row {
         id: task.id.clone(),
         title: task.title.clone(),
-        sub: if task.description.trim().is_empty() {
-            format!("Assignee {}", task.assignee_user_id)
-        } else {
-            task.description.clone()
+        sub: match staff_blocked_line(task) {
+            Some(line) => line,
+            None => staff_delegate_line(task).unwrap_or_else(|| {
+                if task.description.trim().is_empty() {
+                    format!("Assignee {}", task.assignee_user_id)
+                } else {
+                    task.description.clone()
+                }
+            }),
         },
         meta: staff_state_label(&task.state).to_owned(),
     }
@@ -98,17 +131,25 @@ pub fn staff_hits(tasks: &[StaffTask], query: &str) -> Vec<StaffTask> {
                     .to_lowercase()
                     .contains(&needle)
                 || task.assignee_user_id.to_lowercase().contains(&needle)
+                || task
+                    .active_delegate_user_id
+                    .as_deref()
+                    .is_some_and(|delegate| delegate.to_lowercase().contains(&needle))
+                || staff_delegate_line(task)
+                    .is_some_and(|line| line.to_lowercase().contains(&needle))
                 || task.creator_user_id.to_lowercase().contains(&needle)
                 || task
                     .project_id
                     .as_deref()
                     .is_some_and(|project| project.to_lowercase().contains(&needle))
+                || staff_blocked_line(task)
+                    .is_some_and(|line| line.to_lowercase().contains(&needle))
         })
         .cloned()
         .collect()
 }
 
-pub const STAFF_QUEUES: [&str; 4] = ["todo", "waiting", "completed", "all"];
+pub const STAFF_QUEUES: [&str; 7] = ["todo", "waiting", "blocked", "delegated", "completed", "all", "assigned"];
 
 pub fn staff_queue_of(state: &str) -> &'static str {
     match state {
@@ -119,13 +160,27 @@ pub fn staff_queue_of(state: &str) -> &'static str {
 }
 
 pub fn staff_in_queue(state: &str, queue: &str) -> bool {
-    queue == "all" || staff_queue_of(state) == queue
+    queue == "all" || queue == "assigned" || staff_queue_of(state) == queue
+}
+
+pub fn staff_task_in_queue(task: &StaffTask, queue: &str) -> bool {
+    if queue == "delegated" {
+        return task.active_delegate_user_id.is_some()
+            && !matches!(task.state.as_str(), "completed" | "cancelled");
+    }
+    staff_in_queue(&task.state, queue)
 }
 
 pub fn staff_queue_hits(tasks: &[StaffTask], query: &str, queue: &str) -> Vec<StaffTask> {
     staff_hits(tasks, query)
         .into_iter()
-        .filter(|task| staff_in_queue(&task.state, queue))
+        .filter(|task| {
+            if queue == "blocked" {
+                staff_blocked_line(task).is_some() && staff_queue_of(&task.state) != "completed"
+            } else {
+                staff_task_in_queue(task, queue)
+            }
+        })
         .collect()
 }
 
@@ -140,8 +195,85 @@ pub fn staff_due_text(task: &StaffTask) -> String {
     }
 }
 
+pub fn staff_due_input_text(task: &StaffTask) -> String {
+    let Some(due) = task.due_at.filter(|value| *value >= 0) else {
+        return String::new();
+    };
+    let seconds = due / 1_000;
+    let millis = due % 1_000;
+    let days = seconds.div_euclid(86_400);
+    let tod = seconds.rem_euclid(86_400);
+    let (year, month, day) = staff_due_civil(days);
+    if !(1970..=9999).contains(&year) {
+        return String::new();
+    }
+    let mut text = format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}",
+        tod / 3_600,
+        (tod % 3_600) / 60,
+        tod % 60
+    );
+    if millis != 0 {
+        text.push_str(&format!(".{millis:03}"));
+    }
+    text.push('Z');
+    text
+}
+
+fn staff_due_civil(days: i64) -> (i64, i64, i64) {
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let doe = shifted - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
 pub fn staff_can(detail: &StaffTaskDetail, action: &str) -> bool {
     detail.permitted_actions.iter().any(|seen| seen == action)
+}
+
+pub fn staff_unblock_shown(detail: &StaffTaskDetail) -> bool {
+    detail
+        .blocked_reason
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+        && detail.approval_blocked_reason.is_none()
+        && staff_can(detail, "revise")
+}
+
+pub fn staff_set_project_shown(detail: &StaffTaskDetail) -> bool {
+    staff_can(detail, "revise")
+}
+
+pub fn staff_complete_note_ok(has_completion_approvers: bool, note: &str) -> bool {
+    !has_completion_approvers || !note.trim().is_empty()
+}
+
+pub fn staff_reject_note_ok(note: &str) -> bool {
+    !note.trim().is_empty()
+}
+
+pub fn staff_timeline_line(entry: &StaffTaskFlowHistory) -> String {
+    let mut line = match entry.action.as_str() {
+        "submit" | "start" | "save-progress" | "complete" | "approve" | "reject" | "cancel"
+        | "edit" | "revise" | "delegate" => staff_action_label(&entry.action).to_owned(),
+        _ => entry.action.clone(),
+    };
+    if let Some(actor) = &entry.actor_name {
+        line.push_str(&format!(" \u{b7} {actor}"));
+    }
+    if let Some(reason) = &entry.reason {
+        line.push_str(&format!(" \u{b7} {reason}"));
+    }
+    if let Some(at) = entry.at {
+        line.push_str(&format!(" \u{b7} {at}"));
+    }
+    line
 }
 
 pub fn staff_flow_responsible(flow: &StaffTaskFlow) -> String {
@@ -495,6 +627,134 @@ pub fn staff_revoke_reason(reason: &str) -> Result<String, String> {
     Ok(reason.to_owned())
 }
 
+pub fn staff_unblock_reason(reason: &str) -> Result<String, String> {
+    let reason = reason.trim();
+    if reason.chars().count() < 3 || reason.chars().count() > 2_000 {
+        return Err("Write a resolution reason of at least three characters.".to_owned());
+    }
+    Ok(reason.to_owned())
+}
+
+pub fn staff_set_project_draft(
+    project_id: &str,
+    reason: &str,
+) -> Result<(Option<String>, String), String> {
+    let project = project_id.trim();
+    if !project.is_empty()
+        && (project.chars().count() > 180 || project.chars().any(char::is_control))
+    {
+        return Err("Use a valid project reference.".to_owned());
+    }
+    let reason = reason.trim();
+    if reason.chars().count() < 3 || reason.chars().count() > 2_000 {
+        return Err("Write a project change reason of at least three characters.".to_owned());
+    }
+    Ok((
+        if project.is_empty() {
+            None
+        } else {
+            Some(project.to_owned())
+        },
+        reason.to_owned(),
+    ))
+}
+
+pub fn staff_reschedule_draft(
+    due_at: &str,
+    reason: &str,
+) -> Result<(Option<String>, String), String> {
+    let due = due_at.trim();
+    let due = if due.is_empty() {
+        None
+    } else if staff_time_ok(due) {
+        Some(due.to_owned())
+    } else {
+        return Err(
+            "Use an ISO-8601 due date with an explicit offset, or leave it empty to clear the due date."
+                .to_owned(),
+        );
+    };
+    let reason = reason.trim();
+    if reason.chars().count() < 3 || reason.chars().count() > 2_000 {
+        return Err("Write a reschedule reason of at least three characters.".to_owned());
+    }
+    Ok((due, reason.to_owned()))
+}
+
+pub fn staff_reassign_draft(
+    assignee_user_id: &str,
+    reason: &str,
+) -> Result<(String, String), String> {
+    let assignee = assignee_user_id.trim();
+    if !staff_user_ok(assignee) {
+        return Err("Choose a current active staff member as the assignee.".to_owned());
+    }
+    let reason = reason.trim();
+    if reason.chars().count() < 3 || reason.chars().count() > 2_000 {
+        return Err("Write a reassignment reason of at least three characters.".to_owned());
+    }
+    Ok((assignee.to_owned(), reason.to_owned()))
+}
+
+pub fn staff_delegate_exclusion(
+    detail: &StaffTaskDetail,
+    delegate_user_id: &str,
+) -> Option<&'static str> {
+    let delegate = delegate_user_id.trim();
+    if delegate.is_empty() {
+        return None;
+    }
+    if delegate == detail.task.assignee_user_id.as_str() {
+        return Some("Choose a different active staff member as the temporary delegate.");
+    }
+    if detail
+        .task
+        .start_approvers
+        .iter()
+        .chain(detail.task.completion_approvers.iter())
+        .any(|user| user.as_str() == delegate)
+    {
+        return Some("A configured approver cannot also receive temporary task ownership.");
+    }
+    None
+}
+
+pub fn staff_delegation_line(entry: &StaffTaskDelegationHistory) -> String {
+    let mut line = match entry.status.as_str() {
+        "active" => "Active delegation".to_owned(),
+        "revoked" => "Delegation revoked".to_owned(),
+        _ => entry.status.clone(),
+    };
+    if let Some(delegate) = &entry.delegate_name {
+        line.push_str(&format!(" \u{b7} {delegate}"));
+    }
+    if let Some(delegator) = &entry.delegator_name {
+        line.push_str(&format!(" \u{b7} from {delegator}"));
+    }
+    if let Some(reason) = &entry.reason {
+        line.push_str(&format!(" \u{b7} {reason}"));
+    }
+    line.push_str(&format!(" \u{b7} {} to {}", entry.starts_at, entry.expires_at));
+    if let Some(revoked_by) = &entry.revoked_by_name {
+        line.push_str(&format!(" \u{b7} revoked by {revoked_by}"));
+    }
+    if let Some(revoked_at) = entry.revoked_at {
+        line.push_str(&format!(" \u{b7} {revoked_at}"));
+    }
+    if let Some(reason) = &entry.revoke_reason {
+        line.push_str(&format!(" \u{b7} {reason}"));
+    }
+    line
+}
+
+pub fn staff_reopen_reason(reason: &str) -> Result<String, String> {
+    let reason = reason.trim();
+    if reason.chars().count() < 3 || reason.chars().count() > 2_000 {
+        return Err("Write a reopening reason of at least three characters.".to_owned());
+    }
+    Ok(reason.to_owned())
+}
+
 pub fn staff_version_ok(version: i64) -> bool {
     (1..=STAFF_MAX_VERSION).contains(&version)
 }
@@ -571,6 +831,43 @@ pub struct StaffRevokeIntent {
     pub reason: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffRescheduleIntent {
+    pub id: String,
+    pub due_at: Option<String>,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+pub fn same_staff_reschedule_intent(
+    held: &StaffRescheduleIntent,
+    id: &str,
+    due_at: Option<&str>,
+    expected_version: i64,
+    reason: &str,
+) -> bool {
+    held.id == id
+        && held.due_at.as_deref() == due_at
+        && held.expected_version == expected_version
+        && held.reason == reason
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffReopenIntent {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+pub fn same_staff_reopen_intent(
+    held: &StaffReopenIntent,
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> bool {
+    held.id == id && held.expected_version == expected_version && held.reason == reason
+}
+
 pub fn same_staff_revoke_intent(
     held: &StaffRevokeIntent,
     id: &str,
@@ -580,6 +877,64 @@ pub fn same_staff_revoke_intent(
 ) -> bool {
     held.id == id
         && held.delegation_id == delegation_id
+        && held.expected_version == expected_version
+        && held.reason == reason
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffReassignIntent {
+    pub id: String,
+    pub assignee_user_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+pub fn same_staff_reassign_intent(
+    held: &StaffReassignIntent,
+    id: &str,
+    assignee_user_id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> bool {
+    held.id == id
+        && held.assignee_user_id == assignee_user_id
+        && held.expected_version == expected_version
+        && held.reason == reason
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffUnblockIntent {
+    pub id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+pub fn same_staff_unblock_intent(
+    held: &StaffUnblockIntent,
+    id: &str,
+    expected_version: i64,
+    reason: &str,
+) -> bool {
+    held.id == id && held.expected_version == expected_version && held.reason == reason
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffSetProjectIntent {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub expected_version: i64,
+    pub reason: String,
+}
+
+pub fn same_staff_set_project_intent(
+    held: &StaffSetProjectIntent,
+    id: &str,
+    project_id: Option<&str>,
+    expected_version: i64,
+    reason: &str,
+) -> bool {
+    held.id == id
+        && held.project_id.as_deref() == project_id
         && held.expected_version == expected_version
         && held.reason == reason
 }
@@ -626,6 +981,69 @@ pub fn staff_revoke_locked(
     held.is_some()
         && !key.is_empty()
         && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn staff_reassign_locked(
+    held: Option<&StaffReassignIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn staff_reschedule_locked(
+    held: Option<&StaffRescheduleIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn staff_reopen_locked(
+    held: Option<&StaffReopenIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn staff_unblock_locked(
+    held: Option<&StaffUnblockIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn staff_set_project_locked(
+    held: Option<&StaffSetProjectIntent>,
+    key: &str,
+    error: Option<&AppsError>,
+    latched: bool,
+) -> bool {
+    held.is_some()
+        && !key.is_empty()
+        && (latched || matches!(error, Some(AppsError::Unavailable(_))))
+}
+
+pub fn staff_delegate_shown(detail: &StaffTaskDetail) -> bool {
+    staff_can(detail, "delegate") && detail.delegation_id.is_none()
+}
+
+pub fn staff_revoke_shown(detail: &StaffTaskDetail) -> bool {
+    staff_can(detail, "delegate") && detail.delegation_id.is_some()
 }
 
 pub fn staff_saved_line(receipt: &StaffReceipt) -> String {
@@ -708,6 +1126,89 @@ fn staff_task_next_action(flow: &StaffTaskFlow, detail: &StaffTaskDetail) -> Ele
             }
             if flow.blocker.is_none() {
                 p { class: "app-muted", "{staff_next_action_line(flow, detail)}" }
+            }
+        }
+    }
+}
+
+pub fn staff_attachment_line(attachment: &StaffTaskAttachment) -> String {
+    format!(
+        "{} \u{b7} {} \u{b7} {} KB",
+        attachment.original_name,
+        attachment.media_type,
+        attachment.bytes.div_euclid(1024) + (attachment.bytes.rem_euclid(1024) != 0) as i64
+    )
+}
+
+fn staff_attachments_section(detail: &StaffTaskDetail) -> Element {
+    rsx! {
+        if !detail.attachments.is_empty() {
+            section { class: "app-card", aria_label: "Evidence attachments",
+                h2 { class: "app-h2", "Evidence attachments" }
+                ul {
+                    for attachment in detail.attachments.iter() {
+                        li { key: "{attachment.id}", "{staff_attachment_line(attachment)}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn staff_timeline_entry_line(entry: &StaffTaskTimelineEntry) -> String {
+    let label = staff_action_label(&entry.action);
+    let head = if label == "Task action" {
+        entry.action.as_str()
+    } else {
+        label
+    };
+    let mut line = format!(
+        "{} \u{b7} {} \u{b7} {} \u{b7} v{}",
+        head,
+        entry.actor_name,
+        staff_state_label(&entry.state),
+        entry.version
+    );
+    if !entry.note.trim().is_empty() {
+        line.push_str(&format!(" \u{b7} {}", entry.note.trim()));
+    }
+    line.push_str(&format!(" \u{b7} {}", entry.created_at));
+    line
+}
+
+fn staff_task_history(detail: &StaffTaskDetail) -> Element {
+    let lines: Vec<String> = detail
+        .timeline
+        .iter()
+        .map(staff_timeline_entry_line)
+        .collect();
+    rsx! {
+        if !lines.is_empty() {
+            section { class: "app-card", aria_label: "Task history",
+                h2 { class: "app-h2", "Task history" }
+                ol {
+                    for (index, line) in lines.iter().enumerate() {
+                        li { key: "{index}", "{line}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn staff_task_timeline(flow: &StaffTaskFlow) -> Element {
+    let lines: Vec<String> = flow.history.iter().map(staff_timeline_line).collect();
+    rsx! {
+        section { class: "app-card", aria_label: "Timeline",
+            h2 { class: "app-h2", "Timeline" }
+            if lines.is_empty() {
+                p { class: "app-muted", "No recorded activity yet." }
+            } else {
+                ol {
+                    for (index, line) in lines.iter().enumerate() {
+                        li { key: "{index}", "{line}" }
+                    }
+                }
             }
         }
     }
@@ -819,6 +1320,10 @@ fn staff_approval_history(detail: &StaffTaskDetail) -> Element {
 
 fn staff_detail_fields(detail: &StaffTaskDetail) -> Element {
     let task = &detail.task;
+    let delegate_label = detail
+        .delegate_name
+        .clone()
+        .or_else(|| detail.delegate_user_id.clone());
     rsx! {
         dl { class: "app-fields",
             div { class: "app-field", dt { "Title" } dd { "{task.title}" } }
@@ -839,14 +1344,44 @@ fn staff_detail_fields(detail: &StaffTaskDetail) -> Element {
             if !task.completion_approvers.is_empty() {
                 div { class: "app-field", dt { "Completion approvers" } dd { "{task.completion_approvers.join(\", \")}" } }
             }
+            if !task.completion_note.trim().is_empty() {
+                div { class: "app-field", dt { "Completion note" } dd { "{task.completion_note}" } }
+            }
             if let Some(blocked) = &detail.blocked_reason {
                 div { class: "app-field", dt { "Blocked" } dd { "{blocked}" } }
             }
-            if let Some(delegate) = &detail.delegate_user_id {
+            if let Some(delegate) = &delegate_label {
                 div { class: "app-field", dt { "Delegate" } dd { "{delegate}" } }
+            }
+            if let Some(expires) = detail.delegate_expires_at {
+                div { class: "app-field", dt { "Delegate expires" } dd { "{expires}" } }
+            }
+            if let Some(reason) = &detail.delegate_reason {
+                div { class: "app-field", dt { "Delegate reason" } dd { "{reason}" } }
             }
             div { class: "app-field", dt { "Actions for you" }
                 dd { if detail.permitted_actions.is_empty() { "None" } else { "{detail.permitted_actions.iter().map(|action| staff_action_label(action)).collect::<Vec<_>>().join(\", \")}" } }
+            }
+        }
+    }
+}
+
+fn staff_task_delegation_history(detail: &StaffTaskDetail) -> Element {
+    if detail.delegation_history.is_empty() {
+        return rsx! {};
+    }
+    let lines: Vec<String> = detail
+        .delegation_history
+        .iter()
+        .map(staff_delegation_line)
+        .collect();
+    rsx! {
+        section { class: "app-card", aria_label: "Delegation history",
+            h2 { class: "app-h2", "Delegation history" }
+            ol {
+                for (index, line) in lines.iter().enumerate() {
+                    li { key: "{index}", "{line}" }
+                }
             }
         }
     }
@@ -1162,6 +1697,7 @@ pub fn StaffTaskList(
     let mut shown = use_signal(|| None::<(String, Vec<StaffTask>)>);
     let mut query = use_signal(|| initial_query.clone());
     let mut queue_sel = use_signal(|| queue.to_owned());
+    let mut seen_queue = use_signal(|| queue.to_owned());
     let mut opened = use_signal(|| None::<String>);
     if !Arc::ptr_eq(&live_port.read(), &port) {
         live_port.set(port.clone());
@@ -1175,7 +1711,11 @@ pub fn StaffTaskList(
     let list = use_resource(move || async move {
         let p = live_port.read().clone();
         let stamp = key_stamp.read().clone();
-        let got = p.list_staff_tasks(None).await;
+        let got = if queue_sel.read().as_str() == "assigned" {
+            p.assigned_staff_tasks(None).await
+        } else {
+            p.list_staff_tasks(None).await
+        };
         (stamp, got)
     });
     use_effect(move || {
@@ -1184,6 +1724,18 @@ pub fn StaffTaskList(
             return;
         }
         seen_rev.set(current);
+        let mut next = list;
+        next.restart();
+    });
+    use_effect(move || {
+        let current = queue_sel.read().clone();
+        if *seen_queue.read() == current {
+            return;
+        }
+        seen_queue.set(current);
+        if shown.read().is_some() {
+            shown.set(None);
+        }
         let mut next = list;
         next.restart();
     });
@@ -1276,7 +1828,7 @@ pub fn StaffTaskList(
                         id: "app-staff-list-search",
                         class: "app-input",
                         r#type: "text",
-                        placeholder: "Title, state or assignee",
+                        placeholder: "Title, state, assignee or blocker",
                         value: "{query_now}",
                         oninput: move |evt| query.set(evt.value()),
                     }
@@ -1290,15 +1842,18 @@ pub fn StaffTaskList(
                         onchange: move |evt| queue_sel.set(evt.value()),
                         option { value: "todo", selected: queue_now == "todo", "To do" }
                         option { value: "waiting", selected: queue_now == "waiting", "Waiting" }
+                        option { value: "delegated", selected: queue_now == "delegated", "Delegated coverage" }
+                        option { value: "blocked", selected: queue_now == "blocked", "Blocked" }
                         option { value: "completed", selected: queue_now == "completed", "Completed" }
                         option { value: "all", selected: queue_now == "all", "All work" }
+                        option { value: "assigned", selected: queue_now == "assigned", "Assigned to me" }
                     }
                 }
                 if let Some(tasks) = &visible {
                     if !denied {
                         p { class: "app-muted", "{tasks_line}" }
                         if tasks.is_empty() {
-                            p { class: "app-muted", "No staff tasks match. Tasks you create or are assigned to appear here." }
+                            p { class: "app-muted", "No staff tasks match. Tasks you create, are assigned to, or are delegated to appear here, including blocked tasks awaiting resolution." }
                         }
                         div { class: "app-rows",
                             for row in staff_rows(tasks) {
@@ -1428,14 +1983,20 @@ pub fn StaffTaskRecord(port: Arc<dyn AppsPort>, holding_slug: String, id: String
                     Some(Err(error)) => fail_block(error, retry),
                     Some(Ok(Some(detail))) => rsx! {
                         {match &flow_now {
-                            Some(Ok(Some(flow))) if flow.record_id == detail.task.id => staff_task_next_action(flow, detail),
+                            Some(Ok(Some(flow))) if flow.record_id == detail.task.id => rsx! {
+                                {staff_task_next_action(flow, detail)}
+                                {staff_task_timeline(flow)}
+                            },
                             Some(Ok(_)) | Some(Err(_)) => rsx! { p { class: "app-muted", "Next action is unavailable." } },
                             _ => rsx! {},
                         }}
                         {staff_detail_fields(detail)}
                         {StaffTaskUpdateForm(port.clone(), holding_slug.clone(), detail.clone())}
                         {StaffTaskActions(port.clone(), holding_slug.clone(), detail.clone())}
+                        {staff_attachments_section(detail)}
+                        {staff_task_history(detail)}
                         {staff_approval_history(detail)}
+                        {staff_task_delegation_history(detail)}
                     },
                     Some(Ok(None)) => not_found("Task not found"),
                 }
@@ -1461,13 +2022,14 @@ pub fn StaffTaskUpdateForm(
     let init_project = detail.task.project_id.clone().unwrap_or_default();
     let init_start = detail.task.start_approvers.join(", ");
     let init_completion = detail.task.completion_approvers.join(", ");
+    let init_due = staff_due_input_text(&detail.task);
     let mut title = use_signal(move || init_title.clone());
     let mut description = use_signal(move || init_description.clone());
     let mut assignee = use_signal(move || init_assignee.clone());
     let mut project = use_signal(move || init_project.clone());
     let mut start_approvers = use_signal(move || init_start.clone());
     let mut completion_approvers = use_signal(move || init_completion.clone());
-    let mut due = use_signal(String::new);
+    let mut due = use_signal(move || init_due.clone());
     let mut reason = use_signal(String::new);
     let mut intent = use_signal(|| None::<StaffSaveIntent>);
     let mut held_key = use_signal(String::new);
@@ -1494,7 +2056,7 @@ pub fn StaffTaskUpdateForm(
         project.set(detail.task.project_id.clone().unwrap_or_default());
         start_approvers.set(detail.task.start_approvers.join(", "));
         completion_approvers.set(detail.task.completion_approvers.join(", "));
-        due.set(String::new());
+        due.set(staff_due_input_text(&detail.task));
         reason.set(String::new());
         intent.set(None);
         held_key.set(String::new());
@@ -1666,6 +2228,9 @@ pub fn StaffTaskUpdateForm(
     let due_now = due.read().clone();
     let reason_now = reason.read().clone();
     let due_hint = match detail.task.due_at {
+        Some(_) if !staff_due_input_text(&detail.task).is_empty() => {
+            "Due date is prefilled from the saved value. Blank clears the due date.".to_owned()
+        }
         Some(due_at) => format!("Current due value is {due_at}. Leave blank only when no due date is needed."),
         None => "No due date is set yet.".to_owned(),
     };
@@ -1771,7 +2336,11 @@ pub fn StaffTaskActions(
     let version_now = detail.task.version;
     let permitted = detail.permitted_actions.clone();
     let can_delegate = staff_can(&detail, "delegate");
+    let completion_approvers = !detail.task.completion_approvers.is_empty();
     let has_delegation = detail.delegation_id.is_some();
+    let can_reopen = detail.task.state == "completed";
+    let can_unblock = staff_unblock_shown(&detail);
+    let can_set_project = staff_set_project_shown(&detail);
     let mut note = use_signal(String::new);
     let mut intent = use_signal(|| None::<StaffActionIntent>);
     let mut held_key = use_signal(String::new);
@@ -2082,6 +2651,7 @@ pub fn StaffTaskActions(
         let busy_now = submitting;
         let target = task_id.clone();
         let allowed = permitted.clone();
+        let needs_completion_note = completion_approvers;
         Callback::new(move |action: String| {
             if busy_now {
                 return;
@@ -2105,6 +2675,18 @@ pub fn StaffTaskActions(
             match staff_transition_note(&note.read()) {
                 Err(message) => validation.set(message),
                 Ok(note_text) => {
+                    if action == "complete"
+                        && !staff_complete_note_ok(needs_completion_note, &note_text)
+                    {
+                        validation.set("Add a completion note for the reviewer.".to_owned());
+                        return;
+                    }
+                    if action == "reject" && !staff_reject_note_ok(&note_text) {
+                        validation.set(
+                            "Explain why this work is being rejected.".to_owned(),
+                        );
+                        return;
+                    }
                     if upload_intent.read().is_some() {
                         validation.set(
                             "Finish the evidence upload, or retry it, before changing the task."
@@ -2245,7 +2827,7 @@ pub fn StaffTaskActions(
         div {
             if any_transition {
                 div { class: "app-form-field",
-                    label { r#for: "app-staff-action-note", "Note (optional)" }
+                    label { r#for: "app-staff-action-note", if completion_approvers { "Note (required to complete)" } else { "Note (optional)" } }
                     textarea {
                         id: "app-staff-action-note",
                         class: "app-input app-area",
@@ -2399,11 +2981,16 @@ pub fn StaffTaskActions(
                     }
                 }
             }
-            if !any_transition && !can_delegate && !has_delegation {
+            if !any_transition && !can_delegate && !has_delegation && !can_reopen && !can_unblock && !can_set_project {
                 p { class: "app-muted", "No actions are available for your role on this task." }
             }
             {StaffTaskDelegateForm(port.clone(), holding_slug.clone(), detail.clone())}
+            {StaffTaskReassignForm(port.clone(), holding_slug.clone(), detail.clone())}
+            {StaffTaskRescheduleForm(port.clone(), holding_slug.clone(), detail.clone())}
             {StaffTaskRevokeForm(port.clone(), holding_slug.clone(), detail.clone())}
+            {StaffTaskReopenForm(port.clone(), holding_slug.clone(), detail.clone())}
+            {StaffTaskUnblockForm(port.clone(), holding_slug.clone(), detail.clone())}
+            {StaffTaskSetProjectForm(port.clone(), holding_slug.clone(), detail.clone())}
         }
     }
 }
@@ -2414,7 +3001,7 @@ pub fn StaffTaskDelegateForm(
     holding_slug: String,
     detail: StaffTaskDetail,
 ) -> Element {
-    let can_delegate = staff_can(&detail, "delegate");
+    let can_delegate = staff_delegate_shown(&detail);
     let task_id = detail.task.id.clone();
     let version_now = detail.task.version;
     let mut delegate = use_signal(String::new);
@@ -2539,6 +3126,7 @@ pub fn StaffTaskDelegateForm(
         let locked_now = locked;
         let busy_now = submitting;
         let target = task_id.clone();
+        let detail_now = detail.clone();
         Callback::new(move |_: ()| {
             if busy_now {
                 return;
@@ -2556,6 +3144,10 @@ pub fn StaffTaskDelegateForm(
             match staff_delegate_draft(&delegate.read(), &expires.read(), &reason.read()) {
                 Err(message) => validation.set(message),
                 Ok((delegate_text, expires_text, reason_text)) => {
+                    if let Some(message) = staff_delegate_exclusion(&detail_now, &delegate_text) {
+                        validation.set(message.to_owned());
+                        return;
+                    }
                     let same = matches!(intent.read().as_ref(), Some(want) if same_staff_delegate_intent(want, &target, &delegate_text, &expires_text, version_now, &reason_text));
                     if !same || held_key.read().is_empty() {
                         match erpx_client::new_intent_nonce() {
@@ -2661,12 +3253,258 @@ pub fn StaffTaskDelegateForm(
 }
 
 #[allow(non_snake_case)]
+pub fn StaffTaskRescheduleForm(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    detail: StaffTaskDetail,
+) -> Element {
+    let can_reschedule = staff_can(&detail, "revise");
+    let task_id = detail.task.id.clone();
+    let version_now = detail.task.version;
+    let mut due = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<StaffRescheduleIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut saved_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.reschedule_staff_task(
+                    &want.id,
+                    want.due_at.as_deref(),
+                    want.expected_version,
+                    &want.reason,
+                    &held,
+                )
+                .await
+                .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
+        let mut next = apply;
+        next.restart();
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(_want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                saved_line.set(format!(
+                    "Due date updated. Task is now {}.",
+                    staff_state_label(&receipt.state)
+                ));
+                due.set(String::new());
+                reason.set(String::new());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_staff_revision(&key_stamp.read().clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !saved_line.read().is_empty() {
+                saved_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let apply_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let locked = staff_reschedule_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        apply_error.as_ref(),
+        *latched.read(),
+    );
+    let validation_now = validation.read().clone();
+    let saved_now = saved_line.read().clone();
+    let due_now = due.read().clone();
+    let reason_now = reason.read().clone();
+    let do_apply = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let target = task_id.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if !staff_version_ok(version_now) {
+                validation.set("This task version is no longer valid. Reload the task.".to_owned());
+                return;
+            }
+            match staff_reschedule_draft(&due.read(), &reason.read()) {
+                Err(message) => validation.set(message),
+                Ok((due_text, reason_text)) => {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_reschedule_intent(want, &target, due_text.as_deref(), version_now, &reason_text));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure saving key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    saved_line.set(String::new());
+                    intent.set(Some(StaffRescheduleIntent {
+                        id: target.clone(),
+                        due_at: due_text,
+                        expected_version: version_now,
+                        reason: reason_text,
+                    }));
+                    let mut next = apply;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_apply = {
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+            }
+        })
+    };
+    let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
+    let field = |id: String,
+                 label: &'static str,
+                 value: String,
+                 placeholder: &'static str,
+                 mut signal: Signal<String>| {
+        rsx! {
+            div { class: "app-form-field",
+                label { r#for: "{id}", "{label}" }
+                input {
+                    id: "{id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "{placeholder}",
+                    value: "{value}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        signal.set(evt.value());
+                        held_key.set(String::new());
+                        saved_line.set(String::new());
+                    },
+                }
+            }
+        }
+    };
+    rsx! {
+        if can_reschedule {
+        section { class: "app-card app-compose", aria_label: "Reschedule staff task",
+            h2 { class: "app-h2", "Reschedule task" }
+            {field("app-staff-reschedule-due".to_owned(), "Due date (ISO-8601 with offset, empty clears)", due_now, "2026-12-31T09:00:00+07:00", due)}
+            {field("app-staff-reschedule-reason".to_owned(), "Reason", reason_now, "Why reschedule this task", reason)}
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !saved_now.is_empty() {
+                p { class: "app-muted", role: "status", "{saved_now}" }
+            }
+            if let Some(error) = &apply_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{STAFF_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_apply.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this reschedule, so the task did not change. Review the date and try again." }
+                }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot reschedule this task. Only the creator or project owner can reschedule." }
+                }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitting,
+                onclick: move |_| do_apply.call(()),
+                if submitting { "Saving\u{2026}" }
+                if !submitting { "Reschedule task" }
+            }
+        }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
 pub fn StaffTaskRevokeForm(
     port: Arc<dyn AppsPort>,
     holding_slug: String,
     detail: StaffTaskDetail,
 ) -> Element {
-    let has_delegation = detail.delegation_id.is_some();
+    let has_delegation = staff_revoke_shown(&detail);
     let task_id = detail.task.id.clone();
     let version_now = detail.task.version;
     let delegation_id = detail.delegation_id.clone().unwrap_or_default();
@@ -2899,6 +3737,976 @@ pub fn StaffTaskRevokeForm(
     }
 }
 
+#[allow(non_snake_case)]
+pub fn StaffTaskReassignForm(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    detail: StaffTaskDetail,
+) -> Element {
+    let can_reassign = staff_can(&detail, "revise");
+    let task_id = detail.task.id.clone();
+    let version_now = detail.task.version;
+    let mut assignee = use_signal(String::new);
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<StaffReassignIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut saved_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.reassign_staff_task(
+                    &want.id,
+                    &want.assignee_user_id,
+                    want.expected_version,
+                    &want.reason,
+                    &held,
+                )
+                .await
+                .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
+        let mut next = apply;
+        next.restart();
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(_want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                saved_line.set(format!(
+                    "Reassigned. Task is now {}.",
+                    staff_state_label(&receipt.state)
+                ));
+                assignee.set(String::new());
+                reason.set(String::new());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_staff_revision(&key_stamp.read().clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !saved_line.read().is_empty() {
+                saved_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let apply_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let locked = staff_reassign_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        apply_error.as_ref(),
+        *latched.read(),
+    );
+    let validation_now = validation.read().clone();
+    let saved_now = saved_line.read().clone();
+    let assignee_now = assignee.read().clone();
+    let reason_now = reason.read().clone();
+    let do_apply = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let target = task_id.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if !staff_version_ok(version_now) {
+                validation.set("This task version is no longer valid. Reload the task.".to_owned());
+                return;
+            }
+            match staff_reassign_draft(&assignee.read(), &reason.read()) {
+                Err(message) => validation.set(message),
+                Ok((assignee_text, reason_text)) => {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_reassign_intent(want, &target, &assignee_text, version_now, &reason_text));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure saving key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    saved_line.set(String::new());
+                    intent.set(Some(StaffReassignIntent {
+                        id: target.clone(),
+                        assignee_user_id: assignee_text,
+                        expected_version: version_now,
+                        reason: reason_text,
+                    }));
+                    let mut next = apply;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_apply = {
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+            }
+        })
+    };
+    let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
+    let field = |id: String,
+                 label: &'static str,
+                 value: String,
+                 placeholder: &'static str,
+                 mut signal: Signal<String>| {
+        rsx! {
+            div { class: "app-form-field",
+                label { r#for: "{id}", "{label}" }
+                input {
+                    id: "{id}",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "{placeholder}",
+                    value: "{value}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        signal.set(evt.value());
+                        held_key.set(String::new());
+                        saved_line.set(String::new());
+                    },
+                }
+            }
+        }
+    };
+    rsx! {
+        if can_reassign {
+        section { class: "app-card app-compose", aria_label: "Reassign staff task",
+            h2 { class: "app-h2", "Reassign task" }
+            {field("app-staff-reassign-user".to_owned(), "New assignee user reference", assignee_now, "Person id", assignee)}
+            {field("app-staff-reassign-reason".to_owned(), "Reason", reason_now, "Why reassign this task", reason)}
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !saved_now.is_empty() {
+                p { class: "app-muted", role: "status", "{saved_now}" }
+            }
+            if let Some(error) = &apply_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{STAFF_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_apply.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this reassignment, so the task did not change. Review the fields and try again." }
+                }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot reassign this task. Only the creator or project owner can reassign." }
+                }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitting,
+                onclick: move |_| do_apply.call(()),
+                if submitting { "Saving\u{2026}" }
+                if !submitting { "Reassign task" }
+            }
+        }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StaffTaskReopenForm(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    detail: StaffTaskDetail,
+) -> Element {
+    let can_reopen = detail.task.state == "completed";
+    let task_id = detail.task.id.clone();
+    let version_now = detail.task.version;
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<StaffReopenIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut saved_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.reopen_staff_task(&want.id, want.expected_version, &want.reason, &held)
+                    .await
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
+        let mut next = apply;
+        next.restart();
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(_want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                saved_line.set(format!(
+                    "Task reopened. Task is now {}.",
+                    staff_state_label(&receipt.state)
+                ));
+                reason.set(String::new());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_staff_revision(&key_stamp.read().clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !saved_line.read().is_empty() {
+                saved_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let apply_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let locked = staff_reopen_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        apply_error.as_ref(),
+        *latched.read(),
+    );
+    let validation_now = validation.read().clone();
+    let saved_now = saved_line.read().clone();
+    let reason_now = reason.read().clone();
+    let do_apply = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let reopenable = can_reopen;
+        let target = task_id.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if !reopenable {
+                validation.set("Only a completed task can be reopened.".to_owned());
+                return;
+            }
+            if !staff_version_ok(version_now) {
+                validation.set("This task version is no longer valid. Reload the task.".to_owned());
+                return;
+            }
+            match staff_reopen_reason(&reason.read()) {
+                Err(message) => validation.set(message),
+                Ok(reason_text) => {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_reopen_intent(want, &target, version_now, &reason_text));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure saving key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    saved_line.set(String::new());
+                    intent.set(Some(StaffReopenIntent {
+                        id: target.clone(),
+                        expected_version: version_now,
+                        reason: reason_text,
+                    }));
+                    let mut next = apply;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_apply = {
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+            }
+        })
+    };
+    let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
+    rsx! {
+        if can_reopen {
+        section { class: "app-card app-compose", aria_label: "Reopen staff task",
+            h2 { class: "app-h2", "Reopen task" }
+            div { class: "app-form-field",
+                label { r#for: "app-staff-reopen-reason", "Reason" }
+                input {
+                    id: "app-staff-reopen-reason",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Why reopen this task",
+                    value: "{reason_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        reason.set(evt.value());
+                        held_key.set(String::new());
+                        saved_line.set(String::new());
+                    },
+                }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !saved_now.is_empty() {
+                p { class: "app-muted", role: "status", "{saved_now}" }
+            }
+            if let Some(error) = &apply_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{STAFF_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_apply.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this reopen, so the task did not change. Review the task and try again." }
+                }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot reopen this task. Only the creator or project owner can reopen it." }
+                }
+            }
+            button {
+                class: "app-btn app-btn-ghost",
+                disabled: submitting,
+                onclick: move |_| do_apply.call(()),
+                if submitting { "Saving\u{2026}" }
+                if !submitting { "Reopen task" }
+            }
+        }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StaffTaskUnblockForm(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    detail: StaffTaskDetail,
+) -> Element {
+    let can_unblock = staff_unblock_shown(&detail);
+    let task_id = detail.task.id.clone();
+    let version_now = detail.task.version;
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<StaffUnblockIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut saved_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.unblock_staff_task(&want.id, want.expected_version, &want.reason, &held)
+                    .await
+                    .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
+        let mut next = apply;
+        next.restart();
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(_want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                saved_line.set(format!(
+                    "Blocker resolved. Task is now {}.",
+                    staff_state_label(&receipt.state)
+                ));
+                reason.set(String::new());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_staff_revision(&key_stamp.read().clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !saved_line.read().is_empty() {
+                saved_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let apply_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let locked = staff_unblock_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        apply_error.as_ref(),
+        *latched.read(),
+    );
+    let validation_now = validation.read().clone();
+    let saved_now = saved_line.read().clone();
+    let reason_now = reason.read().clone();
+    let do_apply = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let target = task_id.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if !staff_version_ok(version_now) {
+                validation.set("This task version is no longer valid. Reload the task.".to_owned());
+                return;
+            }
+            match staff_unblock_reason(&reason.read()) {
+                Err(message) => validation.set(message),
+                Ok(reason_text) => {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_unblock_intent(want, &target, version_now, &reason_text));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure saving key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    saved_line.set(String::new());
+                    intent.set(Some(StaffUnblockIntent {
+                        id: target.clone(),
+                        expected_version: version_now,
+                        reason: reason_text,
+                    }));
+                    let mut next = apply;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_apply = {
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+            }
+        })
+    };
+    let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
+    rsx! {
+        if can_unblock {
+        section { class: "app-card app-compose", aria_label: "Resolve task blocker",
+            h2 { class: "app-h2", "Resolve blocker" }
+            div { class: "app-form-field",
+                label { r#for: "app-staff-unblock-reason", "Resolution reason" }
+                input {
+                    id: "app-staff-unblock-reason",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Why the blocker is resolved",
+                    value: "{reason_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        reason.set(evt.value());
+                        held_key.set(String::new());
+                        saved_line.set(String::new());
+                    },
+                }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !saved_now.is_empty() {
+                p { class: "app-muted", role: "status", "{saved_now}" }
+            }
+            if let Some(error) = &apply_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{STAFF_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_apply.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this resolution, so the task did not change. Review the task and try again." }
+                }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot resolve this blocker. Only the creator or project owner can." }
+                }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitting,
+                onclick: move |_| do_apply.call(()),
+                if submitting { "Saving\u{2026}" }
+                if !submitting { "Resolve blocker" }
+            }
+        }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn StaffTaskSetProjectForm(
+    port: Arc<dyn AppsPort>,
+    holding_slug: String,
+    detail: StaffTaskDetail,
+) -> Element {
+    let can_set_project = staff_set_project_shown(&detail);
+    let task_id = detail.task.id.clone();
+    let version_now = detail.task.version;
+    let init_project = detail.task.project_id.clone().unwrap_or_default();
+    let mut project = use_signal(move || init_project.clone());
+    let mut reason = use_signal(String::new);
+    let mut intent = use_signal(|| None::<StaffSetProjectIntent>);
+    let mut held_key = use_signal(String::new);
+    let mut validation = use_signal(String::new);
+    let mut saved_line = use_signal(String::new);
+    let mut latched = use_signal(|| false);
+    let stamp_now = menu_stamp(&holding_slug, &port.scope_stamp());
+    let mut live_port = use_signal(|| port.clone());
+    let mut key_stamp = use_signal(|| stamp_now.clone());
+    let mut applied_stamp = use_signal(|| stamp_now.clone());
+    let mut seeded = use_signal(|| (detail.task.id.clone(), stamp_now.clone()));
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let current_stamp = menu_stamp(&holding_slug, &port.scope_stamp());
+    if *key_stamp.read() != current_stamp {
+        key_stamp.set(current_stamp.clone());
+    }
+    if seeded.read().0 != detail.task.id || seeded.read().1 != current_stamp {
+        seeded.set((detail.task.id.clone(), current_stamp.clone()));
+        project.set(detail.task.project_id.clone().unwrap_or_default());
+        reason.set(String::new());
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
+    }
+    let apply = use_resource(move || async move {
+        let p = live_port.read().clone();
+        match intent.read().clone() {
+            Some(want) => {
+                let held = held_key.read().clone();
+                p.set_staff_task_project(
+                    &want.id,
+                    want.project_id.as_deref(),
+                    want.expected_version,
+                    &want.reason,
+                    &held,
+                )
+                .await
+                .map(Some)
+            }
+            None => Ok(None),
+        }
+    });
+    use_effect(move || {
+        let current = key_stamp.read().clone();
+        if *applied_stamp.read() == current {
+            return;
+        }
+        applied_stamp.set(current);
+        intent.set(None);
+        held_key.set(String::new());
+        validation.set(String::new());
+        saved_line.set(String::new());
+        latched.set(false);
+        let mut next = apply;
+        next.restart();
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let Some(want) = intent.read().clone() else {
+            return;
+        };
+        match (*got).as_ref() {
+            Some(Ok(Some(receipt))) => {
+                saved_line.set(format!(
+                    "Project updated. Task is now {}.",
+                    staff_state_label(&receipt.state)
+                ));
+                project.set(want.project_id.clone().unwrap_or_default());
+                reason.set(String::new());
+                intent.set(None);
+                held_key.set(String::new());
+                latched.set(false);
+                validation.set(String::new());
+                bump_shared_staff_revision(&key_stamp.read().clone());
+            }
+            Some(Err(error)) => {
+                let was = *latched.read();
+                let next = latch_after(was, Some(error), false);
+                if next != was {
+                    latched.set(next);
+                }
+            }
+            _ => {}
+        }
+    });
+    use_effect(move || {
+        let got = apply.read();
+        let error = match (*got).as_ref() {
+            Some(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        if browse_cleared(error.as_ref()) {
+            if !held_key.read().is_empty() {
+                held_key.set(String::new());
+            }
+            if !saved_line.read().is_empty() {
+                saved_line.set(String::new());
+            }
+            if *latched.read() {
+                latched.set(false);
+            }
+        }
+    });
+    let got_apply = apply.read();
+    let intent_now = intent.read().clone();
+    let apply_error = match ((*got_apply).as_ref(), &intent_now) {
+        (Some(Err(error)), Some(_)) => Some(error.clone()),
+        _ => None,
+    };
+    let submitting = intent_now.is_some() && (*got_apply).is_none();
+    let locked = staff_set_project_locked(
+        intent_now.as_ref(),
+        &held_key.read(),
+        apply_error.as_ref(),
+        *latched.read(),
+    );
+    let validation_now = validation.read().clone();
+    let saved_now = saved_line.read().clone();
+    let project_now = project.read().clone();
+    let reason_now = reason.read().clone();
+    let do_apply = {
+        let locked_now = locked;
+        let busy_now = submitting;
+        let target = task_id.clone();
+        Callback::new(move |_: ()| {
+            if busy_now {
+                return;
+            }
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+                return;
+            }
+            if !staff_version_ok(version_now) {
+                validation.set("This task version is no longer valid. Reload the task.".to_owned());
+                return;
+            }
+            match staff_set_project_draft(&project.read(), &reason.read()) {
+                Err(message) => validation.set(message),
+                Ok((project_text, reason_text)) => {
+                    let same = matches!(intent.read().as_ref(), Some(want) if same_staff_set_project_intent(want, &target, project_text.as_deref(), version_now, &reason_text));
+                    if !same || held_key.read().is_empty() {
+                        match erpx_client::new_intent_nonce() {
+                            Some(key) => held_key.set(key),
+                            None => {
+                                validation.set(
+                                    "A secure saving key could not be created. Try again."
+                                        .to_owned(),
+                                );
+                                return;
+                            }
+                        }
+                    }
+                    validation.set(String::new());
+                    saved_line.set(String::new());
+                    intent.set(Some(StaffSetProjectIntent {
+                        id: target.clone(),
+                        project_id: project_text,
+                        expected_version: version_now,
+                        reason: reason_text,
+                    }));
+                    let mut next = apply;
+                    next.restart();
+                }
+            }
+        })
+    };
+    let retry_apply = {
+        let locked_now = locked;
+        Callback::new(move |_: ()| {
+            if locked_now {
+                validation.set(String::new());
+                let mut next = apply;
+                next.restart();
+            }
+        })
+    };
+    let is_invalid = matches!(&apply_error, Some(AppsError::Invalid(_)));
+    let is_forbidden = matches!(&apply_error, Some(AppsError::Forbidden(_) | AppsError::BroadcastScope(_)));
+    rsx! {
+        if can_set_project {
+        section { class: "app-card app-compose", aria_label: "Task project",
+            h2 { class: "app-h2", "Project" }
+            div { class: "app-form-field",
+                label { r#for: "app-staff-set-project-project", "Project reference" }
+                input {
+                    id: "app-staff-set-project-project",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Project reference, or empty to unlink",
+                    value: "{project_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        project.set(evt.value());
+                        held_key.set(String::new());
+                        saved_line.set(String::new());
+                    },
+                }
+            }
+            div { class: "app-form-field",
+                label { r#for: "app-staff-set-project-reason", "Project change reason" }
+                input {
+                    id: "app-staff-set-project-reason",
+                    class: "app-input",
+                    r#type: "text",
+                    placeholder: "Why change the project",
+                    value: "{reason_now}",
+                    disabled: submitting || locked,
+                    oninput: move |evt| {
+                        if submitting || locked {
+                            return;
+                        }
+                        reason.set(evt.value());
+                        held_key.set(String::new());
+                        saved_line.set(String::new());
+                    },
+                }
+            }
+            if !validation_now.is_empty() {
+                p { class: "app-error", role: "alert", "{validation_now}" }
+            }
+            if !saved_now.is_empty() {
+                p { class: "app-muted", role: "status", "{saved_now}" }
+            }
+            if let Some(error) = &apply_error {
+                if locked {
+                    p { class: "app-muted", role: "alert", "{STAFF_UNCERTAIN_LINE}" }
+                }
+                {fail_block(error, retry_apply.clone())}
+                if is_invalid {
+                    p { class: "app-muted", "The server rejected this project change, so the task did not change. Review the task and try again." }
+                }
+                if is_forbidden {
+                    p { class: "app-muted", "Your current role cannot change this project. Only the creator or project owner can." }
+                }
+            }
+            button {
+                class: "app-btn",
+                disabled: submitting,
+                onclick: move |_| do_apply.call(()),
+                if submitting { "Saving\u{2026}" }
+                if !submitting { "Update project" }
+            }
+        }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3006,7 +4814,13 @@ mod tests {
             version: 3,
             start_approvers: Vec::new(),
             completion_approvers: Vec::new(),
+            completion_note: String::new(),
             active_delegation_id: None,
+            active_delegate_user_id: None,
+            active_delegate_name: None,
+            active_delegate_expires_at: None,
+            active_delegate_reason: None,
+            active_delegate_version: None,
             created_at: 1_700_000_000_000,
             updated_at: 1_700_000_100_000,
         }
@@ -3020,10 +4834,17 @@ mod tests {
             can_decide: false,
             delegation_id: None,
             delegate_user_id: None,
+            delegate_name: None,
+            delegate_expires_at: None,
+            delegate_reason: None,
+            delegate_version: None,
+            delegation_history: Vec::new(),
             approval_state: "not_required".to_owned(),
             approval_phase: None,
             approval_blocked_reason: None,
             approval_steps: Vec::new(),
+            attachments: Vec::new(),
+            timeline: Vec::new(),
         }
     }
 
@@ -3080,7 +4901,168 @@ mod tests {
         );
         assert!(staff_revoke_reason("no").is_err());
         assert_eq!(staff_revoke_reason(" done ").expect("reason"), "done");
+        assert!(staff_reopen_reason("no").is_err());
+        assert_eq!(
+            staff_reopen_reason(" resumed ").expect("reopen reason"),
+            "resumed"
+        );
         assert!(staff_transition_note("ok").is_ok());
+        assert!(!staff_reject_note_ok(""));
+        assert!(!staff_reject_note_ok("  "));
+        assert!(staff_reject_note_ok("Missing delivery photo"));
+        assert!(staff_reschedule_draft("2026-12-31", "because").is_err());
+        assert!(staff_reschedule_draft("2026-12-31T09:00:00Z", "no").is_err());
+        assert_eq!(
+            staff_reschedule_draft(" 2026-12-31T09:00:00+07:00 ", " moved ")
+                .expect("valid reschedule"),
+            (Some("2026-12-31T09:00:00+07:00".to_owned()), "moved".to_owned())
+        );
+        assert_eq!(
+            staff_reschedule_draft("", "cleared by customer").expect("clear due"),
+            (None, "cleared by customer".to_owned())
+        );
+    }
+
+    #[test]
+    fn delegation_read_back_and_exclusions() {
+        let row = task_row("ready");
+        let body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"not_required","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":["delegate"],"blocked_reason":null,"delegation":{{"id":"delegation-1","delegate_user_id":"delegate","delegate_name":"Delegate User","expires_at":1790001000000,"reason":"Cover leave","version":1}},"delegation_history":[{{"id":"delegation-1","delegate_name":"Delegate User","delegator_name":"Creator User","starts_at":1790000000000,"expires_at":1790001000000,"reason":"Cover leave","status":"active","revoked_by_name":null,"revoked_at":null,"revoke_reason":null}},{{"id":"delegation-0","delegate_name":"Old Delegate","delegator_name":"Creator User","starts_at":1789000000000,"expires_at":1789100000000,"reason":"Weekend cover","status":"revoked","revoked_by_name":"Creator User","revoked_at":1789050000000,"revoke_reason":"Back early"}}],"attachments":[]}}}}"#,
+            row
+        );
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let got = run(port.get_staff_task("task-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(got.delegation_id.as_deref(), Some("delegation-1"));
+        assert_eq!(got.delegate_user_id.as_deref(), Some("delegate"));
+        assert_eq!(got.delegate_name.as_deref(), Some("Delegate User"));
+        assert_eq!(got.delegate_expires_at, Some(1_790_001_000_000));
+        assert_eq!(got.delegate_reason.as_deref(), Some("Cover leave"));
+        assert_eq!(got.delegate_version, Some(1));
+        assert_eq!(got.delegation_history.len(), 2);
+        assert_eq!(
+            staff_delegation_line(&got.delegation_history[0]),
+            "Active delegation \u{b7} Delegate User \u{b7} from Creator User \u{b7} Cover leave \u{b7} 1790000000000 to 1790001000000"
+        );
+        assert_eq!(
+            staff_delegation_line(&got.delegation_history[1]),
+            "Delegation revoked \u{b7} Old Delegate \u{b7} from Creator User \u{b7} Weekend cover \u{b7} 1789000000000 to 1789100000000 \u{b7} revoked by Creator User \u{b7} 1789050000000 \u{b7} Back early"
+        );
+        let mut managed = detail(&["delegate"]);
+        managed.task.completion_approvers = vec!["approver".to_owned()];
+        assert_eq!(
+            staff_delegate_exclusion(&managed, "assignee"),
+            Some("Choose a different active staff member as the temporary delegate.")
+        );
+        assert_eq!(
+            staff_delegate_exclusion(&managed, "approver"),
+            Some("A configured approver cannot also receive temporary task ownership.")
+        );
+        assert_eq!(staff_delegate_exclusion(&managed, "teammate"), None);
+        assert_eq!(staff_delegate_exclusion(&managed, ""), None);
+    }
+
+    #[test]
+    fn reassign_draft_and_intent_validate() {
+        assert!(staff_reassign_draft("", "because").is_err());
+        assert!(staff_reassign_draft("user", "no").is_err());
+        assert_eq!(
+            staff_reassign_draft(" user ", " because ").expect("valid reassign"),
+            ("user".to_owned(), "because".to_owned())
+        );
+        let held = StaffReassignIntent {
+            id: "task-1".to_owned(),
+            assignee_user_id: "user".to_owned(),
+            expected_version: 3,
+            reason: "because".to_owned(),
+        };
+        assert!(same_staff_reassign_intent(&held, "task-1", "user", 3, "because"));
+        assert!(!same_staff_reassign_intent(&held, "task-1", "user", 4, "because"));
+        assert!(!same_staff_reassign_intent(&held, "task-1", "other", 3, "because"));
+    }
+
+    #[test]
+    fn unblock_shown_only_for_persisted_blocker_with_revise() {
+        let mut shown = detail(&["revise"]);
+        assert!(!staff_unblock_shown(&shown));
+        shown.blocked_reason = Some("Routine task blocked: correction required".to_owned());
+        assert!(staff_unblock_shown(&shown));
+        shown.approval_blocked_reason = Some("Approval blocked".to_owned());
+        assert!(!staff_unblock_shown(&shown));
+        let mut no_revise = detail(&["edit"]);
+        no_revise.blocked_reason = Some("Routine task blocked: correction required".to_owned());
+        assert!(!staff_unblock_shown(&no_revise));
+        assert!(staff_unblock_reason("no").is_err());
+        assert_eq!(staff_unblock_reason(" done ").expect("reason"), "done");
+        let held = StaffUnblockIntent {
+            id: "task-1".to_owned(),
+            expected_version: 3,
+            reason: "done".to_owned(),
+        };
+        assert!(same_staff_unblock_intent(&held, "task-1", 3, "done"));
+        assert!(!same_staff_unblock_intent(&held, "task-1", 4, "done"));
+        assert!(staff_unblock_locked(
+            Some(&held),
+            "key-00000005",
+            Some(&AppsError::Unavailable("unavailable".to_owned())),
+            false,
+        ));
+    }
+
+    #[test]
+    fn set_project_shown_only_with_revise() {
+        let mut shown = detail(&["revise"]);
+        assert!(staff_set_project_shown(&shown));
+        shown.task.project_id = None;
+        assert!(staff_set_project_shown(&shown));
+        assert!(!staff_set_project_shown(&detail(&["edit"])));
+        assert!(!staff_set_project_shown(&detail(&[])));
+        assert_eq!(
+            staff_set_project_draft(" proj-2 ", " Belongs to delivery ").expect("link"),
+            (Some("proj-2".to_owned()), "Belongs to delivery".to_owned())
+        );
+        assert_eq!(
+            staff_set_project_draft("  ", "Belongs to delivery").expect("unlink"),
+            (None, "Belongs to delivery".to_owned())
+        );
+        assert!(staff_set_project_draft("proj-2", "no").is_err());
+        assert!(staff_set_project_draft(&"p".repeat(181), "Belongs to delivery").is_err());
+        let held = StaffSetProjectIntent {
+            id: "task-1".to_owned(),
+            project_id: None,
+            expected_version: 3,
+            reason: "Belongs to delivery".to_owned(),
+        };
+        assert!(same_staff_set_project_intent(&held, "task-1", None, 3, "Belongs to delivery"));
+        assert!(!same_staff_set_project_intent(&held, "task-1", Some("proj-2"), 3, "Belongs to delivery"));
+        assert!(!same_staff_set_project_intent(&held, "task-1", None, 4, "Belongs to delivery"));
+        assert!(staff_set_project_locked(
+            Some(&held),
+            "key-00000005",
+            Some(&AppsError::Unavailable("unavailable".to_owned())),
+            false,
+        ));
+    }
+
+    #[test]
+    fn delegate_and_revoke_shown_follow_active_delegation_state() {
+        let manager = detail(&["delegate"]);
+        assert!(staff_delegate_shown(&manager));
+        assert!(!staff_revoke_shown(&manager));
+        let mut delegated = detail(&["delegate"]);
+        delegated.delegation_id = Some("delegation-1".to_owned());
+        delegated.delegate_user_id = Some("delegate".to_owned());
+        assert!(!staff_delegate_shown(&delegated));
+        assert!(staff_revoke_shown(&delegated));
+        let mut viewer = detail(&["start"]);
+        viewer.delegation_id = Some("delegation-1".to_owned());
+        assert!(!staff_delegate_shown(&viewer));
+        assert!(!staff_revoke_shown(&viewer));
+        let plain = detail(&["start"]);
+        assert!(!staff_delegate_shown(&plain));
+        assert!(!staff_revoke_shown(&plain));
     }
 
     #[test]
@@ -3098,6 +5080,34 @@ mod tests {
     }
 
     #[test]
+    fn due_input_text_seeds_persisted_due_value() {
+        let tasks = vec![task("ready")];
+        assert_eq!(staff_due_input_text(&tasks[0]), "2026-09-21T14:13:20Z");
+        let mut fractional = task("ready");
+        fractional.due_at = Some(1_790_000_000_123);
+        assert_eq!(
+            staff_due_input_text(&fractional),
+            "2026-09-21T14:13:20.123Z"
+        );
+        let mut cleared = task("ready");
+        cleared.due_at = None;
+        assert_eq!(staff_due_input_text(&cleared), "");
+        let seeded = staff_draft(
+            "Inspect deliveries",
+            "Check the dock",
+            "assignee",
+            "",
+            "",
+            "",
+            &staff_due_input_text(&tasks[0]),
+            "",
+            false,
+        )
+        .expect("seeded due draft");
+        assert_eq!(seeded.due_at.as_deref(), Some("2026-09-21T14:13:20Z"));
+    }
+
+    #[test]
     fn queue_filters_states_and_beta_gate_blocks_link_create() {
         assert_eq!(staff_queue_of("draft"), "todo");
         assert_eq!(staff_queue_of("ready"), "todo");
@@ -3108,6 +5118,7 @@ mod tests {
         assert_eq!(staff_queue_of("completed"), "completed");
         assert_eq!(staff_queue_of("cancelled"), "completed");
         assert!(staff_in_queue("ready", "all"));
+        assert!(staff_in_queue("ready", "assigned"));
         assert!(!staff_in_queue("ready", "waiting"));
         assert!(!staff_in_queue("ready", "bogus"));
         let tasks = vec![
@@ -3124,12 +5135,41 @@ mod tests {
         assert_eq!(staff_queue_hits(&tasks, "", "waiting").len(), 2);
         assert_eq!(staff_queue_hits(&tasks, "", "completed").len(), 2);
         assert_eq!(staff_queue_hits(&tasks, "", "all").len(), 8);
+        assert_eq!(staff_queue_hits(&tasks, "", "assigned").len(), 8);
         assert_eq!(staff_queue_hits(&tasks, "inspect", "todo").len(), 4);
         assert_eq!(staff_queue_hits(&tasks, "inspect", "waiting").len(), 2);
         assert!(staff_create_open(true, false));
         assert!(!staff_create_open(true, true));
         assert!(!staff_create_open(false, false));
         assert!(!staff_create_open(false, true));
+    }
+
+    #[test]
+    fn blocked_rows_read_back_in_inbox() {
+        let mut blocked_task = task("ready");
+        blocked_task.blocked_reason = Some("The project is unavailable.".to_owned());
+        let mut done_blocked = task("completed");
+        done_blocked.blocked_reason = Some("The project is unavailable.".to_owned());
+        let plain = task("ready");
+        let mut blank_blocked = task("ready");
+        blank_blocked.blocked_reason = Some("  ".to_owned());
+        assert_eq!(
+            staff_blocked_line(&blocked_task).as_deref(),
+            Some("Blocked: The project is unavailable.")
+        );
+        assert_eq!(staff_blocked_line(&plain), None);
+        assert_eq!(staff_blocked_line(&blank_blocked), None);
+        assert_eq!(
+            staff_row(&blocked_task).sub,
+            "Blocked: The project is unavailable."
+        );
+        assert_eq!(staff_row(&plain).sub, "Check the dock");
+        let tasks = vec![blocked_task, done_blocked, plain];
+        assert_eq!(staff_hits(&tasks, "blocked").len(), 2);
+        assert_eq!(staff_hits(&tasks, "project is unavailable").len(), 2);
+        assert_eq!(staff_queue_hits(&tasks, "", "blocked").len(), 1);
+        assert_eq!(staff_queue_hits(&tasks, "", "all").len(), 3);
+        assert_eq!(staff_queue_hits(&tasks, "", "todo").len(), 2);
     }
 
     #[test]
@@ -3200,6 +5240,95 @@ mod tests {
     }
 
     #[test]
+    fn assigned_list_requests_inbox_view() {
+        let body = format!(r#"{{"data":[{}]}}"#, task_row("ready"));
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let tasks = run(port.assigned_staff_tasks(None)).expect("assigned");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].id, "task-1");
+        {
+            let calls = calls.lock().expect("calls lock");
+            assert_eq!(calls[0].0, "GET");
+            assert!(calls[0].1.ends_with("/api/v1/holdings/acme/staff-tasks?view=inbox"));
+        }
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let tasks = run(port.assigned_staff_tasks(Some("proj-1"))).expect("assigned project");
+        assert_eq!(tasks.len(), 1);
+        {
+            let calls = calls.lock().expect("calls lock");
+            assert!(calls[0]
+                .1
+                .ends_with("/api/v1/holdings/acme/staff-tasks?view=inbox&projectId=proj-1"));
+        }
+    }
+
+
+    #[test]
+    fn delegated_rows_read_back_in_inbox() {
+        let mut delegated = task("ready");
+        delegated.active_delegation_id = Some("del-1".to_owned());
+        delegated.active_delegate_user_id = Some("delegate".to_owned());
+        delegated.active_delegate_name = Some("Delegate User".to_owned());
+        delegated.active_delegate_expires_at = Some(1_790_086_400_000);
+        delegated.active_delegate_reason = Some("Covering leave".to_owned());
+        delegated.active_delegate_version = Some(1);
+        let line =
+            "Delegated to Delegate User \u{b7} accountable assignee \u{b7} until 1790086400000";
+        assert_eq!(staff_delegate_line(&delegated).as_deref(), Some(line));
+        assert_eq!(staff_row(&delegated).sub, line);
+        let plain = task("ready");
+        assert_eq!(staff_delegate_line(&plain), None);
+        let mut unnamed = delegated.clone();
+        unnamed.active_delegate_name = None;
+        assert_eq!(
+            staff_delegate_line(&unnamed).as_deref(),
+            Some("Delegated to delegate \u{b7} accountable assignee \u{b7} until 1790086400000")
+        );
+        let tasks = vec![delegated.clone(), plain];
+        assert_eq!(staff_hits(&tasks, "Delegate User").len(), 1);
+        assert_eq!(staff_hits(&tasks, "delegated").len(), 1);
+        assert_eq!(staff_queue_hits(&tasks, "", "delegated").len(), 1);
+        assert_eq!(staff_queue_hits(&tasks, "", "todo").len(), 2);
+        let mut done = delegated;
+        done.state = "completed".to_owned();
+        assert_eq!(staff_queue_hits(&[done], "", "delegated").len(), 0);
+        let body = format!(
+            r#"{{"data":[{{"id":"task-1","company_id":"company","title":"Inspect deliveries","description":"Check the dock","creator_user_id":"creator","assignee_user_id":"assignee","due_at":1790000000000,"project_id":"proj-1","state":"ready","revision":1,"version":3,"start_approvers_json":"[]","completion_approvers_json":"[\"approver\"]","active_delegation_id":"del-1","active_delegate_user_id":"delegate","active_delegate_name":"Delegate User","active_delegate_expires_at":1790086400000,"active_delegate_reason":"Covering\nleave","active_delegate_version":1,"created_at":1700000000000,"updated_at":1700000100000}}]}}"#
+        );
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let tasks = run(port.list_staff_tasks(None)).expect("list");
+        assert_eq!(
+            tasks[0].active_delegate_user_id.as_deref(),
+            Some("delegate")
+        );
+        assert_eq!(
+            tasks[0].active_delegate_name.as_deref(),
+            Some("Delegate User")
+        );
+        assert_eq!(tasks[0].active_delegate_expires_at, Some(1_790_086_400_000));
+        assert_eq!(
+            tasks[0].active_delegate_reason.as_deref(),
+            Some("Covering\nleave")
+        );
+        assert_eq!(tasks[0].active_delegate_version, Some(1));
+        let bad_body = format!(
+            r#"{{"data":[{{"id":"task-1","company_id":"company","title":"Inspect deliveries","description":"Check the dock","creator_user_id":"creator","assignee_user_id":"assignee","due_at":1790000000000,"project_id":"proj-1","state":"ready","revision":1,"version":3,"start_approvers_json":"[]","completion_approvers_json":"[\"approver\"]","active_delegation_id":"del-1","active_delegate_user_id":null,"active_delegate_name":null,"active_delegate_expires_at":null,"active_delegate_reason":null,"active_delegate_version":null,"created_at":1700000000000,"updated_at":1700000100000}}]}}"#
+        );
+        let bad = Stub::new(vec![reply(200, &bad_body)]);
+        let bad_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], bad);
+        assert_eq!(
+            run(bad_port.list_staff_tasks(None)),
+            Err(AppsError::Unavailable("malformed staff task row".into()))
+        );
+    }
+
+
+    #[test]
     fn detail_parses_permitted_actions_and_not_found_is_none() {
         let body = format!(
             r#"{{"data":{{"task":{},"approval":{{"state":"pending","phase":"start","can_decide":false,"blocked_reason":null,"steps":[{{"id":"step-1","ordinal":0,"approverUserId":"approver","approverName":"Approver User","authority":"named","state":"pending","requiredRole":null,"stage":null,"routeSnapshotJson":"{{\"departmentPolicyVersion\":2,\"departmentPolicyId\":\"dept-1\",\"selector\":{{\"kind\":\"position\"}},\"rerouted\":true}}","decidedAt":null,"decision":null}}]}},"permitted_actions":["start","complete"],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
@@ -3267,6 +5396,101 @@ mod tests {
     }
 
     #[test]
+    fn attachments_read_back_in_producer_order() {
+        let body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"completed","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":[],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[{{"id":"att-2","original_name":"dock photo.jpg","bytes":1025,"media_type":"image/jpeg"}},{{"id":"att-1","original_name":"manifest.pdf","bytes":1024,"media_type":"application/pdf"}}]}}}}"#,
+            task_row("completed")
+        );
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let got = run(port.get_staff_task("task-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(got.attachments.len(), 2);
+        assert_eq!(got.attachments[0].id, "att-2");
+        assert_eq!(got.attachments[0].original_name, "dock photo.jpg");
+        assert_eq!(got.attachments[0].bytes, 1025);
+        assert_eq!(got.attachments[0].media_type, "image/jpeg");
+        assert_eq!(
+            staff_attachment_line(&got.attachments[0]),
+            "dock photo.jpg \u{b7} image/jpeg \u{b7} 2 KB"
+        );
+        assert_eq!(
+            staff_attachment_line(&got.attachments[1]),
+            "manifest.pdf \u{b7} application/pdf \u{b7} 1 KB"
+        );
+        assert_eq!(
+            staff_attachment_line(&StaffTaskAttachment {
+                id: "att-0".to_owned(),
+                original_name: "empty.csv".to_owned(),
+                bytes: 0,
+                media_type: "text/csv".to_owned(),
+            }),
+            "empty.csv \u{b7} text/csv \u{b7} 0 KB"
+        );
+        let bad_body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"completed","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":[],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[{{"id":"att-1","original_name":"manifest.pdf","bytes":1024}}]}}}}"#,
+            task_row("completed")
+        );
+        let bad = Stub::new(vec![reply(200, &bad_body)]);
+        let bad_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], bad);
+        assert_eq!(
+            run(bad_port.get_staff_task("task-1")),
+            Err(AppsError::Unavailable("malformed staff task".into()))
+        );
+    }
+
+    #[test]
+    fn operations_timeline_read_back_and_fail_closed() {
+        let body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"completed","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":[],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[],"timeline":[{{"action":"submit","actor_user_id":"creator","actor_name":"Creator User","state":"start_approval","version":2,"note":"","created_at":1700000050000}},{{"action":"complete","actor_user_id":"assignee","actor_name":"Assignee User","state":"completed","version":3,"note":"Dock checked","created_at":1700000100000}}]}}}}"#,
+            task_row("completed")
+        );
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let got = run(port.get_staff_task("task-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(got.timeline.len(), 2);
+        assert_eq!(got.timeline[0].action, "submit");
+        assert_eq!(got.timeline[0].actor_user_id, "creator");
+        assert_eq!(got.timeline[0].actor_name, "Creator User");
+        assert_eq!(got.timeline[0].state, "start_approval");
+        assert_eq!(got.timeline[0].version, 2);
+        assert_eq!(got.timeline[0].note, "");
+        assert_eq!(got.timeline[1].action, "complete");
+        assert_eq!(got.timeline[1].note, "Dock checked");
+        assert_eq!(
+            staff_timeline_entry_line(&got.timeline[0]),
+            "Submit task \u{b7} Creator User \u{b7} Start approval \u{b7} v2 \u{b7} 1700000050000"
+        );
+        assert_eq!(
+            staff_timeline_entry_line(&got.timeline[1]),
+            "Complete task \u{b7} Assignee User \u{b7} Completed \u{b7} v3 \u{b7} Dock checked \u{b7} 1700000100000"
+        );
+        let absent_body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"completed","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":[],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
+            task_row("completed")
+        );
+        let absent_stub = Stub::new(vec![reply(200, &absent_body)]);
+        let absent_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], absent_stub);
+        let absent = run(absent_port.get_staff_task("task-1"))
+            .expect("detail")
+            .expect("present");
+        assert!(absent.timeline.is_empty());
+        let bad_body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"completed","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":[],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[],"timeline":[{{"action":"complete","actor_user_id":"assignee","version":3,"note":"Dock checked","created_at":1700000100000}}]}}}}"#,
+            task_row("completed")
+        );
+        let bad_stub = Stub::new(vec![reply(200, &bad_body)]);
+        let bad_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], bad_stub);
+        assert_eq!(
+            run(bad_port.get_staff_task("task-1")),
+            Err(AppsError::Unavailable("malformed staff task".into()))
+        );
+    }
+
+    #[test]
     fn flow_parses_current_step_and_binds_record() {
         let body = r#"{"data":{"kind":"staff_task","recordId":"task-1","recordVersion":3,"version":1,"defaultsRevision":0,"state":"ready","steps":[],"current":{"key":"work","action":"Start / complete assigned work","role":"assignee","allowedRoles":[],"teamName":"","primary":{"userId":"assignee","name":"Assignee User","teamId":null,"teamName":""},"candidates":[],"status":"current","blocker":null},"next":null,"canAct":true,"canManage":false,"blocker":null,"history":[]}}"#;
         let stub = Stub::new(vec![reply(200, body)]);
@@ -3329,6 +5553,7 @@ mod tests {
                 blocker: None,
             }),
             next: None,
+            history: Vec::new(),
         };
         assert_eq!(
             staff_next_action_line(&flow, &detail(&[])),
@@ -3362,6 +5587,47 @@ mod tests {
         );
         assert_eq!(staff_decision_label("reroute"), "Approver changed");
         assert_eq!(staff_decision_label("approve"), "approve");
+    }
+
+    #[test]
+    fn flow_timeline_and_completion_note_read_back() {
+        let body = r#"{"data":{"kind":"staff_task","recordId":"task-1","recordVersion":4,"version":1,"defaultsRevision":0,"state":"completed","steps":[],"current":null,"next":null,"canAct":false,"canManage":false,"blocker":null,"history":[{"action":"start","actorName":"Assignee User","at":1790000100000,"reason":"Started","step":"work"},{"action":"complete","actorName":"Assignee User","at":1790000200000,"reason":"Dock checked","step":"work"}]}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let flow = run(port.get_staff_task_flow("task-1"))
+            .expect("flow")
+            .expect("present");
+        assert_eq!(flow.history.len(), 2);
+        assert_eq!(flow.history[1].action, "complete");
+        assert_eq!(flow.history[1].actor_name.as_deref(), Some("Assignee User"));
+        assert_eq!(flow.history[1].reason.as_deref(), Some("Dock checked"));
+        assert_eq!(flow.history[1].step.as_deref(), Some("work"));
+        assert_eq!(
+            staff_timeline_line(&flow.history[0]),
+            "Start task \u{b7} Assignee User \u{b7} Started \u{b7} 1790000100000"
+        );
+        assert_eq!(
+            staff_timeline_line(&flow.history[1]),
+            "Complete task \u{b7} Assignee User \u{b7} Dock checked \u{b7} 1790000200000"
+        );
+        let row = task_row("completed").replace(
+            "\"updated_at\":1700000100000}",
+            "\"updated_at\":1700000100000,\"completion_note\":\"Dock checked\"}",
+        );
+        let detail_body = format!(
+            r#"{{"data":{{"task":{},"approval":{{"state":"not_required","can_decide":false,"blocked_reason":null,"steps":[]}},"permitted_actions":[],"blocked_reason":null,"delegation":null,"delegation_history":[],"attachments":[]}}}}"#,
+            row
+        );
+        let detail_stub = Stub::new(vec![reply(200, &detail_body)]);
+        let detail_port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], detail_stub);
+        let got = run(detail_port.get_staff_task("task-1"))
+            .expect("detail")
+            .expect("present");
+        assert_eq!(got.task.state, "completed");
+        assert_eq!(got.task.completion_note, "Dock checked");
+        assert!(staff_complete_note_ok(false, ""));
+        assert!(!staff_complete_note_ok(true, "  "));
+        assert!(staff_complete_note_ok(true, "Dock checked"));
     }
 
     #[test]
@@ -3465,6 +5731,167 @@ mod tests {
         assert!(calls[0].3.contains(r#""attachmentSetIds":[]"#));
         assert!(calls[1].1.ends_with("/staff-tasks/task-1/delegate"));
         assert!(calls[1].3.contains(r#""delegateUserId":"delegate""#));
+    }
+
+    #[test]
+    fn reopen_body_matches_server_fields() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"task-1","state":"in_progress","version":4}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let reopened = run(port.reopen_staff_task("task-1", 3, "work resumed", "key-00000005"))
+            .expect("reopen");
+        assert_eq!(reopened.state, "in_progress");
+        assert_eq!(reopened.version, 4);
+        assert!(run(port.reopen_staff_task("task-1", 4, "no", "key-00000006")).is_err());
+        let calls = calls.lock().expect("calls lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/staff-tasks/task-1/reopen"));
+        assert!(calls[0].3.contains(r#""expectedVersion":3"#));
+        assert!(calls[0].3.contains(r#""reason":"work resumed""#));
+    }
+
+    #[test]
+    fn reschedule_bodies_match_server_fields() {
+        let stub = Stub::new(vec![
+            reply(200, r#"{"data":{"id":"task-1","state":"in_progress","version":4}}"#),
+            reply(200, r#"{"data":{"id":"task-1","state":"in_progress","version":5}}"#),
+        ]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let first = run(port.reschedule_staff_task(
+            "task-1",
+            Some("2026-12-31T09:00:00+07:00"),
+            3,
+            "customer moved the visit",
+            "key-00000005",
+        ))
+        .expect("reschedule");
+        assert_eq!(first.version, 4);
+        let second = run(port.reschedule_staff_task(
+            "task-1",
+            None,
+            4,
+            "no fixed date agreed",
+            "key-00000006",
+        ))
+        .expect("clear due date");
+        assert_eq!(second.version, 5);
+        let calls = calls.lock().expect("calls lock");
+        assert!(calls[0].1.ends_with("/staff-tasks/task-1/reschedule"));
+        assert!(calls[0].3.contains(r#""dueAt":"2026-12-31T09:00:00+07:00""#));
+        assert!(calls[0].3.contains(r#""expectedVersion":3"#));
+        assert!(calls[1].1.ends_with("/staff-tasks/task-1/reschedule"));
+        assert!(calls[1].3.contains(r#""dueAt":null"#));
+    }
+
+    #[test]
+    fn reassign_body_matches_server_fields() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"task-1","state":"ready","version":4}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let receipt = run(port.reassign_staff_task(
+            "task-1",
+            "next-assignee",
+            3,
+            "assignee left the team",
+            "key-00000003",
+        ))
+        .expect("reassign");
+        assert_eq!(receipt.version, 4);
+        assert_eq!(receipt.state, "ready");
+        assert!(matches!(
+            run(port.reassign_staff_task(
+                "task-1",
+                "",
+                3,
+                "assignee left the team",
+                "key-00000003",
+            )),
+            Err(AppsError::Invalid(_))
+        ));
+        let calls = calls.lock().expect("calls lock");
+        assert!(calls[0].1.ends_with("/staff-tasks/task-1/reassign"));
+        assert!(calls[0].3.contains(r#""assigneeUserId":"next-assignee""#));
+        assert!(calls[0].3.contains(r#""expectedVersion":3"#));
+        assert!(calls[0].3.contains(r#""reason":"assignee left the team""#));
+    }
+
+    #[test]
+    fn unblock_body_matches_server_fields() {
+        let stub = Stub::new(vec![reply(
+            200,
+            r#"{"data":{"id":"task-1","state":"draft","version":4}}"#,
+        )]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let receipt = run(port.unblock_staff_task(
+            "task-1",
+            3,
+            "Project restored",
+            "key-00000005",
+        ))
+        .expect("unblock");
+        assert_eq!(receipt.version, 4);
+        assert_eq!(receipt.state, "draft");
+        let calls = calls.lock().expect("calls lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].1.ends_with("/staff-tasks/task-1/unblock"));
+        assert!(calls[0].3.contains(r#""expectedVersion":3"#));
+        assert!(calls[0].3.contains(r#""reason":"Project restored""#));
+        let silent = Stub::new(vec![]);
+        let silent_calls = silent.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], silent);
+        assert!(matches!(
+            run(port.unblock_staff_task("task-1", 3, "no", "key-00000006")),
+            Err(AppsError::Invalid(_))
+        ));
+        assert!(silent_calls.lock().expect("calls lock").is_empty());
+    }
+
+    #[test]
+    fn set_project_bodies_match_server_fields() {
+        let stub = Stub::new(vec![
+            reply(200, r#"{"data":{"id":"task-1","state":"ready","version":4}}"#),
+            reply(200, r#"{"data":{"id":"task-1","state":"ready","version":5}}"#),
+        ]);
+        let calls = stub.calls.clone();
+        let port = HttpAppsPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let linked = run(port.set_staff_task_project(
+            "task-1",
+            Some("proj-1"),
+            3,
+            "Belongs to delivery",
+            "key-00000005",
+        ))
+        .expect("set project");
+        assert_eq!(linked.version, 4);
+        let unlinked = run(port.set_staff_task_project(
+            "task-1",
+            None,
+            4,
+            "Belongs to delivery",
+            "key-00000006",
+        ))
+        .expect("clear project");
+        assert_eq!(unlinked.version, 5);
+        {
+            let calls = calls.lock().expect("calls lock");
+            assert!(calls[0].1.ends_with("/staff-tasks/task-1/set-project"));
+            assert!(calls[0].3.contains(r#""projectId":"proj-1""#));
+            assert!(calls[1].1.ends_with("/staff-tasks/task-1/set-project"));
+            assert!(calls[1].3.contains(r#""projectId":null"#));
+        }
+        assert!(matches!(
+            run(port.set_staff_task_project("task-1", Some(""), 5, "Belongs to delivery", "key-00000007")),
+            Err(AppsError::Invalid(_))
+        ));
+        assert_eq!(calls.lock().expect("calls lock").len(), 2);
     }
 
     struct BytesStub {

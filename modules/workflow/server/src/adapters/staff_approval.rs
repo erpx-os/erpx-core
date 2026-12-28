@@ -1397,10 +1397,10 @@ async fn read_decision_by_command(
     record_id: &str,
     key: &str,
     kind: &str,
-) -> Result<Option<(String, String, String)>, BusinessError> {
+) -> Result<Option<(String, String, String, String, String)>, BusinessError> {
     let row = persistence(
         sqlx::query(
-            "SELECT d.action,i.phase,i.state FROM approval_decisions d \
+            "SELECT d.action,d.actor_user_id,d.reason,i.phase,i.state FROM approval_decisions d \
              JOIN approval_instances i ON i.id=d.instance_id \
              WHERE d.command_id=$1 AND i.company_id=$2 AND i.record_type=$4 \
              AND i.record_id=$3 ORDER BY d.insertion_order DESC LIMIT 1",
@@ -1415,6 +1415,8 @@ async fn read_decision_by_command(
     row.map(|row| {
         Ok((
             persistence(row.try_get("action"))?,
+            persistence(row.try_get("actor_user_id"))?,
+            persistence(row.try_get("reason"))?,
             persistence(row.try_get("phase"))?,
             persistence(row.try_get("state"))?,
         ))
@@ -1424,10 +1426,14 @@ async fn read_decision_by_command(
 
 fn replay_decision(
     action: &str,
+    stored_actor: &str,
+    stored_reason: &str,
     phase: String,
     instance_state: &str,
     approve: bool,
     is_override: bool,
+    actor: &str,
+    note: &str,
 ) -> Result<StaffDecision, BusinessError> {
     let expected_action = if is_override {
         "override"
@@ -1436,7 +1442,7 @@ fn replay_decision(
     } else {
         "reject"
     };
-    if action != expected_action {
+    if action != expected_action || stored_actor != actor || stored_reason != note {
         return Err(idempotency_conflict());
     }
     Ok(StaffDecision {
@@ -2060,10 +2066,20 @@ async fn prepare_decision_core<P: ApprovalOpenGuardPort, D: ApprovalDecisionGuar
         return Err(reason_required());
     }
 
-    if let Some((action, phase, state)) =
+    if let Some((action, stored_actor, stored_reason, phase, state)) =
         read_decision_by_command(connection, company.as_str(), record_id, key, kind).await?
     {
-        return replay_decision(&action, phase, &state, approve, mode.is_override());
+        return replay_decision(
+            &action,
+            &stored_actor,
+            &stored_reason,
+            phase,
+            &state,
+            approve,
+            mode.is_override(),
+            user_id,
+            note,
+        );
     }
 
     let instance = read_latest_instance(connection, company.as_str(), record_id, kind, true)
@@ -2270,24 +2286,32 @@ async fn prepare_decision_core<P: ApprovalOpenGuardPort, D: ApprovalDecisionGuar
     };
     match inserted {
         Ok(result) if result.rows_affected() == 0 => {
-            let existing: (String, String, String) = persistence(
+            let existing: (String, String, String, String, String) = persistence(
                 sqlx::query_as(
-                    "SELECT d.action,d.instance_id,i.state FROM approval_decisions d \
+                    "SELECT d.action,d.actor_user_id,d.reason,d.instance_id,i.state FROM approval_decisions d \
                      JOIN approval_instances i ON i.id=d.instance_id WHERE d.id=$1",
                 )
                 .bind(&decision_id)
                 .fetch_one(&mut *connection)
                 .await,
             )?;
-            if existing.0 != action || existing.1 != instance.id {
+            if existing.0 != action
+                || existing.1 != user_id
+                || existing.2 != note
+                || existing.3 != instance.id
+            {
                 return Err(idempotency_conflict());
             }
             return replay_decision(
                 &existing.0,
-                instance.phase.clone(),
+                &existing.1,
                 &existing.2,
+                instance.phase.clone(),
+                &existing.4,
                 approve,
                 mode.is_override(),
+                user_id,
+                note,
             );
         }
         Ok(_) => {}
@@ -3100,5 +3124,85 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn replay_reject_binds_stored_actor_and_reason() {
+        let replayed = replay_decision(
+            "reject",
+            "approver-1",
+            "needs fixes",
+            "start".into(),
+            "rejected",
+            false,
+            false,
+            "approver-1",
+            "needs fixes",
+        )
+        .unwrap();
+        assert!(replayed.final_decision);
+        assert_eq!(replayed.phase, "start");
+        for (actor, note) in [
+            ("approver-1", "different reason"),
+            ("approver-2", "needs fixes"),
+            ("approver-2", "different reason"),
+        ] {
+            let error = replay_decision(
+                "reject",
+                "approver-1",
+                "needs fixes",
+                "start".into(),
+                "rejected",
+                false,
+                false,
+                actor,
+                note,
+            )
+            .unwrap_err();
+            assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
+        }
+    }
+
+    #[test]
+    fn replay_approve_and_override_keep_action_binding() {
+        let approved = replay_decision(
+            "approve",
+            "approver-1",
+            "",
+            "start".into(),
+            "pending",
+            true,
+            false,
+            "approver-1",
+            "",
+        )
+        .unwrap();
+        assert!(!approved.final_decision);
+        let overridden = replay_decision(
+            "override",
+            "admin-1",
+            "route broken",
+            "request".into(),
+            "pending",
+            true,
+            true,
+            "admin-1",
+            "route broken",
+        )
+        .unwrap();
+        assert!(!overridden.final_decision);
+        let error = replay_decision(
+            "approve",
+            "approver-1",
+            "",
+            "start".into(),
+            "pending",
+            false,
+            false,
+            "approver-1",
+            "",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "IDEMPOTENCY_CONFLICT");
     }
 }

@@ -746,7 +746,13 @@ pub struct StaffTask {
     pub version: i64,
     pub start_approvers: Vec<String>,
     pub completion_approvers: Vec<String>,
+    pub completion_note: String,
     pub active_delegation_id: Option<String>,
+    pub active_delegate_user_id: Option<String>,
+    pub active_delegate_name: Option<String>,
+    pub active_delegate_expires_at: Option<i64>,
+    pub active_delegate_reason: Option<String>,
+    pub active_delegate_version: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -778,10 +784,50 @@ pub struct StaffTaskDetail {
     pub can_decide: bool,
     pub delegation_id: Option<String>,
     pub delegate_user_id: Option<String>,
+    pub delegate_name: Option<String>,
+    pub delegate_expires_at: Option<i64>,
+    pub delegate_reason: Option<String>,
+    pub delegate_version: Option<i64>,
+    pub delegation_history: Vec<StaffTaskDelegationHistory>,
     pub approval_state: String,
     pub approval_phase: Option<String>,
     pub approval_blocked_reason: Option<String>,
     pub approval_steps: Vec<StaffApprovalStep>,
+    pub attachments: Vec<StaffTaskAttachment>,
+    pub timeline: Vec<StaffTaskTimelineEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTaskAttachment {
+    pub id: String,
+    pub original_name: String,
+    pub bytes: i64,
+    pub media_type: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTaskTimelineEntry {
+    pub action: String,
+    pub actor_user_id: String,
+    pub actor_name: String,
+    pub state: String,
+    pub version: i64,
+    pub note: String,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTaskDelegationHistory {
+    pub id: String,
+    pub delegate_name: Option<String>,
+    pub delegator_name: Option<String>,
+    pub starts_at: i64,
+    pub expires_at: i64,
+    pub reason: Option<String>,
+    pub status: String,
+    pub revoked_by_name: Option<String>,
+    pub revoked_at: Option<i64>,
+    pub revoke_reason: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -797,6 +843,15 @@ pub struct StaffTaskFlowStep {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffTaskFlowHistory {
+    pub action: String,
+    pub actor_name: Option<String>,
+    pub at: Option<i64>,
+    pub reason: Option<String>,
+    pub step: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaffTaskFlow {
     pub record_id: String,
     pub record_version: i64,
@@ -806,6 +861,7 @@ pub struct StaffTaskFlow {
     pub blocker: Option<String>,
     pub current: Option<StaffTaskFlowStep>,
     pub next: Option<StaffTaskFlowStep>,
+    pub history: Vec<StaffTaskFlowHistory>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1791,6 +1847,17 @@ pub trait AppsPort: Send + Sync {
         })
     }
 
+    fn assigned_staff_tasks<'a>(
+        &'a self,
+        _project_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<StaffTask>> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
     fn get_staff_task<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<StaffTaskDetail>> {
         Box::pin(async move {
             Err(AppsError::Unavailable(
@@ -1929,10 +1996,83 @@ pub trait AppsPort: Send + Sync {
         })
     }
 
+    fn reschedule_staff_task<'a>(
+        &'a self,
+        _id: &'a str,
+        _due_at: Option<&'a str>,
+        _expected_version: i64,
+        _reason: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
     fn revoke_staff_delegation<'a>(
         &'a self,
         _id: &'a str,
         _delegation_id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn reassign_staff_task<'a>(
+        &'a self,
+        _id: &'a str,
+        _assignee_user_id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn reopen_staff_task<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn unblock_staff_task<'a>(
+        &'a self,
+        _id: &'a str,
+        _expected_version: i64,
+        _reason: &'a str,
+        _idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "staff tasks are unavailable".to_owned(),
+            ))
+        })
+    }
+
+    fn set_staff_task_project<'a>(
+        &'a self,
+        _id: &'a str,
+        _project_id: Option<&'a str>,
         _expected_version: i64,
         _reason: &'a str,
         _idempotency_key: &'a str,
@@ -4210,6 +4350,41 @@ fn staff_task_of(row: &Value) -> Option<StaffTask> {
     {
         return None;
     }
+    let active_delegation_id = opt_text_of(row, "active_delegation_id")?;
+    let active_delegate_user_id = opt_text_of(row, "active_delegate_user_id")?;
+    let active_delegate_name = staff_display_of(row, "active_delegate_name", 180)?;
+    let active_delegate_expires_at = opt_ts_of(row, "active_delegate_expires_at")?;
+    let active_delegate_reason = match row.get("active_delegate_reason") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value.chars().count() <= 2000 => {
+            Some(value.clone())
+        }
+        Some(_) => return None,
+    };
+    let active_delegate_version = match row.get("active_delegate_version") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => match value.as_i64() {
+            Some(number) if number >= 1 => Some(number),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    if active_delegation_id.is_some()
+        != (active_delegate_user_id.is_some()
+            && active_delegate_expires_at.is_some()
+            && active_delegate_version.is_some())
+    {
+        return None;
+    }
+    if active_delegation_id.is_none()
+        && (active_delegate_user_id.is_some()
+            || active_delegate_name.is_some()
+            || active_delegate_expires_at.is_some()
+            || active_delegate_reason.is_some()
+            || active_delegate_version.is_some())
+    {
+        return None;
+    }
     Some(StaffTask {
         id: id_of(row)?,
         title: req_str(row, "title")?,
@@ -4229,7 +4404,17 @@ fn staff_task_of(row: &Value) -> Option<StaffTask> {
         version,
         start_approvers: staff_approvers_of(row, "start_approvers_json")?,
         completion_approvers: staff_approvers_of(row, "completion_approvers_json")?,
-        active_delegation_id: opt_text_of(row, "active_delegation_id")?,
+        completion_note: match row.get("completion_note") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(value)) if value.chars().count() <= 10_000 => value.clone(),
+            Some(_) => return None,
+        },
+        active_delegation_id,
+        active_delegate_user_id,
+        active_delegate_name,
+        active_delegate_expires_at,
+        active_delegate_reason,
+        active_delegate_version,
         created_at,
         updated_at,
     })
@@ -4421,6 +4606,28 @@ fn staff_task_flow_step_of(row: &Value) -> Option<StaffTaskFlowStep> {
     })
 }
 
+fn staff_task_flow_history_of(row: &Value) -> Option<StaffTaskFlowHistory> {
+    let action = req_str(row, "action")?;
+    if !bounded_text(&action, 180) {
+        return None;
+    }
+    let at = match row.get("at") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64()?),
+        Some(_) => return None,
+    };
+    if at.is_some_and(|value| value < 0) {
+        return None;
+    }
+    Some(StaffTaskFlowHistory {
+        action,
+        actor_name: staff_display_of(row, "actorName", 500)?,
+        at,
+        reason: staff_display_of(row, "reason", 500)?,
+        step: staff_opt_bounded_of(row, "step", 180)?,
+    })
+}
+
 fn staff_task_flow_of(data: &Value, want_id: &str) -> Option<StaffTaskFlow> {
     if data.get("kind")?.as_str()? != "staff_task" || data.get("recordId")?.as_str()? != want_id {
         return None;
@@ -4447,6 +4654,14 @@ fn staff_task_flow_of(data: &Value, want_id: &str) -> Option<StaffTaskFlow> {
     if next.as_ref().is_some_and(|step| step.status == "current") {
         return None;
     }
+    let raw_history = data.get("history")?.as_array()?;
+    if raw_history.len() > 100 {
+        return None;
+    }
+    let mut history: Vec<StaffTaskFlowHistory> = Vec::new();
+    for row in raw_history {
+        history.push(staff_task_flow_history_of(row)?);
+    }
     Some(StaffTaskFlow {
         record_id: want_id.to_owned(),
         record_version,
@@ -4456,7 +4671,135 @@ fn staff_task_flow_of(data: &Value, want_id: &str) -> Option<StaffTaskFlow> {
         blocker: staff_opt_bounded_of(data, "blocker", 500)?,
         current,
         next,
+        history,
     })
+}
+
+fn staff_delegation_history_of(row: &Value) -> Option<StaffTaskDelegationHistory> {
+    let id = req_str(row, "id")?;
+    if !bounded_text(&id, 180) {
+        return None;
+    }
+    let starts_at = req_int(row, "starts_at")?;
+    let expires_at = req_int(row, "expires_at")?;
+    if starts_at < 0 || expires_at < starts_at {
+        return None;
+    }
+    let status = req_str(row, "status")?;
+    if !bounded_text(&status, 80) {
+        return None;
+    }
+    let revoked_at = match row.get("revoked_at") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64()?),
+        Some(_) => return None,
+    };
+    if revoked_at.is_some_and(|value| value < 0) {
+        return None;
+    }
+    Some(StaffTaskDelegationHistory {
+        id,
+        delegate_name: staff_display_of(row, "delegate_name", 500)?,
+        delegator_name: staff_display_of(row, "delegator_name", 500)?,
+        starts_at,
+        expires_at,
+        reason: staff_opt_bounded_of(row, "reason", 2_000)?,
+        status,
+        revoked_by_name: staff_display_of(row, "revoked_by_name", 500)?,
+        revoked_at,
+        revoke_reason: staff_opt_bounded_of(row, "revoke_reason", 2_000)?,
+    })
+}
+
+fn staff_task_attachment_of(row: &Value) -> Option<StaffTaskAttachment> {
+    let id = id_of(row)?;
+    if id.chars().count() > 180 || id.chars().any(char::is_control) {
+        return None;
+    }
+    let original_name = req_str(row, "original_name")?;
+    if !bounded_text(&original_name, 255) {
+        return None;
+    }
+    let media_type = req_str(row, "media_type")?;
+    if !bounded_text(&media_type, 180) {
+        return None;
+    }
+    let bytes = req_int(row, "bytes")?;
+    if bytes < 0 {
+        return None;
+    }
+    Some(StaffTaskAttachment {
+        id,
+        original_name,
+        bytes,
+        media_type,
+    })
+}
+
+fn staff_task_attachments_of(data: &Value) -> Option<Vec<StaffTaskAttachment>> {
+    let raw = data.get("attachments")?.as_array()?;
+    if raw.len() > 500 {
+        return None;
+    }
+    let mut attachments: Vec<StaffTaskAttachment> = Vec::new();
+    for row in raw {
+        attachments.push(staff_task_attachment_of(row)?);
+    }
+    Some(attachments)
+}
+
+fn staff_task_timeline_entry_of(row: &Value) -> Option<StaffTaskTimelineEntry> {
+    let actor_user_id = req_str(row, "actor_user_id")?;
+    if actor_user_id.is_empty()
+        || actor_user_id.chars().count() > 180
+        || actor_user_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let state = req_str(row, "state")?;
+    if !staff_state_ok(&state) {
+        return None;
+    }
+    let action = req_str(row, "action")?;
+    if !bounded_text(&action, 80) {
+        return None;
+    }
+    let version = req_int(row, "version")?;
+    let created_at = req_int(row, "created_at")?;
+    if !(0..=STAFF_MAX_VERSION).contains(&version) || created_at < 0 {
+        return None;
+    }
+    Some(StaffTaskTimelineEntry {
+        action,
+        actor_user_id: actor_user_id.clone(),
+        actor_name: staff_display_of(row, "actor_name", 500)?
+            .unwrap_or_else(|| actor_user_id.clone()),
+        state,
+        version,
+        note: match row.get("note") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(value)) if value.chars().count() <= 10_000 => value.clone(),
+            Some(_) => return None,
+        },
+        created_at,
+    })
+}
+
+fn staff_task_timeline_of(data: &Value) -> Option<Vec<StaffTaskTimelineEntry>> {
+    match data.get("timeline") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(raw) => {
+            let raw = raw.as_array()?;
+            if raw.len() > 100 {
+                return None;
+            }
+            let mut timeline: Vec<StaffTaskTimelineEntry> = Vec::new();
+            for row in raw {
+                timeline.push(staff_task_timeline_entry_of(row)?);
+            }
+            Some(timeline)
+        }
+    }
 }
 
 fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
@@ -4498,13 +4841,41 @@ fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
     let approval_phase = staff_opt_bounded_of(approval, "phase", 180)?;
     let approval_blocked_reason = staff_opt_bounded_of(approval, "blocked_reason", 500)?;
     let approval_steps = staff_approval_steps_of(approval)?;
-    let (delegation_id, delegate_user_id) = match data.get("delegation") {
-        None | Some(Value::Null) => (None, None),
-        Some(row) => (
-            Some(req_str(row, "id")?),
-            Some(req_str(row, "delegate_user_id")?),
-        ),
+    let (
+        delegation_id,
+        delegate_user_id,
+        delegate_name,
+        delegate_expires_at,
+        delegate_reason,
+        delegate_version,
+    ) = match data.get("delegation") {
+        None | Some(Value::Null) => (None, None, None, None, None, None),
+        Some(row) => {
+            let expires_at = req_int(row, "expires_at")?;
+            let version = req_int(row, "version")?;
+            if expires_at < 0 || version < 1 {
+                return None;
+            }
+            (
+                Some(req_str(row, "id")?),
+                Some(req_str(row, "delegate_user_id")?),
+                staff_display_of(row, "delegate_name", 500)?,
+                Some(expires_at),
+                staff_opt_bounded_of(row, "reason", 2_000)?,
+                Some(version),
+            )
+        }
     };
+    let raw_delegation_history = data.get("delegation_history")?.as_array()?;
+    if raw_delegation_history.len() > 100 {
+        return None;
+    }
+    let mut delegation_history: Vec<StaffTaskDelegationHistory> = Vec::new();
+    for row in raw_delegation_history {
+        delegation_history.push(staff_delegation_history_of(row)?);
+    }
+    let attachments = staff_task_attachments_of(data)?;
+    let timeline = staff_task_timeline_of(data)?;
     Some(StaffTaskDetail {
         task,
         permitted_actions,
@@ -4512,10 +4883,17 @@ fn staff_detail_of(data: &Value, want_id: &str) -> Option<StaffTaskDetail> {
         can_decide,
         delegation_id,
         delegate_user_id,
+        delegate_name,
+        delegate_expires_at,
+        delegate_reason,
+        delegate_version,
+        delegation_history,
         approval_state,
         approval_phase,
         approval_blocked_reason,
         approval_steps,
+        attachments,
+        timeline,
     })
 }
 
@@ -7837,6 +8215,42 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         })
     }
 
+    fn assigned_staff_tasks<'a>(
+        &'a self,
+        project_id: Option<&'a str>,
+    ) -> Fut<'a, Vec<StaffTask>> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AppsError::Invalid("holding slug is required".into()));
+            }
+            let suffix = match project_id {
+                Some(project) => {
+                    staff_id_of(project, "use a valid project reference")?;
+                    format!("/staff-tasks?view=inbox&projectId={}", escape(project))
+                }
+                None => "/staff-tasks?view=inbox".to_owned(),
+            };
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task list".into()))?;
+            if rows.len() > 250 {
+                return Err(AppsError::Unavailable("malformed staff task list".into()));
+            }
+            let mut tasks: Vec<StaffTask> = Vec::new();
+            for row in rows {
+                let task = staff_task_of(row)
+                    .ok_or_else(|| AppsError::Unavailable("malformed staff task row".into()))?;
+                if tasks.iter().any(|seen| seen.id == task.id) {
+                    return Err(AppsError::Unavailable("malformed staff task row".into()));
+                }
+                tasks.push(task);
+            }
+            Ok(tasks)
+        })
+    }
+
     fn get_staff_task<'a>(&'a self, id: &'a str) -> Fut<'a, Option<StaffTaskDetail>> {
         Box::pin(async move {
             self.check_record(id, "staff task reference is required")?;
@@ -8142,6 +8556,50 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
         })
     }
 
+    fn reschedule_staff_task<'a>(
+        &'a self,
+        id: &'a str,
+        due_at: Option<&'a str>,
+        expected_version: i64,
+        reason: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "staff task reference is required")?;
+            let due = match due_at {
+                Some(value) => {
+                    let value = value.trim();
+                    if !staff_time_ok(value) {
+                        return Err(AppsError::Invalid(
+                            "use an ISO-8601 task date with an explicit offset, or leave it empty to clear the due date"
+                                .into(),
+                        ));
+                    }
+                    Some(value)
+                }
+                None => None,
+            };
+            staff_version_of(expected_version)?;
+            if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2_000 {
+                return Err(AppsError::Invalid("write a reschedule reason".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({
+                "dueAt": due,
+                "expectedVersion": expected_version,
+                "reason": reason,
+            })
+            .to_string();
+            let suffix = format!("/staff-tasks/{}/reschedule", escape(id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            staff_receipt_of(&data, Some(id), expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task receipt".into()))
+        })
+    }
+
     fn revoke_staff_delegation<'a>(
         &'a self,
         id: &'a str,
@@ -8171,6 +8629,130 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
                 escape(id),
                 escape(delegation_id)
             );
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            staff_receipt_of(&data, Some(id), expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task receipt".into()))
+        })
+    }
+
+    fn reassign_staff_task<'a>(
+        &'a self,
+        id: &'a str,
+        assignee_user_id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "staff task reference is required")?;
+            staff_user_of(assignee_user_id)?;
+            staff_version_of(expected_version)?;
+            if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2_000 {
+                return Err(AppsError::Invalid("write a reassignment reason".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({
+                "assigneeUserId": assignee_user_id,
+                "expectedVersion": expected_version,
+                "reason": reason,
+            })
+            .to_string();
+            let suffix = format!("/staff-tasks/{}/reassign", escape(id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            staff_receipt_of(&data, Some(id), expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task receipt".into()))
+        })
+    }
+
+    fn reopen_staff_task<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "staff task reference is required")?;
+            staff_version_of(expected_version)?;
+            if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2_000 {
+                return Err(AppsError::Invalid("write a reopening reason".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason,
+            })
+            .to_string();
+            let suffix = format!("/staff-tasks/{}/reopen", escape(id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            staff_receipt_of(&data, Some(id), expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task receipt".into()))
+        })
+    }
+
+    fn unblock_staff_task<'a>(
+        &'a self,
+        id: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "staff task reference is required")?;
+            staff_version_of(expected_version)?;
+            if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2_000 {
+                return Err(AppsError::Invalid("write a resolution reason".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({
+                "expectedVersion": expected_version,
+                "reason": reason,
+            })
+            .to_string();
+            let suffix = format!("/staff-tasks/{}/unblock", escape(id));
+            let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
+            let data = data_of(&reply.body)?;
+            staff_receipt_of(&data, Some(id), expected_version)
+                .ok_or_else(|| AppsError::Unavailable("malformed staff task receipt".into()))
+        })
+    }
+
+    fn set_staff_task_project<'a>(
+        &'a self,
+        id: &'a str,
+        project_id: Option<&'a str>,
+        expected_version: i64,
+        reason: &'a str,
+        idempotency_key: &'a str,
+    ) -> Fut<'a, StaffReceipt> {
+        Box::pin(async move {
+            self.check_record(id, "staff task reference is required")?;
+            if let Some(project) = project_id {
+                staff_id_of(project, "project reference is required")?;
+            }
+            staff_version_of(expected_version)?;
+            if reason.trim().chars().count() < 3 || reason.trim().chars().count() > 2_000 {
+                return Err(AppsError::Invalid("write a project change reason".into()));
+            }
+            if !key_ok(idempotency_key) {
+                return Err(AppsError::Invalid("a valid posting key is required".into()));
+            }
+            let sent = serde_json::json!({
+                "projectId": project_id,
+                "expectedVersion": expected_version,
+                "reason": reason,
+            })
+            .to_string();
+            let suffix = format!("/staff-tasks/{}/set-project", escape(id));
             let reply = self.post_inner(&suffix, &sent, idempotency_key, true)?;
             let data = data_of(&reply.body)?;
             staff_receipt_of(&data, Some(id), expected_version)

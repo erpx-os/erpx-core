@@ -6917,6 +6917,15 @@ fn insights_seed(entry: InsightsEntry, initial: Option<String>) -> Option<String
     }
 }
 
+fn apps_seed(entry: AppsEntry, initial: Option<String>) -> Option<String> {
+    match entry {
+        AppsEntry::Link(
+            AppsLink::StaffTasks(..) | AppsLink::StaffTask(_) | AppsLink::Notifications,
+        ) => initial.or_else(|| Some("collaboration".to_owned())),
+        _ => initial,
+    }
+}
+
 fn insights_entry(slug: &str, raw: Option<String>) -> InsightsEntry {
     let Some(raw) = raw else {
         return InsightsEntry::Nav;
@@ -7198,6 +7207,37 @@ fn insights_entry_opens_the_bare_holdings_insights_route_in_the_matching_holding
         Some("finance".to_owned())
     );
     assert_eq!(insights_seed(InsightsEntry::Nav, None), None);
+}
+
+#[cfg(test)]
+#[test]
+fn apps_seed_opens_collaboration_for_staff_and_notifications_links_only() {
+    for entry in [
+        AppsEntry::Link(AppsLink::StaffTasks("all", String::new(), false)),
+        AppsEntry::Link(AppsLink::StaffTask("t1".to_owned())),
+        AppsEntry::Link(AppsLink::Notifications),
+    ] {
+        assert_eq!(
+            apps_seed(entry.clone(), None),
+            Some("collaboration".to_owned())
+        );
+        assert_eq!(
+            apps_seed(entry, Some("finance".to_owned())),
+            Some("finance".to_owned())
+        );
+    }
+    for entry in [
+        AppsEntry::Nav,
+        AppsEntry::Unavailable,
+        AppsEntry::Link(AppsLink::Post("p1".to_owned())),
+        AppsEntry::Link(AppsLink::Plan("2026-09-26".to_owned())),
+    ] {
+        assert_eq!(apps_seed(entry.clone(), None), None);
+        assert_eq!(
+            apps_seed(entry, Some("finance".to_owned())),
+            Some("finance".to_owned())
+        );
+    }
 }
 
 #[cfg(test)]
@@ -30845,6 +30885,7 @@ enum AppsLink {
     Plan(String),
     StaffTasks(&'static str, String, bool),
     StaffTask(String),
+    Notifications,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30924,8 +30965,11 @@ fn apps_staff_tasks_query(query: Option<&str>) -> Option<(&'static str, String, 
                     queue = Some(match value.as_str() {
                         "todo" => "todo",
                         "waiting" => "waiting",
+                        "blocked" => "blocked",
+                        "delegated" => "delegated",
                         "completed" => "completed",
                         "all" => "all",
+                        "assigned" => "assigned",
                         _ => return None,
                     });
                 }
@@ -31056,6 +31100,10 @@ fn apps_entry(slug: &str, raw: Option<String>) -> AppsEntry {
     };
     let path = raw.split(['?', '#']).next().unwrap_or_default();
     if path.starts_with("/holdings/") {
+        let notifications = apps_notifications_entry(slug, &raw);
+        if notifications != AppsEntry::Nav {
+            return notifications;
+        }
         return apps_staff_task_entry(slug, &raw);
     }
     if !path.starts_with("/apps/") {
@@ -31089,6 +31137,56 @@ fn apps_entry(slug: &str, raw: Option<String>) -> AppsEntry {
         }
         _ => AppsEntry::Unavailable,
     }
+}
+
+fn apps_notifications_entry(slug: &str, raw: &str) -> AppsEntry {
+    let head = raw.split('#').next().unwrap_or_default();
+    let (path, query) = match head.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (head, None),
+    };
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 5
+        || parts[1] != "holdings"
+        || parts[3] != "inbox"
+        || parts[4] != "notifications"
+    {
+        return AppsEntry::Nav;
+    }
+    if !crate::front_access::valid_return_path(raw)
+        || !crate::safe_nav_href(raw)
+        || role_href_denied(raw)
+    {
+        return AppsEntry::Unavailable;
+    }
+    if parts[2].is_empty() || parts[2] != slug {
+        return AppsEntry::Unavailable;
+    }
+    if parts.len() != 5 && !(parts.len() == 6 && parts[5].is_empty()) {
+        return AppsEntry::Unavailable;
+    }
+    if let Some(query) = query {
+        if !query.is_empty() {
+            let mut seen = false;
+            for pair in query.split('&') {
+                if pair.is_empty() {
+                    continue;
+                }
+                let (raw_key, raw_value) = pair.split_once('=').unwrap_or((pair, ""));
+                let Some(key) = pct_decode(&raw_key.replace('+', " ")) else {
+                    return AppsEntry::Unavailable;
+                };
+                let Some(value) = pct_decode(&raw_value.replace('+', " ")) else {
+                    return AppsEntry::Unavailable;
+                };
+                if key != "tab" || value != "updates" || seen {
+                    return AppsEntry::Unavailable;
+                }
+                seen = true;
+            }
+        }
+    }
+    AppsEntry::Link(AppsLink::Notifications)
 }
 
 fn apps_raw_route(slug: &str) -> Option<String> {
@@ -31371,6 +31469,26 @@ fn apps_entry_opens_staff_tasks_from_legacy_holdings_link_and_fails_closed() {
             ("todo", String::new(), false),
         ),
         (
+            "/holdings/acme/staff-tasks?queue=blocked".to_owned(),
+            ("blocked", String::new(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=blocked&q=Dock+check".to_owned(),
+            ("blocked", "Dock check".to_owned(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=delegated".to_owned(),
+            ("delegated", String::new(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=assigned".to_owned(),
+            ("assigned", String::new(), false),
+        ),
+        (
+            "/holdings/acme/staff-tasks?queue=assigned&new=task".to_owned(),
+            ("assigned", String::new(), true),
+        ),
+        (
             "/holdings/acme/staff-tasks?queue=waiting&q=Inspect".to_owned(),
             ("waiting", "Inspect".to_owned(), false),
         ),
@@ -31417,6 +31535,9 @@ fn apps_entry_opens_staff_tasks_from_legacy_holdings_link_and_fails_closed() {
         "/holdings/acme/staff-tasks?recordSection=overview&section=record".to_owned(),
         "/holdings/acme/staff-tasks?q=%00".to_owned(),
         "/holdings/acme/staff-tasks?queue=%zz".to_owned(),
+        "/holdings/acme/staff-tasks?queue=Blocked".to_owned(),
+        "/holdings/acme/staff-tasks?queue=blocked&queue=blocked".to_owned(),
+        "/holdings/acme/staff-tasks?queue=assigned&queue=todo".to_owned(),
     ] {
         assert_eq!(
             apps_entry("acme", Some(raw.clone())),
@@ -31426,6 +31547,74 @@ fn apps_entry_opens_staff_tasks_from_legacy_holdings_link_and_fails_closed() {
     }
     assert_eq!(
         apps_entry("", Some("/holdings/acme/staff-tasks".to_owned())),
+        AppsEntry::Unavailable
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_opens_holdings_notifications_list() {
+    for raw in [
+        "/holdings/acme/inbox/notifications",
+        "/holdings/acme/inbox/notifications/",
+        "/holdings/acme/inbox/notifications?tab=updates",
+        "/holdings/acme/inbox/notifications?tab=updates#top",
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.to_owned())),
+            AppsEntry::Link(AppsLink::Notifications),
+            "{raw}"
+        );
+    }
+    for raw in [
+        "/holdings/acme/inbox",
+        "/holdings/acme/inbox/messages",
+        "/holdings/acme/inbox/teams",
+        "/holdings/acme/inbox/notificationss",
+        "/holdings/acme/projects-routines/tasks",
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.to_owned())),
+            AppsEntry::Nav,
+            "{raw}"
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn apps_entry_holdings_notifications_links_fail_closed_without_nav_bypass() {
+    for raw in [
+        "/holdings/other/inbox/notifications".to_owned(),
+        "/holdings/%61cme/inbox/notifications".to_owned(),
+        "/holdings//inbox/notifications".to_owned(),
+        "/holdings/acme/inbox/notifications/extra".to_owned(),
+        "/holdings/acme/inbox/notifications//".to_owned(),
+        "/holdings/acme/inbox/notifications/has space".to_owned(),
+        "/holdings/acme/inbox/notifications?token=secret".to_owned(),
+        "/holdings/acme/inbox/notifications?companyId=co-other".to_owned(),
+        "/holdings/acme/inbox/notifications?person=p1".to_owned(),
+        "/holdings/acme/inbox/notifications?room=r1".to_owned(),
+        "/holdings/acme/inbox/notifications?tab=chats".to_owned(),
+        "/holdings/acme/inbox/notifications?tab=updates&tab=updates".to_owned(),
+        "/holdings/acme/inbox/notifications?view=all".to_owned(),
+        "/holdings/acme/inbox/notifications?x=1;companyId=co-other".to_owned(),
+    ] {
+        assert_eq!(
+            apps_entry("acme", Some(raw.clone())),
+            AppsEntry::Unavailable,
+            "denied holdings notifications link must fail closed, never Nav: {raw}"
+        );
+    }
+    assert_eq!(
+        apps_entry(
+            "northstar",
+            Some("/holdings/acme/inbox/notifications".to_owned())
+        ),
+        AppsEntry::Unavailable
+    );
+    assert_eq!(
+        apps_entry("", Some("/holdings/acme/inbox/notifications".to_owned())),
         AppsEntry::Unavailable
     );
 }
@@ -32324,6 +32513,7 @@ fn AppsPanel(port: AppsPort, slug: String, role: RoleWrap, choice: ChoiceWrap) -
     let role_entry = role_choice_entry(&slug, raw_route.as_deref());
     let role_entry_ready = matches!(&role_entry, RoleChoiceEntry::Ready { .. });
     let linked_screen = match &entry {
+        AppsEntry::Link(AppsLink::Notifications) => Some(AppsScreen::Notifications),
         AppsEntry::Link(AppsLink::Post(_)) => Some(AppsScreen::Post),
         AppsEntry::Link(AppsLink::PostActions(_)) => Some(AppsScreen::PostActions),
         AppsEntry::Link(AppsLink::PostComments(_)) => Some(AppsScreen::PostComments),
@@ -35130,6 +35320,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         account_entry(inbox_raw_route(&slug_now))
     });
     let account_entry_now = account_now.read().clone();
+    let apps_now = use_signal(|| {
+        let slug_now = state.read().2.clone();
+        apps_entry(&slug_now, apps_raw_route(&slug_now))
+    });
+    let apps_entry_now = apps_now.read().clone();
     let mut inbox_denied = use_signal(|| inbox_entry_now == InboxEntry::Unavailable);
     let mut insights_denied = use_signal(|| insights_entry_now == InsightsEntry::Unavailable);
     let mut tasks_denied = use_signal(|| tasks_entry_now == TasksEntry::Unavailable);
@@ -35138,7 +35333,11 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     let mut area = use_signal(|| {
         insights_seed(
             insights_entry_now,
-            inbox_seed(inbox_entry_now, initial_area.clone(), land.clone()),
+            inbox_seed(
+                inbox_entry_now,
+                apps_seed(apps_entry_now, initial_area.clone()),
+                land.clone(),
+            ),
         )
     });
     let dirty = use_signal(|| 0usize);
@@ -36153,7 +36352,14 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
     } else {
         None
     };
-    let inbox_notice_now = inbox_notice(inbox_entry_now);
+    let inbox_notice_now = if apps_on
+        && apps_entry(&panel_slug, apps_raw_route(&panel_slug))
+            == AppsEntry::Link(AppsLink::Notifications)
+    {
+        None
+    } else {
+        inbox_notice(inbox_entry_now)
+    };
     let retry: Option<EventHandler<MouseEvent>> = Some(EventHandler::new(move |_| {
         refresh_inbox_task(state, selected, error, notice, rows_stamp)
     }));

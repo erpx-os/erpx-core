@@ -7462,7 +7462,7 @@ fn work_j7_staff_slots_allow_member_and_deny_other_holding() {
         "http://127.0.0.1:4100/api/v1/holdings/acme/staff-tasks"
     );
     let detail_body = format!(
-        r#"{{"data":{{"task":{task},"permitted_actions":["save-progress"],"blocked_reason":null,"approval":{{"can_decide":false}},"delegation":null}}}}"#
+        r#"{{"data":{{"task":{task},"permitted_actions":["save-progress"],"blocked_reason":null,"approval":{{"state":"pending","phase":null,"can_decide":false,"blocked_reason":null,"steps":[]}},"delegation":null,"delegation_history":[],"attachments":[]}}}}"#
     );
     let port = http(Rec::new(200, &detail_body));
     let detail = run(port.get_staff_task("task-1"))

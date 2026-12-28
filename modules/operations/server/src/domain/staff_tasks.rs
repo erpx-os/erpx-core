@@ -14,6 +14,7 @@ pub const MAX_DESCRIPTION: usize = 10_000;
 pub const MAX_APPROVERS: usize = 20;
 pub const MAX_LIST: usize = 250;
 pub const MAX_ALERTS: usize = 500;
+pub const MAX_TIMELINE: usize = 100;
 pub const MAX_DETAIL: usize = 2 * 1024 * 1024;
 pub const MAX_TASK_VERSION: i64 = 9_007_199_254_740_991;
 
@@ -241,6 +242,17 @@ pub struct DelegationHistoryRow {
     pub revoked_at: Option<i64>,
     pub revoke_reason: Option<String>,
 }
+#[derive(Clone, Debug, Serialize)]
+pub struct TaskTimelineRow {
+    pub action: String,
+    pub actor_user_id: String,
+    pub actor_name: String,
+    pub state: String,
+    pub version: i64,
+    pub note: String,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct AttachmentRow {
     pub id: String,
@@ -533,6 +545,28 @@ impl TransitionTaskCommand {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RescheduleTaskCommand {
+    #[serde(default)]
+    pub due_at: Option<String>,
+    pub expected_version: i64,
+    pub reason: String,
+}
+impl RescheduleTaskCommand {
+    pub fn validate(&self) -> Result<Option<i64>, BusinessError> {
+        positive(self.expected_version)?;
+        text(&self.reason, 3, 2_000)?;
+        self.due_millis()
+    }
+    pub fn due_millis(&self) -> Result<Option<i64>, BusinessError> {
+        match self.due_at.as_deref() {
+            Some(value) => Ok(Some(parse_time(value)?)),
+            None => Ok(None),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DelegateTaskCommand {
     pub delegate_user_id: String,
     pub expires_at: String,
@@ -571,6 +605,65 @@ pub struct RevokeTaskDelegationCommand {
 impl RevokeTaskDelegationCommand {
     pub fn validate(&self) -> Result<(), BusinessError> {
         identifier(&self.delegation_id)?;
+        positive(self.expected_version)?;
+        text(&self.reason, 3, 2_000)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReopenTaskCommand {
+    pub expected_version: i64,
+    pub reason: String,
+}
+impl ReopenTaskCommand {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        positive(self.expected_version)?;
+        text(&self.reason, 3, 2_000)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetProjectTaskCommand {
+    #[serde(default)]
+    pub project_id: Option<String>,
+    pub expected_version: i64,
+    pub reason: String,
+}
+impl SetProjectTaskCommand {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        if let Some(project_id) = self.project_id.as_deref() {
+            identifier(project_id)?;
+        }
+        positive(self.expected_version)?;
+        text(&self.reason, 3, 2_000)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReassignTaskCommand {
+    pub assignee_user_id: String,
+    pub expected_version: i64,
+    pub reason: String,
+}
+impl ReassignTaskCommand {
+    pub fn validate(&self) -> Result<(), BusinessError> {
+        user(&self.assignee_user_id)?;
+        positive(self.expected_version)?;
+        text(&self.reason, 3, 2_000)
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UnblockTaskCommand {
+    pub expected_version: i64,
+    pub reason: String,
+}
+impl UnblockTaskCommand {
+    pub fn validate(&self) -> Result<(), BusinessError> {
         positive(self.expected_version)?;
         text(&self.reason, 3, 2_000)
     }
@@ -719,6 +812,12 @@ pub fn plan_transition(
                     "Only the current approval participant may decide.",
                 ));
             }
+            if trimmed(&command.note).is_empty() {
+                return Err(invalid(
+                    "REASON_REQUIRED",
+                    "Explain why this work is being rejected.",
+                ));
+            }
             let phase = decision.map(|value| value.phase.as_str());
             if phase == Some("start") {
                 "draft"
@@ -825,6 +924,13 @@ pub fn delegation_required() -> BusinessError {
         "Only the task creator or project owner can delegate this task.",
     )
 }
+pub fn delegation_active() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "TASK_DELEGATION_ACTIVE",
+        "This task already has an active delegation. Revoke it before delegating again.",
+    )
+}
 pub fn missing_delegation() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -862,6 +968,32 @@ pub fn fingerprint_json<T: Serialize>(
 ) -> Result<String, BusinessError> {
     let input = serde_json::to_string(input).map_err(|_| unavailable())?;
     Ok(format!("{operation}\n{record_id}\n{input}"))
+}
+
+pub fn timeline_note(request_fingerprint: &str) -> String {
+    let Some(input) = request_fingerprint.splitn(3, '\n').nth(2) else {
+        return String::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
+        return String::new();
+    };
+    value
+        .get("note")
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| value.get("reason").and_then(serde_json::Value::as_str))
+        .unwrap_or_default()
+        .chars()
+        .take(MAX_DESCRIPTION)
+        .collect()
+}
+
+pub fn timeline_state(result_json: &str) -> Option<String> {
+    serde_json::from_str::<serde_json::Value>(result_json)
+        .ok()?
+        .get("state")?
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 pub fn task_record_id(input: &SaveTaskCommand, key: &str, id: Option<&str>) -> String {
@@ -1088,6 +1220,58 @@ mod tests {
     }
 
     #[test]
+    fn reject_requires_reason_and_plans_rework() {
+        let blank = TransitionTaskCommand {
+            action: TaskAction::Reject,
+            expected_version: 2,
+            note: "  ".into(),
+            attachment_set_ids: Vec::new(),
+        };
+        let refused = plan_transition(
+            &task("completion_approval"),
+            &blank,
+            &facts(),
+            Some(&approval(true)),
+            Some(&DecisionFact {
+                phase: "completion".into(),
+                final_decision: false,
+            }),
+        )
+        .expect_err("reject without a reason must refuse");
+        assert_eq!(refused.code, "REASON_REQUIRED");
+        assert_eq!(refused.message, "Explain why this work is being rejected.");
+        let explained = TransitionTaskCommand {
+            note: "Missing delivery photo".into(),
+            ..blank.clone()
+        };
+        let planned = plan_transition(
+            &task("completion_approval"),
+            &explained,
+            &facts(),
+            Some(&approval(true)),
+            Some(&DecisionFact {
+                phase: "completion".into(),
+                final_decision: false,
+            }),
+        )
+        .expect("reject with a reason plans");
+        assert_eq!(planned.state, "rework");
+        assert_eq!(planned.version, 3);
+        let start_blank_refused = plan_transition(
+            &task("start_approval"),
+            &blank,
+            &facts(),
+            Some(&approval(true)),
+            Some(&DecisionFact {
+                phase: "start".into(),
+                final_decision: false,
+            }),
+        )
+        .expect_err("start reject without a reason must refuse");
+        assert_eq!(start_blank_refused.code, "REASON_REQUIRED");
+    }
+
+    #[test]
     fn missing_project_title_keeps_project_id() {
         let shown = staff_task_work_row(
             &task("ready"),
@@ -1148,6 +1332,106 @@ mod tests {
     }
 
     #[test]
+    fn reopen_command_requires_reason_and_current_version() {
+        let valid = ReopenTaskCommand {
+            expected_version: 3,
+            reason: "Work resumed".into(),
+        };
+        assert!(valid.validate().is_ok());
+        let stale = ReopenTaskCommand {
+            expected_version: 0,
+            reason: "Work resumed".into(),
+        };
+        assert!(stale.validate().is_err());
+        let short_reason = ReopenTaskCommand {
+            expected_version: 3,
+            reason: "go".into(),
+        };
+        assert!(short_reason.validate().is_err());
+    }
+
+    #[test]
+    fn set_project_command_requires_reason_version_and_valid_project() {
+        let linked = SetProjectTaskCommand {
+            project_id: Some("proj-1".into()),
+            expected_version: 3,
+            reason: "Belongs to delivery".into(),
+        };
+        assert!(linked.validate().is_ok());
+        let unlinked = SetProjectTaskCommand {
+            project_id: None,
+            expected_version: 3,
+            reason: "Belongs to delivery".into(),
+        };
+        assert!(unlinked.validate().is_ok());
+        let stale = SetProjectTaskCommand {
+            expected_version: 0,
+            ..linked.clone()
+        };
+        assert!(stale.validate().is_err());
+        let short_reason = SetProjectTaskCommand {
+            reason: "go".into(),
+            ..linked.clone()
+        };
+        assert!(short_reason.validate().is_err());
+        let blank_project = SetProjectTaskCommand {
+            project_id: Some(String::new()),
+            ..linked
+        };
+        assert!(blank_project.validate().is_err());
+    }
+
+    #[test]
+    fn reschedule_command_requires_reason_version_and_parseable_due() {
+        let valid = RescheduleTaskCommand {
+            due_at: Some("2026-12-31T09:00:00+07:00".into()),
+            expected_version: 3,
+            reason: "Customer moved the visit".into(),
+        };
+        assert_eq!(valid.validate().unwrap(), valid.due_millis().unwrap());
+        assert!(valid.validate().unwrap().is_some());
+        let clear = RescheduleTaskCommand {
+            due_at: None,
+            ..valid.clone()
+        };
+        assert_eq!(clear.validate().unwrap(), None);
+        let bad_due = RescheduleTaskCommand {
+            due_at: Some("2026-12-31".into()),
+            ..valid.clone()
+        };
+        assert!(bad_due.validate().is_err());
+        let short_reason = RescheduleTaskCommand {
+            reason: "no".into(),
+            ..valid.clone()
+        };
+        assert!(short_reason.validate().is_err());
+        let stale = RescheduleTaskCommand {
+            expected_version: 0,
+            ..valid
+        };
+        assert!(stale.validate().is_err());
+    }
+
+    #[test]
+    fn unblock_command_requires_reason_and_current_version() {
+        let valid = UnblockTaskCommand {
+            expected_version: 3,
+            reason: "Project restored".into(),
+        };
+        assert!(valid.validate().is_ok());
+        let stale = UnblockTaskCommand {
+            expected_version: 0,
+            reason: "Project restored".into(),
+        };
+        assert!(stale.validate().is_err());
+        let short_reason = UnblockTaskCommand {
+            expected_version: 3,
+            reason: "go".into(),
+        };
+        assert!(short_reason.validate().is_err());
+    }
+
+    #[test]
     fn current_approver_name_skips_non_pending_and_blank_steps() {
         assert_eq!(
             current_approver_name(
@@ -1160,5 +1444,65 @@ mod tests {
             None
         );
         assert_eq!(current_approver_name(&serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn delegation_active_is_a_conflict() {
+        let error = delegation_active();
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(error.code, "TASK_DELEGATION_ACTIVE");
+        assert_eq!(
+            error.message,
+            "This task already has an active delegation. Revoke it before delegating again."
+        );
+    }
+
+    #[test]
+    fn reassign_command_requires_current_version_and_reason() {
+        let valid = ReassignTaskCommand {
+            assignee_user_id: "next-assignee".into(),
+            expected_version: 3,
+            reason: "Assignee left the team".into(),
+        };
+        assert!(valid.validate().is_ok());
+        let stale = ReassignTaskCommand {
+            expected_version: 0,
+            ..valid.clone()
+        };
+        assert!(stale.validate().is_err());
+        let short_reason = ReassignTaskCommand {
+            reason: "no".into(),
+            ..valid.clone()
+        };
+        assert!(short_reason.validate().is_err());
+        let blank_user = ReassignTaskCommand {
+            assignee_user_id: String::new(),
+            ..valid
+        };
+        assert!(blank_user.validate().is_err());
+    }
+
+    #[test]
+    fn timeline_note_reads_transition_note_and_save_reason_only() {
+        let complete = fingerprint_json(
+            "task.complete",
+            "task-1",
+            &serde_json::json!({"action": "complete", "expectedVersion": 2, "note": "Done at dock", "attachmentSetIds": []}),
+        )
+        .unwrap();
+        assert_eq!(timeline_note(&complete), "Done at dock");
+        let save = fingerprint_json(
+            "task.create",
+            "task-1",
+            &serde_json::json!({"title": "Follow up", "reason": "Because"}),
+        )
+        .unwrap();
+        assert_eq!(timeline_note(&save), "Because");
+        assert_eq!(timeline_note("deadbeef"), "");
+        assert_eq!(
+            timeline_state(r#"{"id":"task-1","state":"completed","version":3}"#).as_deref(),
+            Some("completed")
+        );
+        assert_eq!(timeline_state("{}"), None);
     }
 }
