@@ -36,6 +36,54 @@ impl PartialEq for Port {
     }
 }
 
+#[derive(Clone)]
+struct EngagementWrap(Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>);
+
+impl PartialEq for EngagementWrap {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+fn marketing_engagement_live(
+    company_id: &str,
+    work: &erpx_client::WorkContext,
+) -> bool {
+    matches!(erpx_client::now_ms(), Some(now) if now > 0 && work.valid() && matches!(work.expires_at(), Some(expires) if expires > now))
+        && work.company_id() == Some(company_id)
+        && work.modules().iter().any(|module| module == "marketing")
+}
+
+fn marketing_engagement_revoked(
+    company_id: &str,
+    work: Option<&erpx_client::WorkContext>,
+) -> bool {
+    work.is_some_and(|work| !marketing_engagement_live(company_id, work))
+}
+
+fn marketing_engagement_access(
+    company_id: String,
+    work: Option<&erpx_client::WorkContext>,
+) -> erpx_marketing_product_ui::EngagementAccess {
+    let revoked = marketing_engagement_revoked(&company_id, work);
+    let live = work.filter(|work| marketing_engagement_live(&company_id, work));
+    erpx_marketing_product_ui::EngagementAccess {
+        company_id,
+        can_read: revoked
+            || live.is_some_and(|work| {
+                work.permissions()
+                    .iter()
+                    .any(|permission| permission == "records.read")
+            }),
+        can_write: !revoked
+            && live.is_some_and(|work| {
+                work.permissions()
+                    .iter()
+                    .any(|permission| permission == "records.write")
+            }),
+    }
+}
+
 fn stamp(key: &mut String, value: &str) {
     key.push_str(&value.len().to_string());
     key.push(':');
@@ -2370,11 +2418,30 @@ fn MarketingView(port: Port, slug: String) -> Element {
 #[component]
 fn MarketingCandidateRecordView(
     port: Port,
+    engagement: EngagementWrap,
+    engagement_access: erpx_marketing_product_ui::EngagementAccess,
+    engagement_revoked: bool,
     slug: String,
     id: String,
     record_section: String,
 ) -> Element {
-    SalesMarketingCandidateRecord(port.0, slug, id, record_section)
+    let record = SalesMarketingCandidateRecord(port.0, slug.clone(), id.clone(), record_section);
+    rsx! {
+        {record}
+        erpx_marketing_product_ui::EngagementReportEntry {
+            port: erpx_marketing_product_ui::feature_engagement::EngagementPort(
+                engagement.0.clone(),
+            ),
+            access: engagement_access,
+            journey: erpx_marketing_product_ui::EngagementJourney::MarketingPanel,
+            holding_slug: slug,
+            candidate_id: id,
+            candidate_version: 0,
+            candidate_status: String::new(),
+            revoked: engagement_revoked,
+            on_recorded_version: None,
+        }
+    }
 }
 
 #[component]
@@ -2599,6 +2666,19 @@ pub fn SalesStandalone() -> Element {
         let scoped = scoped.clone();
         move || (scoped, None::<Arc<dyn RolePort>>)
     });
+    let mut engagement_memo = use_signal({
+        let scoped = scoped.clone();
+        move || {
+            (
+                scoped,
+                None::<Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>>,
+            )
+        }
+    });
+    let mut work_memo = use_signal({
+        let scoped = scoped.clone();
+        move || (scoped, None::<Option<erpx_client::WorkContext>>)
+    });
     match resolved {
         Ok(_) => {}
         Err(()) => {
@@ -2651,6 +2731,40 @@ pub fn SalesStandalone() -> Element {
         role_memo.set((Some(scope.clone()), Some(built)));
     }
     let role_port: Arc<dyn RolePort> = role_memo.read().clone().1.expect("memoized role port");
+    let engagement_current = engagement_memo.read().clone();
+    if engagement_current.0.as_ref() != Some(&scope) || engagement_current.1.is_none() {
+        let built: Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort> = Arc::new(
+            erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                scope.base.clone(),
+                scope.slug.clone(),
+                scope.headers.clone(),
+                erpx_ui::live_transport(),
+            )
+            .with_context(scope.context.clone()),
+        );
+        engagement_memo.set((Some(scope.clone()), Some(built)));
+    }
+    let engagement_port: Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort> =
+        engagement_memo
+            .read()
+            .clone()
+            .1
+            .expect("memoized marketing engagement port");
+    let work_current = work_memo.read().clone();
+    if work_current.0.as_ref() != Some(&scope) || work_current.1.is_none() {
+        let (_, work, _) =
+            crate::select::live_window_context(&scope.base, &scope.slug, &scope.headers);
+        work_memo.set((Some(scope.clone()), Some(work)));
+    }
+    let held_work = work_memo
+        .read()
+        .clone()
+        .1
+        .expect("memoized work context");
+    let engagement_access =
+        marketing_engagement_access(context.company().to_owned(), held_work.as_ref());
+    let engagement_revoked =
+        marketing_engagement_revoked(context.company(), held_work.as_ref());
     let mut tenant = tenant_key(&context);
     stamp(&mut tenant, scope.user.as_deref().unwrap_or_default());
     stamp(&mut tenant, &slug);
@@ -2664,12 +2778,21 @@ pub fn SalesStandalone() -> Element {
         _ => entry,
     };
     rsx! {
-        SalesBody { key: "{tenant}", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned() }
+        SalesBody { key: "{tenant}", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned(), engagement: EngagementWrap(engagement_port), engagement_access: engagement_access, engagement_revoked: engagement_revoked }
     }
 }
 
 #[component]
-fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: String) -> Element {
+fn SalesBody(
+    port: Port,
+    slug: String,
+    entry: Entry,
+    role: RoleWrap,
+    company: String,
+    engagement: EngagementWrap,
+    engagement_access: erpx_marketing_product_ui::EngagementAccess,
+    engagement_revoked: bool,
+) -> Element {
     let linked_screen = match &entry {
         Entry::Link(Link::Quote(_)) => Screen::Quote,
         Entry::Link(Link::Order(_)) => Screen::Order,
@@ -3176,7 +3299,7 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
         Screen::MarketingCandidate => rsx! {
             if let Some(id) = &open_candidate {
                 div { key: "sal-marketing-candidate-{id}-{open_candidate_section}",
-                    MarketingCandidateRecordView { port: view.clone(), slug: slug.clone(), id: id.clone(), record_section: open_candidate_section.clone() }
+                    MarketingCandidateRecordView { port: view.clone(), engagement: engagement.clone(), engagement_access: engagement_access.clone(), engagement_revoked: engagement_revoked, slug: slug.clone(), id: id.clone(), record_section: open_candidate_section.clone() }
                 }
             } else {
                 section { class: "sal-card", aria_label: "Marketing candidate record unavailable",
@@ -3257,7 +3380,8 @@ fn SalesBody(port: Port, slug: String, entry: Entry, role: RoleWrap, company: St
 #[cfg(test)]
 mod tests {
     use super::{
-        Entry, FuPreset, Gate, HttpSalesPort, Link, Port, RepFilters, RoleError, RoleList,
+        Entry, EngagementWrap, FuPreset, Gate, HttpSalesPort, Link, Port, RepFilters, RoleError,
+        RoleList,
         RolePort, RoleWrap, SalesBody, Screen, StockSel, TdFilters, clean_id, entry_for, follow,
         fu_today,
         gate, holding_slug, id_ok, launch_company, launch_params, path_slug, port_scope,
@@ -4951,6 +5075,20 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 second_window_root,
                 SecondWindowProps {
+                    engagement: EngagementWrap(Arc::new(
+                        erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                            "https://api.example.test",
+                            "northstar",
+                            Vec::new(),
+                            stub.clone(),
+                        ),
+                    )),
+                    engagement_access: erpx_marketing_product_ui::EngagementAccess {
+                        company_id: "co-northstar".to_owned(),
+                        can_read: false,
+                        can_write: false,
+                    },
+                    engagement_revoked: false,
                     port: Port(Arc::new(http)),
                     slug,
                     entry,
@@ -7758,6 +7896,148 @@ mod tests {
     }
 
     #[test]
+    fn marketing_engagement_access_requires_live_records_permissions() {
+        let work = |valid: bool,
+                      permissions: Vec<String>,
+                      modules: Vec<String>,
+                      expires: Option<i64>| {
+            erpx_client::WorkContext::new(valid, permissions, modules, None, None, None, expires)
+                .with_company(Some("co-acme".to_owned()), None, None)
+        };
+        let held = work(
+            true,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            Some(i64::MAX / 2),
+        );
+        let both = super::marketing_engagement_access("co-acme".to_owned(), Some(&held));
+        assert!(both.visible());
+        assert!(both.can_read && both.can_write);
+        assert_eq!(both.company_id, "co-acme");
+        let read_only = work(
+            true,
+            vec!["records.read".to_owned()],
+            vec!["marketing".to_owned()],
+            Some(i64::MAX / 2),
+        );
+        let read_only = super::marketing_engagement_access("co-acme".to_owned(), Some(&read_only));
+        assert!(read_only.can_read && !read_only.can_write);
+        let write_only = work(
+            true,
+            vec!["records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            Some(i64::MAX / 2),
+        );
+        let write_only =
+            super::marketing_engagement_access("co-acme".to_owned(), Some(&write_only));
+        assert!(!write_only.can_read && write_only.can_write);
+        assert!(!write_only.visible());
+        let expired = work(
+            true,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            Some(1),
+        );
+        assert!(super::marketing_engagement_revoked("co-acme", Some(&expired)));
+        let expired = super::marketing_engagement_access("co-acme".to_owned(), Some(&expired));
+        assert!(expired.can_read && !expired.can_write && expired.visible());
+        assert_eq!(
+            erpx_marketing_product_ui::engagement_entry_state(&expired, true),
+            erpx_marketing_product_ui::EngagementEntryState::Cleared
+        );
+        let invalid = work(
+            false,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            Some(i64::MAX / 2),
+        );
+        assert!(super::marketing_engagement_revoked("co-acme", Some(&invalid)));
+        let invalid = super::marketing_engagement_access("co-acme".to_owned(), Some(&invalid));
+        assert!(invalid.can_read && !invalid.can_write && invalid.visible());
+        let unleased = work(
+            true,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            None,
+        );
+        assert!(super::marketing_engagement_revoked("co-acme", Some(&unleased)));
+        let unleased = super::marketing_engagement_access("co-acme".to_owned(), Some(&unleased));
+        assert!(unleased.can_read && !unleased.can_write && unleased.visible());
+        let module_absent = work(
+            true,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            Vec::new(),
+            Some(i64::MAX / 2),
+        );
+        assert!(super::marketing_engagement_revoked("co-acme", Some(&module_absent)));
+        let module_absent =
+            super::marketing_engagement_access("co-acme".to_owned(), Some(&module_absent));
+        assert!(module_absent.can_read && !module_absent.can_write && module_absent.visible());
+        let stale_company = erpx_client::WorkContext::new(
+            true,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            None,
+            None,
+            None,
+            Some(i64::MAX / 2),
+        )
+        .with_company(Some("co-south".to_owned()), None, None);
+        assert!(super::marketing_engagement_revoked("co-acme", Some(&stale_company)));
+        let stale_company =
+            super::marketing_engagement_access("co-acme".to_owned(), Some(&stale_company));
+        assert!(stale_company.can_read && !stale_company.can_write && stale_company.visible());
+        assert!(!super::marketing_engagement_revoked("co-acme", Some(&held)));
+        let missing_company = erpx_client::WorkContext::new(
+            true,
+            vec!["records.read".to_owned(), "records.write".to_owned()],
+            vec!["marketing".to_owned()],
+            None,
+            None,
+            None,
+            Some(i64::MAX / 2),
+        );
+        assert!(super::marketing_engagement_revoked("co-acme", Some(&missing_company)));
+        let missing_company =
+            super::marketing_engagement_access("co-acme".to_owned(), Some(&missing_company));
+        assert!(missing_company.can_read && !missing_company.can_write);
+        let absent = super::marketing_engagement_access("co-acme".to_owned(), None);
+        assert!(!absent.can_read && !absent.can_write && !absent.visible());
+        assert!(!super::marketing_engagement_revoked("co-acme", None));
+    }
+
+    #[test]
+    fn standalone_mounts_marketing_engagement_behind_the_gate_on_the_candidate_record() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount
+            .find("HttpMarketingEngagementPort::new")
+            .expect("engagement port");
+        assert!(gate_at < port_at, "engagement port must build behind the gate");
+        assert!(mount.contains("live_window_context(&scope.base, &scope.slug, &scope.headers)"));
+        assert!(mount.contains("EngagementWrap(engagement_port)"));
+        let view_start = source.find("fn MarketingCandidateRecordView").expect("view");
+        let view_rest = &source[view_start..];
+        let view_end = view_rest.find("#[component]").expect("next view");
+        let view = &view_rest[..view_end];
+        assert!(view.contains("SalesMarketingCandidateRecord(port.0, slug.clone(), id.clone(), record_section)"));
+        assert!(view.contains("erpx_marketing_product_ui::EngagementReportEntry"));
+        assert!(view.contains("EngagementJourney::MarketingPanel"));
+        assert!(source.contains("fn marketing_engagement_access("));
+        assert!(source.contains("\"records.read\""));
+        assert!(source.contains("\"records.write\""));
+        assert!(source.contains("work.modules()"));
+        assert!(source.contains("module == \"marketing\""));
+        assert!(source.contains("work.company_id() == Some(company_id)"));
+        assert!(source.contains("fn marketing_engagement_revoked("));
+        assert!(view.contains("revoked: engagement_revoked"));
+    }
+
+    #[test]
     fn canonical_holding_service_catalogue_opens_the_scoped_screen_and_record_slot_is_empty() {
         for raw in [
             "/holdings/acme/customers-sales/sales/settings/services",
@@ -8749,7 +9029,7 @@ mod tests {
         assert_eq!(mount.matches("let mut memo = use_signal").count(), 1);
         assert!(mount.contains("current.0.as_ref() != Some(&scope) || current.1.is_none()"));
         assert!(mount.contains("let built: Arc<dyn SalesPort> = Arc::new(http);"));
-        assert!(mount.contains("SalesBody { key: \"{tenant}\", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned() }"));
+        assert!(mount.contains("SalesBody { key: \"{tenant}\", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned(), engagement: EngagementWrap(engagement_port), engagement_access: engagement_access, engagement_revoked: engagement_revoked }"));
         assert!(mount.contains("stamp(&mut tenant, scope.user.as_deref().unwrap_or_default());"));
         assert!(mount.contains("stamp(&mut tenant, &slug);"));
         let helper = source.find("fn tenant_key").expect("tenant helper");
@@ -9068,11 +9348,14 @@ mod tests {
         entry: Entry,
         role: RoleWrap,
         company: String,
+        engagement: EngagementWrap,
+        engagement_access: erpx_marketing_product_ui::EngagementAccess,
+        engagement_revoked: bool,
     }
 
     fn second_window_root(props: SecondWindowProps) -> Element {
         rsx! {
-            SalesBody { port: props.port, slug: props.slug, entry: props.entry, role: props.role, company: props.company }
+            SalesBody { port: props.port, slug: props.slug, entry: props.entry, role: props.role, company: props.company, engagement: props.engagement, engagement_access: props.engagement_access, engagement_revoked: props.engagement_revoked }
         }
     }
 
@@ -9117,6 +9400,20 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             second_window_root,
             SecondWindowProps {
+                engagement: EngagementWrap(Arc::new(
+                    erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                        "https://api.example.test",
+                        "northstar",
+                        Vec::new(),
+                        stub.clone(),
+                    ),
+                )),
+                engagement_access: erpx_marketing_product_ui::EngagementAccess {
+                    company_id: "co-northstar".to_owned(),
+                    can_read: false,
+                    can_write: false,
+                },
+                engagement_revoked: false,
                 port: Port(Arc::new(http)),
                 slug,
                 entry,
@@ -9176,6 +9473,20 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             second_window_root,
             SecondWindowProps {
+                engagement: EngagementWrap(Arc::new(
+                    erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                        "https://api.example.test",
+                        "acme",
+                        Vec::new(),
+                        stub.clone(),
+                    ),
+                )),
+                engagement_access: erpx_marketing_product_ui::EngagementAccess {
+                    company_id: "co-acme".to_owned(),
+                    can_read: false,
+                    can_write: false,
+                },
+                engagement_revoked: false,
                 port: Port(Arc::new(http)),
                 slug: "acme".to_owned(),
                 entry,
@@ -9244,6 +9555,20 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 second_window_root,
                 SecondWindowProps {
+                    engagement: EngagementWrap(Arc::new(
+                        erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                            "https://api.example.test",
+                            "northstar",
+                            Vec::new(),
+                            stub.clone(),
+                        ),
+                    )),
+                    engagement_access: erpx_marketing_product_ui::EngagementAccess {
+                        company_id: "co-northstar".to_owned(),
+                        can_read: false,
+                        can_write: false,
+                    },
+                    engagement_revoked: false,
                     port: Port(Arc::new(http)),
                     slug,
                     entry,
@@ -9298,6 +9623,20 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             second_window_root,
             SecondWindowProps {
+                engagement: EngagementWrap(Arc::new(
+                    erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                        "https://api.example.test",
+                        "northstar",
+                        Vec::new(),
+                        stub.clone(),
+                    ),
+                )),
+                engagement_access: erpx_marketing_product_ui::EngagementAccess {
+                    company_id: "co-northstar".to_owned(),
+                    can_read: false,
+                    can_write: false,
+                },
+                engagement_revoked: false,
                 port: Port(Arc::new(http)),
                 slug,
                 entry,
@@ -9336,6 +9675,9 @@ mod tests {
         initial: Entry,
         role: RoleWrap,
         company: String,
+        engagement: EngagementWrap,
+        engagement_access: erpx_marketing_product_ui::EngagementAccess,
+        engagement_revoked: bool,
         live: Arc<Mutex<Option<Signal<Entry>>>>,
     }
 
@@ -9346,6 +9688,9 @@ mod tests {
                 && self.initial == other.initial
                 && self.role == other.role
                 && self.company == other.company
+                && self.engagement == other.engagement
+                && self.engagement_access == other.engagement_access
+                && self.engagement_revoked == other.engagement_revoked
         }
     }
 
@@ -9359,7 +9704,7 @@ mod tests {
         }
         let current = entry.read().clone();
         rsx! {
-            SalesBody { port: props.port.clone(), slug: props.slug.clone(), entry: current, role: props.role.clone(), company: props.company.clone() }
+            SalesBody { port: props.port.clone(), slug: props.slug.clone(), entry: current, role: props.role.clone(), company: props.company.clone(), engagement: props.engagement.clone(), engagement_access: props.engagement_access.clone(), engagement_revoked: props.engagement_revoked }
         }
     }
 
@@ -9405,6 +9750,20 @@ mod tests {
                 initial: Entry::Link(Link::Order("o1".to_owned())),
                 role: RoleWrap(Arc::new(UnusedRolePort)),
                 company: "co-northstar".to_owned(),
+                engagement: EngagementWrap(Arc::new(
+                    erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
+                        "https://api.example.test",
+                        "northstar",
+                        Vec::new(),
+                        stub.clone(),
+                    ),
+                )),
+                engagement_access: erpx_marketing_product_ui::EngagementAccess {
+                    company_id: "co-northstar".to_owned(),
+                    can_read: false,
+                    can_write: false,
+                },
+                engagement_revoked: false,
                 live: live.clone(),
             },
         );
