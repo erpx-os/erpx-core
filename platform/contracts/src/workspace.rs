@@ -14,6 +14,7 @@ pub const MAX_LABEL_CHARS: usize = 500;
 pub const MAX_TEXT_CHARS: usize = 4_096;
 pub const MAX_FORM_FIELDS: usize = 32;
 pub const MAX_FIELD_LIST_ITEMS: i64 = 100;
+pub const MAX_SAFE_VERSION: i64 = 9_007_199_254_740_991;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectedParseError {
@@ -300,6 +301,8 @@ impl<'de> Deserialize<'de> for ProjectedWorkspacePage {
         if !id_ok(&page.id)
             || !title_ok(&page.title)
             || !route_ok(&page.route)
+            || route_core(&page.route)
+            || page.nodes.is_empty()
             || page.nodes.len() > MAX_NODES
             || page
                 .nodes
@@ -540,10 +543,259 @@ pub fn safe_href(url: &str) -> bool {
         && (path.is_empty() || url_path_ok(path))
 }
 
+fn pct_once(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).unwrap_or_default();
+            if let Ok(byte) = u8::from_str_radix(hex, 16) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn ent_char(body: &str) -> Option<char> {
+    if let Some(hex) = body
+        .strip_prefix("#x")
+        .or_else(|| body.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(decimal) = body.strip_prefix('#') {
+        return decimal.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match body.to_ascii_lowercase().as_str() {
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "nbsp" => Some('\u{00a0}'),
+        "colon" => Some(':'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "sol" => Some('/'),
+        "bsol" => Some('\\'),
+        "semi" => Some(';'),
+        "period" => Some('.'),
+        "dash" => Some('-'),
+        "quest" => Some('?'),
+        "num" => Some('#'),
+        "commat" => Some('@'),
+        "percnt" => Some('%'),
+        _ => None,
+    }
+}
+
+fn ent_decode(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '&' {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && end - index <= 10 && chars[end] != ';' {
+            end += 1;
+        }
+        if end >= chars.len() || chars[end] != ';' || end == index + 1 {
+            out.push('&');
+            index += 1;
+            continue;
+        }
+        let body: String = chars[index + 1..end].iter().collect();
+        match ent_char(&body) {
+            Some(character) => {
+                out.push(character);
+                index = end + 1;
+            }
+            None => {
+                out.push('&');
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn squash(value: &str) -> String {
+    let mut text = value.to_owned();
+    loop {
+        let next = ent_decode(&pct_once(&text));
+        if next == text {
+            break;
+        }
+        text = next;
+    }
+    text.chars()
+        .filter(|character| {
+            !character.is_whitespace()
+                && !character.is_control()
+                && *character != '+'
+                && !matches!(
+                    *character,
+                    '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{00ad}' | '\u{feff}'
+                )
+        })
+        .collect()
+}
+
 fn route_ok(route: &str) -> bool {
     route.chars().count() <= MAX_ROUTE_CHARS
         && !route.chars().any(char::is_whitespace)
+        && !route
+            .split(['?', '#'])
+            .next()
+            .unwrap_or_default()
+            .ends_with('/')
         && url_path_ok(route)
+}
+
+fn folded(value: &str) -> String {
+    value
+        .to_lowercase()
+        .chars()
+        .map(|character| {
+            if ('\u{ff01}'..='\u{ff5e}').contains(&character) {
+                char::from_u32(character as u32 - 0xfee0).unwrap_or(character)
+            } else if character == '\u{3000}' {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+fn menu_ent_char(body: &str) -> Option<char> {
+    if let Some(hex) = body
+        .strip_prefix("#x")
+        .or_else(|| body.strip_prefix("#X"))
+    {
+        return u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+    }
+    if let Some(decimal) = body.strip_prefix('#') {
+        return decimal.parse::<u32>().ok().and_then(char::from_u32);
+    }
+    match body.to_ascii_lowercase().as_str() {
+        "colon" => Some(':'),
+        "tab" => Some('\t'),
+        "newline" => Some('\n'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "amp" => Some('&'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        "sol" => Some('/'),
+        "bsol" => Some('\\'),
+        "lbrace" => Some('{'),
+        "rbrace" => Some('}'),
+        "percnt" => Some('%'),
+        "semi" => Some(';'),
+        "period" => Some('.'),
+        "dash" => Some('-'),
+        "quest" => Some('?'),
+        "num" => Some('#'),
+        "commat" => Some('@'),
+        _ => None,
+    }
+}
+
+fn menu_ent_decode(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    let mut index = 0;
+    while index < chars.len() {
+        if chars[index] != '&' {
+            out.push(chars[index]);
+            index += 1;
+            continue;
+        }
+        let mut end = index + 1;
+        while end < chars.len() && end - index <= 10 && chars[end] != ';' {
+            end += 1;
+        }
+        if end >= chars.len() || chars[end] != ';' || end == index + 1 {
+            out.push('&');
+            index += 1;
+            continue;
+        }
+        let body: String = chars[index + 1..end].iter().collect();
+        match menu_ent_char(&body) {
+            Some(character) => {
+                out.push(character);
+                index = end + 1;
+            }
+            None => {
+                out.push('&');
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+fn norm(value: &str) -> String {
+    let mut text = folded(value);
+    loop {
+        let decoded = menu_ent_decode(&pct_once(&text));
+        if decoded == text {
+            break;
+        }
+        text = decoded;
+    }
+    folded(&text)
+        .chars()
+        .map(|character| if character == '\\' || character == '/' { '.' } else { character })
+        .collect()
+}
+
+fn core_reference(value: &str) -> bool {
+    norm(value).split('.').any(|segment| {
+        segment
+            .split(|character: char| !character.is_alphanumeric())
+            .find(|token| !token.is_empty())
+            == Some("core")
+    })
+}
+
+fn core_segment(segment: &str) -> bool {
+    let segment = segment.to_lowercase();
+    segment == "core"
+        || segment.starts_with("core_")
+        || segment.starts_with("core-")
+        || segment.starts_with("core.")
+        || segment.ends_with(".core")
+        || segment.contains(".core.")
+}
+
+fn route_core(route: &str) -> bool {
+    let path = route.split(['?', '#']).next().unwrap_or_default();
+    path.split('/').any(core_segment)
+        || core_reference(&path.replace('/', "."))
+        || core_reference(&squash(path).replace('/', "."))
+}
+
+fn route_key(route: &str) -> String {
+    squash(route)
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_lowercase()
+        .chars()
+        .map(|character| if character == '/' || character == '\\' { '.' } else { character })
+        .collect()
 }
 
 fn node_ok(node: &ProjectedWorkspaceNode) -> bool {
@@ -605,18 +857,22 @@ fn node_ok(node: &ProjectedWorkspaceNode) -> bool {
 fn validate(document: &ProjectedWorkspaceDocument) -> Result<(), ProjectedParseError> {
     if !id_ok(&document.id)
         || !title_ok(&document.title)
-        || document.version < 1
+        || !(1..=MAX_SAFE_VERSION).contains(&document.version)
         || document.pages.len() > MAX_PAGES
     {
         return Err(invalid("invalid projected workspace document"));
     }
     let mut page_ids = BTreeSet::new();
+    let mut routes = BTreeSet::new();
     for page in &document.pages {
         if !id_ok(&page.id)
             || !title_ok(&page.title)
             || !route_ok(&page.route)
+            || route_core(&page.route)
+            || page.nodes.is_empty()
             || page.nodes.len() > MAX_NODES
             || !page_ids.insert(page.id.clone())
+            || !routes.insert(route_key(&page.route))
         {
             return Err(invalid("invalid projected workspace page"));
         }
@@ -1115,7 +1371,7 @@ impl<'de> Deserialize<'de> for PublishedWorkspace {
 }
 
 fn validate_published(workspace: &PublishedWorkspace) -> Result<(), ProjectedParseError> {
-    if workspace.menu_version < 1 || !id_ok(&workspace.page_id) {
+    if !(1..=MAX_SAFE_VERSION).contains(&workspace.menu_version) || !id_ok(&workspace.page_id) {
         return Err(invalid("invalid published workspace envelope"));
     }
     validate(&workspace.document)?;
@@ -1935,5 +2191,96 @@ mod tests {
         duplicate.push_str(&wire(&sample()));
         duplicate.push('}');
         assert!(parse_published_workspace(&duplicate).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_page_routes() {
+        let mut document = sample();
+        let mut second = document.pages[0].clone();
+        second.id = "page-other".to_owned();
+        document.pages.push(second);
+        assert!(parse_projected_document(&wire(&document)).is_err());
+
+        let mut document = sample();
+        let mut second = document.pages[0].clone();
+        second.id = "page-other".to_owned();
+        second.route = "EXT/shift-record".to_owned();
+        document.pages.push(second);
+        assert!(parse_projected_document(&wire(&document)).is_err());
+
+        let mut document = sample();
+        let mut second = document.pages[0].clone();
+        second.id = "page-other".to_owned();
+        second.route = "ext/other-record".to_owned();
+        document.pages.push(second);
+        assert_eq!(parse_projected_document(&wire(&document)).unwrap(), document);
+
+        let mut document = sample();
+        document.pages[0].route = "ext/shiftrecord".to_owned();
+        let mut second = document.pages[0].clone();
+        second.id = "page-other".to_owned();
+        second.route = "ext/shift+record".to_owned();
+        document.pages.push(second);
+        assert!(parse_projected_document(&wire(&document)).is_err());
+
+        let mut document = sample();
+        let mut second = document.pages[0].clone();
+        second.id = "page-other".to_owned();
+        second.route = "ext/shift&#45;record".to_owned();
+        document.pages.push(second);
+        assert!(parse_projected_document(&wire(&document)).is_err());
+    }
+
+    #[test]
+    fn rejects_core_page_routes_and_empty_pages() {
+        for route in [
+            "core/shift-record",
+            "CORE/shift-record",
+            "ext/core-shift",
+            "ext/core_shift",
+            "ext/shift.core",
+            "ext/a.core.b",
+            "ext/_core",
+            "ext/-core",
+            "ext/core:shift",
+            "ext/co+re",
+            "ext/shift-record/",
+        ] {
+            let mut document = sample();
+            document.pages[0].route = route.to_owned();
+            assert!(parse_projected_document(&wire(&document)).is_err(), "{route}");
+        }
+        for route in ["ext/shift-core-record", "ext/coreward-record"] {
+            let mut document = sample();
+            document.pages[0].route = route.to_owned();
+            assert_eq!(parse_projected_document(&wire(&document)).unwrap(), document);
+        }
+
+        let mut document = sample();
+        document.pages[0].nodes.clear();
+        assert!(parse_projected_document(&wire(&document)).is_err());
+
+        let mut value = value();
+        value["pages"][0]["nodes"] = serde_json::json!([]);
+        assert!(serde_json::from_value::<ProjectedWorkspaceDocument>(value).is_err());
+    }
+
+    #[test]
+    fn rejects_versions_above_safe_integer() {
+        let mut document = sample();
+        document.version = MAX_SAFE_VERSION + 1;
+        assert!(parse_projected_document(&wire(&document)).is_err());
+
+        let mut document = sample();
+        document.version = MAX_SAFE_VERSION;
+        assert_eq!(parse_projected_document(&wire(&document)).unwrap(), document);
+
+        let mut value = published_value();
+        value["menuVersion"] = serde_json::json!(MAX_SAFE_VERSION + 1);
+        assert!(parse_published_value(&value).is_err());
+
+        let mut value = published_value();
+        value["menuVersion"] = serde_json::json!(MAX_SAFE_VERSION);
+        assert!(parse_published_value(&value).is_ok());
     }
 }
