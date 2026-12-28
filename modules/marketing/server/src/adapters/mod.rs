@@ -2,6 +2,8 @@ pub mod actor_context;
 pub mod campaign_attribution;
 pub mod campaign_attribution_http;
 pub mod crm_handoff;
+pub mod feature_engagement;
+pub mod feature_engagement_http;
 pub mod lead_candidate;
 pub mod lead_candidate_command_http;
 pub mod lead_candidate_http;
