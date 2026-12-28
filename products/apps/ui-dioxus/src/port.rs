@@ -7769,11 +7769,7 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
     ) -> Fut<'a, TaskEvidenceReceipt> {
         Box::pin(async move {
             task_evidence_upload_of(input)?;
-            let suffix = format!(
-                "/attachment-sets/{}/uploads/{}/content",
-                escape(&input.set_id),
-                escape(&input.upload_id)
-            );
+            let suffix = format!("/uploads/{}/content", escape(&input.upload_id));
             let reply = self.put_upload(&suffix, &input.media_type, &input.bytes)?;
             let data = data_of(&reply.body)?;
             task_evidence_receipt_of(&data, input)

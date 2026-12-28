@@ -3138,7 +3138,7 @@ mod tests {
     }
 
     #[test]
-    fn complete_task_evidence_upload_puts_set_scoped_and_reads_receipt() {
+    fn complete_task_evidence_upload_puts_bare_url_and_reads_receipt() {
         let body = r#"{"data":{"uploadIntentId":"up-1","attachmentLinkId":"link-1","sourceId":"src-1","state":"quarantined","status":"scan_pending"},"context":{"holdingSlug":"acme"}}"#;
         let bytes = BytesStub::new(vec![reply(202, body)]);
         let calls = bytes.calls.clone();
@@ -3153,7 +3153,7 @@ mod tests {
         let calls = calls.lock().expect("calls lock");
         assert_eq!(
             calls[0].0,
-            "http://127.0.0.1:4100/api/v1/holdings/acme/attachment-sets/set-1/uploads/up-1/content"
+            "http://127.0.0.1:4100/api/v1/holdings/acme/uploads/up-1/content"
         );
         assert_eq!(calls[0].2, vec![1, 2, 3]);
         assert!(calls[0]
