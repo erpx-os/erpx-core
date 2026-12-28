@@ -1,2 +1,0 @@
-import Screen from "@erpx/platform-workplace/routes/holdings/[holdingSlug]/_presenters/legal/screen";
-export default async function Page({params,searchParams}:{params:Promise<{holdingSlug:string;id:string;recordSection?:string}>;searchParams:Promise<Record<string,string|string[]|undefined>>}) {const p={...await params,recordSection:"overview"};const props={params:Promise.resolve({...p,...{}}),searchParams:Promise.resolve({...await searchParams,...{"kind":"contract"},detailKind:"legal",detailId:p.id})} as Parameters<typeof Screen>[0]; return (await Screen(props))??null;}
