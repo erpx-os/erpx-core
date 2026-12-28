@@ -4,9 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./components/legal-portal": "./src/components/legal-portal.tsx",
     "./components/legal-enrollment": "./src/components/legal-enrollment.tsx",
-    "./components/legal-portal-draft-boundary": "./src/components/legal-portal-draft-boundary.tsx",
     "./components/legal.module.css": "./src/components/legal.module.css",
     "./lib/portal-display": "./src/lib/portal-display.ts",
     "./lib/document-upload-client": "./src/lib/document-upload-client.ts",
