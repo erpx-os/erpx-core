@@ -602,6 +602,10 @@ pub trait LeaveCommandRepository: Send {
         &'a mut self,
         policy_version_id: &'a str,
         leave_type_id: &'a str,
+        company_id: &'a str,
+        engagement_id: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
     ) -> LeaveCommandFuture<'a, Option<LeaveEvidencePolicyRule>, Self::Error>;
     fn balance<'a>(
         &'a mut self,
@@ -698,11 +702,26 @@ async fn policy_rule<R: LeaveCommandRepository>(
     repository: &mut R,
     policy_version_id: Option<&str>,
     leave_type_id: Option<&str>,
+    company_id: &CompanyId,
+    engagement_id: Option<&str>,
+    start_date: &str,
+    end_date: Option<&str>,
 ) -> Result<Option<LeaveEvidencePolicyRule>, R::Error> {
-    let (Some(policy), Some(leave_type)) = (policy_version_id, leave_type_id) else {
+    let (Some(policy), Some(leave_type), Some(engagement)) =
+        (policy_version_id, leave_type_id, engagement_id)
+    else {
         return Ok(None);
     };
-    repository.evidence_policy_rule(policy, leave_type).await
+    repository
+        .evidence_policy_rule(
+            policy,
+            leave_type,
+            company_id.as_str(),
+            engagement,
+            start_date,
+            end_date.unwrap_or(start_date),
+        )
+        .await
 }
 
 fn snapshot_json(policy: &LeaveEvidencePolicy) -> Result<Option<String>, BusinessError> {
@@ -785,6 +804,10 @@ where
         repository,
         input.policy_version_id.as_deref(),
         input.leave_type_id.as_deref(),
+        &actor.company_id,
+        Some(&staff_facts.engagement_id),
+        &input.start_date,
+        input.end_date.as_deref(),
     )
     .await?;
     let policy = evidence_policy_for(
@@ -820,6 +843,19 @@ where
             }
         }
         resolved_route = Some(route);
+    }
+    if input.submit {
+        check_reservation_balance(
+            repository,
+            &actor.company_id,
+            &staff_facts.engagement_id,
+            input.leave_type_id.as_deref(),
+            &input.start_date,
+            units,
+            reservation_accounts,
+            rule.as_ref(),
+        )
+        .await?;
     }
     let evidence_due_at =
         (input.submit && policy.required).then(|| now.get() + policy.grace_days * 86_400_000);
@@ -1020,7 +1056,16 @@ where
         .policy_version_id
         .as_deref()
         .or(row.policy_version_id.as_deref());
-    let rule = policy_rule(repository, policy_version_id, leave_type_id).await?;
+    let rule = policy_rule(
+        repository,
+        policy_version_id,
+        leave_type_id,
+        &actor.company_id,
+        Some(&staff_facts.engagement_id),
+        &input.start_date,
+        input.end_date.as_deref(),
+    )
+    .await?;
     let policy = evidence_policy_for(
         units,
         input
@@ -1057,6 +1102,19 @@ where
             }
         }
         resolved_route = Some(route);
+    }
+    if !input.save_only {
+        check_reservation_balance(
+            repository,
+            &actor.company_id,
+            &staff_facts.engagement_id,
+            leave_type_id,
+            &input.start_date,
+            units,
+            reservation_accounts,
+            rule.as_ref(),
+        )
+        .await?;
     }
     let evidence_due_at =
         (!input.save_only && policy.required).then(|| now.get() + policy.grace_days * 86_400_000);
@@ -1204,6 +1262,10 @@ where
         repository,
         row.policy_version_id.as_deref(),
         row.leave_type_id.as_deref(),
+        &actor.company_id,
+        row.engagement_id.as_deref(),
+        &row.start_date,
+        row.end_date.as_deref(),
     )
     .await?;
     let policy = evidence_policy_for(
@@ -1627,6 +1689,63 @@ where
     Ok(result)
 }
 
+async fn check_reservation_balance<R: LeaveCommandRepository>(
+    repository: &mut R,
+    company_id: &CompanyId,
+    engagement_id: &str,
+    leave_type_id: Option<&str>,
+    start_date: &str,
+    total_units: f64,
+    accounts: &[LeaveReservationAccount],
+    rule: Option<&LeaveEvidencePolicyRule>,
+) -> Result<(), R::Error>
+where
+    R::Error: From<BusinessError>,
+{
+    let Some(leave_type_id) = leave_type_id else {
+        return Ok(());
+    };
+    let Some(rule) = rule else {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "LEAVE_POLICY_REQUIRED",
+            "HR setup required: ask HR to assign a leave policy to your active engagement.",
+        )
+        .into());
+    };
+    if !rule.tracked || rule.allow_negative {
+        return Ok(());
+    }
+    let fallback = LeaveReservationAccount {
+        year: crate::domain::leave::year_of(start_date),
+        units: total_units,
+    };
+    let accounts = if accounts.is_empty() {
+        std::slice::from_ref(&fallback)
+    } else {
+        accounts
+    };
+    for account in accounts {
+        if !account.units.is_finite() || account.units <= 0.0 {
+            continue;
+        }
+        let available = repository
+            .balance(company_id, engagement_id, leave_type_id, account.year)
+            .await?
+            .map(|balance| balance.available)
+            .unwrap_or(0.0);
+        if available < account.units {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "LEAVE_BLOCKED",
+                "Insufficient leave balance.",
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
 async fn reserve_balance<R: LeaveCommandRepository>(
     repository: &mut R,
     key: &CommandKey,
@@ -1766,6 +1885,10 @@ where
         repository,
         row.policy_version_id.as_deref(),
         row.leave_type_id.as_deref(),
+        &actor.company_id,
+        row.engagement_id.as_deref(),
+        &row.start_date,
+        row.end_date.as_deref(),
     )
     .await?;
     let evidence_policy = crate::domain::leave::evidence_policy(&row, rule.as_ref());

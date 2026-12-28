@@ -323,6 +323,8 @@ pub struct LeaveEvidencePolicyRule {
     pub evidence_grace_days: i64,
     pub evidence_note: String,
     pub evidence_privacy: String,
+    pub allow_negative: bool,
+    pub tracked: bool,
 }
 
 pub fn evidence_policy(

@@ -122,6 +122,31 @@ async fn seed_leave_type(pool: &DatabasePool, company: &str) {
     .unwrap();
 }
 
+async fn seed_grant(pool: &DatabasePool, units: f64) {
+    sqlx::query(
+        "INSERT INTO leave_balance_entries(id,company_id,engagement_id,leave_type_id,\
+         kind,units,effective_date,entitlement_year,command_key,note,created_by,created_at) \
+         VALUES('seed-grant-2026','company','engagement','type','grant',$1,'2026-01-01',2026,\
+         'seed-grant-2026','Seed grant','seed',0) ON CONFLICT DO NOTHING",
+    )
+    .bind(units)
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
+async fn seed_assignment(pool: &DatabasePool) {
+    sqlx::query(
+        "INSERT INTO leave_policy_assignments(id,company_id,engagement_id,policy_version_id,\
+         effective_from,created_by,created_at) \
+         VALUES('assignment-seed','company','engagement','policy','2026-01-01','seed',0) \
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool.raw())
+    .await
+    .unwrap();
+}
+
 fn staff() -> LeaveStaffFacts {
     LeaveStaffFacts {
         person_id: "person".into(),
@@ -537,6 +562,8 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
         setup(&pool).await;
         seed_worker(&pool, "company", "person", "engagement").await;
         seed_leave_type(&pool, "company").await;
+        seed_grant(&pool, 20.0).await;
+        seed_assignment(&pool).await;
         let uow = PgUnitOfWork::new(pool.clone());
         uow.run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
             Box::pin(async move {
@@ -631,11 +658,397 @@ async fn submit_and_final_approval_commit_balances_and_versions() {
 }
 
 #[tokio::test]
+async fn submit_blocks_insufficient_balance_until_policy_allows_negative() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        seed_worker(&pool, "company", "person", "engagement").await;
+        seed_leave_type(&pool, "company").await;
+        seed_grant(&pool, 2.0).await;
+        seed_assignment(&pool).await;
+        let uow = PgUnitOfWork::new(pool.clone());
+        uow.run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+            Box::pin(async move {
+                let actor = actor();
+                let mut command = PgLeaveCommand::new(connection, &actor);
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &typed_create_body(),
+                    key: &key("balance-create-1"),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
+                    now: NOW,
+                })
+                .await
+            })
+        })
+        .await
+        .unwrap();
+        let blocked = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let actor = actor();
+                    let mut command = PgLeaveCommand::new(connection, &actor);
+                    save_or_submit_leave(SaveLeave {
+                        actor: &actor,
+                        id: "leave-balance-create-1",
+                        raw: &submit_body(),
+                        key: &key("balance-submit-1"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(business(blocked).code, "LEAVE_BLOCKED");
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(
+                "SELECT state FROM leave_requests WHERE id='leave-balance-create-1'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            "draft"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM leave_balance_entries WHERE request_id='leave-balance-create-1'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            0
+        );
+        sqlx::query(
+            "UPDATE leave_policy_versions SET allow_negative=true \
+             WHERE id='policy' AND company_id='company'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let submitted = uow
+            .run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
+                Box::pin(async move {
+                    let actor = actor();
+                    let mut command = PgLeaveCommand::new(connection, &actor);
+                    save_or_submit_leave(SaveLeave {
+                        actor: &actor,
+                        id: "leave-balance-create-1",
+                        raw: &submit_body(),
+                        key: &key("balance-submit-2"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(submitted.state, "pending_approval");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM leave_balance_entries \
+                 WHERE request_id='leave-balance-create-1' AND kind='reservation'"
+            )
+            .fetch_one(pool.raw())
+            .await
+            .unwrap(),
+            1
+        );
+    })
+    .await;
+}
+
+fn race_create_body(days: u32, start: &str) -> Value {
+    json!({
+        "startDate": start,
+        "days": days,
+        "handoverNote": "Handover",
+        "leaveTypeId": "type",
+        "policyVersionId": "policy",
+        "evidencePolicy": {
+            "required": true,
+            "minimumUnits": 2.0,
+            "purposeKey": "medical_certificate",
+            "minimumCount": 1,
+            "dueStage": "before_final_approval",
+            "graceDays": 0,
+            "privacy": "requester_approvers_hr",
+            "note": "Attach a certificate"
+        }
+    })
+}
+
+fn race_submit_body(days: u32, start: &str) -> Value {
+    json!({
+        "startDate": start,
+        "days": days,
+        "handoverNote": "Handover",
+        "expectedVersion": 1,
+        "saveOnly": false,
+        "leaveTypeId": "type",
+        "policyVersionId": "policy",
+        "evidencePolicy": {
+            "required": true,
+            "minimumUnits": 2.0,
+            "purposeKey": "medical_certificate",
+            "minimumCount": 1,
+            "dueStage": "before_final_approval",
+            "graceDays": 0,
+            "privacy": "requester_approvers_hr",
+            "note": "Attach a certificate"
+        }
+    })
+}
+
+async fn race_create_draft(
+    pool: &DatabasePool,
+    command_key: &str,
+    days: u32,
+    start: &str,
+) -> String {
+    let body = race_create_body(days, start);
+    let command_key = command_key.to_owned();
+    let created = PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let body = body.clone();
+            let command_key = command_key.clone();
+            Box::pin(async move {
+                let actor = actor();
+                let mut command = PgLeaveCommand::new(connection, &actor);
+                create_leave(CreateLeave {
+                    actor: &actor,
+                    raw: &body,
+                    key: &key(&command_key),
+                    repository: &mut command,
+                    staff: &mut FakeStaff(staff()),
+                    route: &mut FakeRoute,
+                    approval: &mut FakeApproval::final_decision(),
+                    evidence: &mut FakeEvidence { available: 0 },
+                    reservation_accounts: &[],
+                    now: NOW,
+                })
+                .await
+            })
+        })
+        .await
+        .unwrap();
+    created.id
+}
+
+async fn submit_race_pair(
+    pool: &DatabasePool,
+    id_a: &str,
+    key_a: &str,
+    body_a: Value,
+    id_b: &str,
+    key_b: &str,
+    body_b: Value,
+) -> (Result<String, String>, Result<String, String>) {
+    async fn submit_once(
+        pool: DatabasePool,
+        id: String,
+        command_key: String,
+        body: Value,
+    ) -> Result<String, String> {
+        let result = PgUnitOfWork::new(pool)
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let id = id.clone();
+                let command_key = command_key.clone();
+                let body = body.clone();
+                Box::pin(async move {
+                    let actor = actor();
+                    let mut command = PgLeaveCommand::new(connection, &actor);
+                    save_or_submit_leave(SaveLeave {
+                        actor: &actor,
+                        id: &id,
+                        raw: &body,
+                        key: &key(&command_key),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await;
+        match result {
+            Ok(written) => Ok(written.state),
+            Err(PgTransactionError::Business(error)) => Err(error.code.to_owned()),
+            Err(PgTransactionError::Persistence(error)) => Err(error.code.to_owned()),
+        }
+    }
+    tokio::join!(
+        submit_once(pool.clone(), id_a.to_owned(), key_a.to_owned(), body_a),
+        submit_once(pool.clone(), id_b.to_owned(), key_b.to_owned(), body_b),
+    )
+}
+
+async fn race_reservations(pool: &DatabasePool, request_id: &str) -> i64 {
+    sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM leave_balance_entries WHERE request_id=$1 AND kind='reservation'",
+    )
+    .bind(request_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn race_available(pool: &DatabasePool) -> f64 {
+    sqlx::query_scalar::<_, f64>(
+        "SELECT coalesce(sum(units),0)::float8 FROM leave_balance_entries \
+         WHERE company_id='company' AND engagement_id='engagement' \
+         AND leave_type_id='type' AND entitlement_year=2026",
+    )
+    .fetch_one(pool.raw())
+    .await
+    .unwrap()
+}
+
+async fn race_state_version(pool: &DatabasePool, request_id: &str) -> (String, i64) {
+    use sqlx::Row as _;
+    let row = sqlx::query("SELECT state,version FROM leave_requests WHERE id=$1")
+        .bind(request_id)
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+    (
+        row.try_get("state").unwrap(),
+        row.try_get("version").unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn concurrent_submits_reserve_once_and_never_overdraw() {
+    fixture::with_database(4, |pool| async move {
+        setup(&pool).await;
+        seed_worker(&pool, "company", "person", "engagement").await;
+        seed_leave_type(&pool, "company").await;
+        seed_grant(&pool, 12.0).await;
+        seed_assignment(&pool).await;
+        let draft_a = race_create_draft(&pool, "race-a-create", 3, "2026-03-02").await;
+        let (a_first, a_second) = submit_race_pair(
+            &pool,
+            &draft_a,
+            "race-a-submit-1",
+            race_submit_body(3, "2026-03-02"),
+            &draft_a,
+            "race-a-submit-2",
+            race_submit_body(3, "2026-03-02"),
+        )
+        .await;
+        assert_eq!(
+            usize::from(a_first.is_ok()) + usize::from(a_second.is_ok()),
+            1
+        );
+        assert_eq!(race_reservations(&pool, &draft_a).await, 1);
+        assert_eq!(
+            race_state_version(&pool, &draft_a).await,
+            ("pending_approval".to_owned(), 2)
+        );
+        assert_eq!(race_available(&pool).await, 9.0);
+        let draft_b1 = race_create_draft(&pool, "race-b-create-1", 6, "2026-04-06").await;
+        let draft_b2 = race_create_draft(&pool, "race-b-create-2", 6, "2026-05-04").await;
+        let (b_first, b_second) = submit_race_pair(
+            &pool,
+            &draft_b1,
+            "race-b-submit-1",
+            race_submit_body(6, "2026-04-06"),
+            &draft_b2,
+            "race-b-submit-2",
+            race_submit_body(6, "2026-05-04"),
+        )
+        .await;
+        assert_eq!(
+            usize::from(b_first.is_ok()) + usize::from(b_second.is_ok()),
+            1
+        );
+        let (winner, loser, loser_days, loser_start, blocked) = if b_first.is_ok() {
+            (&draft_b1, &draft_b2, 6, "2026-05-04", &b_second)
+        } else {
+            (&draft_b2, &draft_b1, 6, "2026-04-06", &b_first)
+        };
+        assert_eq!(blocked, &Err("LEAVE_BLOCKED".to_owned()));
+        assert_eq!(race_reservations(&pool, winner).await, 1);
+        assert_eq!(race_reservations(&pool, loser).await, 0);
+        assert_eq!(
+            race_state_version(&pool, winner).await,
+            ("pending_approval".to_owned(), 2)
+        );
+        assert_eq!(
+            race_state_version(&pool, loser).await,
+            ("draft".to_owned(), 1)
+        );
+        assert_eq!(race_available(&pool).await, 3.0);
+        sqlx::query(
+            "UPDATE leave_policy_versions SET allow_negative=true \
+             WHERE id='policy' AND company_id='company'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+        let loser_id = loser.clone();
+        let loser_owned = loser_id.clone();
+        let loser_body = race_submit_body(loser_days, loser_start);
+        let allowed = PgUnitOfWork::new(pool.clone())
+            .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                let loser_id = loser_owned.clone();
+                let loser_body = loser_body.clone();
+                Box::pin(async move {
+                    let actor = actor();
+                    let mut command = PgLeaveCommand::new(connection, &actor);
+                    save_or_submit_leave(SaveLeave {
+                        actor: &actor,
+                        id: &loser_id,
+                        raw: &loser_body,
+                        key: &key("race-b-submit-allowed"),
+                        repository: &mut command,
+                        staff: &mut FakeStaff(staff()),
+                        route: &mut FakeRoute,
+                        approval: &mut FakeApproval::final_decision(),
+                        evidence: &mut FakeEvidence { available: 0 },
+                        reservation_accounts: &[],
+                        now: NOW,
+                    })
+                    .await
+                })
+            })
+            .await
+            .unwrap();
+        assert_eq!(allowed.state, "pending_approval");
+        assert_eq!(race_reservations(&pool, &loser_id).await, 1);
+        assert_eq!(race_available(&pool).await, -3.0);
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn approved_cancellation_review_and_reversal_commit_together() {
     fixture::with_database(2, |pool| async move {
         setup(&pool).await;
         seed_worker(&pool, "company", "person", "engagement").await;
         seed_leave_type(&pool, "company").await;
+        seed_grant(&pool, 20.0).await;
+        seed_assignment(&pool).await;
         let uow = PgUnitOfWork::new(pool.clone());
         uow.run::<_, BusinessError, _>(TransactionOptions::default(), |connection| {
             Box::pin(async move {

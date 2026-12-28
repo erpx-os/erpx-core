@@ -916,6 +916,8 @@ async fn preview_tail(
         evidence_note: opt_text(type_row, "rule_evidence_note")?.unwrap_or_default(),
         evidence_privacy: opt_text(type_row, "evidence_privacy")?
             .unwrap_or_else(|| "requester_approvers_hr".to_owned()),
+        allow_negative: policy.allow_negative,
+        tracked,
     };
     let evidence = evidence_policy_for(units, None, Some(&rule_row));
     let evidence_json = crate::domain::leave::evidence_policy_json(&evidence)?;

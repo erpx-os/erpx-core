@@ -126,6 +126,7 @@ struct FakeRepo {
     cancellation_calls: usize,
     manifest_calls: usize,
     balance_calls: usize,
+    reservation_calls: usize,
     accrual_keys: Vec<String>,
 }
 
@@ -291,6 +292,10 @@ impl LeaveCommandRepository for FakeRepo {
         &'a mut self,
         _: &'a str,
         _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
+        _: &'a str,
     ) -> LeaveCommandFuture<'a, Option<LeaveEvidencePolicyRule>, Self::Error> {
         Box::pin(async move { Ok(self.rule.clone()) })
     }
@@ -316,7 +321,10 @@ impl LeaveCommandRepository for FakeRepo {
         &'a mut self,
         _: &'a LeaveReservationWrite<'a>,
     ) -> LeaveCommandFuture<'a, u64, Self::Error> {
-        Box::pin(async move { Ok(1) })
+        Box::pin(async move {
+            self.reservation_calls += 1;
+            Ok(1)
+        })
     }
     fn accrual_due<'a>(
         &'a mut self,
@@ -614,6 +622,7 @@ async fn create_is_idempotent_and_writes_once() {
 #[tokio::test]
 async fn submit_requires_the_requester_and_current_version() {
     let mut repo = FakeRepo::with_row(row());
+    repo.rule = Some(balance_rule(true));
     let mut staff_port = FakeStaff(Some(staff()));
     let mut route = FakeRoute(LeaveRoute {
         steps: vec![LeaveRouteStep {
@@ -698,6 +707,112 @@ async fn submit_requires_the_requester_and_current_version() {
     .await
     .unwrap_err();
     assert_eq!(error.code, "LEAVE_CHANGED");
+}
+
+fn balance_rule(allow_negative: bool) -> LeaveEvidencePolicyRule {
+    LeaveEvidencePolicyRule {
+        evidence_min_units: None,
+        evidence_purpose: None,
+        evidence_min_count: 0,
+        evidence_due_stage: "before_final_approval".into(),
+        evidence_grace_days: 0,
+        evidence_note: String::new(),
+        evidence_privacy: "requester_approvers_hr".into(),
+        allow_negative,
+        tracked: true,
+    }
+}
+
+#[tokio::test]
+async fn submit_blocks_insufficient_balance_and_replay_skips_the_guard() {
+    let mut repo = FakeRepo {
+        rule: Some(balance_rule(false)),
+        balance: Some(LeaveBalance {
+            available: 2.0,
+            reserved: 0.0,
+            used: 1.0,
+            accrued: 3.0,
+        }),
+        ..FakeRepo::with_row(row())
+    };
+    let blocked = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-blocked-1"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(blocked.code, "LEAVE_BLOCKED");
+    assert_eq!(blocked.kind, FailureKind::Conflict);
+    assert_eq!(repo.reservation_calls, 0);
+    assert_eq!(repo.ledger.len(), 0);
+    let competing = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-blocked-2"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(competing.code, "LEAVE_BLOCKED");
+    assert_eq!(repo.reservation_calls, 0);
+    repo.rule = Some(balance_rule(true));
+    let submitted = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-allowed-1"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap();
+    assert_eq!(submitted.state, "pending_approval");
+    assert_eq!(repo.reservation_calls, 1);
+    repo.rule = Some(balance_rule(false));
+    repo.balance = Some(LeaveBalance {
+        available: 0.0,
+        reserved: 3.0,
+        used: 1.0,
+        accrued: 3.0,
+    });
+    let replayed = save_or_submit_leave(SaveLeave {
+        actor: &actor(),
+        id: "leave-request-1",
+        raw: &draft_body(false),
+        key: &key("leave-balance-allowed-1"),
+        repository: &mut repo,
+        staff: &mut FakeStaff(Some(staff())),
+        route: &mut FakeRoute(LeaveRoute::default()),
+        approval: &mut FakeApproval::default(),
+        evidence: &mut FakeEvidence::default(),
+        reservation_accounts: &[],
+        now: NOW,
+    })
+    .await
+    .unwrap();
+    assert_eq!(replayed.id, submitted.id);
+    assert_eq!(repo.reservation_calls, 1);
 }
 
 #[tokio::test]
@@ -913,6 +1028,7 @@ async fn default_ports_fail_closed() {
     assert_eq!(error.code, "LEAVE_APPROVAL_PORT_UNAVAILABLE");
 
     let mut repo = FakeRepo::with_row(row());
+    repo.rule = Some(balance_rule(true));
     let error = save_or_submit_leave(SaveLeave {
         actor: &actor(),
         id: "leave-request-1",

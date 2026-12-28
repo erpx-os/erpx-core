@@ -702,16 +702,34 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
         &'a mut self,
         policy_version_id: &'a str,
         leave_type_id: &'a str,
+        company_id: &'a str,
+        engagement_id: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
     ) -> LeaveCommandFuture<'a, Option<LeaveEvidencePolicyRule>, Self::Error> {
         Box::pin(async move {
             self.ready().await?;
             let row = sqlx::query(
-                "SELECT evidence_min_units::float8 evidence_min_units,evidence_purpose,evidence_min_count,\
-                 evidence_due_stage,evidence_grace_days,evidence_note,evidence_privacy \
-                 FROM leave_policy_rules WHERE policy_version_id=$1 AND leave_type_id=$2",
+                "SELECT r.evidence_min_units::float8 evidence_min_units,r.evidence_purpose,r.evidence_min_count,\
+                 r.evidence_due_stage,r.evidence_grace_days,r.evidence_note,r.evidence_privacy,\
+                 p.allow_negative,t.tracked \
+                 FROM leave_policy_rules r \
+                 JOIN leave_policy_versions p ON p.id=r.policy_version_id AND p.company_id=$3 \
+                 AND p.status='active' AND p.effective_from<=$5 \
+                 AND (p.effective_to IS NULL OR p.effective_to>=$6) \
+                 JOIN leave_types t ON t.id=r.leave_type_id AND t.company_id=$3 AND t.active=true \
+                 AND t.effective_from<=$5 AND (t.effective_to IS NULL OR t.effective_to>=$6) \
+                 WHERE r.policy_version_id=$1 AND r.leave_type_id=$2 \
+                 AND EXISTS(SELECT 1 FROM leave_policy_assignments a \
+                 WHERE a.policy_version_id=p.id AND a.company_id=$3 AND a.engagement_id=$4 \
+                 AND a.effective_from<=$5 AND (a.effective_to IS NULL OR a.effective_to>=$6))",
             )
             .bind(policy_version_id)
             .bind(leave_type_id)
+            .bind(company_id)
+            .bind(engagement_id)
+            .bind(start_date)
+            .bind(end_date)
             .fetch_optional(&mut *self.connection)
             .await?;
             let Some(row) = row else {
@@ -725,6 +743,8 @@ impl LeaveCommandRepository for PgLeaveCommand<'_> {
                 evidence_grace_days: i64::from(row.try_get::<i32, _>("evidence_grace_days")?),
                 evidence_note: row.try_get("evidence_note")?,
                 evidence_privacy: row.try_get("evidence_privacy")?,
+                allow_negative: row.try_get("allow_negative")?,
+                tracked: row.try_get("tracked")?,
             }))
         })
     }
