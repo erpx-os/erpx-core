@@ -401,6 +401,10 @@ impl UploadsActorResolverImpl {
                 assignment_scope: scope_kind.clone(),
                 scope_kind,
                 person_user_ids,
+                session_id: String::new(),
+                branch_slug: workspace.branch_slug.clone(),
+                department_slug: workspace.department_slug.clone(),
+                expires_at: 0,
             },
             catalogue: crate::generic_attachment_bind::permission_ids().clone(),
             role_modules: fact.modules.clone(),
@@ -1242,6 +1246,10 @@ mod uploads_task_authorization_tests {
             assignment_scope: "branch".into(),
             scope_kind: "branch".into(),
             person_user_ids: vec!["user-1".into()],
+            session_id: "session-1".into(),
+            branch_slug: None,
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
         }
     }
 

@@ -12,6 +12,7 @@ pub(crate) mod web_push_preferences;
 pub(crate) mod wf1a7;
 pub(crate) mod wf1a7_http;
 pub(crate) mod work_task_social_classifier;
+pub(crate) mod work_task_social_scope;
 
 pub(crate) mod field_service_notifications;
 pub(crate) mod service_count_flow_notification;

@@ -18,6 +18,12 @@ pub mod messaging_attachment_source;
 pub mod messaging_native;
 pub mod work_task_social_classifier;
 
+pub mod work_task_social_scope {
+    pub use crate::adapters::work_task_social_scope::{
+        WorkTaskSocialScope, WorkTaskSocialScopeViewer, work_task_social_scope,
+    };
+}
+
 pub mod messaging_file_discard;
 
 pub mod messaging_teams;

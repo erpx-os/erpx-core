@@ -369,7 +369,7 @@ const PURCHASE_CLOSE: &str = ") ";
 const RECEIPT_P: &str = "p.purpose='handover' AND p.audience_kind='participants' AND EXISTS(SELECT 1 FROM command_receipts operational_receipt WHERE operational_receipt.operation='work.handover.publish' AND operational_receipt.record_id=p.id AND operational_receipt.actor_id=p.author_id AND operational_receipt.authority_json::jsonb->>'companyId'=p.company_id AND operational_receipt.result_json::jsonb->>'id'=p.id AND operational_receipt.result_json::jsonb->'sourceBindings'=(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id))";
 const BINDINGS_P: &str = "(SELECT COALESCE(jsonb_agg(jsonb_build_object('kind',source.source_kind,'id',source.source_id) ORDER BY source.ordinal),'[]'::jsonb) FROM social_post_sources source WHERE source.post_id=p.id)";
 
-fn scheduled(company: &str, module: &str) -> String {
+pub(crate) fn scheduled(company: &str, module: &str) -> String {
     format!("EXISTS(SELECT 1 FROM company_feature_rollouts f WHERE f.company_id={company} AND f.module_id='{module}' AND (CASE WHEN f.module_id='legal' THEN f.rollout_state IN ('pilot','available') AND FALSE ELSE (f.rollout_state='pilot' OR (f.rollout_state='available' AND FALSE)) END))")
 }
 
@@ -520,7 +520,7 @@ fn commercial(
     Ok(format!("({})", rendered_candidates.join(" OR ")))
 }
 
-fn current_where(authority: bool, hr: bool) -> String {
+pub(crate) fn current_where(authority: bool, hr: bool) -> String {
     let mut text = "EXISTS(SELECT 1 FROM assignments g WHERE g.id=? AND g.user_id=? AND g.role=? AND g.company_id=workforce_actor_scope.company_id AND (?::integer IS NULL OR g.version=?) AND iam_assignment_active(g.id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND iam_principal_active(g.user_id,g.company_id,floor(extract(epoch FROM clock_timestamp())*1000)::bigint) AND (g.scope_kind='holding' OR g.scope_kind='branch' AND g.scope_node_id=workforce_actor_scope.branch_id OR g.scope_kind='department' AND g.scope_node_id=workforce_actor_scope.department_id) AND EXISTS(SELECT 1 FROM iam_roles role WHERE role.id=g.role AND role.company_id IN ('*',g.company_id) AND role.status='active' AND (?::integer IS NULL OR role.published_revision=?)))".to_owned();
     text.push_str("\n AND NOT EXISTS(SELECT 1 FROM iam_revoked_sessions WHERE session_id=? AND company_id=? AND user_id=?)");
     text.push_str("\n AND (?::integer IS NULL OR COALESCE((SELECT version FROM iam_members WHERE company_id=? AND user_id=?),0)=?)");
@@ -542,7 +542,7 @@ fn flag(text: &str) -> Result<bool, BusinessError> {
     }
 }
 
-fn purchase_prefix(field: Option<&str>) -> Result<(String, bool), BusinessError> {
+pub(crate) fn purchase_prefix(field: Option<&str>) -> Result<(String, bool), BusinessError> {
     let raw = field.unwrap_or("");
     if raw.is_empty() || raw == "pa:open:0" {
         return Ok((String::new(), false));
@@ -777,7 +777,7 @@ fn mode(text: &str) -> Result<&'static str, BusinessError> {
     }
 }
 
-fn ws_where(sentinel: &str) -> Result<String, BusinessError> {
+pub(crate) fn ws_where(sentinel: &str) -> Result<String, BusinessError> {
     if sentinel == "ws:open" {
         return Ok("TRUE".to_owned());
     }

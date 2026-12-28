@@ -129,6 +129,10 @@ fn dispatch_actor() -> AttachmentDispatchActor {
         assignment_scope: "holding".into(),
         scope_kind: "holding".into(),
         person_user_ids: vec!["actor".into()],
+        session_id: "session-1".into(),
+        branch_slug: None,
+        department_slug: None,
+        expires_at: 9_999_999_999_999,
     }
 }
 

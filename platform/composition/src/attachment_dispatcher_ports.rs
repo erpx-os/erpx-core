@@ -1115,6 +1115,10 @@ async fn enrich(
         assignment_scope: scope_kind.clone(),
         scope_kind,
         person_user_ids: person_user_ids(c, &actor.company_id, &actor.user_id).await?,
+        session_id: String::new(),
+        branch_slug: workspace.branch_slug.clone(),
+        department_slug: workspace.department_slug.clone(),
+        expires_at: fact.valid_until,
     })
 }
 

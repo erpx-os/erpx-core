@@ -12,7 +12,9 @@ use erpx_collaboration_server::public::task_source_origin::{
     TaskOriginBinding, bind_task_origin, into_business as task_origin_error,
 };
 use erpx_field_service_server::public::source_record::read_source_record;
-use erpx_files_server::public::staff_task_attachments::task_attachments;
+use erpx_files_server::public::staff_task_attachments::{
+    StaffTaskEvidenceBindingInput, bind_staff_task_evidence, task_attachments,
+};
 use erpx_identity_access_server::public::command_metadata::project_command_iam;
 use erpx_identity_access_server::public::routine_owner::company_owner;
 use erpx_identity_access_server::public::selected_command_authority::require_selected_actor_current;
@@ -2227,6 +2229,40 @@ impl StaffTaskFactDelegates for StaffWorkFactDelegates {
                     media_type: fact.media_type,
                 })
                 .collect())
+        })
+    }
+
+    fn bind_task_evidence<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        actor: &'a StaffTaskActor,
+        task: &'a TaskRow,
+        key: &'a str,
+        attachment_set_ids: &'a [String],
+        now: i64,
+    ) -> StaffTaskFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            let Some(connection) = unit else {
+                return Err(staff_source_required(
+                    "TASK_FILES_EVIDENCE_BINDING_REQUIRED",
+                    "Staff Work requires the current Files evidence-binding port, which composition has not mounted.",
+                ));
+            };
+            bind_staff_task_evidence(
+                connection,
+                &StaffTaskEvidenceBindingInput {
+                    company_id: actor.company_id.clone(),
+                    actor_id: actor.user_id.clone(),
+                    task_id: task.id.clone(),
+                    task_state: task.state.clone(),
+                    expected_version: task.version,
+                    command_id: key.to_owned(),
+                    attachment_set_ids: attachment_set_ids.to_vec(),
+                    now,
+                },
+            )
+            .await
+            .map_err(business)
         })
     }
 

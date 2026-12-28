@@ -362,6 +362,25 @@ pub trait StaffTaskSources: Send {
         actor: &'a StaffTaskActor,
         task_id: &'a str,
     ) -> StaffTaskFuture<'a, Vec<AttachmentRow>, Self::Error>;
+    fn bind_task_evidence<'a>(
+        &'a mut self,
+        unit: Option<&'a mut sqlx::PgConnection>,
+        actor: &'a StaffTaskActor,
+        task: &'a TaskRow,
+        key: &'a str,
+        attachment_set_ids: &'a [String],
+        now: i64,
+    ) -> StaffTaskFuture<'a, (), Self::Error> {
+        let _ = (unit, actor, task, key, attachment_set_ids, now);
+        Box::pin(async {
+            Err(BusinessError::new(
+                FailureKind::Unavailable,
+                "TASK_FILES_EVIDENCE_BINDING_REQUIRED",
+                "Staff Work requires the current Files evidence-binding port, which composition has not mounted.",
+            )
+            .into())
+        })
+    }
     fn person_name<'a>(
         &'a mut self,
         unit: Option<&'a mut sqlx::PgConnection>,
@@ -1305,6 +1324,18 @@ where
         TaskAction::Start | TaskAction::SaveProgress => {}
     }
     let plan = plan_transition(&row, input, &facts, Some(&approval), decision.as_ref())?;
+    if !input.attachment_set_ids.is_empty() {
+        sources
+            .bind_task_evidence(
+                repository.connection(),
+                actor,
+                &row,
+                key.as_str(),
+                &input.attachment_set_ids,
+                now,
+            )
+            .await?;
+    }
     let state = plan.state;
     let version = plan.version;
     let receipt = repository

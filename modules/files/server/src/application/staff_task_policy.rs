@@ -118,6 +118,17 @@ mod tests {
         StaffTaskActor {
             user_id: "user-1".into(),
             company_id: "company".into(),
+            assignment_id: "assignment-1".into(),
+            role: "employee".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            permissions: vec!["records.read".into()],
+            modules: vec!["operations".into()],
+            holding_id: "holding-1".into(),
+            session_id: "session-1".into(),
+            branch_slug: None,
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
         }
     }
 

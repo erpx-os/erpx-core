@@ -14,33 +14,6 @@
 //! owner read 404s invisible rows via `TASK_NOT_FOUND`; no Files
 //! `staff_tasks` statement is executed here.
 //!
-//! SEAM D1: `resolve_ticket_context` always refuses with
-//! `STAFF_TASK_FILES_OWNER_CONTEXT_UNRESOLVED`. The Files actor
-//! carries only `{user_id, company_id}` and `AuthorizedWorkContext`
-//! is sealed (only the owning PG coordinator constructs it), so
-//! composition cannot recover the selected assignment, role,
-//! permissions/modules or expiry from the port actor alone. Exact
-//! missing contract: an Identity-owner resolution of
-//! `AuthorizedWorkContext` for `{user_id, company_id}` on the
-//! caller's connection (or a widened Files actor carrying the
-//! selected assignment), plus `current_package_catalogue()`,
-//! project/work package modes, the scheduled-release flag and
-//! `now` — precedents in `support_ticket_files_bind.rs`. Until
-//! then this bind fails closed — never a grant.
-//!
-//! SEAM D2: `project_read_scope` / `work_read_scope` keep the
-//! trait's named fail-closed defaults. Exact missing contract: a
-//! Projects-owner Rust port returning the project read fragment
-//! (mode-gated `projects_rd_fragment_task_purchase_head` plus the
-//! `projects.tasks` history capability predicate, no binds) and
-//! an Operations-owner Rust port returning the work read fragment
-//! (actor-scope `EXISTS(...)` plus the Collaboration social read
-//! scope, with its scalar binds), each as
-//! `StaffTaskScopeFragment`. The composition boolean helpers
-//! (`project_task_read_scope` / `work_task_read_scope`) return
-//! per-row verdicts, not spliceable fragments, so they are not
-//! substituted here.
-//!
 //! Known divergence (accepted, fail-closed): the TS Work purchase
 //! witness probes the Collaboration social read policy per task
 //! (`requireSocialSource`, 403 `WORK_TASK_SOURCE_UNAVAILABLE`)
@@ -50,14 +23,24 @@
 //! `TASK_NOT_FOUND` instead. No grant differs.
 
 #[cfg(feature = "existing-business")]
-use crate::staff_task_record_project_policy::project_task_purchase_access;
+use crate::staff_task_record_project_policy::{
+    project_task_purchase_access, project_task_read_scope,
+};
 #[cfg(feature = "existing-business")]
-use crate::staff_task_record_work_policy::work_task_purchase_access;
+use crate::staff_task_record_work_policy::{work_task_purchase_access, work_task_read_scope};
 #[cfg(feature = "existing-business")]
 use crate::staff_task_social_post_authority::staff_task_social_post_authorized;
 #[cfg(feature = "existing-business")]
+use erpx_collaboration_server::public::work_task_social_scope::{
+    WorkTaskSocialScopeViewer, work_task_social_scope,
+};
+#[cfg(feature = "existing-business")]
+use erpx_commercial_server::public::owner_read::{
+    PURCHASE_CAPABILITY_PREDICATE_EVAL, plan_dynamic,
+};
+#[cfg(feature = "existing-business")]
 use erpx_commercial_server::public::purchases::{
-    CommercialCatalogue, PackageEnforcementMode,
+    CommercialCatalogue, PackageEnforcementMode, current_package_catalogue,
 };
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::staff_task_policy::{
@@ -66,13 +49,22 @@ use erpx_files_server::public::staff_task_policy::{
 };
 #[cfg(feature = "existing-business")]
 use erpx_identity_access_server::public::{
-    effective_authority::AuthorizedWorkContext, staff_facts::same_person,
+    effective_authority::{
+        AuthorizedWorkContext, WorkAuthorizationRequest, WorkPermissionRequirement,
+        resolve_authorized_work_context,
+    },
+    staff_facts::same_person,
+    work_context::WorkContextRequest,
+};
+#[cfg(feature = "existing-business")]
+use erpx_projects_server::public::native_read_sql::{
+    RD_FRAGMENT_TASK_PURCHASE_HEAD, read_statement,
 };
 #[cfg(feature = "existing-business")]
 use erpx_projects_server::public::staff_facts::staff_project;
 #[cfg(feature = "existing-business")]
 use erpx_operations_server::public::staff_task_owner::{
-    StaffTaskOwnerDelegates, read_staff_task_owner,
+    StaffTaskOwnerDelegates, StaffTaskScopeFragment, read_staff_task_owner,
 };
 #[cfg(feature = "existing-business")]
 use erpx_operations_server::public::staff_tasks::{
@@ -83,7 +75,9 @@ use erpx_platform_runtime_server::public::postgres::{
     PersistenceError, PgTransactionError, PgWorkFuture,
 };
 #[cfg(feature = "existing-business")]
-use erpx_platform_shared_server::public::{BusinessError, FailureKind, RecordId, TimestampMillis};
+use erpx_platform_shared_server::public::{
+    BusinessError, CompanyId, FailureKind, HoldingId, RecordId, TimestampMillis, UserId,
+};
 #[cfg(feature = "existing-business")]
 use sqlx::PgConnection;
 
@@ -143,15 +137,152 @@ fn work_task_id(task_id: &str) -> Option<RecordId> {
     RecordId::new(task_id).ok()
 }
 
+fn now_millis() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+#[cfg(feature = "existing-business")]
+fn work_request(actor: &FilesStaffTaskActor) -> Result<WorkContextRequest, BusinessError> {
+    Ok(WorkContextRequest {
+        holding_id: HoldingId::new(actor.holding_id.clone()).map_err(|_| context_unresolved())?,
+        company_id: CompanyId::new(actor.company_id.clone())
+            .map_err(|_| context_unresolved())?,
+        branch_slug: actor.branch_slug.clone(),
+        department_slug: actor.department_slug.clone(),
+        session_id: RecordId::new(actor.session_id.clone()).map_err(|_| context_unresolved())?,
+        user_id: UserId::new(actor.user_id.clone()).map_err(|_| context_unresolved())?,
+        session_expires_at: actor.expires_at,
+        expected: None,
+        mutation: false,
+    })
+}
+
 async fn resolve_ticket_context(
-    _connection: &mut PgConnection,
-    _actor: &FilesStaffTaskActor,
+    connection: &mut PgConnection,
+    actor: &FilesStaffTaskActor,
 ) -> Result<ResolvedTicketContext, BusinessError> {
-    // D1: `AuthorizedWorkContext` is sealed and the Files actor
-    // carries no selected assignment, so no supported resolution
-    // exists from this port alone. Refuse until then; never
-    // fabricate. See the module docs for the exact contract.
-    Err(context_unresolved())
+    let now = TimestampMillis::new(now_millis());
+    let request = work_request(actor)?;
+    let access = WorkAuthorizationRequest {
+        permission: WorkPermissionRequirement::SelectedAssignment,
+        module: None,
+        destination: "staff-tasks".to_owned(),
+        api: true,
+    };
+    let current =
+        resolve_authorized_work_context(connection, &request, &access, now.get())
+            .await
+            .map_err(map_business)?;
+    let catalogue = current_package_catalogue()?;
+    let project_mode = crate::work_probe::package_mode("ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?;
+    let work_mode = crate::work_probe::package_mode("ERPX_APPS_PACKAGE_ENFORCEMENT")?;
+    let scheduled_release = if work_mode == PackageEnforcementMode::Disabled {
+        false
+    } else {
+        let company =
+            CompanyId::new(actor.company_id.clone()).map_err(|_| context_unresolved())?;
+        crate::messaging_attachment_history::scheduled_pilot_module_released(
+            connection,
+            &company,
+            "operations",
+            now,
+        )
+        .await
+        .map_err(map_business)?
+    };
+    Ok(ResolvedTicketContext {
+        current,
+        catalogue,
+        project_mode,
+        work_mode,
+        scheduled_release,
+        now,
+    })
+}
+
+#[cfg(feature = "existing-business")]
+fn project_fragment(
+    mode: PackageEnforcementMode,
+) -> Result<StaffTaskScopeFragment, BusinessError> {
+    if mode != PackageEnforcementMode::Enforced {
+        return Ok(StaffTaskScopeFragment::new("TRUE"));
+    }
+    let head = read_statement(RD_FRAGMENT_TASK_PURCHASE_HEAD)
+        .ok_or_else(|| {
+            scope_required(
+                "TASK_PROJECT_READ_SCOPE_SOURCE_REQUIRED",
+                "Staff Work requires the current Projects read-scope port, which composition has not mounted.",
+            )
+        })?
+        .sql;
+    let values = [
+        serde_json::json!("project_task.company_id"),
+        serde_json::json!("projects.tasks"),
+        serde_json::json!("history"),
+        serde_json::json!("project_task_clock.now_ms"),
+    ];
+    let (predicate, binds) =
+        plan_dynamic(PURCHASE_CAPABILITY_PREDICATE_EVAL, &values).ok_or_else(|| {
+            scope_required(
+                "TASK_PROJECT_READ_SCOPE_SOURCE_REQUIRED",
+                "Staff Work requires the current Projects read-scope port, which composition has not mounted.",
+            )
+        })?;
+    if !binds.is_empty() {
+        return Err(scope_required(
+            "TASK_PROJECT_READ_SCOPE_SOURCE_REQUIRED",
+            "Staff Work requires the current Projects read-scope port, which composition has not mounted.",
+        ));
+    }
+    Ok(StaffTaskScopeFragment::new(format!(
+        "(t.project_id IS NULL OR EXISTS({head}project_task.id=t.project_id AND project_task.company_id=t.company_id AND {predicate}))"
+    )))
+}
+
+#[cfg(feature = "existing-business")]
+fn social_viewer(current: &AuthorizedWorkContext) -> WorkTaskSocialScopeViewer {
+    let selection = current.selection();
+    let workspace = selection.workspace();
+    let assignment = selection.assignment();
+    WorkTaskSocialScopeViewer {
+        user_id: current.user_id().as_str().to_owned(),
+        assignment_id: assignment.id.as_str().to_owned(),
+        role: assignment.role.clone(),
+        company_id: workspace.company_id.as_str().to_owned(),
+        branch_id: workspace.branch_id.as_ref().map(|id| id.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        scope_kind: assignment.scope_kind.as_str().to_owned(),
+        scope_node_id: assignment
+            .scope_node_id
+            .as_ref()
+            .map(|id| id.as_str().to_owned()),
+        revoked: assignment.revoked,
+        assignment_version: Some(assignment.version),
+        role_revision: Some(selection.role_revision()),
+        identity_version: Some(current.identity_version()),
+        emergency_until: current.emergency_until(),
+        hr_appointment_version: current.hr_appointment_version(),
+        session_id: Some(current.session_id().as_str().to_owned()),
+        authority_revision: Some(selection.revision()),
+        authority_assignment_version: Some(assignment.version),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn work_fragment(
+    viewer: &WorkTaskSocialScopeViewer,
+    work: PackageEnforcementMode,
+    project: PackageEnforcementMode,
+    pms: PackageEnforcementMode,
+) -> Result<StaffTaskScopeFragment, BusinessError> {
+    let scope = work_task_social_scope(viewer, work, project, pms)?;
+    Ok(StaffTaskScopeFragment::with_binds(scope.sql, scope.binds))
 }
 
 #[cfg(feature = "existing-business")]
@@ -219,6 +350,68 @@ impl StaffTaskOwnerDelegates for TicketOwnerDelegates<'_> {
             )
             .await
             .map_err(map_business)
+        })
+    }
+
+    fn project_read_scope<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        _actor: &'a OpsStaffTaskActor,
+    ) -> StaffTaskFuture<'a, StaffTaskScopeFragment, BusinessError> {
+        Box::pin(async move {
+            let connection = unit.ok_or_else(|| {
+                scope_required(
+                    "TASK_PROJECT_READ_SCOPE_SOURCE_REQUIRED",
+                    "Staff Work requires the current Projects read-scope port, which composition has not mounted.",
+                )
+            })?;
+            if self.resolved.project_mode != PackageEnforcementMode::Disabled {
+                project_task_read_scope(
+                    connection,
+                    &self.resolved.current,
+                    &self.resolved.catalogue,
+                    self.resolved.project_mode,
+                    self.resolved.now,
+                )
+                .await
+                .map_err(map_business)?;
+            }
+            project_fragment(self.resolved.project_mode)
+        })
+    }
+
+    fn work_read_scope<'a>(
+        &'a mut self,
+        unit: Option<&'a mut PgConnection>,
+        _actor: &'a OpsStaffTaskActor,
+    ) -> StaffTaskFuture<'a, StaffTaskScopeFragment, BusinessError> {
+        Box::pin(async move {
+            let connection = unit.ok_or_else(|| {
+                scope_required(
+                    "TASK_WORK_READ_SCOPE_SOURCE_REQUIRED",
+                    "Staff Work requires the current Work read-scope port, which composition has not mounted.",
+                )
+            })?;
+            let pms_mode = crate::work_probe::package_mode("ERPX_PMS_PACKAGE_ENFORCEMENT")?;
+            if self.resolved.work_mode != PackageEnforcementMode::Disabled {
+                work_task_read_scope(
+                    connection,
+                    &self.resolved.current,
+                    &self.resolved.catalogue,
+                    self.resolved.work_mode,
+                    self.resolved.scheduled_release,
+                    self.resolved.now,
+                )
+                .await
+                .map_err(map_business)?;
+            }
+            let viewer = social_viewer(&self.resolved.current);
+            work_fragment(
+                &viewer,
+                self.resolved.work_mode,
+                self.resolved.project_mode,
+                pms_mode,
+            )
         })
     }
 
@@ -377,9 +570,28 @@ impl StaffTaskOwnerPort for StaffTaskFilesOwnerBind {
 #[cfg(all(test, feature = "existing-business"))]
 mod tests {
     use super::{
-        FilesStaffTaskActor, PersistenceError, PgTransactionError, actor_mismatch, map_business,
-        same_actor, work_task_id,
+        FilesStaffTaskActor, PackageEnforcementMode, PersistenceError, PgTransactionError,
+        WorkTaskSocialScopeViewer, actor_mismatch, map_business, project_fragment, same_actor,
+        work_fragment, work_request, work_task_id,
     };
+
+    fn full_actor() -> FilesStaffTaskActor {
+        FilesStaffTaskActor {
+            user_id: "user-1".to_owned(),
+            company_id: "company-1".to_owned(),
+            assignment_id: "assignment-1".to_owned(),
+            role: "employee".to_owned(),
+            branch_id: Some("branch-1".to_owned()),
+            department_id: None,
+            permissions: vec!["records.read".to_owned()],
+            modules: vec!["operations".to_owned()],
+            holding_id: "holding-1".to_owned(),
+            session_id: "session-1".to_owned(),
+            branch_slug: Some("main".to_owned()),
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
+        }
+    }
     use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 
     #[test]
@@ -428,10 +640,7 @@ mod tests {
 
     #[test]
     fn actor_must_match_the_resolved_context() {
-        let actor = FilesStaffTaskActor {
-            user_id: "user-1".to_owned(),
-            company_id: "company-1".to_owned(),
-        };
+        let actor = full_actor();
         assert!(same_actor(&actor, "user-1", "company-1"));
         assert!(!same_actor(&actor, "user-2", "company-1"));
         assert!(!same_actor(&actor, "user-1", "company-2"));
@@ -440,6 +649,130 @@ mod tests {
             "STAFF_TASK_FILES_OWNER_ACTOR_MISMATCH"
         );
         assert_eq!(actor_mismatch().kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn work_request_carries_the_exact_selected_identity() {
+        let request = work_request(&full_actor()).unwrap();
+        assert_eq!(request.holding_id.as_str(), "holding-1");
+        assert_eq!(request.company_id.as_str(), "company-1");
+        assert_eq!(request.user_id.as_str(), "user-1");
+        assert_eq!(request.session_id.as_str(), "session-1");
+        assert_eq!(request.branch_slug.as_deref(), Some("main"));
+        assert_eq!(request.department_slug, None);
+        assert_eq!(request.session_expires_at, 9_999_999_999_999);
+        assert!(request.expected.is_none());
+        assert!(!request.mutation);
+        let mut revoked = full_actor();
+        revoked.session_id = String::new();
+        let error = work_request(&revoked).unwrap_err();
+        assert_eq!(error.code, "STAFF_TASK_FILES_OWNER_CONTEXT_UNRESOLVED");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[test]
+    fn project_fragment_is_true_unless_enforced_and_bindless() {
+        for mode in [
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Shadow,
+        ] {
+            let fragment = project_fragment(mode).unwrap();
+            assert_eq!(fragment.sql, "TRUE");
+            assert!(fragment.binds.is_empty());
+        }
+        let fragment = project_fragment(PackageEnforcementMode::Enforced).unwrap();
+        assert!(fragment.sql.starts_with("(t.project_id IS NULL OR EXISTS("));
+        assert!(fragment.sql.contains("project_task_clock"));
+        assert!(fragment.sql.contains("project_task.id=t.project_id"));
+        assert!(fragment.sql.contains("project_task.company_id=t.company_id"));
+        assert!(!fragment.sql.contains('?'));
+        assert!(fragment.binds.is_empty());
+    }
+
+    fn social_viewer() -> WorkTaskSocialScopeViewer {
+        WorkTaskSocialScopeViewer {
+            user_id: "user-1".into(),
+            assignment_id: "assignment-1".into(),
+            role: "employee".into(),
+            company_id: "company-1".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+            scope_kind: "holding".into(),
+            scope_node_id: None,
+            revoked: false,
+            assignment_version: Some(3),
+            role_revision: Some(7),
+            identity_version: Some(11),
+            emergency_until: None,
+            hr_appointment_version: None,
+            session_id: Some("session-1".into()),
+            authority_revision: Some(5),
+            authority_assignment_version: Some(3),
+        }
+    }
+
+    #[test]
+    fn work_fragment_keeps_open_modes_true() {
+        use PackageEnforcementMode::{Disabled, Enforced, Shadow};
+        for (work, project, pms) in [
+            (Disabled, Disabled, Disabled),
+            (Disabled, Shadow, Shadow),
+            (Shadow, Disabled, Disabled),
+            (Shadow, Shadow, Shadow),
+        ] {
+            let fragment = work_fragment(&social_viewer(), work, project, pms).unwrap();
+            assert_eq!(fragment.sql, "TRUE");
+            assert!(fragment.binds.is_empty());
+        }
+    }
+
+    #[test]
+    fn work_fragment_enforced_splices_the_collaboration_social_scope() {
+        use PackageEnforcementMode::{Enforced, Shadow};
+        let fragment = work_fragment(&social_viewer(), Enforced, Enforced, Enforced).unwrap();
+        assert!(fragment.sql.starts_with("EXISTS(SELECT 1 FROM (SELECT ?::text company_id"));
+        assert!(fragment.sql.contains("WITH social_purchase_actor AS MATERIALIZED(SELECT"));
+        assert!(fragment.sql.contains("task_read_origin.task_id=t.id"));
+        assert!(fragment.sql.contains("p.company_id=t.company_id"));
+        assert_eq!(fragment.sql.matches('?').count(), fragment.binds.len());
+        assert_eq!(fragment.binds.len(), 54);
+        assert_eq!(fragment.binds[0], serde_json::json!("company-1"));
+        let shadow = work_fragment(
+            &social_viewer(),
+            Shadow,
+            Enforced,
+            PackageEnforcementMode::Disabled,
+        )
+        .unwrap();
+        assert!(shadow.sql.starts_with("NOT EXISTS(SELECT 1 FROM social_task_origins"));
+        assert_eq!(shadow.binds.len(), 29);
+        let pms_only = work_fragment(
+            &social_viewer(),
+            PackageEnforcementMode::Disabled,
+            PackageEnforcementMode::Disabled,
+            Enforced,
+        )
+        .unwrap();
+        assert!(pms_only.sql.starts_with("NOT EXISTS(SELECT 1 FROM social_task_origins"));
+        assert_eq!(pms_only.binds.len(), 29);
+    }
+
+    #[test]
+    fn work_fragment_denies_other_tenant_and_revoked_viewers() {
+        use PackageEnforcementMode::{Disabled, Enforced, Shadow};
+        let mut other_tenant = social_viewer();
+        other_tenant.company_id = String::new();
+        let error = work_fragment(&other_tenant, Enforced, Enforced, Enforced).unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        assert_eq!(error.code, "TASK_WORK_READ_SCOPE_SOURCE_REQUIRED");
+        let mut revoked = social_viewer();
+        revoked.revoked = true;
+        assert!(work_fragment(&revoked, Enforced, Disabled, Disabled).is_err());
+        let mut wrong_scope = social_viewer();
+        wrong_scope.scope_kind = "department".into();
+        wrong_scope.scope_node_id = Some("dept-other".into());
+        wrong_scope.department_id = Some("dept-1".into());
+        assert!(work_fragment(&wrong_scope, Shadow, Enforced, Disabled).is_err());
     }
 
     #[test]

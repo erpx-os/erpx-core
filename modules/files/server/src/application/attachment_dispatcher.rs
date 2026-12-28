@@ -149,6 +149,10 @@ pub struct AttachmentDispatchActor {
     pub assignment_scope: String,
     pub scope_kind: String,
     pub person_user_ids: Vec<String>,
+    pub session_id: String,
+    pub branch_slug: Option<String>,
+    pub department_slug: Option<String>,
+    pub expires_at: i64,
 }
 
 impl AttachmentDispatchActor {
@@ -180,6 +184,10 @@ impl AttachmentDispatchActor {
             assignment_scope: self.assignment_scope.clone(),
             scope_kind: self.scope_kind.clone(),
             person_user_ids: self.person_user_ids.clone(),
+            session_id: self.session_id.clone(),
+            branch_slug: self.branch_slug.clone(),
+            department_slug: self.department_slug.clone(),
+            expires_at: self.expires_at,
         }
     }
 
@@ -1011,6 +1019,17 @@ async fn authorize_attachment_target_inner<P: AttachmentDispatcherPorts>(
         &crate::domain::staff_task_policy::StaffTaskActor {
             user_id: actor.user_id.clone(),
             company_id: actor.company_id.clone(),
+            assignment_id: actor.assignment_id.clone(),
+            role: actor.role.clone(),
+            branch_id: actor.branch_id.clone(),
+            department_id: actor.department_id.clone(),
+            permissions: actor.permissions.clone(),
+            modules: actor.modules.clone(),
+            holding_id: actor.holding_id.clone(),
+            session_id: actor.session_id.clone(),
+            branch_slug: actor.branch_slug.clone(),
+            department_slug: actor.department_slug.clone(),
+            expires_at: actor.expires_at,
         },
         target_type,
         purpose_key,
@@ -2420,6 +2439,10 @@ mod tests {
             assignment_scope: "holding".into(),
             scope_kind: "holding".into(),
             person_user_ids: vec!["user-1".into()],
+            session_id: "session-1".into(),
+            branch_slug: None,
+            department_slug: None,
+            expires_at: 9_999_999_999_999,
         }
     }
 

@@ -939,6 +939,10 @@ pub(crate) fn dispatch_actor(current: &AuthorizedWorkContext) -> AttachmentDispa
             .iter()
             .map(|id| id.as_str().to_owned())
             .collect(),
+        session_id: current.session_id().as_str().to_owned(),
+        branch_slug: workspace.branch_slug.clone(),
+        department_slug: workspace.department_slug.clone(),
+        expires_at: current.expires_at(),
     }
 }
 

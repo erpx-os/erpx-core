@@ -89,6 +89,26 @@ pub(crate) async fn current_authority_facts(
     }
     current_authority_facts_with_edition(connection, request, now, fact.edition).await
 }
+pub async fn resolve_authorized_work_context(
+    connection: &mut PgConnection,
+    request: &WorkContextRequest,
+    access: &WorkAuthorizationRequest,
+    now: i64,
+) -> Result<AuthorizedWorkContext, PgTransactionError<BusinessError>> {
+    let facts = current_authority_facts(connection, request, now).await?;
+    let mut context = crate::application::effective_authority::authorize_effective_work(
+        request,
+        access,
+        facts,
+        crate::adapters::permission_catalog::permission_catalog()?,
+        crate::adapters::work_admission::work_module_catalog()?,
+        now,
+    )?;
+    context.selected_unit =
+        Some(super::selected_command_authority::selected_unit(connection).await?);
+    context.selected_request = Some(request.clone());
+    Ok(context)
+}
 async fn current_authority_facts_with_edition(
     connection: &mut PgConnection,
     request: &WorkContextRequest,
