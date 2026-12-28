@@ -3118,7 +3118,6 @@
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/@record/error.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/account-switcher.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/error.tsx";
-@source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/knowledge/learning/mine/_screen.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/layout.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/loading.tsx";
 @source "../../../../platform/workplace/src/routes/holdings/[holdingSlug]/not-found.tsx";

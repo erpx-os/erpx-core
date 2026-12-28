@@ -2621,9 +2621,6 @@
 @source "../../../../modules/projects/server/src/public/social-purchase-sources.ts";
 @source "../../../../modules/projects/server/src/public/staff-projects.ts";
 @source "../../../../modules/projects/server/src/public/task-purchases.ts";
-@source "../../../../modules/projects/ui/src/components/project-editor-boundary.tsx";
-@source "../../../../modules/projects/ui/src/components/purchase-context.tsx";
-@source "../../../../modules/projects/ui/src/components/use-project-editor-command.ts";
 @source "../../../../modules/projects/ui/src/lib/project-editor-command.ts";
 @source "../../../../modules/projects/ui/src/lib/purchase-controls.ts";
 @source "../../../../modules/quality/server/src/adapters/alerts.ts";

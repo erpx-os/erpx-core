@@ -2206,9 +2206,6 @@
 @source "../../../../modules/projects/server/src/public/task-purchases.ts";
 @source "../../../../modules/projects/ui/src/adapters/server/next-native-project-handoffs.ts";
 @source "../../../../modules/projects/ui/src/adapters/server/next-native-project-wbs.ts";
-@source "../../../../modules/projects/ui/src/components/project-editor-boundary.tsx";
-@source "../../../../modules/projects/ui/src/components/purchase-context.tsx";
-@source "../../../../modules/projects/ui/src/components/use-project-editor-command.ts";
 @source "../../../../modules/projects/ui/src/lib/project-editor-command.ts";
 @source "../../../../modules/projects/ui/src/lib/project-record-command.ts";
 @source "../../../../modules/projects/ui/src/lib/project-structure-command.ts";
