@@ -2782,11 +2782,20 @@ fn marketing_touch_of(row: &Value) -> Option<MarketingTouch> {
     } else {
         Some(report_text(row, "roiReason", 512, false)?)
     };
+    let leads = row.get("leads")?.as_i64().filter(|value| *value >= 0)?;
+    let wins = row.get("wins")?.as_i64().filter(|value| *value >= 0)?;
+    if wins > leads
+        || (campaign_id.is_none() && cost_minor.is_some())
+        || (campaign_id.is_some() && cost_minor.is_some_and(|value| value > 0)) != roi.is_some()
+        || roi.is_some() == roi_reason.is_some()
+    {
+        return None;
+    }
     Some(MarketingTouch {
         campaign_id,
         source: report_text(row, "source", 512, true)?,
-        leads: row.get("leads")?.as_i64().filter(|value| *value >= 0)?,
-        wins: row.get("wins")?.as_i64().filter(|value| *value >= 0)?,
+        leads,
+        wins,
         cost_minor,
         recognized_minor: row.get("recognizedMinor")?.as_i64()?,
         roi,
@@ -9340,6 +9349,21 @@ mod tests {
     fn http_marketing_report_malformed_is_unavailable() {
         let cases = [
             MARKETING_BODY.replace("\"leads\":2", "\"leads\":-1"),
+            MARKETING_BODY.replace("\"leads\":2,\"wins\":1", "\"leads\":2,\"wins\":3"),
+            MARKETING_BODY.replace("\"costMinor\":1000", "\"costMinor\":null"),
+            MARKETING_BODY.replace("\"costMinor\":1000", "\"costMinor\":0"),
+            MARKETING_BODY.replace(
+                "\"roi\":0.5,\"roiReason\":null",
+                "\"roi\":0.5,\"roiReason\":\"Cost unavailable.\"",
+            ),
+            MARKETING_BODY.replace(
+                "\"roi\":null,\"roiReason\":\"No campaign touch evidence.\"",
+                "\"roi\":null,\"roiReason\":null",
+            ),
+            MARKETING_BODY.replace(
+                "\"campaignId\":null,\"source\":\"No evidence\",\"leads\":1,\"wins\":0,\"costMinor\":null",
+                "\"campaignId\":null,\"source\":\"No evidence\",\"leads\":1,\"wins\":0,\"costMinor\":1000",
+            ),
             MARKETING_BODY.replace("\"roi\":0.5", "\"roi\":\"0.5\""),
             MARKETING_BODY.replace("\"unattributed\":1", "\"unattributed\":\"1\""),
             MARKETING_BODY.replace("\"branchId\":\"br1\"", "\"branchId\":\"br9\""),
@@ -9353,6 +9377,26 @@ mod tests {
                 Err(CrmError::Unavailable(_))
             ));
         }
+    }
+
+    #[test]
+    fn http_marketing_report_zero_cost_without_roi_parses() {
+        let body = MARKETING_BODY
+            .replace("\"costMinor\":1000", "\"costMinor\":0")
+            .replace("\"roi\":0.5", "\"roi\":null")
+            .replace(
+                "\"roiReason\":null",
+                "\"roiReason\":\"Posted campaign cost must be greater than zero.\"",
+            );
+        let (port, _) = hist_http(Ok((200, body)));
+        let view = run(port.get_marketing_report(&mkt_filters())).expect("zero cost report");
+        let first = &view.first_touch[0];
+        assert_eq!(first.cost_minor, Some(0));
+        assert_eq!(first.roi, None);
+        assert_eq!(
+            first.roi_reason.as_deref(),
+            Some("Posted campaign cost must be greater than zero.")
+        );
     }
 
     #[test]
