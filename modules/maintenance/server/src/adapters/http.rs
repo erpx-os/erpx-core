@@ -648,6 +648,9 @@ fn downtime_query(request: &Request) -> Result<MaintenanceDowntimeQuery, Busines
     };
     let from = millis(from)?;
     let to = millis(to)?;
+    if from >= to {
+        return Err(invalid());
+    }
     let limit = {
         let value = limit.ok_or_else(invalid)?;
         if value.is_empty()
@@ -1280,12 +1283,37 @@ mod tests {
             "from=not-a-number&to=1&query=&limit=1",
             "from=0&to=1&query=&limit=1&recordId=",
             "from=0&to=1&query=&limit=1&query=x",
+            "from=1&to=1&query=&limit=1",
+            "from=2&to=1&query=&limit=1",
+            "from=-1&to=-2&query=&limit=1",
         ] {
             assert!(
                 downtime_query(&request(bad)).is_err(),
                 "unbounded query accepted: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn downtime_query_rejects_empty_and_inverted_windows_before_query() {
+        let request = |query: &str| {
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/holdings/acme/maintenance/downtime-evidence?{query}"
+                ))
+                .body(erpx_platform_runtime_server::public::http_support::Body::empty())
+                .unwrap()
+        };
+        for window in ["from=1&to=1", "from=0&to=0", "from=2&to=1", "from=-1&to=-2"] {
+            let error =
+                downtime_query(&request(&format!("{window}&query=&limit=1"))).unwrap_err();
+            assert_eq!(error.code, "MAINTENANCE_DOWNTIME_QUERY_INVALID", "{window}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{window}");
+        }
+        let parsed = downtime_query(&request("from=0&to=1&query=&limit=1")).unwrap();
+        assert_eq!((parsed.from, parsed.to), (0, 1));
+        assert_eq!(parsed.cursor, None);
+        assert_eq!(parsed.record_id, None);
     }
 
     #[test]
