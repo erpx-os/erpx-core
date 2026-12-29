@@ -4864,15 +4864,68 @@ async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
         deny_grant(&p, 2, &full_perms, all_modules, 4).await;
         let accum = format!("accum-{run}");
         let expense = format!("expense-{run}");
+        let gain = format!("gain-{run}");
         sqlx::query(
-            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Disposal Loss','expense',0,0)",
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Disposal Loss','expense',0,0),($3,'company','chart','700','Disposal Gain','other_income',0,0)",
         )
         .bind(&accum)
         .bind(&expense)
+        .bind(&gain)
         .execute(pool)
         .await
         .unwrap();
+        let gain_category: String = sqlx::query_scalar(
+            "SELECT category FROM finance_accounts WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&gain)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(gain_category, "other_income", "DISPOSAL_GAIN_CATEGORY");
         let addr = serve(deny_financial_command_router(&p)).await;
+        let missing_id = format!("asset-disposal-missing-{run}");
+        let missing_post_key = format!("disp-missing-post-{run}");
+        let missing_cancel_key = format!("disp-missing-cancel-{run}");
+        let missing_body = serde_json::json!({
+            "expectedVersion": 1,
+            "reason": "Missing disposal denial case"
+        })
+        .to_string();
+        for attempt in 0..2 {
+            let mut mh = if attempt == 0 {
+                deny_reviewer_hdrs(&p, Some(&missing_post_key))
+            } else {
+                hdrs(&p, "4", Some(&missing_cancel_key))
+            };
+            mh.push(("content-type".to_owned(), "application/json".to_owned()));
+            let action = if attempt == 0 { "post" } else { "cancel" };
+            let (status, missing) = call(
+                addr,
+                "POST",
+                &format!(
+                    "/api/v1/holdings/acme/assets/financial-assets/disposals/{missing_id}/{action}"
+                ),
+                mh,
+                Some(missing_body.clone()),
+            )
+            .await;
+            assert_eq!(status, 404, "DISPOSAL_MISSING_STATUS: {missing}");
+            assert_eq!(
+                missing["error"]["code"], "ASSET_DISPOSAL_NOT_FOUND",
+                "DISPOSAL_MISSING_CODE: {missing}"
+            );
+            assert!(missing.get("data").is_none(), "{missing}");
+        }
+        let missing_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id IN ($2,$3)),(SELECT count(*)::bigint FROM audit_events WHERE command_id IN ($2,$3)),(SELECT count(*)::bigint FROM outbox_events WHERE command_id IN ($2,$3)),(SELECT count(*)::bigint FROM decision_evidence WHERE command_id IN ($2,$3)),(SELECT count(*)::bigint FROM finance_asset_disposals WHERE id=$1)",
+        )
+        .bind(&missing_id)
+        .bind(&missing_post_key)
+        .bind(&missing_cancel_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(missing_counts, (0, 0, 0, 0, 0), "DISPOSAL_MISSING_LEDGER");
         for (suffix, post_disposal) in [("post", true), ("cancel", false)] {
             let create_key = format!("disp-{suffix}-create-{run}");
             let asset_id = format!("asset-{create_key}");
@@ -4937,7 +4990,7 @@ async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
                 "periodId": "period",
                 "entryDate": "2026-01-20",
                 "proceeds": "0",
-                "gainAccountId": "sales",
+                "gainAccountId": gain.clone(),
                 "lossAccountId": expense.clone(),
                 "evidenceRef": format!("EV-DISP-{suffix}-{run}")
             })
@@ -5266,7 +5319,7 @@ async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
             "periodId": "period",
             "entryDate": "2026-01-20",
             "proceeds": "0",
-            "gainAccountId": "sales",
+            "gainAccountId": gain.clone(),
             "lossAccountId": expense.clone(),
             "evidenceRef": format!("EV-DISP-rollback-{run}")
         })

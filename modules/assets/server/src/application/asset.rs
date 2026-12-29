@@ -178,6 +178,7 @@ pub struct FinanceAsset {
     pub accumulated_depreciation_minor: Option<i64>,
     pub version: i64,
     pub activation_journal_id: Option<String>,
+    pub has_posted_disposal: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]

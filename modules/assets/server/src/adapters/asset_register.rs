@@ -858,8 +858,9 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
     fn finance<'a>(&'a mut self, id: &'a str) -> AssetFuture<'a, Option<FinanceAsset>, Error> {
         Box::pin(async move {
             sqlx::query(
-                "SELECT id,asset_number,name,status,currency,cost_minor,accumulated_depreciation_minor,version,activation_journal_id \
-                 FROM finance_assets WHERE id=$1 AND company_id=$2",
+                "SELECT f.id,f.asset_number,f.name,f.status,f.currency,f.cost_minor,f.accumulated_depreciation_minor,f.version,f.activation_journal_id, \
+                 (f.status='retired' AND EXISTS(SELECT 1 FROM finance_asset_disposals d JOIN finance_journals j ON j.id=d.journal_id AND j.company_id=f.company_id WHERE d.asset_id=f.id AND d.company_id=f.company_id AND d.status='posted' AND j.status='posted')) has_posted_disposal \
+                 FROM finance_assets f WHERE f.id=$1 AND f.company_id=$2",
             )
             .bind(id)
             .bind(self.actor.company_id.as_str())
@@ -877,6 +878,7 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
                         .try_get("accumulated_depreciation_minor")?,
                     version: row.try_get("version")?,
                     activation_journal_id: row.try_get("activation_journal_id")?,
+                    has_posted_disposal: row.try_get("has_posted_disposal")?,
                 })
             })
             .transpose()
