@@ -445,10 +445,16 @@ pub async fn issue_customer_receipt(
         )
         .into());
     }
-    let field_owned: bool = sqlx::query_scalar("SELECT erpx_finance_field_payment_owned($1)")
-        .bind(payment_id)
-        .fetch_one(&mut *c)
-        .await?;
+    let field_owned: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM finance_payments p WHERE p.id=$1 AND p.company_id=$2 \
+         AND erpx_finance_field_payment_owned(p.id)) \
+         OR EXISTS(SELECT 1 FROM finance_customer_receipts r WHERE r.payment_id=$1 AND r.company_id=$2 \
+         AND erpx_finance_field_payment_owned(r.payment_id))",
+    )
+    .bind(payment_id)
+    .bind(&actor.company_id)
+    .fetch_one(&mut *c)
+    .await?;
     if field_owned {
         return Err(BusinessError::new(
             FailureKind::Unavailable,
