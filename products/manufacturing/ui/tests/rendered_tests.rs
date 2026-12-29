@@ -618,6 +618,7 @@ impl Fake {
                 reason: "approved recommendation".to_owned(),
                 status: "planned".to_owned(),
                 created_at: 100,
+            detail: Default::default(),
             }],
             posting: posting_rendered(),
             initial: initial_rendered(),
@@ -793,6 +794,7 @@ impl ManufacturingPort for Fake {
             Ok(ScenarioDetail {
                 scenario_id: id.to_owned(),
                 shortages,
+                comparison: None,
             })
         })
     }
@@ -924,6 +926,7 @@ impl ManufacturingPort for Fake {
             reason: reason.to_owned(),
             status: "awaiting_qc".to_owned(),
             created_at: 400,
+        detail: Default::default(),
         });
         Box::pin(async move {
             Ok(OrderCommand {
@@ -3738,6 +3741,7 @@ fn reporting_fake() -> Fake {
         reason: "materials issued".to_owned(),
         status: "in_progress".to_owned(),
         created_at: 300,
+        detail: Default::default(),
     }];
     fake
 }

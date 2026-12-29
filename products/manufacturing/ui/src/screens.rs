@@ -16,7 +16,8 @@ use crate::port::{
     PrepProfileInput, PrepRateInput, PrepRateReceipt, PrepView, PrepareInitial, Profile,
     ProfileAccount, ProfileView, Recommendation, RecommendationCommand, RecommendationPage,
     ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
-    ScenarioDetail, ScenarioPage, ScenarioShortage, Spec, SpecDetail, SpecDetailOperation,
+    ScenarioComparison, ScenarioDetail, ScenarioPage, ScenarioShortage, Spec, SpecDetail,
+    SpecDetailOperation,
     SpecLine, SpecOp, SpecPage,
 };
 
@@ -469,6 +470,7 @@ pub fn draft_calculate(
     due_date: &str,
     start_date: &str,
     capacity: &str,
+    comparison: &str,
 ) -> Result<CalculateScenario, String> {
     let warehouse_id = clean_id(warehouse).ok_or_else(|| "Give the warehouse id.".to_owned())?;
     let specification_id =
@@ -504,6 +506,14 @@ pub fn draft_calculate(
     if capacity_minutes < 0 {
         return Err("Capacity minutes must be zero or more.".to_owned());
     }
+    let comparison_scenario_id = if comparison.trim().is_empty() {
+        None
+    } else {
+        Some(clean_id(comparison).ok_or_else(|| {
+            "Choose a loaded scenario for the same specification to compare, or clear the comparison."
+                .to_owned()
+        })?)
+    };
     Ok(CalculateScenario {
         warehouse_id,
         specification_id,
@@ -512,6 +522,7 @@ pub fn draft_calculate(
         due_date: due.to_owned(),
         start_date: start,
         capacity_minutes,
+        comparison_scenario_id,
     })
 }
 
@@ -520,6 +531,52 @@ pub fn approved_specs<'a>(page: &'a SpecPage) -> Vec<&'a Spec> {
         .iter()
         .filter(|spec| spec.state == "approved")
         .collect()
+}
+
+pub fn comparison_choices<'a>(page: &'a ScenarioPage, specification_id: &str) -> Vec<&'a Scenario> {
+    if specification_id.trim().is_empty() {
+        return Vec::new();
+    }
+    page.items
+        .iter()
+        .filter(|scenario| scenario.specification_id == specification_id)
+        .collect()
+}
+
+pub fn comparison_pick_ok(page: &ScenarioPage, specification_id: &str, comparison_id: &str) -> bool {
+    let wanted = comparison_id.trim();
+    wanted.is_empty()
+        || comparison_choices(page, specification_id)
+            .iter()
+            .any(|scenario| scenario.id == wanted)
+}
+
+fn signed_qty(milli: i64) -> String {
+    if milli > 0 {
+        format!("+{}", qty(milli))
+    } else {
+        qty(milli)
+    }
+}
+
+fn signed_minutes(minutes: i64) -> String {
+    if minutes > 0 {
+        format!("+{minutes}")
+    } else {
+        format!("{minutes}")
+    }
+}
+
+pub fn comparison_text(comparison: &ScenarioComparison) -> String {
+    format!(
+        "Compared with {} · v{}: shortage change {} · required-minutes change {} · feasible {} to {}.",
+        comparison.scenario_id,
+        comparison.source_version,
+        signed_qty(comparison.shortage_delta_milli),
+        signed_minutes(comparison.required_minutes_delta),
+        comparison.feasible_date,
+        comparison.current_feasible_date,
+    )
 }
 
 pub fn can_cancel(state: &str) -> bool {
@@ -2471,11 +2528,111 @@ pub fn operation_choices(operations: &[SpecDetailOperation]) -> Vec<(String, Str
     out
 }
 
+fn scaled_minor(text: &str, places: usize) -> Option<i64> {
+    let (whole, fraction) = match text.trim().split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (text.trim(), ""),
+    };
+    if whole.is_empty()
+        || fraction.len() > places
+        || !whole.bytes().all(|b| b.is_ascii_digit())
+        || !fraction.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let scale = 10_i64.checked_pow(places as u32)?;
+    let whole_minor = whole.parse::<i64>().ok()?.checked_mul(scale)?;
+    let padded = format!("{fraction:0<places$}");
+    let fraction_minor: i64 = if padded.is_empty() {
+        0
+    } else {
+        padded.parse().ok()?
+    };
+    whole_minor.checked_add(fraction_minor)
+}
+
+fn minor_text(minor: i64) -> String {
+    format!("{}.{:02}", grouped((minor / 100) as u64), minor % 100)
+}
+
+pub fn event_detail_text(event: &OrderEvent) -> String {
+    let detail = &event.detail;
+    let mut bits: Vec<String> = Vec::new();
+    if let Some(minutes) = detail.labor_minutes {
+        bits.push(format!("labor {minutes} min"));
+    }
+    if let Some(minutes) = detail.machine_minutes {
+        bits.push(format!("machine {minutes} min"));
+    }
+    if let Some(output) = &detail.output_quantity {
+        bits.push(format!("output {output}"));
+    }
+    if let Some(scrap) = &detail.scrap_quantity {
+        if scrap.trim() != "0" {
+            bits.push(format!("scrap {scrap}"));
+        }
+    }
+    if let Some(cost) = &detail.labor_cost {
+        bits.push(format!("labor cost {cost}"));
+    }
+    if let Some(cost) = &detail.overhead_cost {
+        bits.push(format!("overhead {cost}"));
+    }
+    bits.join(" \u{b7} ")
+}
+
+pub fn labor_totals(
+    page: &OrderEventPage,
+) -> Option<(i64, i64, String, String, String, String)> {
+    let (mut labor_min, mut machine_min, mut labor_minor, mut overhead_minor) = (0_i64, 0_i64, 0_i64, 0_i64);
+    let (mut output_milli, mut scrap_milli) = (0_i64, 0_i64);
+    let mut seen = false;
+    for event in &page.items {
+        let detail = &event.detail;
+        if let Some(minutes) = detail.labor_minutes {
+            labor_min = labor_min.checked_add(minutes)?;
+            seen = true;
+        }
+        if let Some(minutes) = detail.machine_minutes {
+            machine_min = machine_min.checked_add(minutes)?;
+            seen = true;
+        }
+        if let Some(cost) = &detail.labor_cost {
+            labor_minor = labor_minor.checked_add(scaled_minor(cost, 2)?)?;
+            seen = true;
+        }
+        if let Some(cost) = &detail.overhead_cost {
+            overhead_minor = overhead_minor.checked_add(scaled_minor(cost, 2)?)?;
+            seen = true;
+        }
+        if let Some(output) = &detail.output_quantity {
+            output_milli = output_milli.checked_add(scaled_minor(output, 3)?)?;
+            seen = true;
+        }
+        if let Some(scrap) = &detail.scrap_quantity {
+            scrap_milli = scrap_milli.checked_add(scaled_minor(scrap, 3)?)?;
+            seen = true;
+        }
+    }
+    if !seen {
+        return None;
+    }
+    Some((
+        labor_min,
+        machine_min,
+        minor_text(labor_minor),
+        minor_text(overhead_minor),
+        qty(output_milli),
+        qty(scrap_milli),
+    ))
+}
+
 pub fn order_event_row(event: &OrderEvent) -> Row {
+    let detail = event_detail_text(event);
     Row {
         id: event.id.clone(),
         title: format!("v{} \u{b7} {}", event.version, event.action),
-        sub: join_bits(&[&event.status, &event.reason]),
+        sub: join_bits(&[&event.status, &event.reason, &detail]),
         amount: event.actor_id.clone(),
     }
 }
@@ -3066,6 +3223,9 @@ fn scenario_shortages(detail: &ScenarioDetail) -> Element {
                 }
             }
             p { class: "mfg-muted", "Total shortage {total}." }
+            if let Some(comparison) = &detail.comparison {
+                p { class: "mfg-muted", "{comparison_text(comparison)}" }
+            }
         }
     }
 }
@@ -5580,6 +5740,14 @@ pub fn OrderPanel(
                         div { class: "mfg-field", dt { "Status" } dd { "{current_event.status}" } }
                         div { class: "mfg-field", dt { "Version" } dd { "{current_event.version}" } }
                         div { class: "mfg-field", dt { "Last action" } dd { "{current_event.action}" } }
+                        if let Some((labor_min, machine_min, labor_cost, overhead_cost, output, scrap)) = labor_totals(page) {
+                            div { class: "mfg-field", dt { "Labor minutes" } dd { "{labor_min}" } }
+                            div { class: "mfg-field", dt { "Machine minutes" } dd { "{machine_min}" } }
+                            div { class: "mfg-field", dt { "Labor cost" } dd { "{labor_cost}" } }
+                            div { class: "mfg-field", dt { "Overhead cost" } dd { "{overhead_cost}" } }
+                            div { class: "mfg-field", dt { "Reported output" } dd { "{output}" } }
+                            div { class: "mfg-field", dt { "Reported scrap" } dd { "{scrap}" } }
+                        }
                     }
                     div { class: "mfg-rows",
                         for row in order_event_rows(page) {
@@ -6820,6 +6988,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let mut c_due = use_signal(|| String::new());
     let mut c_start = use_signal(|| String::new());
     let mut c_capacity = use_signal(|| String::new());
+    let mut c_compare = use_signal(|| None::<String>);
     let mut calc_intent = use_signal(|| None::<CalculateScenario>);
     let mut calc_key = use_signal(|| String::new());
     let mut calc_problem = use_signal(|| None::<String>);
@@ -6906,6 +7075,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
         c_due.set(String::new());
         c_start.set(String::new());
         c_capacity.set(String::new());
+        c_compare.set(None);
     }
     let got = list.read();
     let (rows, list_error, list_access) = match view((*got).as_ref()) {
@@ -7005,8 +7175,12 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
     let due_now = c_due.read().clone();
     let start_now = c_start.read().clone();
     let capacity_now = c_capacity.read().clone();
+    let compare_now = c_compare.read().clone();
+    let compare_value_now = compare_now.clone().unwrap_or_default();
+    let compare_spec_ready = c_spec.read().is_some();
     let spec_now = c_spec.read().clone();
     let spec_value_now = spec_now.clone().unwrap_or_default();
+    let compare_spec_now = spec_value_now.clone();
     let got_specs = specs.read();
     let retry_specs = Callback::new(move |_: ()| {
         let mut r = specs;
@@ -7376,6 +7550,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     value: "{spec_value_now}",
                                     onchange: move |event| {
                                         let chosen = event.value();
+                                        c_compare.set(None);
                                         if chosen.is_empty() {
                                             c_spec.set(None);
                                         } else {
@@ -7433,6 +7608,36 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             oninput: move |event| c_capacity.set(event.value()),
                         }
                     }
+                    match view((*got).as_ref()) {
+                        View::Wait => rsx! { p { class: "mfg-muted", "Loading scenarios…" } },
+                        View::Fail(error) => fail_block(error, retry_list),
+                        View::Ready(page) => rsx! {
+                            label { class: "mfg-label", for: "mfg-calc-compare",
+                                "Compare to (optional)"
+                                select {
+                                    id: "mfg-calc-compare",
+                                    class: "mfg-input",
+                                    disabled: calc_busy || calc_uncertain || !compare_spec_ready,
+                                    value: "{compare_value_now}",
+                                    onchange: move |event| {
+                                        let chosen = event.value();
+                                        if chosen.is_empty() {
+                                            c_compare.set(None);
+                                        } else {
+                                            c_compare.set(Some(chosen));
+                                        }
+                                    },
+                                    option { value: "", "No comparison" }
+                                    for scenario in comparison_choices(page, &compare_spec_now) {
+                                        option { key: "{scenario.id}", value: "{scenario.id}", "{scenario.id} · due {scenario.due_date}" }
+                                    }
+                                }
+                            }
+                            if compare_spec_ready && comparison_choices(page, &compare_spec_now).is_empty() {
+                                p { class: "mfg-muted", "No loaded scenarios for this specification to compare with." }
+                            }
+                        },
+                    }
                     if let Some(message) = &calc_problem_now {
                         p { class: "mfg-error", role: "alert", "{message}" }
                     }
@@ -7451,6 +7656,9 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                             p { class: "mfg-empty-title", "Scenario calculated" }
                             p { class: "mfg-muted",
                                 "Scenario {done.id} is {done.status} at version {done.version}. Recommendation {done.recommendation_id} is feasible on {done.feasible_date} with {done.required_minutes} required minutes and {done.shortage_count} shortages."
+                            }
+                            if let Some(comparison) = &done.comparison {
+                                p { class: "mfg-muted", "{comparison_text(comparison)}" }
                             }
                             div { class: "mfg-actions",
                                 button {
@@ -7508,6 +7716,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                 let v_due = c_due.read().clone();
                                 let v_start = c_start.read().clone();
                                 let v_capacity = c_capacity.read().clone();
+                                let v_compare = c_compare.read().clone().unwrap_or_default();
                                 let v_spec_id = c_spec.read().clone().unwrap_or_default();
                                 let v_spec_version = match (*specs.read()).as_ref() {
                                     Some(Ok(page)) => find_spec(
@@ -7518,6 +7727,19 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     .unwrap_or(0),
                                     _ => 0,
                                 };
+                                let compare_ok = match (*list.read()).as_ref() {
+                                    Some(Ok(page)) => {
+                                        comparison_pick_ok(page, &v_spec_id, &v_compare)
+                                    }
+                                    _ => v_compare.trim().is_empty(),
+                                };
+                                if !compare_ok {
+                                    calc_problem.set(Some(
+                                        "Choose a loaded scenario for the same specification to compare, or clear the comparison."
+                                            .to_owned(),
+                                    ));
+                                    return;
+                                }
                                 match draft_calculate(
                                     &v_warehouse,
                                     &v_spec_id,
@@ -7526,6 +7748,7 @@ pub fn ScenarioList(port: Arc<dyn ManufacturingPort>, holding_slug: String) -> E
                                     &v_due,
                                     &v_start,
                                     &v_capacity,
+                                    &v_compare,
                                 ) {
                                     Ok(draft) => {
                                         let prior = calc_intent.read().clone();
@@ -12516,6 +12739,7 @@ mod tests {
                     shortage_milli: 0,
                 },
             ],
+            comparison: None,
         };
         let rows = scenario_shortage_rows(&detail);
         assert_eq!(rows.len(), 2);
@@ -12529,6 +12753,7 @@ mod tests {
         let empty = ScenarioDetail {
             scenario_id: "scn2".to_owned(),
             shortages: Vec::new(),
+            comparison: None,
         };
         assert!(scenario_shortage_rows(&empty).is_empty());
         assert_eq!(shortage_total_milli(&empty), Some(0));
@@ -12550,6 +12775,7 @@ mod tests {
                     shortage_milli: 1,
                 },
             ],
+            comparison: None,
         };
         assert_eq!(shortage_total_milli(&huge), None);
     }
@@ -13020,6 +13246,7 @@ mod tests {
             reason: "started".to_owned(),
             status: "planned".to_owned(),
             created_at: 10,
+            detail: Default::default(),
         };
         let loaded = OrderEventPage {
             items: vec![event("ord-old", 1), event("ord-old", 2)],
@@ -13042,6 +13269,80 @@ mod tests {
     }
 
     #[test]
+    fn labor_totals_sum_persisted_event_detail() {
+        let mut page = order_page_for_totals();
+        let (labor_min, machine_min, labor_cost, overhead, output, scrap) =
+            labor_totals(&page).expect("totals");
+        assert_eq!((labor_min, machine_min), (75, 30));
+        assert_eq!(labor_cost, "35.25");
+        assert_eq!(overhead, "5.25");
+        assert_eq!(output, "12.500");
+        assert_eq!(scrap, "0.500");
+        let row = order_event_rows(&page)[1].clone();
+        assert!(row.sub.contains("output 12.5"), "{}", row.sub);
+        assert!(row.sub.contains("labor cost 30.00"), "{}", row.sub);
+        for item in &mut page.items {
+            item.detail = Default::default();
+        }
+        assert_eq!(labor_totals(&page), None);
+    }
+
+    fn order_page_for_totals() -> OrderEventPage {
+        OrderEventPage {
+            items: vec![
+                OrderEvent {
+                    id: "e1".to_owned(),
+                    order_id: "o1".to_owned(),
+                    version: 1,
+                    action: "complete-operation".to_owned(),
+                    actor_id: "u1".to_owned(),
+                    reason: "operation done".to_owned(),
+                    status: "in_progress".to_owned(),
+                    created_at: 10,
+                    detail: crate::port::EventDetail {
+                        labor_minutes: Some(45),
+                        machine_minutes: Some(30),
+                        ..Default::default()
+                    },
+                },
+                OrderEvent {
+                    id: "e2".to_owned(),
+                    order_id: "o1".to_owned(),
+                    version: 2,
+                    action: "report".to_owned(),
+                    actor_id: "u1".to_owned(),
+                    reason: "output done".to_owned(),
+                    status: "awaiting_qc".to_owned(),
+                    created_at: 20,
+                    detail: crate::port::EventDetail {
+                        labor_minutes: Some(30),
+                        output_quantity: Some("12.5".to_owned()),
+                        scrap_quantity: Some("0.5".to_owned()),
+                        labor_cost: Some("30.00".to_owned()),
+                        overhead_cost: Some("5.25".to_owned()),
+                        ..Default::default()
+                    },
+                },
+                OrderEvent {
+                    id: "e3".to_owned(),
+                    order_id: "o1".to_owned(),
+                    version: 3,
+                    action: "report".to_owned(),
+                    actor_id: "u1".to_owned(),
+                    reason: "more output".to_owned(),
+                    status: "awaiting_qc".to_owned(),
+                    created_at: 30,
+                    detail: crate::port::EventDetail {
+                        labor_cost: Some("5.25".to_owned()),
+                        ..Default::default()
+                    },
+                },
+            ],
+            access: Access::none(),
+        }
+    }
+
+    #[test]
     fn order_submit_denies_stale_selection_after_route_change() {
         let event = |order_id: &str, version: i64| OrderEvent {
             id: format!("evt-{order_id}-{version}"),
@@ -13052,6 +13353,7 @@ mod tests {
             reason: "started".to_owned(),
             status: "planned".to_owned(),
             created_at: 10,
+            detail: Default::default(),
         };
         let loaded = OrderEventPage {
             items: vec![event("ord-old", 1), event("ord-old", 2)],

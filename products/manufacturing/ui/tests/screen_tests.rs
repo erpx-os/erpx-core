@@ -20,7 +20,7 @@ use erpx_manufacturing_product_ui::port::{
     PrepPeriodReceipt, PrepProfileInput, PrepRate, PrepRateInput, PrepRateReceipt, PrepView,
     PrepareInitial, Profile, ProfileAccount, ProfileView, Recommendation, RecommendationPage,
     ReportOrder, Resource, ResourceCommand, ResourceInput, ResourcePage, SaveCalendar, Scenario,
-    ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
+    ScenarioComparison, ScenarioPage, Spec, SpecLine, SpecOp, SpecPage,
 };
 use erpx_manufacturing_product_ui::screens::{
     Pick, POSTING_ROLES, PREP_CATEGORIES, PREP_CONTROLS, PrepDone, PrepIntent, ScenarioRecord,
@@ -50,6 +50,7 @@ use erpx_manufacturing_product_ui::screens::{
     proposed_count, qty, qty_text_ok, reason_ok, rec_review_actions, rec_review_note,
     HOLD_BLOCKED_TEXT, HoldDecision, ambiguous, hold_decision, reserve_expiry, resource_access_ok,
     resource_create_receipt_ok, resource_note, resource_rows,
+    comparison_choices, comparison_pick_ok, comparison_text,
     resource_update_receipt_ok, retryable, review_access_ok, review_actions, scenario_cancel_note,
     scenario_detail_denied, scenario_record_denied, scenario_record_matches,
     scenario_record_section, scenario_rows, scenario_totals, selection_draft, spec_detail_denied,
@@ -544,6 +545,7 @@ impl Mock {
                 reason: "approved recommendation".to_owned(),
                 status: "planned".to_owned(),
                 created_at: 100,
+            detail: Default::default(),
             }],
             posting: posting_sample(),
             prep: prep_sample(),
@@ -2191,8 +2193,9 @@ fn draft_spec_validates_and_builds_command() {
 
 #[test]
 fn draft_calculate_validates_dates_quantities_and_capacity() {
-    let good = draft_calculate("wh1", "spec1", 3, "25.5", "2026-09-01", "2026-08-01", "480")
+    let good = draft_calculate("wh1", "spec1", 3, "25.5", "2026-09-01", "2026-08-01", "480", "")
         .expect("valid calculate draft");
+    assert_eq!(good.comparison_scenario_id, None);
     assert_eq!(good.warehouse_id, "wh1");
     assert_eq!(good.specification_id, "spec1");
     assert_eq!(good.specification_version, 3);
@@ -2200,7 +2203,7 @@ fn draft_calculate_validates_dates_quantities_and_capacity() {
     assert_eq!(good.due_date, "2026-09-01");
     assert_eq!(good.start_date.as_deref(), Some("2026-08-01"));
     assert_eq!(good.capacity_minutes, 480);
-    let minimal = draft_calculate("wh1", "spec1", 1, "1", "2024-02-29", "", "")
+    let minimal = draft_calculate("wh1", "spec1", 1, "1", "2024-02-29", "", "", "")
         .expect("leap day and empty optionals must pass");
     assert_eq!(minimal.capacity_minutes, 0);
     assert_eq!(minimal.start_date, None);
@@ -2227,7 +2230,7 @@ fn draft_calculate_validates_dates_quantities_and_capacity() {
     for case in bad {
         assert!(
             draft_calculate(
-                case.0, case.1, case.2, case.3, case.4, case.5, case.6,
+                case.0, case.1, case.2, case.3, case.4, case.5, case.6, "",
             )
             .is_err(),
             "calculate draft must fail for {case:?}"
@@ -2253,7 +2256,7 @@ fn qty_text_rejects_trailing_dot_quantities() {
     )
     .is_err());
     assert!(
-        draft_calculate("wh1", "spec1", 3, "25.", "2026-09-01", "", "").is_err()
+        draft_calculate("wh1", "spec1", 3, "25.", "2026-09-01", "", "", "").is_err()
     );
 }
 
@@ -2375,6 +2378,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
                 reason: "ready".to_owned(),
                 status: "reserved".to_owned(),
                 created_at: 20,
+            detail: Default::default(),
             },
             OrderEvent {
                 id: "e1".to_owned(),
@@ -2385,6 +2389,7 @@ fn totals_and_order_event_helpers_use_loaded_rows() {
                 reason: "planned".to_owned(),
                 status: "planned".to_owned(),
                 created_at: 10,
+            detail: Default::default(),
             },
         ],
         access: Access::none(),
@@ -2455,6 +2460,7 @@ fn http_create_and_calculate_post_real_commands() {
         due_date: "2026-09-01".to_owned(),
         start_date: Some("2026-08-01".to_owned()),
         capacity_minutes: 480,
+        comparison_scenario_id: None,
     };
     let done = run(port.calculate_scenario(&calc, "key-calc-00001")).expect("calculate");
     assert_eq!(done.id, "plan-key-calc-00001");
@@ -3750,6 +3756,7 @@ fn order_page(status: &str, access: Access) -> OrderEventPage {
             reason: "output ready".to_owned(),
             status: status.to_owned(),
             created_at: 42,
+        detail: Default::default(),
         }],
         access,
     }
@@ -3801,6 +3808,7 @@ fn order_actions_for_gates_page_by_current_status_and_role() {
         reason: "defect found".to_owned(),
         status: "qc_failed".to_owned(),
         created_at: 43,
+    detail: Default::default(),
     });
     assert_eq!(order_actions_for(&multi), vec!["rework", "scrap"]);
     let empty = OrderEventPage {
@@ -3978,6 +3986,7 @@ fn calc_draft() -> CalculateScenario {
         due_date: "2026-09-01".to_owned(),
         start_date: Some("2026-08-01".to_owned()),
         capacity_minutes: 480,
+        comparison_scenario_id: None,
     }
 }
 
@@ -4214,6 +4223,111 @@ fn http_calculate_scenario_write_paths() {
         ManufacturingError::Invalid("capacity minutes must be zero or more".to_owned())
     );
     assert!(rec.calls().is_empty());
+}
+
+#[test]
+fn comparison_draft_choices_and_wire_are_scoped() {
+    let with = draft_calculate("wh1", "spec1", 3, "25.5", "2026-09-01", "", "480", "scn1")
+        .expect("valid comparison draft");
+    assert_eq!(with.comparison_scenario_id.as_deref(), Some("scn1"));
+    assert!(
+        draft_calculate("wh1", "spec1", 3, "25.5", "2026-09-01", "", "480", "scn 1").is_err(),
+        "comparison id with whitespace must fail"
+    );
+    let scenario = |id: &str, specification_id: &str| Scenario {
+        id: id.to_owned(),
+        specification_id: specification_id.to_owned(),
+        specification_version: 3,
+        demand_quantity_milli: 25_000,
+        due_date: "2026-09-01".to_owned(),
+        capacity_minutes: 480,
+        state: "calculated".to_owned(),
+        version: 2,
+        shortage_count: 1,
+    };
+    let page = ScenarioPage {
+        items: vec![scenario("scn1", "spec1"), scenario("scn2", "spec2")],
+        access: Access::none(),
+    };
+    let choices: Vec<&str> = comparison_choices(&page, "spec1")
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect();
+    assert_eq!(choices, vec!["scn1"]);
+    assert!(comparison_choices(&page, "").is_empty());
+    assert!(comparison_pick_ok(&page, "spec1", ""));
+    assert!(comparison_pick_ok(&page, "spec1", "scn1"));
+    assert!(!comparison_pick_ok(&page, "spec1", "scn2"));
+    assert!(!comparison_pick_ok(&page, "spec1", "gone"));
+    let mut calc = calc_draft();
+    calc.comparison_scenario_id = Some("scn1".to_owned());
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"plan-key-calc-2001","recommendationId":"plan-recommendation-key-calc-2001","status":"calculated","version":1,"feasibleDate":"2026-08-25","requiredMinutes":330,"shortages":[],"context":{"comparisonScenarioId":"scn1","comparison":{"scenarioId":"scn1","sourceVersion":2,"shortageDeltaMilli":-1500,"requiredMinutesDelta":30,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-25"}}},"context":{}}"#,
+    );
+    let done = run(port.calculate_scenario(&calc, "key-calc-2001")).expect("calculate with comparison");
+    assert!(rec.calls()[0]
+        .0
+        .contains(r#""comparisonScenarioId":"scn1""#));
+    let comparison = done.comparison.expect("persisted comparison");
+    assert_eq!(
+        comparison_text(&comparison),
+        "Compared with scn1 · v2: shortage change -1.500 · required-minutes change +30 · feasible 2026-08-20 to 2026-08-25."
+    );
+    let compared = ScenarioComparison {
+        scenario_id: "scn1".to_owned(),
+        source_version: 2,
+        shortage_delta_milli: -1500,
+        required_minutes_delta: 30,
+        feasible_date: "2026-08-20".to_owned(),
+        current_feasible_date: "2026-08-25".to_owned(),
+    };
+    assert_eq!(comparison, compared);
+    let (port, rec) = ok_port(
+        r#"{"data":{"id":"plan-key-calc-2002","recommendationId":"plan-recommendation-key-calc-2002","status":"calculated","version":1,"feasibleDate":"2026-08-20","requiredMinutes":300,"shortages":[]},"context":{}}"#,
+    );
+    let done =
+        run(port.calculate_scenario(&calc_draft(), "key-calc-2002")).expect("calculate without comparison");
+    assert!(!rec.calls()[0].0.contains("comparisonScenarioId"));
+    assert_eq!(done.comparison, None);
+}
+
+#[test]
+fn calculate_comparison_reply_must_match_request_exactly() {
+    let reply = |key: &str, context: &str| {
+        format!(
+            r#"{{"data":{{"id":"plan-{key}","recommendationId":"plan-recommendation-{key}","status":"calculated","version":1,"feasibleDate":"2026-08-25","requiredMinutes":330,"shortages":[],"context":{context}}},"context":{{}}}}"#
+        )
+    };
+    let comparison = |id: &str| {
+        format!(
+            r#"{{"scenarioId":"{id}","sourceVersion":2,"shortageDeltaMilli":-1500,"requiredMinutesDelta":30,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-25"}}"#
+        )
+    };
+    let mut requested = calc_draft();
+    requested.comparison_scenario_id = Some("scn1".to_owned());
+    let (port, _) = ok_port(&reply("key-calc-2003", "{}"));
+    assert!(matches!(
+        run(port.calculate_scenario(&requested, "key-calc-2003")),
+        Err(ManufacturingError::Unavailable(_))
+    ));
+    let scn1 = comparison("scn1");
+    let (port, _) = ok_port(&reply(
+        "key-calc-2004",
+        &format!(r#"{{"comparisonScenarioId":"scn1","comparison":{scn1}}}"#),
+    ));
+    assert!(matches!(
+        run(port.calculate_scenario(&calc_draft(), "key-calc-2004")),
+        Err(ManufacturingError::Unavailable(_))
+    ));
+    let scn9 = comparison("scn9");
+    let (port, _) = ok_port(&reply(
+        "key-calc-2005",
+        &format!(r#"{{"comparisonScenarioId":"scn9","comparison":{scn9}}}"#),
+    ));
+    assert!(matches!(
+        run(port.calculate_scenario(&requested, "key-calc-2005")),
+        Err(ManufacturingError::Unavailable(_))
+    ));
 }
 
 #[test]

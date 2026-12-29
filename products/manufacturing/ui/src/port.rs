@@ -316,9 +316,20 @@ pub struct ScenarioShortage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScenarioComparison {
+    pub scenario_id: String,
+    pub source_version: i64,
+    pub shortage_delta_milli: i64,
+    pub required_minutes_delta: i64,
+    pub feasible_date: String,
+    pub current_feasible_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScenarioDetail {
     pub scenario_id: String,
     pub shortages: Vec<ScenarioShortage>,
+    pub comparison: Option<ScenarioComparison>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -369,6 +380,7 @@ pub struct CalculateScenario {
     pub due_date: String,
     pub start_date: Option<String>,
     pub capacity_minutes: i64,
+    pub comparison_scenario_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -380,6 +392,7 @@ pub struct CalculateCommand {
     pub feasible_date: String,
     pub required_minutes: i64,
     pub shortage_count: usize,
+    pub comparison: Option<ScenarioComparison>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -476,6 +489,16 @@ pub struct RecommendationCommand {
     pub order_id: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EventDetail {
+    pub labor_minutes: Option<i64>,
+    pub machine_minutes: Option<i64>,
+    pub output_quantity: Option<String>,
+    pub scrap_quantity: Option<String>,
+    pub labor_cost: Option<String>,
+    pub overhead_cost: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderEvent {
     pub id: String,
@@ -486,6 +509,7 @@ pub struct OrderEvent {
     pub reason: String,
     pub status: String,
     pub created_at: i64,
+    pub detail: EventDetail,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2365,6 +2389,87 @@ fn scenario_shortage_of(row: &Value) -> Option<ScenarioShortage> {
     })
 }
 
+fn comparison_of(
+    context: Option<&Value>,
+    stored: bool,
+) -> Result<Option<ScenarioComparison>, ManufacturingError> {
+    let malformed = || {
+        ManufacturingError::Unavailable("malformed planning scenario comparison".to_owned())
+    };
+    let Some(context) = context.filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    if !context.is_object() {
+        return Err(malformed());
+    }
+    let linked = context
+        .get("comparisonScenarioId")
+        .filter(|value| !value.is_null());
+    let raw = context.get("comparison").filter(|value| !value.is_null());
+    match (linked, raw) {
+        (None, None) => Ok(None),
+        (Some(_), None) => Err(malformed()),
+        (None, Some(_)) if !stored => Err(malformed()),
+        (linked, Some(raw)) => {
+            let linked_id = match linked {
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .filter(|id| clean_alloc_id(id))
+                        .ok_or_else(malformed)?,
+                ),
+                None => None,
+            };
+            let scenario_id = text_req(raw, &["scenarioId", "scenario_id"])
+                .filter(|id| clean_alloc_id(id))
+                .ok_or_else(malformed)?;
+            let source_version = num_req(raw, &["sourceVersion", "source_version"])
+                .filter(|version| (1..=9_007_199_254_740_991).contains(version))
+                .ok_or_else(malformed)?;
+            let delta_of = |keys: &[&str]| -> Result<i64, ManufacturingError> {
+                if keys.iter().any(|key| raw.get(*key).is_some()) {
+                    num_req(raw, keys)
+                        .filter(|delta| {
+                            (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(delta)
+                        })
+                        .ok_or_else(malformed)
+                } else {
+                    Err(malformed())
+                }
+            };
+            let date_of = |keys: &[&str]| -> Result<String, ManufacturingError> {
+                if keys.iter().any(|key| raw.get(*key).is_some()) {
+                    text_req(raw, keys)
+                        .filter(|date| valid_entry_date(date))
+                        .ok_or_else(malformed)
+                } else {
+                    Err(malformed())
+                }
+            };
+            let shortage_delta_milli =
+                delta_of(&["shortageDeltaMilli", "shortage_delta_milli"])?;
+            let required_minutes_delta =
+                delta_of(&["requiredMinutesDelta", "required_minutes_delta"])?;
+            let feasible_date = date_of(&["feasibleDate", "feasible_date"])?;
+            let current_feasible_date =
+                date_of(&["currentFeasibleDate", "current_feasible_date"])?;
+            if let Some(id) = linked_id {
+                if scenario_id != id {
+                    return Err(malformed());
+                }
+            }
+            Ok(Some(ScenarioComparison {
+                scenario_id,
+                source_version,
+                shortage_delta_milli,
+                required_minutes_delta,
+                feasible_date,
+                current_feasible_date,
+            }))
+        }
+    }
+}
+
 fn scenario_detail_of(
     row: &Value,
     scenario_id: &str,
@@ -2382,6 +2487,7 @@ fn scenario_detail_of(
     Ok(ScenarioDetail {
         scenario_id: scenario_id.to_owned(),
         shortages,
+        comparison: comparison_of(row.get("context"), true)?,
     })
 }
 
@@ -2554,6 +2660,7 @@ fn calculate_of(body: &str) -> Result<CalculateCommand, ManufacturingError> {
             .and_then(Value::as_array)
             .map(Vec::len)
             .ok_or_else(malformed)?,
+        comparison: comparison_of(data.get("context"), false)?,
     })
 }
 
@@ -2741,6 +2848,43 @@ fn resource_body(input: &ResourceInput) -> Value {
     })
 }
 
+fn event_detail_of(row: &Value) -> Option<EventDetail> {
+    let raw = match row.get("details_json") {
+        None => return Some(EventDetail::default()),
+        Some(value) => value.as_str()?,
+    };
+    let parsed: Value = serde_json::from_str(raw).ok()?;
+    if !parsed.is_object() {
+        return None;
+    }
+    let minutes = |name: &str| -> Option<Option<i64>> {
+        match parsed.get(name) {
+            None => Some(None),
+            Some(value) => value
+                .as_i64()
+                .filter(|minutes| (0..=1_000_000).contains(minutes))
+                .map(Some),
+        }
+    };
+    let decimal = |name: &str, places: usize| -> Option<Option<String>> {
+        match parsed.get(name) {
+            None => Some(None),
+            Some(value) => value
+                .as_str()
+                .filter(|text| decimal_ok(text, places, true))
+                .map(|text| Some(text.trim().to_owned())),
+        }
+    };
+    Some(EventDetail {
+        labor_minutes: minutes("laborMinutes")?,
+        machine_minutes: minutes("machineMinutes")?,
+        output_quantity: decimal("outputQuantity", 3)?,
+        scrap_quantity: decimal("scrapQuantity", 3)?,
+        labor_cost: decimal("laborCost", 2)?,
+        overhead_cost: decimal("overheadCost", 2)?,
+    })
+}
+
 fn order_event_of(row: &Value) -> Option<OrderEvent> {
     let event = OrderEvent {
         id: row.get("id")?.as_str()?.to_owned(),
@@ -2751,6 +2895,7 @@ fn order_event_of(row: &Value) -> Option<OrderEvent> {
         reason: row.get("reason")?.as_str()?.to_owned(),
         status: row.get("status")?.as_str()?.to_owned(),
         created_at: row.get("created_at")?.as_i64()?,
+        detail: event_detail_of(row)?,
     };
     let action_ok = matches!(
         event.action.as_str(),
@@ -5133,6 +5278,15 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
                     "capacity minutes must be zero or more".to_owned(),
                 ));
             }
+            let comparison_id = match &input.comparison_scenario_id {
+                Some(id) if clean_alloc_id(id) => Some(id.trim().to_owned()),
+                Some(_) => {
+                    return Err(ManufacturingError::Invalid(
+                        "comparison scenario id is invalid".to_owned(),
+                    ));
+                }
+                None => None,
+            };
             let mut body = serde_json::json!({
                 "warehouseId": input.warehouse_id,
                 "specificationId": input.specification_id,
@@ -5144,12 +5298,25 @@ impl<T: Transport + Send + Sync> ManufacturingPort for HttpManufacturingPort<T> 
             if let Some(start) = &input.start_date {
                 body["startDate"] = Value::String(start.clone());
             }
+            if let Some(id) = &comparison_id {
+                body["comparisonScenarioId"] = Value::String(id.clone());
+            }
             let reply = self.post("/planning/scenarios", key, &body)?;
             let done = calculate_of(&reply.body)?;
             if done.id != format!("plan-{key}")
                 || done.recommendation_id != format!("plan-recommendation-{key}")
                 || done.status != "calculated"
                 || done.version != 1
+            {
+                return Err(ManufacturingError::Unavailable(
+                    "planning command result does not match the submitted change".to_owned(),
+                ));
+            }
+            if comparison_id.as_deref()
+                != done
+                    .comparison
+                    .as_ref()
+                    .map(|comparison| comparison.scenario_id.as_str())
             {
                 return Err(ManufacturingError::Unavailable(
                     "planning command result does not match the submitted change".to_owned(),
@@ -8369,6 +8536,25 @@ mod tests {
     }
 
     #[test]
+    fn list_order_events_parses_labor_and_output_detail() {
+        let complete = "{\"id\":\"evt2\",\"order_id\":\"ord1\",\"version\":2,\"action\":\"complete-operation\",\"actor_id\":\"usr1\",\"reason\":\"operation done\",\"status\":\"in_progress\",\"created_at\":20,\"details_json\":\"{\\\"operationId\\\":\\\"op1\\\",\\\"laborMinutes\\\":45,\\\"machineMinutes\\\":30}\"}";
+        let report = "{\"id\":\"evt3\",\"order_id\":\"ord1\",\"version\":3,\"action\":\"report\",\"actor_id\":\"usr1\",\"reason\":\"output done\",\"status\":\"awaiting_qc\",\"created_at\":30,\"details_json\":\"{\\\"outputQuantity\\\":\\\"12.5\\\",\\\"scrapQuantity\\\":\\\"0.5\\\",\\\"laborCost\\\":\\\"30.00\\\",\\\"overheadCost\\\":\\\"5.25\\\"}\"}";
+        let body = format!("{{\"data\":[{complete},{report}]}}");
+        let page = run(port(&body).list_order_events("ord1")).expect("labor events");
+        assert_eq!(page.items[0].detail.labor_minutes, Some(45));
+        assert_eq!(page.items[0].detail.machine_minutes, Some(30));
+        assert_eq!(page.items[1].detail.output_quantity.as_deref(), Some("12.5"));
+        assert_eq!(page.items[1].detail.labor_cost.as_deref(), Some("30.00"));
+        assert_eq!(page.items[1].detail.overhead_cost.as_deref(), Some("5.25"));
+        let bad = "{\"id\":\"evt4\",\"order_id\":\"ord1\",\"version\":4,\"action\":\"complete-operation\",\"actor_id\":\"usr1\",\"reason\":\"operation done\",\"status\":\"in_progress\",\"created_at\":40,\"details_json\":\"{\\\"laborMinutes\\\":1000001,\\\"machineMinutes\\\":0}\"}";
+        let bad_body = format!("{{\"data\":[{bad}]}}");
+        assert!(matches!(
+            run(port(&bad_body).list_order_events("ord1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
     fn get_order_rejects_foreign_detail_and_surfaces_denied_detail() {
         let foreign = format!("{{\"data\":{}}}", order_row("ord2"));
         assert!(matches!(
@@ -9044,6 +9230,7 @@ mod tests {
             due_date: "2026-01-01".to_owned(),
             start_date: None,
             capacity_minutes: 480,
+            comparison_scenario_id: None,
         };
         let body = r#"{"data":{"id":"plan-key-calc-5001","recommendationId":"plan-recommendation-key-calc-5001","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":60,"shortages":[]},"context":{}}"#;
         let done = run(port(body).calculate_scenario(&input, "key-calc-5001")).expect("scoped calculate");
@@ -9069,6 +9256,189 @@ mod tests {
                 .expect_err("stale calculate reply"),
             pin_error
         );
+    }
+
+    #[test]
+    fn calculate_with_comparison_parses_persisted_delta() {
+        let base_input = CalculateScenario {
+            warehouse_id: "wh1".to_owned(),
+            specification_id: "spec1".to_owned(),
+            specification_version: 2,
+            demand_quantity: "10".to_owned(),
+            due_date: "2026-01-01".to_owned(),
+            start_date: None,
+            capacity_minutes: 480,
+            comparison_scenario_id: Some("scn0".to_owned()),
+        };
+        let reply = r#"{"data":{"id":"plan-key-calc-6001","recommendationId":"plan-recommendation-key-calc-6001","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":90,"shortages":[],"context":{"comparisonScenarioId":"scn0","comparison":{"scenarioId":"scn0","sourceVersion":2,"shortageDeltaMilli":-1500,"requiredMinutesDelta":30,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-25"}}},"context":{}}"#;
+        let transport = Scripted::new(vec![Ok(TransportResponse {
+            status: 200,
+            body: reply.to_owned(),
+        })]);
+        let client = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            transport,
+        );
+        let done = run(client.calculate_scenario(&base_input, "key-calc-6001"))
+            .expect("calculate with comparison");
+        let comparison = done.comparison.expect("persisted comparison");
+        assert_eq!(comparison.scenario_id, "scn0");
+        assert_eq!(comparison.source_version, 2);
+        assert_eq!(comparison.shortage_delta_milli, -1500);
+        assert_eq!(comparison.required_minutes_delta, 30);
+        assert_eq!(comparison.feasible_date, "2026-08-20");
+        assert_eq!(comparison.current_feasible_date, "2026-08-25");
+    }
+
+    #[test]
+    fn calculate_without_comparison_omits_id_and_blank_id_fails() {
+        let reply = r#"{"data":{"id":"plan-key-calc-6002","recommendationId":"plan-recommendation-key-calc-6002","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":60,"shortages":[]},"context":{}}"#;
+        let transport = Scripted::new(vec![Ok(TransportResponse {
+            status: 200,
+            body: reply.to_owned(),
+        })]);
+        let client = HttpManufacturingPort::new(
+            "https://acme.example.test",
+            "acme",
+            Vec::new(),
+            transport,
+        );
+        let input = CalculateScenario {
+            warehouse_id: "wh1".to_owned(),
+            specification_id: "spec1".to_owned(),
+            specification_version: 2,
+            demand_quantity: "10".to_owned(),
+            due_date: "2026-01-01".to_owned(),
+            start_date: None,
+            capacity_minutes: 480,
+            comparison_scenario_id: None,
+        };
+        let done = run(client.calculate_scenario(&input, "key-calc-6002"))
+            .expect("calculate without comparison");
+        assert_eq!(done.comparison, None);
+        let blank = CalculateScenario {
+            comparison_scenario_id: Some("  ".to_owned()),
+            ..input.clone()
+        };
+        assert!(matches!(
+            run(client.calculate_scenario(&blank, "key-calc-6003")),
+            Err(ManufacturingError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn calculate_comparison_must_match_requested_exactly() {
+        let input = |comparison_scenario_id: Option<String>| CalculateScenario {
+            warehouse_id: "wh1".to_owned(),
+            specification_id: "spec1".to_owned(),
+            specification_version: 2,
+            demand_quantity: "10".to_owned(),
+            due_date: "2026-01-01".to_owned(),
+            start_date: None,
+            capacity_minutes: 480,
+            comparison_scenario_id,
+        };
+        let reply = |key: &str, context: &str| {
+            format!(
+                r#"{{"data":{{"id":"plan-{key}","recommendationId":"plan-recommendation-{key}","status":"calculated","version":1,"feasibleDate":"2026-01-02","requiredMinutes":90,"shortages":[],"context":{context}}},"context":{{}}}}"#
+            )
+        };
+        let comparison = |id: &str| {
+            format!(
+                r#"{{"scenarioId":"{id}","sourceVersion":2,"shortageDeltaMilli":0,"requiredMinutesDelta":0,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-25"}}"#
+            )
+        };
+        let scn0 = comparison("scn0");
+        let missing = reply("key-calc-7001", "{}");
+        assert!(matches!(
+            run(port(&missing).calculate_scenario(
+                &input(Some("scn0".to_owned())),
+                "key-calc-7001"
+            )),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let unrequested = reply(
+            "key-calc-7002",
+            &format!(r#"{{"comparisonScenarioId":"scn0","comparison":{scn0}}}"#),
+        );
+        assert!(matches!(
+            run(port(&unrequested).calculate_scenario(&input(None), "key-calc-7002")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let scn9 = comparison("scn9");
+        let mismatched = reply(
+            "key-calc-7003",
+            &format!(r#"{{"comparisonScenarioId":"scn9","comparison":{scn9}}}"#),
+        );
+        assert!(matches!(
+            run(port(&mismatched).calculate_scenario(
+                &input(Some("scn0".to_owned())),
+                "key-calc-7003"
+            )),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let legacy_only = reply("key-calc-7004", &format!(r#"{{"comparison":{scn0}}}"#));
+        assert!(matches!(
+            run(port(&legacy_only).calculate_scenario(
+                &input(Some("scn0".to_owned())),
+                "key-calc-7004"
+            )),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn scenario_detail_parses_persisted_comparison_and_rejects_mismatch() {
+        let row = |context: &str| {
+            format!(
+                "{{\"data\":{{\"scenarios\":[{{\"id\":\"scn1\",\"specification_id\":\"spec1\",\"specification_version\":3,\"demand_quantity_milli\":25000,\"due_date\":\"2026-09-01\",\"capacity_minutes\":480,\"status\":\"calculated\",\"version\":2,\"shortages\":[],\"context\":{context}}}]}}}}"
+            )
+        };
+        let good = row(r#"{"comparisonScenarioId":"scn0","comparison":{"scenarioId":"scn0","sourceVersion":4,"shortageDeltaMilli":500,"requiredMinutesDelta":-20,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-22"}}"#);
+        let got = run(port(&good).scenario_detail("scn1")).expect("detail with comparison");
+        let comparison = got.comparison.expect("persisted comparison");
+        assert_eq!(comparison.scenario_id, "scn0");
+        assert_eq!(comparison.source_version, 4);
+        assert_eq!(comparison.shortage_delta_milli, 500);
+        assert_eq!(comparison.required_minutes_delta, -20);
+        let plain = row("{}");
+        assert_eq!(
+            run(port(&plain).scenario_detail("scn1"))
+                .expect("detail without comparison")
+                .comparison,
+            None
+        );
+        let mismatch = row(r#"{"comparisonScenarioId":"scn9","comparison":{"scenarioId":"scn0","sourceVersion":4,"shortageDeltaMilli":500,"requiredMinutesDelta":-20,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-22"}}"#);
+        assert!(matches!(
+            run(port(&mismatch).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let orphan = row(r#"{"comparisonScenarioId":"scn0"}"#);
+        assert!(matches!(
+            run(port(&orphan).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let legacy = row(r#"{"comparison":{"scenarioId":"scn0","sourceVersion":4,"shortageDeltaMilli":500,"requiredMinutesDelta":-20,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-22"}}"#);
+        let got = run(port(&legacy).scenario_detail("scn1")).expect("detail with legacy comparison");
+        let comparison = got.comparison.expect("legacy comparison");
+        assert_eq!(comparison.scenario_id, "scn0");
+        assert_eq!(comparison.source_version, 4);
+        assert_eq!(comparison.shortage_delta_milli, 500);
+        assert_eq!(comparison.required_minutes_delta, -20);
+        assert_eq!(comparison.feasible_date, "2026-08-20");
+        assert_eq!(comparison.current_feasible_date, "2026-08-22");
+        let legacy_id_version = row(r#"{"comparison":{"scenarioId":"scn0","sourceVersion":4}}"#);
+        assert!(matches!(
+            run(port(&legacy_id_version).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
+        let legacy_bad_version = row(r#"{"comparison":{"scenarioId":"scn0","sourceVersion":0,"shortageDeltaMilli":500,"requiredMinutesDelta":-20,"feasibleDate":"2026-08-20","currentFeasibleDate":"2026-08-22"}}"#);
+        assert!(matches!(
+            run(port(&legacy_bad_version).scenario_detail("scn1")),
+            Err(ManufacturingError::Unavailable(_))
+        ));
     }
 
     #[test]
