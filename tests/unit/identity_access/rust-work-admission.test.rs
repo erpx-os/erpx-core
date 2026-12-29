@@ -160,3 +160,63 @@ fn route_permission_alternatives_preserve_exact_and_empty_denial() {
     assert!(!WorkPermissionRequirement::from("records.read").is_satisfied_by(&support));
     assert!(WorkPermissionRequirement::from("records.read").is_satisfied_by(&records));
 }
+
+#[test]
+fn sales_manager_customer_authority_needs_explicit_assignment() {
+    let catalog = work_module_catalog().unwrap();
+    let granted: Vec<&str> = catalog
+        .definitions()
+        .iter()
+        .filter(|d| d.modules.iter().any(|m| m == "customer_authority"))
+        .map(|d| d.id.as_str())
+        .collect();
+    assert_eq!(granted, ["sales_manager"]);
+    assert_eq!(
+        catalog.effective_modules(
+            "sales_manager",
+            &[
+                "sales".to_owned(),
+                "customer_authority".to_owned(),
+                "finance".to_owned()
+            ],
+            &[],
+            false,
+        ),
+        ["sales", "customer_authority"]
+    );
+    assert!(!catalog
+        .effective_modules(
+            "sales_manager",
+            &["sales".to_owned()],
+            &["module.customer_authority.read".to_owned()],
+            false,
+        )
+        .iter()
+        .any(|m| m == "customer_authority"));
+    assert!(!catalog
+        .effective_modules(
+            "sales_manager",
+            &[],
+            &["customer_authority.read".to_owned()],
+            false,
+        )
+        .iter()
+        .any(|m| m == "customer_authority"));
+    assert!(!catalog
+        .effective_modules(
+            "sales_operator",
+            &["customer_authority".to_owned()],
+            &[],
+            false,
+        )
+        .iter()
+        .any(|m| m == "customer_authority"));
+    assert!(catalog
+        .effective_modules(
+            "sales_manager",
+            &["customer_authority".to_owned()],
+            &[],
+            true,
+        )
+        .is_empty());
+}

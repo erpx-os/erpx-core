@@ -110,6 +110,7 @@ export const businessRoles = {
     "sales",
     "crm",
     "customer_360",
+    "customer_authority",
     "inventory",
     "support",
     "marketing"
