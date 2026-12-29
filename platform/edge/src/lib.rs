@@ -301,6 +301,9 @@ pub fn decide(host: &str, method: Method, path: &str, next: Option<&str>) -> Dec
     if native_path(path) != NativePath::Other {
         return Decision::GenericNotFound;
     }
+    if finance_reports_company_noncanonical(holding, path) {
+        return Decision::GenericNotFound;
+    }
     match path {
         "/login" => {
             if method == Method::GET {
@@ -393,6 +396,15 @@ fn redirect(location: &str) -> Response {
     response
 }
 
+fn sso_redirect_response(location: &str) -> UpstreamResponse {
+    let response = redirect(location);
+    UpstreamResponse {
+        status: response.status(),
+        headers: response.headers().clone(),
+        body: axum::body::Body::empty(),
+    }
+}
+
 async fn gate(mut request: Request, downstream: Next) -> Response {
     let method = request.method().clone();
     let path = request.uri().path().to_owned();
@@ -412,6 +424,16 @@ async fn gate(mut request: Request, downstream: Next) -> Response {
             .find(|(key, _)| key == "next")
             .map(|(_, value)| value.into_owned())
     });
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str().to_owned())
+        .unwrap_or_else(|| path.clone());
+    if let Some(location) =
+        finance_reports_company_sso_location(&host, &method, &path_and_query, request.headers())
+    {
+        return redirect(&location);
+    }
     match decide(&host, method.clone(), &path, next_value.as_deref()) {
         Decision::GenericNotFound => not_found(&method),
         Decision::MethodNotAllowed => method_not_allowed(
@@ -1341,6 +1363,28 @@ fn has_product_cookie(headers: &HeaderMap) -> bool {
     found
 }
 
+fn finance_reports_company_sso_location(
+    host: &str,
+    method: &Method,
+    path_and_query: &str,
+    headers: &HeaderMap,
+) -> Option<String> {
+    if !matches!(*method, Method::GET | Method::HEAD) || has_product_cookie(headers) {
+        return None;
+    }
+    let host = exact_host(host)?;
+    let holding = holding_for(&host)?;
+    let path = path_and_query.split('?').next()?;
+    if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
+        return None;
+    }
+    if !finance_reports_company_page_shape(holding, path) {
+        return None;
+    }
+    let next = sanitize_return(Some(path_and_query));
+    Some(sso_start_location(holding, &next))
+}
+
 pub const CATALOG_VERIFY_PATH: &str = "/api/v1/catalog/verify";
 pub const SIGN_OUT_PATH: &str = "/api/auth/sign-out";
 
@@ -1426,6 +1470,32 @@ fn learn_page_shape(holding: &Holding, path: &str) -> bool {
         ] if *slug == holding.slug && !person_id.is_empty() => true,
         _ => false,
     }
+}
+
+fn finance_reports_company_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "holdings", slug, "finance", "reports", "company"] if *slug == holding.slug => {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn finance_reports_company_noncanonical(holding: &Holding, path: &str) -> bool {
+    let canonical = format!("/holdings/{}/finance/reports/company", holding.slug);
+    if path == canonical || !path.contains('%') {
+        return false;
+    }
+    if let Some(decoded_path) = decoded_fully(path) {
+        return decoded_path == canonical || normalized(&decoded_path) == canonical;
+    }
+    let tolerant = decoded_tolerant(path);
+    tolerant == canonical.as_bytes()
+        || normalized(&String::from_utf8_lossy(&tolerant)) == canonical
 }
 
 fn sales_page_slug(segment: &str) -> bool {
@@ -1780,6 +1850,7 @@ fn projects_page_shape(holding: &Holding, path: &str) -> bool {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativePageFamily {
+    Finance,
     Learn,
     Sales,
     Assets,
@@ -1790,6 +1861,9 @@ pub enum NativePageFamily {
 }
 
 fn native_page_family(holding: &Holding, path: &str) -> Option<NativePageFamily> {
+    if finance_reports_company_page_shape(holding, path) {
+        return Some(NativePageFamily::Finance);
+    }
     if learn_page_shape(holding, path) {
         return Some(NativePageFamily::Learn);
     }
@@ -1849,11 +1923,21 @@ pub fn select_route_with_identity(
     let Some(holding) = holding_for(&host) else {
         return Route::Fallback;
     };
+    if finance_reports_company_noncanonical(holding, path) {
+        return Route::Rejected;
+    }
     if activated && public_native_shape(method, holding, path_and_query) {
         return Route::Native;
     }
     if path == CATALOG_VERIFY_PATH {
         return if has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if native_page_family(holding, path) == Some(NativePageFamily::Finance) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
             Route::Native
         } else {
             Route::Fallback
@@ -2290,6 +2374,14 @@ impl Cutover {
                 Some(_) => self.serve_web(request, prefix, false).await,
             },
             WebRoute::Legacy => {
+                if let Some(location) = finance_reports_company_sso_location(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                ) {
+                    return Ok(sso_redirect_response(&location));
+                }
                 let route = select_route_with_identity(
                     host,
                     &request.method,
@@ -2325,6 +2417,14 @@ impl Cutover {
                 }
             },
             WebRoute::Legacy => {
+                if let Some(location) = finance_reports_company_sso_location(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                ) {
+                    return Ok(sso_redirect_response(&location).into());
+                }
                 let route = select_route_with_identity(
                     host,
                     &request.method,
@@ -3952,6 +4052,10 @@ mod tests {
         let holding = &HOLDINGS[0];
         for (path, family) in [
             (
+                "/holdings/acme/finance/reports/company",
+                NativePageFamily::Finance,
+            ),
+            (
                 "/holdings/acme/knowledge/learning/settings/learners",
                 NativePageFamily::Learn,
             ),
@@ -4065,6 +4169,19 @@ mod tests {
             "/holdings/acme/projects-routines/projects/settings/bogus",
             "/holdings/acme/projects-routines/other",
             "/holdings/northstar/projects-routines/projects/p1",
+            "/holdings/acme/finance/reports",
+            "/holdings/acme/finance/reports/group",
+            "/holdings/acme/finance/reports/company/",
+            "/holdings/acme/finance/reports/company/extra",
+            "/holdings/northstar/finance/reports/company",
+            "/holdings/ACME/finance/reports/company",
+            "/holdings/%61cme/finance/reports/company",
+            "/holdings/acme/finance/reports/%63ompany",
+            "/holdings/acme/finance/reports/company%2f..",
+            "/holdings/acme/@record/finance/reports/company",
+            "/holdings/acme/branches/bkk/finance/reports/company",
+            "/holdings/acme/departments/ops/finance/reports/company",
+            "/holdings/acme/finance/reports/company/%2e%2e",
         ] {
             assert_eq!(native_page_family(holding, path), None, "{path}");
         }
@@ -4158,6 +4275,486 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cutover_selects_native_for_finance_reports_company_with_product_cookie() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
+        let path = "/holdings/acme/finance/reports/company";
+        for candidate in [
+            path,
+            "/holdings/acme/finance/reports/company?view=company",
+            "/holdings/acme/finance/reports/company?filter=a&filter=b",
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Native,
+                "{candidate}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                path,
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(
+                select_route_with_identity(holding.host, &method, path, &authed, false),
+                Route::Native,
+                "{method} {path}"
+            );
+        }
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ] {
+            assert_eq!(
+                select_route_with_identity(holding.host, &method, path, &authed, false),
+                Route::Fallback,
+                "{method} {path}"
+            );
+            assert_eq!(
+                select_route_with_identity(
+                    holding.host,
+                    &method,
+                    path,
+                    &cookie_headers(&[]),
+                    false
+                ),
+                Route::Fallback,
+                "{method} {path} unauthed"
+            );
+        }
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, path, &headers), Route::Fallback);
+            assert_eq!(
+                select_route_with_identity(holding.host, &Method::HEAD, path, &headers, false),
+                Route::Fallback
+            );
+        }
+        for (host, candidate) in [
+            (ACCOUNT_HOST, path),
+            (RETIRED_CONSOLE_HOST, path),
+            ("unknown.test", path),
+            (holding.host, "/holdings/acme/finance/reports"),
+            (holding.host, "/holdings/acme/finance/reports/company/"),
+            (holding.host, "/holdings/acme/finance/reports/company/extra"),
+            (
+                holding.host,
+                "/holdings/northstar/finance/reports/company",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/finance/reports/company",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/finance/reports/company/%2e%2e",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/@record/finance/reports/company",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/finance/reports/company",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/departments/ops/finance/reports/company",
+            ),
+        ] {
+            assert_eq!(
+                select_route(host, candidate, &authed),
+                Route::Fallback,
+                "{host} {candidate}"
+            );
+            assert_eq!(
+                select_route_with_identity(host, &Method::GET, candidate, &authed, false),
+                Route::Fallback,
+                "{host} {candidate}"
+            );
+        }
+    }
+
+    #[test]
+    fn finance_reports_company_anonymous_sso_location_requires_exact_valid_request() {
+        let holding = &HOLDINGS[0];
+        let path = "/holdings/acme/finance/reports/company";
+        let expected = "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Freports%2Fcompany";
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(
+                finance_reports_company_sso_location(
+                    holding.host,
+                    &method,
+                    path,
+                    &cookie_headers(&[]),
+                )
+                .as_deref(),
+                Some(expected),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            finance_reports_company_sso_location(
+                "ACME.JESADAKORN.COM:443",
+                &Method::GET,
+                path,
+                &cookie_headers(&["theme=dark"]),
+            )
+            .as_deref(),
+            Some(expected)
+        );
+        assert_eq!(
+            finance_reports_company_sso_location(
+                holding.host,
+                &Method::GET,
+                "/holdings/acme/finance/reports/company?view=company&code=x&state=y&token=z&session_token=s&_rsc=r",
+                &cookie_headers(&[]),
+            )
+            .as_deref(),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Freports%2Fcompany%3Fview%3Dcompany"
+            )
+        );
+        for headers in [
+            cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]),
+            cookie_headers(&["__Host-erpx-product=tok-1"]),
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    finance_reports_company_sso_location(holding.host, &method, path, &headers),
+                    None,
+                    "{method}"
+                );
+            }
+        }
+        for headers in [
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+            cookie_headers(&["__Host-erpx-product=tok-1", "__Host-erpx-product=tok-1"]),
+            cookie_headers(&["__Host-erpx-product-x=tok-1"]),
+        ] {
+            assert_eq!(
+                finance_reports_company_sso_location(
+                    holding.host,
+                    &Method::GET,
+                    path,
+                    &headers
+                )
+                .as_deref(),
+                Some(expected)
+            );
+        }
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert_eq!(
+                finance_reports_company_sso_location(
+                    holding.host,
+                    &method,
+                    path,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "{method}"
+            );
+        }
+        for (host, candidate) in [
+            (ACCOUNT_HOST, path),
+            (RETIRED_CONSOLE_HOST, path),
+            ("unknown.test", path),
+            ("sub.acme.jesadakorn.com", path),
+            ("acme.jesadakorn.com:8443", path),
+            ("acme.jesadakorn.com.", path),
+            (holding.host, "/holdings/acme/finance/reports"),
+            (holding.host, "/holdings/acme/finance/reports/company/"),
+            (holding.host, "/holdings/acme/finance/reports/company/extra"),
+            (holding.host, "/holdings/northstar/finance/reports/company"),
+            (holding.host, "/holdings/ACME/finance/reports/company"),
+            (holding.host, "/holdings/%61cme/finance/reports/company"),
+            (holding.host, "/holdings/acme/finance/reports/%63ompany"),
+            (holding.host, "/holdings/acme/finance/reports/company/%2e%2e"),
+            (holding.host, "/holdings/acme/@record/finance/reports/company"),
+            (holding.host, "/holdings/acme/branches/bkk/finance/reports/company"),
+            (holding.host, "/holdings/acme/departments/ops/finance/reports/company"),
+            (holding.host, "//holdings/acme/finance/reports/company"),
+            (holding.host, "/holdings/acme/finance/reports\\company"),
+        ] {
+            assert_eq!(
+                finance_reports_company_sso_location(
+                    host,
+                    &Method::GET,
+                    candidate,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "{host} {candidate}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cutover_redirects_anonymous_finance_reports_company_to_sso_start() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let (status, headers, body) = call_cutover_headers(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/finance/reports/company?view=company&code=x",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Freports%2Fcompany%3Fview%3Dcompany"
+            )
+        );
+        assert_eq!(body, "");
+        let (status, headers, body) = call_cutover_headers(
+            router.clone(),
+            Method::HEAD,
+            holding.host,
+            "/holdings/acme/finance/reports/company",
+            Some("__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Freports%2Fcompany"
+            )
+        );
+        assert_eq!(body, "");
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/finance/reports/company",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            "/holdings/acme/finance/reports/company",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/northstar/finance/reports/company",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, _) = call_cutover(
+            router,
+            Method::GET,
+            "unknown.test",
+            "/holdings/acme/finance/reports/company",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn cutover_exchange_redirects_anonymous_finance_reports_company_without_gate() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let cutover = Cutover::new(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static(HOLDINGS[0].host));
+        let request = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/holdings/acme/finance/reports/company?view=company"
+                .to_owned(),
+            headers: headers.clone(),
+            body: axum::body::Body::empty(),
+        };
+        let response = cutover.call(request).await.unwrap();
+        assert_eq!(response.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            response.headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Freports%2Fcompany%3Fview%3Dcompany"
+            )
+        );
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        let mut authed = headers;
+        authed.insert(
+            header::COOKIE,
+            HeaderValue::from_static("__Host-erpx-product=tok-1"),
+        );
+        let request = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/holdings/acme/finance/reports/company".to_owned(),
+            headers: authed,
+            body: axum::body::Body::empty(),
+        };
+        let response = cutover.call(request).await.unwrap();
+        assert_eq!(response.status, StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.body, usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(bytes.to_vec()).unwrap(), "native");
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn finance_reports_company_noncanonical_encoded_rejected() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        for candidate in [
+            "/holdings/%61cme/finance/reports/company",
+            "/holdings/acme/finance/reports/%63ompany",
+            "/holdings/acme%2ffinance/reports/company",
+            "/holdings/acme/finance%2Freports%2fcompany",
+            "/holdings/%2561cme/finance/reports/company",
+            "/holdings/acme/finance/reports/x/%2e%2e/company",
+            "/holdings/acme/finance/%2e/reports/company",
+            "/holdings/acme/finance%5creports/company",
+            "/holdings/acme/finance/reports/company%2f",
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Rejected,
+                "{candidate}"
+            );
+            assert_eq!(
+                select_route_with_identity(holding.host, &Method::POST, candidate, &authed, false),
+                Route::Rejected,
+                "POST {candidate}"
+            );
+            assert_eq!(
+                finance_reports_company_sso_location(
+                    holding.host,
+                    &Method::GET,
+                    candidate,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "sso {candidate}"
+            );
+            assert_eq!(
+                decide(holding.host, Method::GET, candidate, None),
+                Decision::GenericNotFound,
+                "decide {candidate}"
+            );
+            assert_eq!(
+                decide(holding.host, Method::POST, candidate, None),
+                Decision::GenericNotFound,
+                "decide POST {candidate}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn finance_reports_company_noncanonical_encoded_cutover_refused() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        for (method, cookie) in [
+            (Method::GET, Some("__Host-erpx-product=tok-1")),
+            (Method::HEAD, Some("__Host-erpx-product=tok-1")),
+            (Method::GET, None),
+            (Method::POST, None),
+        ] {
+            let (status, body) = call_cutover(
+                router.clone(),
+                method.clone(),
+                holding.host,
+                "/holdings/%61cme/finance/reports/company",
+                cookie,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method}");
+            assert_eq!(body, if method == Method::HEAD { "" } else { "Not Found\n" });
+        }
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        let cutover = Cutover::new(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static(HOLDINGS[0].host));
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("__Host-erpx-product=tok-1"),
+        );
+        let request = UpstreamRequest {
+            method: Method::GET,
+            path_and_query: "/holdings/acme/finance/reports/%63ompany".to_owned(),
+            headers,
+            body: axum::body::Body::empty(),
+        };
+        let response = cutover.call(request).await.unwrap();
+        assert_eq!(response.status, StatusCode::NOT_FOUND);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+    }
+
     struct Marked {
         body: &'static str,
         calls: Arc<AtomicUsize>,
@@ -4200,6 +4797,30 @@ mod tests {
             .await
             .unwrap();
         (status, String::from_utf8(bytes.to_vec()).unwrap())
+    }
+
+    async fn call_cutover_headers(
+        router: Router,
+        method: Method,
+        host: &str,
+        uri: &str,
+        cookie: Option<&str>,
+    ) -> (StatusCode, HeaderMap, String) {
+        let mut builder = HttpRequest::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::HOST, host);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        let request = builder.body(axum::body::Body::empty()).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let headers = response.headers().clone();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, headers, String::from_utf8(bytes.to_vec()).unwrap())
     }
 
     #[tokio::test]
