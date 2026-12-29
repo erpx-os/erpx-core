@@ -5243,6 +5243,11 @@ fn local_web_bundle_router(
     ));
     let finance_receipt = Router::new()
         .route(
+            "/holdings/{slug}/finance/documents/sales/receipts",
+            axum::routing::get(local_web_bundle_finance_receipt_list_file)
+                .head(local_web_bundle_finance_receipt_list_file),
+        )
+        .route(
             "/holdings/{slug}/finance/documents/sales/receipts/{id}",
             axum::routing::get(local_web_bundle_finance_receipt_file)
                 .head(local_web_bundle_finance_receipt_file),
@@ -5454,6 +5459,16 @@ fn local_web_bundle_finance_receipt_id(id: &str) -> bool {
         && id.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
         })
+}
+
+async fn local_web_bundle_finance_receipt_list_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path(slug): axum::extract::Path<String>,
+) -> Response {
+    let valid = !uri.path().contains('%');
+    local_web_bundle_page_serve(&state, &headers, &slug, None, None, valid).await
 }
 
 async fn local_web_bundle_finance_receipt_file(
@@ -49195,8 +49210,12 @@ mod local_web_bundle_tests {
         assert!(!local_web_bundle_finance_receipt_id("café"));
         assert!(!local_web_bundle_finance_receipt_id(&"x".repeat(129)));
         let record = "/holdings/acme/finance/documents/sales/receipts/receipt:2026.01_1-9";
+        let list = "/holdings/acme/finance/documents/sales/receipts";
         for uri in [
             record,
+            list,
+            "/holdings/acme/finance/documents/sales/receipts?x=1",
+            "/holdings/northstar/finance/documents/sales/receipts",
             "/holdings/acme/finance/documents/sales/receipts/r1?x=1",
             "/holdings/northstar/finance/documents/sales/receipts/r1",
         ] {
@@ -49219,6 +49238,37 @@ mod local_web_bundle_tests {
             (record.to_owned(), vec!["northstar.jesadakorn.com"]),
             (record.to_owned(), vec!["unknown.example.test"]),
             (record.to_owned(), vec!["ACME.jesadakorn.com"]),
+            (list.to_owned(), vec![]),
+            (list.to_owned(), vec!["northstar.jesadakorn.com"]),
+            (list.to_owned(), vec!["unknown.example.test"]),
+            (
+                "/holdings/other/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/Acme/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/finance/documents/sales/receipts/".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/@record/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/departments/main/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/%61cme/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
             (
                 "/holdings/other/finance/documents/sales/receipts/r1".to_owned(),
                 vec!["acme.jesadakorn.com"],
@@ -49268,6 +49318,8 @@ mod local_web_bundle_tests {
         let (status, _, _) =
             get_with_hosts(&unscoped, record, &["acme.jesadakorn.com"]).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = get_with_hosts(&unscoped, list, &["acme.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
         let response = router
             .clone()
             .oneshot(
@@ -49282,10 +49334,36 @@ mod local_web_bundle_tests {
             .unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let response = router
+            .clone()
             .oneshot(
                 axum::http::Request::builder()
                     .method("POST")
                     .uri(record)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("HEAD")
+                    .uri(list)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(list)
                     .header("host", "acme.jesadakorn.com")
                     .body(axum::body::Body::empty())
                     .unwrap(),
