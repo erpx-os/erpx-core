@@ -807,6 +807,7 @@ pub(crate) fn invitation_receipt_of(data: &Value) -> Result<InvitationReceipt, C
 pub struct AccessRequestIntent {
     pub input: AccessRequestInput,
     pub key: String,
+    pub stamp: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -851,6 +852,7 @@ pub fn access_request_view_for(
 pub struct AccessChangeIntent {
     pub input: AccessChangeInput,
     pub key: String,
+    pub stamp: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -900,6 +902,7 @@ pub fn access_change_view_for(
 pub struct InviteIntent {
     pub input: InviteInput,
     pub key: String,
+    pub stamp: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -955,7 +958,9 @@ fn local_request_state(
     intent: Option<&AccessRequestIntent>,
     local: Option<&CustomerError>,
     result: Option<&Result<Option<AccessReceipt>, CustomerError>>,
+    current_stamp: &str,
 ) -> AccessRequestView {
+    let intent = intent.filter(|seen| intent_fresh(&seen.stamp, current_stamp));
     if intent.is_none() {
         if let Some(error) = local {
             return AccessRequestView::Failed(error.clone());
@@ -964,12 +969,18 @@ fn local_request_state(
     access_request_view_for(can_create, intent, result)
 }
 
+fn intent_fresh(stamp: &str, current: &str) -> bool {
+    stamp == current
+}
+
 fn local_change_state(
     row: &AccessRow,
     intent: Option<&AccessChangeIntent>,
     local: Option<&CustomerError>,
     result: Option<&Result<Option<AccessReceipt>, CustomerError>>,
+    current_stamp: &str,
 ) -> AccessChangeView {
+    let intent = intent.filter(|seen| intent_fresh(&seen.stamp, current_stamp));
     if intent.is_none() {
         if let Some(error) = local {
             if !access_allowed_actions(row).is_empty() {
@@ -986,7 +997,9 @@ fn local_invite_state(
     intent: Option<&InviteIntent>,
     local: Option<&CustomerError>,
     result: Option<&Result<Option<InvitationReceipt>, CustomerError>>,
+    current_stamp: &str,
 ) -> InviteView {
+    let intent = intent.filter(|seen| intent_fresh(&seen.stamp, current_stamp));
     if intent.is_none() {
         if let Some(error) = local {
             if access_invite_action(row, invitations).is_some() {
@@ -997,76 +1010,174 @@ fn local_invite_state(
     invite_view_for(row, invitations, intent, result)
 }
 
+pub fn access_change_readback_marker(
+    stamp: &str,
+    row: &AccessRow,
+    state: &AccessChangeView,
+) -> Option<String> {
+    match state {
+        AccessChangeView::Recorded(outcome)
+            if outcome.id == row.id
+                && (outcome.version != row.version || outcome.status != row.status) =>
+        {
+            Some(format!("{stamp}|change:{}@{}", outcome.id, outcome.version))
+        }
+        _ => None,
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn AccessReview(
     port: Arc<dyn CustomerPort>,
     binding_id: String,
     on_refresh: Callback<()>,
 ) -> Element {
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
     let want = binding_id.clone();
-    let load_port = port.clone();
     let load = use_resource(move || {
-        let p = load_port.clone();
         let want = want.clone();
         async move {
+            let (p, stamp) = scope.read().clone();
             let org = p.active_organization();
             let outcome = p.get_access(&want).await;
-            if org_changed(&org, &p.active_organization()) {
+            let outcome = if org_changed(&org, &p.active_organization())
+                || scoped_stamp(&p) != stamp
+            {
                 Err(stale_org_error())
             } else {
                 outcome
-            }
+            };
+            (stamp, outcome)
         }
     });
     let mut change_intent = use_signal(|| None::<AccessChangeIntent>);
     let mut change_local = use_signal(|| None::<CustomerError>);
     let mut ch_action = use_signal(String::new);
     let mut ch_reason = use_signal(String::new);
-    let change_port = port.clone();
-    let change_submit = use_resource(move || {
-        let p = change_port.clone();
-        async move {
-            match change_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.change_access(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let change_submit = use_resource(move || async move {
+        match change_intent.read().clone() {
+            Some(intent) => {
+                let (p, stamp) = scope.read().clone();
+                if !intent_fresh(&intent.stamp, &stamp)
+                    || !intent_fresh(&intent.stamp, &scoped_stamp(&p))
+                {
+                    return Err(stale_org_error());
                 }
-                None => Ok(None),
+                let org = p.active_organization();
+                let outcome = p.change_access(&intent.input, &intent.key).await.map(Some);
+                let (now_port, now_stamp) = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || !intent_fresh(&intent.stamp, &scoped_stamp(&p))
+                    || !intent_fresh(&intent.stamp, &now_stamp)
+                    || !Arc::ptr_eq(&now_port, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
+                }
             }
+            None => Ok(None),
         }
     });
     let mut invite_intent = use_signal(|| None::<InviteIntent>);
     let mut invite_local = use_signal(|| None::<CustomerError>);
     let mut inv_reason = use_signal(String::new);
-    let invite_port = port.clone();
-    let invite_submit = use_resource(move || {
-        let p = invite_port.clone();
-        async move {
-            match invite_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p
-                        .issue_invitation(&intent.input, &intent.key)
-                        .await
-                        .map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let invite_submit = use_resource(move || async move {
+        match invite_intent.read().clone() {
+            Some(intent) => {
+                let (p, stamp) = scope.read().clone();
+                if !intent_fresh(&intent.stamp, &stamp)
+                    || !intent_fresh(&intent.stamp, &scoped_stamp(&p))
+                {
+                    return Err(stale_org_error());
                 }
-                None => Ok(None),
+                let org = p.active_organization();
+                let outcome = p.issue_invitation(&intent.input, &intent.key).await.map(Some);
+                let (now_port, now_stamp) = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || !intent_fresh(&intent.stamp, &scoped_stamp(&p))
+                    || !intent_fresh(&intent.stamp, &now_stamp)
+                    || !Arc::ptr_eq(&now_port, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
+                }
             }
+            None => Ok(None),
         }
     });
     let got = load.read();
     let got_change = change_submit.read();
     let got_invite = invite_submit.read();
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp);
+            let mut next_change_intent = change_intent;
+            next_change_intent.set(None);
+            let mut next_change_local = change_local;
+            next_change_local.set(None);
+            let mut next_ch_action = ch_action;
+            next_ch_action.set(String::new());
+            let mut next_ch_reason = ch_reason;
+            next_ch_reason.set(String::new());
+            let mut next_invite_intent = invite_intent;
+            next_invite_intent.set(None);
+            let mut next_invite_local = invite_local;
+            next_invite_local.set(None);
+            let mut next_inv_reason = inv_reason;
+            next_inv_reason.set(String::new());
+        }
+    }
+    let mut readback_done = use_signal(|| None::<String>);
+    let readback_port = port.clone();
+    use_effect(move || {
+        let (seen_stamp, detail) = {
+            let got_load = load.read();
+            match (*got_load).as_ref() {
+                Some((seen_stamp, Ok(Some(detail))))
+                    if *seen_stamp == scoped_stamp(&readback_port) =>
+                {
+                    (seen_stamp.clone(), detail.clone())
+                }
+                _ => return,
+            }
+        };
+        let got_change = change_submit.read();
+        let state = local_change_state(
+            &detail.binding,
+            change_intent.read().as_ref(),
+            change_local.read().as_ref(),
+            (*got_change).as_ref(),
+            &seen_stamp,
+        );
+        let Some(marker) =
+            access_change_readback_marker(&seen_stamp, &detail.binding, &state)
+        else {
+            return;
+        };
+        if readback_done.read().as_deref() == Some(marker.as_str()) {
+            return;
+        }
+        drop(got_change);
+        let mut done = readback_done;
+        done.set(Some(marker));
+        change_intent.set(None);
+        change_local.set(None);
+        ch_action.set(String::new());
+        ch_reason.set(String::new());
+        let mut c = change_submit;
+        c.restart();
+        let mut r = load;
+        r.restart();
+    });
+    let fresh_load = match (*got).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        _ => None,
+    };
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -1079,7 +1190,7 @@ pub fn AccessReview(
         let mut c = invite_submit;
         c.restart();
     });
-    match view((*got).as_ref()) {
+    match view(fresh_load) {
         View::Wait => rsx! {
             div { class: "cus-ack",
                 p { class: "cus-muted", "Loading access review…" }
@@ -1106,11 +1217,13 @@ pub fn AccessReview(
                 allowed.first().copied().unwrap_or_default().to_owned()
             };
             let reason_now = ch_reason.read().clone();
+            let stamp_now = scoped_stamp(&port);
             let change_state = local_change_state(
                 &row,
                 change_intent.read().as_ref(),
                 change_local.read().as_ref(),
                 (*got_change).as_ref(),
+                &stamp_now,
             );
             let inv_reason_now = inv_reason.read().clone();
             let invite_state = local_invite_state(
@@ -1119,6 +1232,7 @@ pub fn AccessReview(
                 invite_intent.read().as_ref(),
                 invite_local.read().as_ref(),
                 (*got_invite).as_ref(),
+                &stamp_now,
             );
             let row_now = row.clone();
             let on_action = Callback::new(move |text: String| {
@@ -1133,6 +1247,7 @@ pub fn AccessReview(
                 inv_reason.set(text);
                 invite_local.set(None);
             });
+            let submit_stamp = stamp_now.clone();
             let on_submit = Callback::new(move |_: ()| {
                 let action = ch_action.read().clone();
                 let allowed_now = access_allowed_actions(&row_now);
@@ -1145,13 +1260,22 @@ pub fn AccessReview(
                     Err(error) => change_local.set(Some(error)),
                     Ok(input) => {
                         let key = match change_intent.read().as_ref() {
-                            Some(old) if old.input == input => Some(old.key.clone()),
+                            Some(old)
+                                if old.input == input
+                                    && intent_fresh(&old.stamp, &submit_stamp) =>
+                            {
+                                Some(old.key.clone())
+                            }
                             _ => access_change_key(),
                         };
                         match key {
                             Some(key) => {
                                 change_local.set(None);
-                                change_intent.set(Some(AccessChangeIntent { input, key }));
+                                change_intent.set(Some(AccessChangeIntent {
+                                    input,
+                                    key,
+                                    stamp: submit_stamp.clone(),
+                                }));
                                 let mut c = change_submit;
                                 c.restart();
                             }
@@ -1162,18 +1286,28 @@ pub fn AccessReview(
             });
             let row_invite = row.clone();
             let invitations_invite = detail.invitations.clone();
+            let invite_stamp = stamp_now.clone();
             let on_invite = Callback::new(move |_: ()| {
                 match invite_input_for(&row_invite, &invitations_invite, &inv_reason.read()) {
                     Err(error) => invite_local.set(Some(error)),
                     Ok(input) => {
                         let key = match invite_intent.read().as_ref() {
-                            Some(old) if old.input == input => Some(old.key.clone()),
+                            Some(old)
+                                if old.input == input
+                                    && intent_fresh(&old.stamp, &invite_stamp) =>
+                            {
+                                Some(old.key.clone())
+                            }
                             _ => invite_key(),
                         };
                         match key {
                             Some(key) => {
                                 invite_local.set(None);
-                                invite_intent.set(Some(InviteIntent { input, key }));
+                                invite_intent.set(Some(InviteIntent {
+                                    input,
+                                    key,
+                                    stamp: invite_stamp.clone(),
+                                }));
                                 let mut c = invite_submit;
                                 c.restart();
                             }
@@ -1283,7 +1417,7 @@ fn access_change_section(
         AccessChangeView::Recorded(outcome) => rsx! {
             div { class: "cus-ack", role: "status",
                 p { class: "cus-empty-title", "Access decision recorded" }
-                p { class: "cus-muted", "Access {outcome.status} at version {outcome.version}. Reload the review to see the current state." }
+                p { class: "cus-muted", "Access {outcome.status} at version {outcome.version}. Reloading the review to show the persisted decision." }
                 div { class: "cus-ack-actions",
                     button {
                         class: "cus-btn cus-btn-ghost",
@@ -1461,22 +1595,29 @@ fn access_body(
     let mut req_email = use_signal(String::new);
     let mut req_date = use_signal(String::new);
     let mut req_reason = use_signal(String::new);
-    let request_port = port.clone();
-    let request_submit = use_resource(move || {
-        let p = request_port.clone();
-        async move {
-            match request_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.request_access(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let request_submit = use_resource(move || async move {
+        match request_intent.read().clone() {
+            Some(intent) => {
+                let (p, stamp) = scope.read().clone();
+                if !intent_fresh(&intent.stamp, &stamp)
+                    || !intent_fresh(&intent.stamp, &scoped_stamp(&p))
+                {
+                    return Err(stale_org_error());
                 }
-                None => Ok(None),
+                let org = p.active_organization();
+                let outcome = p.request_access(&intent.input, &intent.key).await.map(Some);
+                let (now_port, now_stamp) = scope.read().clone();
+                if org_changed(&org, &p.active_organization())
+                    || !intent_fresh(&intent.stamp, &scoped_stamp(&p))
+                    || !intent_fresh(&intent.stamp, &now_stamp)
+                    || !Arc::ptr_eq(&now_port, &p)
+                {
+                    Err(stale_org_error())
+                } else {
+                    outcome
+                }
             }
+            None => Ok(None),
         }
     });
     let got = load.read();
@@ -1493,6 +1634,14 @@ fn access_body(
             next_request_intent.set(None);
             let mut next_request_local = request_local;
             next_request_local.set(None);
+            let mut next_req_source = req_source;
+            next_req_source.set(String::new());
+            let mut next_req_email = req_email;
+            next_req_email.set(String::new());
+            let mut next_req_date = req_date;
+            next_req_date.set(String::new());
+            let mut next_req_reason = req_reason;
+            next_req_reason.set(String::new());
         }
     }
     let fresh_load = match (*got).as_ref() {
@@ -1537,11 +1686,13 @@ fn access_body(
                 .cloned()
                 .collect();
             let can_create = loaded.can_create && fixed.is_none();
+            let stamp_now = scoped_stamp(&port);
             let state = local_request_state(
                 can_create,
                 request_intent.read().as_ref(),
                 request_local.read().as_ref(),
                 (*got_request).as_ref(),
+                &stamp_now,
             );
             let source_picked = req_source.read().clone();
             let source_now = if loaded
@@ -1579,6 +1730,7 @@ fn access_body(
                 request_local.set(None);
             });
             let sources_submit = sources_now.clone();
+            let submit_stamp = stamp_now.clone();
             let on_submit = Callback::new(move |_: ()| {
                 let Some(source) = sources_submit
                     .iter()
@@ -1605,13 +1757,21 @@ fn access_body(
                     return;
                 }
                 let key = match request_intent.read().as_ref() {
-                    Some(old) if old.input == input => Some(old.key.clone()),
+                    Some(old)
+                        if old.input == input && intent_fresh(&old.stamp, &submit_stamp) =>
+                    {
+                        Some(old.key.clone())
+                    }
                     _ => access_request_key(),
                 };
                 match key {
                     Some(key) => {
                         request_local.set(None);
-                        request_intent.set(Some(AccessRequestIntent { input, key }));
+                        request_intent.set(Some(AccessRequestIntent {
+                            input,
+                            key,
+                            stamp: submit_stamp.clone(),
+                        }));
                         let mut s = request_submit;
                         s.restart();
                     }
@@ -2309,6 +2469,7 @@ mod tests {
         let request_intent = AccessRequestIntent {
             input: request_input(),
             key: KEY.to_owned(),
+            stamp: "stamp-a".to_owned(),
         };
         let recorded = AccessReceipt {
             id: format!("customer-access-{KEY}"),
@@ -2337,6 +2498,7 @@ mod tests {
             input: access_change_input_for(&pending, "approve", "Verified evidence here")
                 .expect("change"),
             key: KEY.to_owned(),
+            stamp: "stamp-a".to_owned(),
         };
         let outcome = AccessReceipt {
             id: "bind-1".to_owned(),
@@ -2355,6 +2517,7 @@ mod tests {
                 reason: "Customer asked for portal sign-in".to_owned(),
             },
             key: KEY.to_owned(),
+            stamp: "stamp-a".to_owned(),
         };
         let queued = InvitationReceipt {
             id: "bind-1".to_owned(),
@@ -2382,6 +2545,142 @@ mod tests {
             invite_view_for(&pending, &[], None, None),
             InviteView::Hidden
         ));
+    }
+
+    #[test]
+    fn readback_marker_only_when_persisted_decision_missing() {
+        let pending = row("pending", true, true, true, false, 1);
+        let recorded = AccessChangeView::Recorded(AccessReceipt {
+            id: "bind-1".to_owned(),
+            status: "approved".to_owned(),
+            version: 2,
+        });
+        assert_eq!(
+            access_change_readback_marker("stamp-a", &pending, &recorded).as_deref(),
+            Some("stamp-a|change:bind-1@2")
+        );
+        assert_ne!(
+            access_change_readback_marker("stamp-b", &pending, &recorded),
+            access_change_readback_marker("stamp-a", &pending, &recorded)
+        );
+        let persisted = row("approved", false, false, true, true, 2);
+        assert_eq!(
+            access_change_readback_marker("stamp-a", &persisted, &recorded),
+            None
+        );
+        assert_eq!(
+            access_change_readback_marker("stamp-a", &pending, &AccessChangeView::Ready),
+            None
+        );
+        let intent = AccessChangeIntent {
+            input: access_change_input_for(&pending, "approve", "Verified evidence here")
+                .expect("change"),
+            key: KEY.to_owned(),
+            stamp: "stamp-a".to_owned(),
+        };
+        assert!(matches!(
+            access_change_view_for(&persisted, Some(&intent), None),
+            AccessChangeView::Hidden
+        ));
+        let no_longer_allowed = row("pending", false, false, true, false, 1);
+        assert!(matches!(
+            access_change_view_for(&no_longer_allowed, Some(&intent), None),
+            AccessChangeView::Hidden
+        ));
+    }
+
+    #[test]
+    fn stale_scope_intents_and_results_rejected_after_scope_change() {
+        let pending = row("pending", true, true, true, false, 1);
+        let approved = row("approved", false, false, true, true, 2);
+        let change_intent = AccessChangeIntent {
+            input: access_change_input_for(&pending, "approve", "Verified evidence here")
+                .expect("change"),
+            key: KEY.to_owned(),
+            stamp: "stamp-a".to_owned(),
+        };
+        let outcome = AccessReceipt {
+            id: "bind-1".to_owned(),
+            status: "approved".to_owned(),
+            version: 2,
+        };
+        assert!(matches!(
+            local_change_state(
+                &pending,
+                Some(&change_intent),
+                None,
+                Some(&Ok(Some(outcome.clone()))),
+                "stamp-a",
+            ),
+            AccessChangeView::Recorded(_)
+        ));
+        assert!(matches!(
+            local_change_state(
+                &pending,
+                Some(&change_intent),
+                None,
+                Some(&Ok(Some(outcome.clone()))),
+                "stamp-b",
+            ),
+            AccessChangeView::Ready
+        ));
+        assert!(matches!(
+            local_change_state(
+                &pending,
+                Some(&change_intent),
+                None,
+                Some(&Err(stale_org_error())),
+                "stamp-b",
+            ),
+            AccessChangeView::Ready
+        ));
+        assert!(matches!(
+            local_change_state(&pending, Some(&change_intent), None, None, "stamp-b"),
+            AccessChangeView::Ready
+        ));
+        let invite_intent = InviteIntent {
+            input: InviteInput {
+                binding_id: "bind-1".to_owned(),
+                action: "invite".to_owned(),
+                expected_version: 2,
+                reason: "Customer asked for portal sign-in".to_owned(),
+            },
+            key: KEY.to_owned(),
+            stamp: "stamp-a".to_owned(),
+        };
+        let queued = InvitationReceipt {
+            id: "bind-1".to_owned(),
+            binding_id: "bind-1".to_owned(),
+            invitation_id: "inv-1".to_owned(),
+            generation: 1,
+            version: 2,
+            state: "queued".to_owned(),
+            expires_at: 1893456000000,
+        };
+        assert!(matches!(
+            local_invite_state(
+                &approved,
+                &[],
+                Some(&invite_intent),
+                None,
+                Some(&Ok(Some(queued.clone()))),
+                "stamp-a",
+            ),
+            InviteView::Recorded(_)
+        ));
+        assert!(matches!(
+            local_invite_state(
+                &approved,
+                &[],
+                Some(&invite_intent),
+                None,
+                Some(&Ok(Some(queued))),
+                "stamp-b",
+            ),
+            InviteView::Ready("invite")
+        ));
+        assert!(intent_fresh("stamp-a", "stamp-a"));
+        assert!(!intent_fresh("stamp-a", "stamp-b"));
     }
 
     #[test]
