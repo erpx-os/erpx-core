@@ -72418,6 +72418,16 @@ pub fn sales_workspace_permission_note(data: &SalesWorkspaceData) -> Option<Stri
         })
 }
 
+pub fn sales_tab_for_tail(tail: &str) -> Option<&'static str> {
+    match tail {
+        "invoices" => Some("invoices"),
+        "quote" | "quotations" => Some("quotations"),
+        "orders" => Some("orders"),
+        "receipts" => Some("receipts"),
+        _ => None,
+    }
+}
+
 pub fn sales_tab_label(tab: &str) -> &'static str {
     match tab {
         "quotations" => "Quotations",
@@ -74593,21 +74603,34 @@ fn BillingCorrectionDecideForm(
 
 #[allow(non_snake_case)]
 pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
-    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    SalesWithTab(port, holding_slug, "invoices".to_owned())
+}
+
+#[allow(non_snake_case)]
+pub fn SalesWithTab(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    initial_tab: String,
+) -> Element {
+    let scope = ctx_scope(
+        &holding_slug,
+        Arc::as_ptr(&port) as *const () as usize,
+        &initial_tab,
+    );
     rsx! {
         div { key: "{scope}",
-            SalesBodyView { port: AppPort(port), holding_slug: holding_slug }
+            SalesBodyView { port: AppPort(port), holding_slug: holding_slug, initial_tab: initial_tab }
         }
     }
 }
 
 #[component]
-fn SalesBodyView(port: AppPort, holding_slug: String) -> Element {
-    SalesBody(port.0, holding_slug)
+fn SalesBodyView(port: AppPort, holding_slug: String, initial_tab: String) -> Element {
+    SalesBody(port.0, holding_slug, initial_tab)
 }
 
 #[allow(non_snake_case)]
-fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String, initial_tab: String) -> Element {
     let mut q_in = use_signal(String::new);
     let mut status_in = use_signal(String::new);
     let mut queue_in = use_signal(String::new);
@@ -74616,7 +74639,9 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut end_in = use_signal(String::new);
     let mut cursor_in = use_signal(|| None::<String>);
     let mut picked_edition = use_signal(|| None::<String>);
-    let mut tab_in = use_signal(|| "invoices".to_owned());
+    let mut tab_in = use_signal(move || {
+        sales_tab_for_tail(&initial_tab).unwrap_or("invoices").to_owned()
+    });
     let mut issue_attempt = use_signal(|| None::<(String, String)>);
     let mut issue_tick = use_signal(|| 0u64);
     let mut issue_error = use_signal(|| None::<String>);
@@ -74667,7 +74692,7 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 queue: { let value = queue_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
                 cursor: cursor_sig.read().clone(),
             };
-            Some(p.get_sales_workspace(&tab, &filters).await)
+            Some((tab.clone(), p.get_sales_workspace(&tab, &filters).await))
         }
     });
     let issue_port = port.clone();
@@ -74765,13 +74790,13 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         View::Fail(err) => (None, Some(err.clone())),
         View::Wait => (None, None),
     };
+    let tab_now = tab_in.read().clone();
     let ws_got = ws_res.read();
     let (ws_data, ws_error) = match (*ws_got).clone() {
-        Some(Some(Ok(data))) => (Some(data), None),
-        Some(Some(Err(error))) => (None, Some(error)),
+        Some(Some((came_tab, Ok(data)))) if came_tab == tab_now => (Some(data), None),
+        Some(Some((came_tab, Err(error)))) if came_tab == tab_now => (None, Some(error)),
         _ => (None, None),
     };
-    let tab_now = tab_in.read().clone();
     let ws_permission_note = ws_data.as_ref().and_then(sales_workspace_permission_note);
     let issue_done_now = issue_done.read().clone();
     let issue_error_now = issue_error.read().clone();
@@ -74804,8 +74829,6 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                                 cursor_in.set(None);
                                 issue_done.set(None);
                                 issue_error.set(None);
-                                let mut r = ws_res;
-                                r.restart();
                             },
                             "{sales_tab_label(tab)}"
                         }
@@ -74955,7 +74978,7 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             if tab_now != "invoices" {
                 section { class: "fin-card", aria_label: "Sales documents",
                     h2 { class: "fin-h2", "{sales_tab_label(&tab_now)}" }
-                    if (*ws_got).is_none() {
+                    if ws_data.is_none() && ws_error.is_none() {
                         p { class: "fin-muted", "Loading…" }
                     }
                     if let Some(error) = &ws_error {
@@ -76013,6 +76036,19 @@ mod sales_billing_tests {
         assert_eq!(sales_tab_label("receipts"), "Receipts");
         assert_eq!(sales_tab_label("invoices"), "Invoices");
         assert_eq!(sales_tab_label("bogus"), "Invoices");
+    }
+
+    #[test]
+    fn sales_tab_for_tail_selects_only_typed_tabs() {
+        assert_eq!(sales_tab_for_tail("receipts"), Some("receipts"));
+        assert_eq!(sales_tab_for_tail("quote"), Some("quotations"));
+        assert_eq!(sales_tab_for_tail("quotations"), Some("quotations"));
+        assert_eq!(sales_tab_for_tail("orders"), Some("orders"));
+        assert_eq!(sales_tab_for_tail("invoices"), Some("invoices"));
+        assert_eq!(sales_tab_for_tail("sales"), None);
+        assert_eq!(sales_tab_for_tail("bogus"), None);
+        assert_eq!(sales_tab_for_tail(""), None);
+        assert_eq!(sales_tab_for_tail("Receipts"), None);
     }
 
     #[test]

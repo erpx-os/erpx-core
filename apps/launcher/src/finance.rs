@@ -20,7 +20,7 @@ use erpx_finance_product_ui::{
     FinanceAccountRecordSection, FixedAssetRecord, FixedAssets, HttpFinancePort, InvoiceList, InvoiceRecordSection,
     JournalCreate, JournalList,
     JournalRecord,
-    PaymentList, PaymentRecord, RefundList, RefundRecord, Reports, Sales, SalesNew,
+    PaymentList, PaymentRecord, RefundList, RefundRecord, Reports, SalesNew,
     SalesReceiptRecord,
     SalesSettings, Setup, TaxCorrectionRecord, TaxPackages,
     TaxEntryRecord, TaxPackageRecord, TodayScreen, finance_tab, record_section,
@@ -33,7 +33,8 @@ use erpx_finance_product_ui::screens::{
     FinanceReportRowRecordSection, GroupAcquisitionRecordSection, GroupEditionRecordSection,
     GroupOwnershipRecordSection, GroupPairRecordSection, GroupSourceRecordSectionWithEdition,
     InstrumentRecordSection, IntercompanyRecordSection, StatementPackageRecord, StatementSourceRecordSection,
-    SupplierBatches, ThaiDocumentRecord, supplier_batch_denied_note, today_team_row,
+    SalesWithTab, SupplierBatches, ThaiDocumentRecord, sales_tab_for_tail,
+    supplier_batch_denied_note, today_team_row,
 };
 use erpx_finance_product_ui::screens::PeriodCloseRecordSection;
 
@@ -439,6 +440,7 @@ enum Link {
     AccrualRun(String, String),
     GroupSource(String, String, Option<String>),
     SalesReceipt(String),
+    SalesTab(String),
     CashForecast(String, Option<String>, Option<String>),
     TaxEntry(String, String),
     TaxCorrection(String, String),
@@ -605,7 +607,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             .or_else(|| entry_for_document_lists(path, slug))
             .or_else(|| entry_for_collections_list(path, slug))
             .or_else(|| entry_for_group_edition(path, slug))
-            .or_else(|| entry_for_sales(path, slug))
+            .or_else(|| entry_for_sales(path, slug, query))
             .or_else(|| entry_for_group_lists(path, slug))
             .or_else(|| entry_for_group_edition_source(path, slug))
             .or_else(|| entry_for_expense_record(path, slug))
@@ -672,6 +674,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
                 BankQuery::List => {}
             }
         }
+        if parts[3] == "sales" && !slug.is_empty() {
+            return sales_tab_entry("sales", query);
+        }
         return section_screen(parts[3]).map_or(Entry::Unavailable, Entry::Section);
     }
     if parts.get(3) == Some(&"reports") && parts.get(4) == Some(&"group-editions") {
@@ -717,7 +722,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             && parts[2] == slug
             && seg_ok(slug)
         {
-            return Entry::Section(Screen::Sales);
+            return sales_tab_entry("receipts", query);
         }
         if parts.len() != 7
             || parts[0] != ""
@@ -846,11 +851,11 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             ("expenses", 6, Some("new")) if parts[2] == slug && !slug.is_empty() => {
                 Entry::Section(Screen::NewExpense)
             }
-            ("sales", 6, Some("sales")) if !slug.is_empty() => Entry::Section(Screen::Sales),
-            ("sales", 6, Some("invoices")) if !slug.is_empty() => Entry::Section(Screen::Sales),
-            ("sales", 6, Some("quote")) if !slug.is_empty() => Entry::Section(Screen::Sales),
             ("sales", 6, Some("settings")) if !slug.is_empty() => {
                 Entry::Section(Screen::SalesSettings)
+            }
+            ("sales", 6, Some(tail @ ("sales" | "invoices" | "quote"))) if !slug.is_empty() => {
+                sales_tab_entry(tail, query)
             }
             ("due-drafts", 5, None) if !slug.is_empty() => Entry::Section(Screen::DueDrafts),
             ("contracts", 5, None) if !slug.is_empty() => Entry::Section(Screen::Contracts),
@@ -1906,7 +1911,24 @@ fn entry_for_finance_group_ownership(path: &str, slug: &str) -> Option<Entry> {
     Some(Entry::Link(Link::GroupOwnership(id.to_owned(), section)))
 }
 
-fn entry_for_sales(path: &str, slug: &str) -> Option<Entry> {
+fn sales_query_tab(query: &str) -> Option<&'static str> {
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        (key == "tab").then(|| sales_tab_for_tail(value)).flatten()
+    })
+}
+
+fn sales_tab_entry(tail: &str, query: &str) -> Entry {
+    let tab = sales_tab_for_tail(tail)
+        .filter(|tab| *tab != "invoices")
+        .or_else(|| sales_query_tab(query).filter(|tab| *tab != "invoices"));
+    match tab {
+        Some(tab) => Entry::Link(Link::SalesTab(tab.to_owned())),
+        None => Entry::Section(Screen::Sales),
+    }
+}
+
+fn entry_for_sales(path: &str, slug: &str, query: &str) -> Option<Entry> {
     let parts: Vec<&str> = path.split('/').collect();
     let candidate = parts.contains(&"finance")
         && (parts
@@ -1926,13 +1948,14 @@ fn entry_for_sales(path: &str, slug: &str) -> Option<Entry> {
     }
     let tail: Vec<&str> = parts[finance_at + 1..].to_vec();
     Some(
-        if tail == ["sales"]
-            || tail == ["documents", "sales", "sales"]
+        if tail == ["sales"] {
+            sales_tab_entry("sales", query)
+        } else if tail == ["documents", "sales", "sales"]
             || tail == ["documents", "sales", "invoices"]
             || tail == ["documents", "sales", "quote"]
             || tail == ["documents", "sales", "receipts"]
         {
-            Entry::Section(Screen::Sales)
+            sales_tab_entry(tail[2], query)
         } else if tail == ["sales", "settings"] || tail == ["documents", "sales", "settings"] {
         Entry::Section(Screen::SalesSettings)
     } else if tail.len() == 4
@@ -3253,6 +3276,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::AccrualRun(..) => Screen::AccrualRun,
                 Link::GroupSource(..) => Screen::GroupSource,
                 Link::SalesReceipt(_) => Screen::SalesReceipt,
+                Link::SalesTab(_) => Screen::Sales,
                 Link::CashForecast(..) => Screen::CashForecast,
                 Link::TaxEntry(..) => Screen::TaxEntry,
                 Link::TaxCorrection(..) => Screen::TaxCorrection,
@@ -4053,8 +4077,8 @@ fn ReportsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn SalesView(port: Port, slug: String) -> Element {
-    Sales(port.0, slug)
+fn SalesView(port: Port, slug: String, tab: String) -> Element {
+    SalesWithTab(port.0, slug, tab)
 }
 
 #[component]
@@ -4549,6 +4573,7 @@ pub fn FinanceStandalone() -> Element {
         Entry::Link(Link::AccrualRun(..)) => Screen::AccrualRun,
         Entry::Link(Link::GroupSource(..)) => Screen::GroupSource,
         Entry::Link(Link::SalesReceipt(_)) => Screen::SalesReceipt,
+        Entry::Link(Link::SalesTab(_)) => Screen::Sales,
         Entry::Link(Link::CashForecast(..)) => Screen::CashForecast,
         Entry::Link(Link::TaxEntry(..)) => Screen::TaxEntry,
         Entry::Link(Link::TaxCorrection(..)) => Screen::TaxCorrection,
@@ -4620,6 +4645,10 @@ pub fn FinanceStandalone() -> Element {
     };
     let linked_sales_receipt = match &entry {
         Entry::Link(Link::SalesReceipt(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_sales_tab = match &entry {
+        Entry::Link(Link::SalesTab(tab)) => Some(tab.clone()),
         _ => None,
     };
     let linked_cash_forecast = match &entry {
@@ -4818,6 +4847,7 @@ pub fn FinanceStandalone() -> Element {
     let mut sales_receipt_text =
         use_signal(|| linked_sales_receipt.clone().unwrap_or_default());
     let mut sales_receipt_id = use_signal(|| linked_sales_receipt.clone());
+    let mut sales_tab = use_signal(|| linked_sales_tab.clone());
     let mut cash_forecast_text = use_signal(|| {
         linked_cash_forecast
             .clone()
@@ -5111,6 +5141,9 @@ pub fn FinanceStandalone() -> Element {
                         sales_receipt_text.set(id.clone());
                         sales_receipt_id.set(Some(id));
                     }
+                    Some(Link::SalesTab(tab)) => {
+                        sales_tab.set(Some(tab));
+                    }
                     Some(Link::CashForecast(id, chart_id, as_of)) => {
                         cash_forecast_text.set(id.clone());
                         cash_forecast_id.set(Some(id));
@@ -5285,7 +5318,9 @@ pub fn FinanceStandalone() -> Element {
                     }
                     Some(Link::RoleChoice(_)) => {}
                     Some(Link::Launch(_)) => {}
-                    None => {}
+                    None => {
+                        sales_tab.set(None);
+                    }
                 }
             }
         }
@@ -5316,6 +5351,10 @@ pub fn FinanceStandalone() -> Element {
         .unwrap_or_else(|| "overview".to_owned());
     let open_group_source_edition = group_source_edition.read().clone();
     let open_sales_receipt = sales_receipt_id.read().clone();
+    let open_sales_tab = sales_tab
+        .read()
+        .clone()
+        .unwrap_or_else(|| "invoices".to_owned());
     let open_cash_forecast = cash_forecast_id.read().clone();
     let open_cash_forecast_chart = cash_forecast_chart.read().clone();
     let open_cash_forecast_as_of = cash_forecast_as_of.read().clone();
@@ -5959,8 +5998,8 @@ pub fn FinanceStandalone() -> Element {
             }
         },
         Screen::Sales => rsx! {
-            div { key: "{Screen::Sales.key()}-{stamp}",
-                SalesView { port: view.clone(), slug: slug.clone() }
+            div { key: "{Screen::Sales.key()}-{stamp}-{open_sales_tab}",
+                SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone() }
             }
         },
         Screen::SalesSettings => rsx! {
@@ -8823,19 +8862,13 @@ mod screen_tests {
     fn sales_links_open_sales_and_sales_settings_in_matching_workspace() {
         for raw in [
             "/holdings/acme/finance/documents/sales/sales",
-            "/holdings/acme/finance/documents/sales/sales?tab=orders&q=acme",
             "/holdings/acme/finance/documents/sales/invoices",
             "/holdings/acme/finance/documents/sales/invoices?tab=invoices&q=acme&status=posted",
-            "/holdings/acme/finance/documents/sales/quote",
-            "/holdings/acme/finance/documents/sales/receipts",
             "/holdings/acme/branches/bangkok/finance/documents/sales/invoices",
-            "/holdings/acme/departments/ops/finance/documents/sales/quote?tab=quotations",
-            "/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts",
             "/finance/acme/documents/sales/invoices",
-            "/finance/acme/documents/sales/quote",
-            "/finance/acme/documents/sales/receipts",
             "/holdings/acme/finance/sales",
             "/holdings/acme/finance/sales?tab=invoices",
+            "/holdings/acme/finance/sales?tab=bogus",
             "/holdings/acme/branches/bangkok/finance/documents/sales/sales",
             "/holdings/acme/departments/ops/finance/sales",
             "/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/sales",
@@ -8848,6 +8881,36 @@ mod screen_tests {
                 "{raw}"
             );
         }
+        for (raw, tab) in [
+            ("/holdings/acme/finance/documents/sales/receipts", "receipts"),
+            (
+                "/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts",
+                "receipts",
+            ),
+            ("/holdings/acme/departments/ops/finance/documents/sales/receipts", "receipts"),
+            ("/holdings/acme/branches/bangkok/finance/documents/sales/receipts", "receipts"),
+            ("/finance/acme/documents/sales/receipts", "receipts"),
+            ("/holdings/acme/finance/documents/sales/quote", "quotations"),
+            (
+                "/holdings/acme/departments/ops/finance/documents/sales/quote?tab=quotations",
+                "quotations",
+            ),
+            ("/finance/acme/documents/sales/quote", "quotations"),
+            (
+                "/holdings/acme/finance/documents/sales/sales?tab=orders&q=acme",
+                "orders",
+            ),
+            ("/holdings/acme/finance/sales?tab=orders", "orders"),
+            ("/holdings/acme/finance/sales?tab=receipts", "receipts"),
+            ("/finance/acme/sales?tab=orders", "orders"),
+            ("/finance/acme/documents/sales/sales?tab=orders", "orders"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Link(Link::SalesTab(tab.to_owned())),
+                "{raw}"
+            );
+        }
         for raw in [
             "/holdings/acme/finance/documents/sales/settings",
             "/holdings/acme/finance/sales/settings",
@@ -8855,6 +8918,11 @@ mod screen_tests {
             "/holdings/acme/departments/ops/finance/documents/sales/settings",
             "/finance/acme/sales/settings",
             "/finance/acme/documents/sales/settings",
+            "/finance/acme/documents/sales/settings?tab=receipts",
+            "/finance/acme/documents/sales/settings?tab=orders",
+            "/finance/acme/documents/sales/settings?tab=bogus",
+            "/holdings/acme/finance/documents/sales/settings?tab=receipts",
+            "/finance/acme/sales/settings?tab=receipts",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -8879,6 +8947,27 @@ mod screen_tests {
                 )
             ),
             Some((Screen::SalesSettings, None))
+        );
+        let receipts = entry_for(
+            "acme",
+            Some("/finance/acme/documents/sales/receipts".to_owned()),
+        );
+        assert_eq!(
+            follow(&nav, &receipts),
+            Some((
+                Screen::Sales,
+                Some(Link::SalesTab("receipts".to_owned()))
+            ))
+        );
+        assert_eq!(
+            follow(
+                &entry_for("acme", Some("/holdings/acme/finance/sales".to_owned())),
+                &receipts
+            ),
+            Some((
+                Screen::Sales,
+                Some(Link::SalesTab("receipts".to_owned()))
+            ))
         );
     }
 
@@ -8911,6 +9000,11 @@ mod screen_tests {
             "/finance/acme/sales/bogus",
             "/finance/acme/documents/sales",
             "/finance/acme/documents/sales/bogus",
+            "/finance/acme/documents/sales/bogus?tab=receipts",
+            "/finance/acme/documents/sales/new?tab=receipts",
+            "/finance/acme/documents/sales/orders?tab=receipts",
+            "/finance/acme/documents/sales/quotations",
+            "/holdings/acme/finance/documents/sales/bogus?tab=receipts",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -9021,7 +9115,7 @@ mod screen_tests {
         let sales_at = source.find("fn SalesView").expect("sales view");
         let sales_view = &source[sales_at..];
         let sales_end = sales_view.find("fn SalesSettingsView").expect("sales settings view");
-        assert!(sales_view[..sales_end].contains("Sales(port.0, slug)"));
+        assert!(sales_view[..sales_end].contains("SalesWithTab(port.0, slug, tab)"));
         let settings_at = source.find("fn SalesSettingsView").expect("sales settings view");
         let settings_view = &source[settings_at..];
         let settings_end = settings_view.find("#[cfg(test)]").expect("tests");
@@ -9034,9 +9128,10 @@ mod screen_tests {
         let mount = &mount[..mount_end];
         assert!(mount.contains("Screen::Sales =>"));
         assert!(mount.contains("Screen::SalesSettings =>"));
-        assert!(mount.contains("SalesView { port: view.clone(), slug: slug.clone() }"));
+        assert!(mount.contains("SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone() }"));
+        assert!(mount.contains("{Screen::Sales.key()}-{stamp}-{open_sales_tab}")); 
         assert!(mount.contains("SalesSettingsView { port: view.clone(), slug: slug.clone() }"));
-        assert!(source.contains("entry_for_sales(path, slug)"));
+        assert!(source.contains("entry_for_sales(path, slug, query)"));
         assert!(source.contains("entry_for_group_edition_source(path, slug)"));
     }
 
