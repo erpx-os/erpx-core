@@ -304,6 +304,12 @@ pub fn decide(host: &str, method: Method, path: &str, next: Option<&str>) -> Dec
     if finance_reports_company_noncanonical(holding, path) {
         return Decision::GenericNotFound;
     }
+    if finance_sales_receipt_noncanonical(holding, path) {
+        return Decision::GenericNotFound;
+    }
+    if marketing_landing_noncanonical(holding, path) {
+        return Decision::GenericNotFound;
+    }
     match path {
         "/login" => {
             if method == Method::GET {
@@ -431,6 +437,16 @@ async fn gate(mut request: Request, downstream: Next) -> Response {
         .unwrap_or_else(|| path.clone());
     if let Some(location) =
         finance_reports_company_sso_location(&host, &method, &path_and_query, request.headers())
+    {
+        return redirect(&location);
+    }
+    if let Some(location) =
+        finance_sales_receipt_sso_location(&host, &method, &path_and_query, request.headers())
+    {
+        return redirect(&location);
+    }
+    if let Some(location) =
+        marketing_landing_sso_location(&host, &method, &path_and_query, request.headers())
     {
         return redirect(&location);
     }
@@ -1385,6 +1401,50 @@ fn finance_reports_company_sso_location(
     Some(sso_start_location(holding, &next))
 }
 
+fn finance_sales_receipt_sso_location(
+    host: &str,
+    method: &Method,
+    path_and_query: &str,
+    headers: &HeaderMap,
+) -> Option<String> {
+    if !matches!(*method, Method::GET | Method::HEAD) || has_product_cookie(headers) {
+        return None;
+    }
+    let host = exact_host(host)?;
+    let holding = holding_for(&host)?;
+    let path = path_and_query.split('?').next()?;
+    if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
+        return None;
+    }
+    if !finance_sales_receipt_page_shape(holding, path) {
+        return None;
+    }
+    let next = sanitize_return(Some(path_and_query));
+    Some(sso_start_location(holding, &next))
+}
+
+fn marketing_landing_sso_location(
+    host: &str,
+    method: &Method,
+    path_and_query: &str,
+    headers: &HeaderMap,
+) -> Option<String> {
+    if !matches!(*method, Method::GET | Method::HEAD) || has_product_cookie(headers) {
+        return None;
+    }
+    let host = exact_host(host)?;
+    let holding = holding_for(&host)?;
+    let path = path_and_query.split('?').next()?;
+    if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
+        return None;
+    }
+    if !marketing_landing_page_shape(holding, path) {
+        return None;
+    }
+    let next = sanitize_return(Some(path_and_query));
+    Some(sso_start_location(holding, &next))
+}
+
 pub const CATALOG_VERIFY_PATH: &str = "/api/v1/catalog/verify";
 pub const SIGN_OUT_PATH: &str = "/api/auth/sign-out";
 
@@ -1496,6 +1556,104 @@ fn finance_reports_company_noncanonical(holding: &Holding, path: &str) -> bool {
     let tolerant = decoded_tolerant(path);
     tolerant == canonical.as_bytes()
         || normalized(&String::from_utf8_lossy(&tolerant)) == canonical
+}
+
+fn finance_sales_receipt_id_ok(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && segment != "."
+        && segment != ".."
+        && segment.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+fn finance_sales_receipt_decoded_shape(holding: &Holding, path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        [
+            "",
+            "holdings",
+            slug,
+            "finance",
+            "documents",
+            "sales",
+            "receipts",
+            id,
+        ] if *slug == holding.slug && finance_sales_receipt_id_ok(id) => true,
+        _ => false,
+    }
+}
+
+fn finance_sales_receipt_page_shape(holding: &Holding, path: &str) -> bool {
+    !selector_unsafe(path) && finance_sales_receipt_decoded_shape(holding, path)
+}
+
+fn finance_sales_receipt_noncanonical(holding: &Holding, path: &str) -> bool {
+    if !path.contains('%') {
+        return false;
+    }
+    if let Some(decoded_path) = decoded_fully(path) {
+        return finance_sales_receipt_decoded_shape(holding, &decoded_path)
+            || finance_sales_receipt_decoded_shape(holding, &normalized(&decoded_path));
+    }
+    let tolerant = decoded_tolerant(path);
+    let text = String::from_utf8_lossy(&tolerant);
+    finance_sales_receipt_decoded_shape(holding, &text)
+        || finance_sales_receipt_decoded_shape(holding, &normalized(&text))
+}
+
+fn marketing_landing_decoded_shape(holding: &Holding, path: &str) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.first() != Some(&"") || segments.get(1) != Some(&"holdings") {
+        return false;
+    }
+    let Some(slug) = segments.get(2) else {
+        return false;
+    };
+    if *slug != holding.slug || !sales_page_slug(slug) {
+        return false;
+    }
+    let mut index = 3;
+    if segments.get(index) == Some(&"branches") {
+        match segments.get(index + 1) {
+            Some(branch) if sales_page_slug(branch) => index += 2,
+            _ => return false,
+        }
+        if segments.get(index) == Some(&"departments") {
+            match segments.get(index + 1) {
+                Some(department) if sales_page_slug(department) => index += 2,
+                _ => return false,
+            }
+        }
+    } else if segments.get(index) == Some(&"departments") {
+        match segments.get(index + 1) {
+            Some(department) if sales_page_slug(department) => index += 2,
+            _ => return false,
+        }
+    }
+    if segments.get(index) == Some(&"@record") {
+        index += 1;
+    }
+    matches!(&segments[index..], ["marketing"] | ["customers-sales", "marketing"])
+}
+
+fn marketing_landing_page_shape(holding: &Holding, path: &str) -> bool {
+    !selector_unsafe(path) && marketing_landing_decoded_shape(holding, path)
+}
+
+fn marketing_landing_noncanonical(holding: &Holding, path: &str) -> bool {
+    if !path.contains('%') {
+        return false;
+    }
+    if let Some(decoded_path) = decoded_fully(path) {
+        return marketing_landing_decoded_shape(holding, &decoded_path)
+            || marketing_landing_decoded_shape(holding, &normalized(&decoded_path));
+    }
+    let tolerant = decoded_tolerant(path);
+    let text = String::from_utf8_lossy(&tolerant);
+    marketing_landing_decoded_shape(holding, &text)
+        || marketing_landing_decoded_shape(holding, &normalized(&text))
 }
 
 fn sales_page_slug(segment: &str) -> bool {
@@ -1926,6 +2084,12 @@ pub fn select_route_with_identity(
     if finance_reports_company_noncanonical(holding, path) {
         return Route::Rejected;
     }
+    if finance_sales_receipt_noncanonical(holding, path) {
+        return Route::Rejected;
+    }
+    if marketing_landing_noncanonical(holding, path) {
+        return Route::Rejected;
+    }
     if activated && public_native_shape(method, holding, path_and_query) {
         return Route::Native;
     }
@@ -1937,6 +2101,20 @@ pub fn select_route_with_identity(
         };
     }
     if native_page_family(holding, path) == Some(NativePageFamily::Finance) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if finance_sales_receipt_page_shape(holding, path) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if marketing_landing_page_shape(holding, path) {
         return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
             Route::Native
         } else {
@@ -2382,6 +2560,22 @@ impl Cutover {
                 ) {
                     return Ok(sso_redirect_response(&location));
                 }
+                if let Some(location) = finance_sales_receipt_sso_location(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                ) {
+                    return Ok(sso_redirect_response(&location));
+                }
+                if let Some(location) = marketing_landing_sso_location(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                ) {
+                    return Ok(sso_redirect_response(&location));
+                }
                 let route = select_route_with_identity(
                     host,
                     &request.method,
@@ -2418,6 +2612,22 @@ impl Cutover {
             },
             WebRoute::Legacy => {
                 if let Some(location) = finance_reports_company_sso_location(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                ) {
+                    return Ok(sso_redirect_response(&location).into());
+                }
+                if let Some(location) = finance_sales_receipt_sso_location(
+                    host,
+                    &request.method,
+                    &request.path_and_query,
+                    &request.headers,
+                ) {
+                    return Ok(sso_redirect_response(&location).into());
+                }
+                if let Some(location) = marketing_landing_sso_location(
                     host,
                     &request.method,
                     &request.path_and_query,
@@ -4753,6 +4963,412 @@ mod tests {
         assert_eq!(response.status, StatusCode::NOT_FOUND);
         assert_eq!(native_calls.load(Ordering::SeqCst), 0);
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn marketing_landing_cutover_requires_cookie_for_get_head_only() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        for candidate in [
+            "/holdings/acme/marketing",
+            "/holdings/acme/customers-sales/marketing",
+            "/holdings/acme/customers-sales/marketing?view=landing&code=x",
+            "/holdings/acme/marketing?next=/holdings/northstar/marketing&branch=evil",
+            "/holdings/acme/branches/bkk/marketing",
+            "/holdings/acme/branches/bkk/customers-sales/marketing",
+            "/holdings/acme/departments/ops/marketing",
+            "/holdings/acme/departments/ops/customers-sales/marketing",
+            "/holdings/acme/branches/bkk/departments/ops/customers-sales/marketing",
+            "/holdings/acme/@record/customers-sales/marketing",
+            "/holdings/acme/branches/bkk/@record/marketing",
+            "/holdings/acme/departments/ops/@record/customers-sales/marketing",
+            "/holdings/acme/branches/bkk/departments/ops/@record/marketing",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Native,
+                    "{method} {candidate}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Fallback,
+                    "{method} {candidate}"
+                );
+            }
+            assert_eq!(
+                select_route(holding.host, candidate, &cookie_headers(&[])),
+                Route::Fallback,
+                "unauthenticated {candidate}"
+            );
+        }
+        for (host, candidate) in [
+            (ACCOUNT_HOST, "/holdings/acme/marketing"),
+            (RETIRED_CONSOLE_HOST, "/holdings/acme/customers-sales/marketing"),
+            ("unknown.test", "/holdings/acme/marketing"),
+            (holding.host, "/holdings/northstar/marketing"),
+            (holding.host, "/holdings/northstar/customers-sales/marketing"),
+            (holding.host, "/holdings/ACME/marketing"),
+            (holding.host, "/holdings/acme/marketing/"),
+            (holding.host, "/holdings/acme/marketing/extra"),
+            (holding.host, "/holdings/acme/customers-sales/marketing/"),
+            (holding.host, "/holdings/acme/customers-sales/marketing/extra"),
+            (holding.host, "/holdings/acme/branches/marketing"),
+            (holding.host, "/holdings/acme/branches/BKK/marketing"),
+            (holding.host, "/holdings/acme/branches/bkk/branches/main/marketing"),
+            (holding.host, "/holdings/acme/departments/marketing"),
+            (holding.host, "/holdings/acme/branches/bkk"),
+        ] {
+            assert_eq!(
+                select_route(host, candidate, &authed),
+                Route::Fallback,
+                "{host} {candidate}"
+            );
+        }
+        assert_eq!(
+            marketing_landing_sso_location(
+                holding.host,
+                &Method::GET,
+                "/holdings/acme/customers-sales/marketing?view=landing&code=x&state=y",
+                &cookie_headers(&[]),
+            )
+            .as_deref(),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Fcustomers-sales%2Fmarketing%3Fview%3Dlanding"
+            )
+        );
+        assert_eq!(
+            marketing_landing_sso_location(
+                holding.host,
+                &Method::GET,
+                "/holdings/acme/branches/bkk/marketing",
+                &authed,
+            ),
+            None
+        );
+        assert_eq!(
+            marketing_landing_sso_location(
+                holding.host,
+                &Method::POST,
+                "/holdings/acme/marketing",
+                &cookie_headers(&[]),
+            ),
+            None
+        );
+        for candidate in [
+            "/holdings/%61cme/marketing",
+            "/holdings/acme/%6darketing",
+            "/holdings/acme/customers-sales/%6darketing",
+            "/holdings/acme/branches/%62kk/marketing",
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Rejected,
+                "{candidate}"
+            );
+            assert_eq!(
+                decide(holding.host, Method::GET, candidate, None),
+                Decision::GenericNotFound,
+                "decide {candidate}"
+            );
+        }
+    }
+
+    #[test]
+    fn finance_sales_receipt_cutover_requires_cookie_for_get_head_only() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        let path = "/holdings/acme/finance/documents/sales/receipts/receipt-1";
+        for candidate in [
+            path,
+            "/holdings/acme/finance/documents/sales/receipts/receipt-1?view=full",
+            "/holdings/acme/finance/documents/sales/receipts/a:b_c.d-1",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Native,
+                    "{method} {candidate}"
+                );
+            }
+        }
+        let max_id = "a".repeat(128);
+        assert_eq!(
+            select_route(
+                holding.host,
+                &format!("/holdings/acme/finance/documents/sales/receipts/{max_id}"),
+                &authed
+            ),
+            Route::Native
+        );
+        for method in [
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+            Method::OPTIONS,
+        ] {
+            assert_eq!(
+                select_route_with_identity(holding.host, &method, path, &authed, false),
+                Route::Fallback,
+                "{method}"
+            );
+        }
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(select_route(holding.host, path, &headers), Route::Fallback);
+        }
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                path,
+                &cookie_headers(&["__Host-erpx-product=tok-1"])
+            ),
+            Route::Native
+        );
+        let long_id = "a".repeat(129);
+        for candidate in [
+            "/holdings/acme/finance/documents/sales/receipts",
+            "/holdings/acme/finance/documents/sales/receipts/",
+            "/holdings/acme/finance/documents/sales/receipts/receipt-1/",
+            "/holdings/acme/finance/documents/sales/receipts/receipt-1/export",
+            "/holdings/acme/finance/documents/sales/receipts/receipt-1/extra",
+            "/holdings/northstar/finance/documents/sales/receipts/receipt-1",
+            "/holdings/ACME/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/@record/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/branches/bkk/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/finance/documents/sales/receipts/.",
+            "/holdings/acme/finance/documents/sales/receipts/..",
+            "/holdings/acme/finance/documents/sales/receipts/%2e%2e",
+            "/holdings/acme/finance/documents/sales/receipts/a%2f1",
+            "/holdings/acme/finance/documents/sales/receipts/a%20b",
+            "/holdings/acme/finance/documents/sales/receipts/a+b",
+            "/holdings/acme/finance/documents/sales/receipts/%ff",
+            "/holdings/acme/finance/documents/sales/receipts/%zz",
+            "/holdings/acme/finance/documents/sales/receipts/a\\b",
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Fallback,
+                "{candidate}"
+            );
+            assert_eq!(
+                finance_sales_receipt_sso_location(
+                    holding.host,
+                    &Method::GET,
+                    candidate,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "sso {candidate}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                holding.host,
+                &format!("/holdings/acme/finance/documents/sales/receipts/{long_id}"),
+                &authed
+            ),
+            Route::Fallback
+        );
+        for host in [
+            ACCOUNT_HOST,
+            RETIRED_CONSOLE_HOST,
+            "unknown.test",
+            "sub.acme.jesadakorn.com",
+            "acme.jesadakorn.com:8443",
+            "acme.jesadakorn.com.",
+        ] {
+            assert_eq!(select_route(host, path, &authed), Route::Fallback, "{host}");
+            assert_eq!(
+                finance_sales_receipt_sso_location(
+                    host,
+                    &Method::GET,
+                    path,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "sso {host}"
+            );
+        }
+    }
+
+    #[test]
+    fn finance_sales_receipt_anonymous_sso_location_requires_exact_valid_request() {
+        let holding = &HOLDINGS[0];
+        let path = "/holdings/acme/finance/documents/sales/receipts/receipt-1";
+        let expected = "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%2Fsales%2Freceipts%2Freceipt-1";
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(
+                finance_sales_receipt_sso_location(
+                    holding.host,
+                    &method,
+                    path,
+                    &cookie_headers(&[]),
+                )
+                .as_deref(),
+                Some(expected),
+                "{method}"
+            );
+        }
+        assert_eq!(
+            finance_sales_receipt_sso_location(
+                holding.host,
+                &Method::GET,
+                "/holdings/acme/finance/documents/sales/receipts/receipt-1?view=full&code=x&state=y&token=z&session_token=s&_rsc=r",
+                &cookie_headers(&[]),
+            )
+            .as_deref(),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%2Fsales%2Freceipts%2Freceipt-1%3Fview%3Dfull"
+            )
+        );
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE] {
+            assert_eq!(
+                finance_sales_receipt_sso_location(
+                    holding.host,
+                    &method,
+                    path,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "{method}"
+            );
+        }
+        for headers in [
+            cookie_headers(&["__Host-erpx-product=tok-1"]),
+            cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]),
+        ] {
+            assert_eq!(
+                finance_sales_receipt_sso_location(holding.host, &Method::GET, path, &headers),
+                None
+            );
+        }
+        for headers in [
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+            cookie_headers(&["__Host-erpx-product-x=tok-1"]),
+        ] {
+            assert_eq!(
+                finance_sales_receipt_sso_location(holding.host, &Method::GET, path, &headers)
+                    .as_deref(),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn finance_sales_receipt_noncanonical_encoded_rejected() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        for candidate in [
+            "/holdings/%61cme/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/finance/documents/sales/%72eceipts/receipt-1",
+            "/holdings/acme/finance/documents/sales/receipts/receipt%2d1",
+            "/holdings/acme%2ffinance/documents/sales/receipts/receipt-1",
+            "/holdings/%2561cme/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/finance/%2e/documents/sales/receipts/receipt-1",
+            "/holdings/acme/finance/documents/sales/x/%2e%2e/receipts/receipt-1",
+            "/holdings/acme/finance/documents/sales/receipts/receipt-1%2f",
+            "/holdings/acme/finance%5cdocuments/sales/receipts/receipt-1",
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Rejected,
+                "{candidate}"
+            );
+            assert_eq!(
+                select_route_with_identity(holding.host, &Method::POST, candidate, &authed, false),
+                Route::Rejected,
+                "POST {candidate}"
+            );
+            assert_eq!(
+                finance_sales_receipt_sso_location(
+                    holding.host,
+                    &Method::GET,
+                    candidate,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "sso {candidate}"
+            );
+            assert_eq!(
+                decide(holding.host, Method::GET, candidate, None),
+                Decision::GenericNotFound,
+                "decide {candidate}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn finance_sales_receipt_cutover_sso_native_and_noncanonical_refused() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let path = "/holdings/acme/finance/documents/sales/receipts/receipt-1";
+        let (status, headers, body) = call_cutover_headers(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/finance/documents/sales/receipts/receipt-1?view=full&code=x",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%2Fsales%2Freceipts%2Freceipt-1%3Fview%3Dfull"
+            )
+        );
+        assert_eq!(body, "");
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            path,
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(router.clone(), Method::POST, holding.host, path, None)
+            .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/%61cme/finance/documents/sales/receipts/receipt-1",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Not Found\n");
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
     }
 
     struct Marked {
