@@ -279,6 +279,7 @@ fn sample_asset_detail() -> AssetDetailView {
             accumulated_depreciation_minor: Some(93_100),
             version: 2,
             activation_journal_id: Some("jrn-fin1".to_owned()),
+            has_posted_disposal: false,
         }),
     }
 }

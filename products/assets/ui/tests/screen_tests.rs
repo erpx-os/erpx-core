@@ -999,7 +999,7 @@ fn populated_maintenance() -> &'static str {
 }
 
 fn populated_finance() -> &'static str {
-    r#"{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2,"activation_journal_id":"jrn-fin1"}"#
+    r#"{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2,"activation_journal_id":"jrn-fin1","has_posted_disposal":false}"#
 }
 
 #[test]
@@ -1114,7 +1114,7 @@ fn http_get_asset_detail_sections_malformed_fail_closed() {
             sections_body(
                 good_history,
                 good_maintenance,
-                r#"{"id":"fin2","asset_number":"FA-2","name":null,"status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":null,"version":2,"activation_journal_id":"jrn-fin2"}"#,
+                r#"{"id":"fin2","asset_number":"FA-2","name":null,"status":"in_service","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":null,"version":2,"activation_journal_id":"jrn-fin2","has_posted_disposal":false}"#,
             ),
             "linked finance asset mismatch",
         ),
@@ -1145,6 +1145,66 @@ fn http_get_asset_detail_sections_malformed_fail_closed() {
         run(port.get_asset_detail("ast1")).expect_err("missing finance must fail"),
         AssetsError::Unavailable("missing finance asset".to_owned())
     );
+}
+
+#[test]
+fn http_get_asset_detail_sections_decodes_has_posted_disposal() {
+    fn finance(status: &str, disposal: &str) -> String {
+        format!(
+            r#"{{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"{status}","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2,"activation_journal_id":"jrn-fin1","has_posted_disposal":{disposal}}}"#
+        )
+    }
+    fn decode(finance: &str) -> AssetDetailView {
+        let body = sections_body(populated_history(), populated_maintenance(), finance);
+        let port = http(Rec::new(200, &body));
+        run(port.get_asset_detail("ast1"))
+            .expect("detail read")
+            .expect("some detail")
+    }
+    fn approvable(view: &mut AssetDetailView) {
+        view.asset.state = "retirement_pending".to_owned();
+        view.actor_id = "u7".to_owned();
+    }
+    let mut retired_posted = decode(&finance("retired", "true"));
+    let linked = retired_posted
+        .linked_finance
+        .as_ref()
+        .expect("linked finance");
+    assert_eq!(linked.status, "retired");
+    assert!(linked.has_posted_disposal);
+    approvable(&mut retired_posted);
+    assert_eq!(approve_blocker(&retired_posted), None);
+    for (status, disposal) in [("retired", "false"), ("in_service", "false")] {
+        let mut view = decode(&finance(status, disposal));
+        let linked = view.linked_finance.as_ref().expect("linked finance");
+        assert_eq!(linked.status, status);
+        assert!(!linked.has_posted_disposal);
+        approvable(&mut view);
+        assert!(
+            approve_blocker(&view)
+                .expect("disposal not posted in decoded finance row")
+                .contains("post the linked asset disposal")
+        );
+    }
+    let malformed_cases = [
+        finance("in_service", "true"),
+        finance("retirement_pending", "true"),
+        finance("", "false"),
+        finance("retired", "\"true\""),
+        finance("retired", "null"),
+        finance("retired", "1"),
+        r#"{"id":"fin1","asset_number":"FA-1","name":"Pump FA","status":"retired","currency":"THB","cost_minor":186400,"accumulated_depreciation_minor":93100,"version":2,"activation_journal_id":"jrn-fin1"}"#
+            .to_owned(),
+    ];
+    for finance_row in malformed_cases {
+        let body = sections_body(populated_history(), populated_maintenance(), &finance_row);
+        let port = http(Rec::new(200, &body));
+        assert_eq!(
+            run(port.get_asset_detail("ast1"))
+                .expect_err("malformed has_posted_disposal row must fail closed"),
+            AssetsError::Unavailable("malformed finance asset row".to_owned())
+        );
+    }
 }
 
 #[test]
@@ -1263,6 +1323,7 @@ fn asset_detail_section_rows_and_finance_gate() {
         accumulated_depreciation_minor: None,
         version: 2,
         activation_journal_id: Some("jrn-fin1".to_owned()),
+        has_posted_disposal: false,
     });
     assert!(finance_card_visible(&view));
 }
@@ -2032,6 +2093,7 @@ fn sample_linked_finance() -> LinkedFinance {
         accumulated_depreciation_minor: Some(0),
         version: 2,
         activation_journal_id: Some("jrn-fin1".to_owned()),
+        has_posted_disposal: false,
     }
 }
 
@@ -2298,16 +2360,21 @@ fn retirement_review_blockers_enforce_independent_reviewer() {
             .contains("post the linked asset disposal")
     );
     view.linked_finance.as_mut().expect("linked finance").status = "retired".to_owned();
+    assert!(
+        approve_blocker(&view)
+            .expect("retired finance asset without posted disposal")
+            .contains("post the linked asset disposal")
+    );
+    view.linked_finance
+        .as_mut()
+        .expect("linked finance")
+        .has_posted_disposal = true;
     assert_eq!(approve_blocker(&view), None);
     view.linked_finance
         .as_mut()
         .expect("linked finance")
         .activation_journal_id = None;
-    assert!(
-        approve_blocker(&view)
-            .expect("unrecognized retired finance asset")
-            .contains("post the linked asset disposal")
-    );
+    assert_eq!(approve_blocker(&view), None);
     view.linked_finance = None;
     assert_eq!(approve_blocker(&view), None);
     view.asset.cost_minor = 0;
@@ -2402,6 +2469,15 @@ fn retirement_readback_confirms_persisted_request_and_approval() {
         .as_mut()
         .expect("linked finance")
         .status = "retired".to_owned();
+    assert!(
+        approve_blocker(&view)
+            .expect("retired finance asset without posted disposal")
+            .contains("post the linked asset disposal")
+    );
+    view.linked_finance
+        .as_mut()
+        .expect("linked finance")
+        .has_posted_disposal = true;
     assert_eq!(approve_blocker(&view), None);
     view.asset.state = "retired".to_owned();
     view.version = 5;

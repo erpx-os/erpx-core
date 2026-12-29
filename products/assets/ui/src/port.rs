@@ -175,6 +175,7 @@ pub struct LinkedFinance {
     pub accumulated_depreciation_minor: Option<i64>,
     pub version: i64,
     pub activation_journal_id: Option<String>,
+    pub has_posted_disposal: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3582,6 +3583,7 @@ fn linked_finance_of(row: &Value) -> Result<LinkedFinance, AssetsError> {
     let accumulated_depreciation_minor =
         opt_minor(row, "accumulated_depreciation_minor", "finance asset")?;
     let activation_journal_id = finance_journal_of(row, "finance asset")?;
+    let has_posted_disposal = bool_of(row, "has_posted_disposal", "finance asset")?;
     if id.is_empty()
         || version < 1
         || asset_number.trim().is_empty()
@@ -3590,6 +3592,7 @@ fn linked_finance_of(row: &Value) -> Result<LinkedFinance, AssetsError> {
         || cost_minor < 0
         || accumulated_depreciation_minor.is_some_and(|value| value < 0)
         || (status == "in_service" && journal_missing(&activation_journal_id))
+        || (has_posted_disposal && status != "retired")
     {
         return Err(malformed("finance asset"));
     }
@@ -3603,6 +3606,7 @@ fn linked_finance_of(row: &Value) -> Result<LinkedFinance, AssetsError> {
         accumulated_depreciation_minor,
         version,
         activation_journal_id,
+        has_posted_disposal,
     })
 }
 
