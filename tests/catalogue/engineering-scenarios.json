@@ -784,8 +784,8 @@
         {
           "runner": "vitest",
           "file": "tests/unit/platform_administration/native-platform-administration-transport.test.ts",
-          "title": "native Platform Administration transport sends one keyed Holding migration command and rejects an invalid receipt",
-          "proof": "One keyed Holding migration command is sent and an invalid owner receipt is rejected."
+          "title": "native Admin API route retirement keeps Holding migration on the real Rust route with no retained TS adapter",
+          "proof": "Holding migration remains on the real Rust route with no retained TS adapter; the retained Rust handler and Dioxus caller tests cover the one keyed migration command, durable receipt replay and invalid-receipt rejection."
         }
       ],
       "moduleId": "platform_administration",

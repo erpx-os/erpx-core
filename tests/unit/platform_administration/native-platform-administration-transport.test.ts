@@ -33,7 +33,7 @@ import {
   NativePlatformAdminError,
   type NativePlatformAdminActor,
 } from '../../../modules/platform-administration/ui/src/adapters/server/native-platform-administration';
-import { platformAdminActor, nativePlatformAdminAvailable, nativePlatformMigrate, nativePlatformOperationsForPresentation, nativePlatformExecutiveForPresentation, nativePlatformExecutiveSourcesForPresentation } from '../../../modules/platform-administration/ui/src/lib/native-platform-administration';
+import { platformAdminActor, nativePlatformAdminAvailable, nativePlatformRecover, nativePlatformOperationsForPresentation, nativePlatformExecutiveForPresentation, nativePlatformExecutiveSourcesForPresentation } from '../../../modules/platform-administration/ui/src/lib/native-platform-administration';
 import { canonicalDestinationLinks } from '@erpx/work-projection-ui/lib/destination-links';
 import { nativeApiPath, proxyNativeApi } from '../../../scripts/local/native-api-proxy';
 import { expandNativeApiPaths, loadNativeApiPaths } from '../../../scripts/local/native-api-paths';
@@ -379,59 +379,6 @@ describe('native Platform Administration transport', () => {
     ).rejects.toMatchObject({ code: 'NATIVE_PLATFORM_ADMIN_RESPONSE_INVALID' });
   });
 
-  it('sends one keyed Holding migration command and rejects an invalid receipt', async () => {
-    const response = {
-      data: {
-        runId: 'platform-migration-1',
-        holdingId: 'h001',
-        track: 'holding-write',
-        status: 'succeeded',
-        appliedBefore: 4,
-        appliedAfter: 10,
-        pending: [],
-        finishedAt: 10,
-      },
-      context,
-    };
-    const transport = vi.fn().mockResolvedValue(ok(response));
-    const client = createNativePlatformAdminClient(JSON.parse(config()), transport as never);
-    const body = {
-      holdingId: 'h001',
-      track: 'holding-write',
-      reason: 'Apply the reviewed release schema before enabling the next workflow.',
-    };
-    const result = await client.migrate(
-      incoming(),
-      actor,
-      body,
-      'platform-migration-key-1',
-    );
-    expect(result).toEqual(response.data);
-    const [method, url, headers, sent] = transport.mock.calls[0]!;
-    expect(method).toBe('POST');
-    expect(url.toString()).toBe('http://127.0.0.1:44991/api/v1/platform/operations/migrate');
-    expect(headers.get('origin')).toBe('https://erpx-internal.example.test');
-    expect(headers.get('idempotency-key')).toBe('platform-migration-key-1');
-    expect(headers.get('content-type')).toBe('application/json');
-    expect(JSON.parse(sent)).toEqual(body);
-    const invalid = createNativePlatformAdminClient(
-      JSON.parse(config()),
-      vi.fn().mockResolvedValue(
-        ok({ data: { ...response.data, appliedAfter: 3 }, context }),
-      ) as never,
-    );
-    await expect(
-      invalid.migrate(incoming(), actor, body, 'platform-migration-key-2'),
-    ).rejects.toMatchObject({ code: 'NATIVE_PLATFORM_ADMIN_RESPONSE_INVALID' });
-    const missingContext = createNativePlatformAdminClient(
-      JSON.parse(config()),
-      vi.fn().mockResolvedValue(ok({ data: response.data })) as never,
-    );
-    await expect(
-      missingContext.migrate(incoming(), actor, body, 'platform-migration-key-3'),
-    ).rejects.toMatchObject({ code: 'NATIVE_PLATFORM_ADMIN_RESPONSE_INVALID' });
-  });
-
   it('fails closed when the native Platform configuration is absent or invalid', async () => {
     const previous = process.env.ERPX_NATIVE_PLATFORM_ADMIN_CONFIG;
     const previousLong = process.env.ERPX_NATIVE_PLATFORM_ADMINISTRATION_CONFIG;
@@ -439,30 +386,22 @@ describe('native Platform Administration transport', () => {
       delete process.env.ERPX_NATIVE_PLATFORM_ADMIN_CONFIG;
       delete process.env.ERPX_NATIVE_PLATFORM_ADMINISTRATION_CONFIG;
       await expect(
-        nativePlatformMigrate(
+        nativePlatformRecover(
           work,
           platform,
           incoming(),
-          {
-            holdingId: 'h001',
-            track: 'holding-write',
-            reason: 'Apply the reviewed release schema before enabling the next workflow.',
-          },
-          'platform-migration-key-4',
+          {},
+          'platform-recovery-key-3',
         ),
       ).rejects.toMatchObject({ code: 'NATIVE_PLATFORM_ADMIN_CONFIGURATION_INVALID' });
       process.env.ERPX_NATIVE_PLATFORM_ADMIN_CONFIG = '{}';
       await expect(
-        nativePlatformMigrate(
+        nativePlatformRecover(
           work,
           platform,
           incoming(),
-          {
-            holdingId: 'h001',
-            track: 'holding-write',
-            reason: 'Apply the reviewed release schema before enabling the next workflow.',
-          },
-          'platform-migration-key-5',
+          {},
+          'platform-recovery-key-4',
         ),
       ).rejects.toMatchObject({ code: 'NATIVE_PLATFORM_ADMIN_CONFIGURATION_INVALID' });
     } finally {
@@ -823,6 +762,20 @@ describe('native Admin API route retirement', () => {
     expect(adminPackage).not.toContain('"@erpx/feature-admin"');
   });
 
+  it('keeps Holding migration on the real Rust route with no retained TS adapter', () => {
+    const rust = readFileSync(new URL('../../../modules/platform-administration/server/src/adapters/platform_http.rs', import.meta.url), 'utf8');
+    expect(rust).toContain('"/api/v1/platform/operations/migrate"');
+    for (const file of [
+      'modules/platform-administration/ui/src/lib/native-platform-administration.ts',
+      'modules/platform-administration/ui/src/adapters/server/native-platform-administration.ts',
+    ]) {
+      const source = readFileSync(new URL(`../../../${file}`, import.meta.url), 'utf8');
+      expect(source, file).not.toContain('nativePlatformMigrate');
+      expect(source, file).not.toContain('NativePlatformMigrationResult');
+      expect(source, file).not.toContain("'/operations/migrate'");
+    }
+  });
+
   it('keeps the eleven retired handlers and every app re-export unresolvable', () => {
     expect(retiredFiles).toHaveLength(11);
     for (const file of [...retiredFiles, ...appReexports])
@@ -1010,7 +963,6 @@ describe('native Admin API route retirement', () => {
       snapshot.operations,
       executiveSnapshotData,
       executiveSourcesData,
-      { runId: 'platform-migration-1', holdingId: 'h001', track: 'holding-write', status: 'succeeded', appliedBefore: 4, appliedAfter: 10, pending: [], finishedAt: 10 },
       { eventId: 'event', holdingId: 'h001', status: 'queued', previousAttempts: 6, previousError: 'PROJECTOR_TIMEOUT', recoveredAt: 10 },
       { holdingId: 'h003', enabled: true, updatedAt: 10, reason: 'Reviewed policy.' },
       { providers: [{ id: 'ai-1', name: 'Provider' }], connections: [] },

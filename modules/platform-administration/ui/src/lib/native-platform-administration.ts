@@ -7,7 +7,6 @@ import {
   type NativePlatformExecutiveQuery,
   type NativePlatformExecutiveSnapshot,
   type NativePlatformExecutiveSources,
-  type NativePlatformMigrationResult,
   type NativePlatformOperationsSnapshot,
   type NativePlatformOperationsSummary,
   type NativePlatformRecoveryResult,
@@ -128,16 +127,6 @@ export async function nativePlatformRecover(
   idempotencyKey: string,
 ): Promise<NativePlatformRecoveryResult> {
   return requiredNativeClient().recover(incoming, platformAdminActor(work, platform), body, idempotencyKey);
-}
-
-export async function nativePlatformMigrate(
-  work: PlatformAdminWorkInput,
-  platform: PlatformAdminPlatformInput,
-  incoming: Pick<Headers, 'get'>,
-  body: unknown,
-  idempotencyKey: string,
-): Promise<NativePlatformMigrationResult> {
-  return requiredNativeClient().migrate(incoming, platformAdminActor(work, platform), body, idempotencyKey);
 }
 
 export { nativePlatformAdminFailure } from '../adapters/server/native-platform-administration';
