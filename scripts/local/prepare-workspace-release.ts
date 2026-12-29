@@ -34,6 +34,24 @@ async function vendorPackage(snapshot:string,output:string,name:string,seen=new 
  await cp(source,join(output,'node_modules',name),{recursive:true,verbatimSymlinks:true,mode:constants.COPYFILE_FICLONE});
  for(const dependency of Object.keys(manifest.dependencies??{}))await vendorPackage(snapshot,output,dependency,seen);
 }
+export function resolveNativeExecutable(lines:Iterable<string>){
+ let executable:string|null=null;const diagnostics:string[]=[];
+ for(const line of lines){
+  const trimmed=line.trim();if(!trimmed)continue;
+  let parsed:unknown;
+  try{parsed=JSON.parse(trimmed);}catch{diagnostics.push(trimmed);continue;}
+  if(parsed===null||typeof parsed!=='object'||Array.isArray(parsed)){diagnostics.push(trimmed);continue;}
+  const message=parsed as {reason?:unknown,target?:{name?:unknown},executable?:unknown,message?:{rendered?:unknown}};
+  const rendered=message.message?.rendered;
+  if(message.reason==='compiler-message'&&typeof rendered==='string'&&rendered)diagnostics.push(rendered);
+  if(message.reason!=='compiler-artifact'||message.target?.name!=='erpx-server'||typeof message.executable!=='string'||!message.executable)continue;
+  const base=message.executable.split(/[\\/]+/).filter(Boolean).pop()?.toLowerCase();
+  if(base!=='erpx-server'&&base!=='erpx-server.exe')continue;
+  if(executable&&executable!==message.executable)throw new Error('OASIS_NATIVE_ARTIFACT_AMBIGUOUS');
+  executable=message.executable;
+ }
+ return{executable,diagnostics};
+}
 export async function buildWorkspaceReleaseTool(snapshot:string,output:string,role:'gateway'|'jobs'|'stage',sourceFingerprint:string){
  if(typeof Bun==='undefined'||Bun.version!=='1.4.3')throw new Error('BUN_1_4_3_REQUIRED');
  await mkdir(dirname(output),{recursive:true,mode:0o700});await mkdir(output,{mode:0o700});
@@ -110,13 +128,16 @@ if(verify){
   if(manifest.schema==='erpx-oasis-demo-release/v1'){
    await buildWorkspaceReleaseTool(snapshot,join(release,'stage'),'stage',sourceFingerprint);
    manifest.stage=await releaseArtifactReference(release,'stage',{role:'stage',runtimeFingerprint:sourceFingerprint});
-   // Cargo checks the same frozen checkout and shares its ignored cache across
-   // application rebuilds. The final source and Git checks still gate packaging.
-   const target=join(root,'.runtime/workspace-release-rust/oasis');
-   const native=Bun.spawn(['cargo','build','--release','--locked','--no-default-features','--features','private-development-api','-p','erpx-platform-composition','--bin','erpx-server'],{cwd:root,env:{...process.env,CARGO_TARGET_DIR:target},stdin:'ignore',stdout:'inherit',stderr:'inherit'});
-   if(await native.exited!==0)throw new Error('OASIS_NATIVE_RELEASE_BUILD_FAILED');
+   const native=Bun.spawn(['cargo','build','--release','--locked','--no-default-features','--features','private-development-api','-p','erpx-platform-composition','--bin','erpx-server','--message-format=json-render-diagnostics'],{cwd:root,env:process.env,stdin:'ignore',stdout:'pipe',stderr:'inherit'});
+   let output='';const reader=native.stdout.getReader(),decoder=new TextDecoder();
+   while(true){const{value,done}=await reader.read();if(done)break;output+=decoder.decode(value,{stream:true});if(output.length>64*1024*1024){native.kill('SIGTERM');throw new Error('OASIS_NATIVE_BUILD_OUTPUT_LIMIT');}}
+   output+=decoder.decode();
+   const nativeExit=await native.exited,resolved=resolveNativeExecutable(output.split('\n'));
+   for(const diagnostic of resolved.diagnostics)process.stderr.write(diagnostic.endsWith('\n')?diagnostic:diagnostic+'\n');
+   if(nativeExit!==0)throw new Error('OASIS_NATIVE_RELEASE_BUILD_FAILED');
+   if(!resolved.executable)throw new Error('OASIS_NATIVE_ARTIFACT_NOT_FOUND');
    await mkdir(join(release,'native'),{mode:0o700});
-   await cp(join(target,'release/erpx-server'),join(release,'native/erpx-server'),{mode:constants.COPYFILE_FICLONE});
+   await cp(resolved.executable,join(release,'native/erpx-server'),{mode:constants.COPYFILE_FICLONE});
    manifest.native=await oasisNativeReference(release);
   }else{
    await buildWorkspaceReleaseTool(snapshot,join(release,'jobs'),'jobs',sourceFingerprint);
