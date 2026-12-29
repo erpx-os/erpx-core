@@ -3412,6 +3412,84 @@ pub fn build_report_filters(
     Ok(filters)
 }
 
+const MARKETING_ENTRY_INVALID: &str = "Review the report filters and use valid ISO dates.";
+
+fn marketing_query_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => out.push(b' '),
+            b'%' => {
+                let high = (*bytes.get(index + 1)? as char).to_digit(16)?;
+                let low = (*bytes.get(index + 2)? as char).to_digit(16)?;
+                out.push((high * 16 + low) as u8);
+                index += 2;
+            }
+            byte => out.push(byte),
+        }
+        index += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+pub fn marketing_report_filters_from_search(search: &str) -> Result<ReportFilters, String> {
+    let raw = search.split('#').next().unwrap_or_default();
+    if raw.len() > 2048 || raw.chars().any(char::is_control) || raw.contains("://") {
+        return Err(MARKETING_ENTRY_INVALID.to_owned());
+    }
+    let body = raw.strip_prefix('?').unwrap_or(raw);
+    let invalid = || MARKETING_ENTRY_INVALID.to_owned();
+    let mut seen: Vec<String> = Vec::new();
+    let mut from = None;
+    let mut to = None;
+    let mut branch = None;
+    let mut property = None;
+    let mut campaign = None;
+    let mut owner = None;
+    for pair in body.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let key = marketing_query_decode(name).ok_or_else(invalid)?;
+        let value = marketing_query_decode(value).ok_or_else(invalid)?;
+        if seen.contains(&key) {
+            return Err(invalid());
+        }
+        seen.push(key.clone());
+        match key.as_str() {
+            "kind" => {
+                if value != "marketing" {
+                    return Err(invalid());
+                }
+            }
+            "from" => from = Some(value),
+            "to" => to = Some(value),
+            "branchId" => branch = Some(value),
+            "propertyId" => property = Some(value),
+            "campaignId" => campaign = Some(value),
+            "ownerId" => owner = Some(value),
+            "assetId" => {
+                if report_form_id(&value).map_err(|_| invalid())?.is_none() {
+                    return Err(invalid());
+                }
+            }
+            _ => return Err(invalid()),
+        }
+    }
+    build_report_filters(
+        from.as_deref().unwrap_or_default(),
+        to.as_deref().unwrap_or_default(),
+        branch.as_deref().unwrap_or_default(),
+        property.as_deref().unwrap_or_default(),
+        campaign.as_deref().unwrap_or_default(),
+        owner.as_deref().unwrap_or_default(),
+    )
+    .map_err(|_| invalid())
+}
+
 pub fn activities_lead(picked: &Option<String>) -> Option<String> {
     picked.clone()
 }
@@ -8427,14 +8505,74 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
     let f_owner = use_signal(String::new);
     let applied = use_signal(ReportFilters::default);
     let filter_failed = use_signal(|| None::<String>);
+    let entry_ready = use_signal(|| !cfg!(target_arch = "wasm32"));
+    let entry_blocked = use_signal(|| None::<String>);
+    let entry_started = use_signal(|| false);
+    use_effect(move || {
+        if *entry_started.read() || *entry_ready.read() {
+            return;
+        }
+        let mut started = entry_started;
+        started.set(true);
+        spawn(async move {
+            #[cfg(target_arch = "wasm32")]
+            let search = document::eval("return window.location.search;")
+                .join::<String>()
+                .await
+                .unwrap_or_default();
+            #[cfg(not(target_arch = "wasm32"))]
+            let search = String::new();
+            match marketing_report_filters_from_search(&search) {
+                Ok(filters) => {
+                    let mut from = f_from;
+                    from.set(filters.from.clone().unwrap_or_default());
+                    let mut to = f_to;
+                    to.set(filters.to.clone().unwrap_or_default());
+                    let mut branch = f_branch;
+                    branch.set(filters.branch_id.clone().unwrap_or_default());
+                    let mut property = f_property;
+                    property.set(filters.property_id.clone().unwrap_or_default());
+                    let mut campaign = f_campaign;
+                    campaign.set(filters.campaign_id.clone().unwrap_or_default());
+                    let mut owner = f_owner;
+                    owner.set(filters.owner_id.clone().unwrap_or_default());
+                    let mut held = applied;
+                    held.set(filters);
+                    let mut failed = filter_failed;
+                    failed.set(None);
+                    let mut blocked = entry_blocked;
+                    blocked.set(None);
+                }
+                Err(message) => {
+                    let mut failed = filter_failed;
+                    failed.set(Some(message.clone()));
+                    let mut blocked = entry_blocked;
+                    blocked.set(Some(message));
+                }
+            }
+            let mut ready = entry_ready;
+            ready.set(true);
+        });
+    });
     let mut picked_lead = use_signal(|| None::<String>);
     let first = port.clone();
     let report = use_resource(move || {
         let p = first.clone();
         let filters = applied.read().clone();
+        let ready = *entry_ready.read();
+        let blocked = entry_blocked.read().clone();
         async move {
             let stamp = live_stamp.read().clone();
             let key = source_fingerprint(&[stamp, report_filters_key(&filters)]);
+            if !ready {
+                return (
+                    format!("{key}:entry-pending"),
+                    Err(CrmError::Unavailable("Loading…".to_owned())),
+                );
+            }
+            if let Some(message) = blocked {
+                return (key, Err(CrmError::Invalid(message)));
+            }
             (key, p.get_marketing_report(&filters).await)
         }
     });
@@ -8456,6 +8594,8 @@ pub fn MarketingReportsPanel(port: Arc<dyn CrmPort>, holding_slug: String) -> El
                 a.set(filters);
                 let mut f = filter_failed;
                 f.set(None);
+                let mut blocked = entry_blocked;
+                blocked.set(None);
                 let mut picked = picked_lead;
                 picked.set(None);
             }
@@ -12196,7 +12336,8 @@ mod tests {
         build_attachment_opportunity_query, build_open_opportunities_query,
         build_opportunity_counts_query, open_opportunity_row,
         open_opportunity_rows, opportunity_count_row, opportunity_count_rows, opportunity_source,
-        report_rows, marketing_report_rows, marketing_touch_row, marketing_touch_rows,
+        report_rows, marketing_report_rows, marketing_report_filters_from_search,
+        marketing_touch_row, marketing_touch_rows,
         marketing_candidate_href, marketing_report_candidate_href,
         marketing_touch_candidate_ids, marketing_touch_lead_ids,
         marketing_touch_title, marketing_unattributed_ids, marketing_unattributed_text,
@@ -12229,7 +12370,8 @@ mod tests {
         LinkedQuote, LinkedSales, LeadQualify, LeadQualifyReceipt, Opportunity,
         OpportunityChange, OpportunityReceipt, qualify_key,
         QualifyCustomer,
-        ReportAccess, ReportBreak, ReportDefinition, ReportMetric, ReportOption, ReportOutcome,
+        ReportAccess, ReportBreak, ReportDefinition, ReportFilters, ReportMetric, ReportOption,
+        ReportOutcome,
         AttachmentAccountPolicy, AttachmentAccountQuery, AttachmentOpportunityPolicy,
         AttachmentOpportunityQuery, OpenOpportunity, OpportunityCount, ReportValue,
         ReportView, WorkEntry, LEAD_SEARCH_LIMIT,
@@ -13611,6 +13753,89 @@ mod tests {
         assert!(build_report_filters("2026-02-01", "2026-01-01", "", "", "", "").is_err());
         assert!(build_report_filters("", "", &"x".repeat(201), "", "", "").is_err());
         assert!(build_report_filters("", "", "", "", "", "u\u{0001}").is_err());
+    }
+
+    #[test]
+    fn marketing_entry_filters_preserve_legacy_query() {
+        let built = marketing_report_filters_from_search(
+            "?kind=marketing&from=2026-01-01&to=2026-01-31&branchId=br1&propertyId=pr1&campaignId=ca1&ownerId=u1",
+        )
+        .expect("marketing entry filters");
+        assert_eq!(built.from.as_deref(), Some("2026-01-01"));
+        assert_eq!(built.to.as_deref(), Some("2026-01-31"));
+        assert_eq!(built.branch_id.as_deref(), Some("br1"));
+        assert_eq!(built.property_id.as_deref(), Some("pr1"));
+        assert_eq!(built.campaign_id.as_deref(), Some("ca1"));
+        assert_eq!(built.owner_id.as_deref(), Some("u1"));
+        assert_eq!(
+            marketing_report_filters_from_search("").expect("empty entry"),
+            ReportFilters::default()
+        );
+        assert_eq!(
+            marketing_report_filters_from_search("?from=2026-01-01")
+                .expect("dates only")
+                .from
+                .as_deref(),
+            Some("2026-01-01")
+        );
+        assert_eq!(
+            marketing_report_filters_from_search("?branchId=br%201")
+                .expect("decoded branch")
+                .branch_id
+                .as_deref(),
+            Some("br 1")
+        );
+        assert_eq!(
+            marketing_report_filters_from_search("?branchId=br%C3%A91")
+                .expect("decoded utf8 branch")
+                .branch_id
+                .as_deref(),
+            Some("bré1")
+        );
+        let with_asset = marketing_report_filters_from_search(
+            "?kind=marketing&assetId=a%201&branchId=br1&campaignId=ca1",
+        )
+        .expect("legacy asset coexists");
+        assert_eq!(with_asset.branch_id.as_deref(), Some("br1"));
+        assert_eq!(with_asset.campaign_id.as_deref(), Some("ca1"));
+        assert_eq!(with_asset.property_id, None);
+        assert_eq!(with_asset.owner_id, None);
+        assert_eq!(
+            marketing_report_filters_from_search("?assetId=a1").expect("asset only entry"),
+            ReportFilters::default()
+        );
+    }
+
+    #[test]
+    fn marketing_entry_filters_fail_closed() {
+        for search in [
+            "?kind=crm",
+            "?kind=other",
+            "?companyId=co1",
+            "?holdingId=ho1",
+            "?unknown=1",
+            "?from=2026-01-01&from=2026-01-02",
+            "?from=2026-02-30",
+            "?from=2026-02-01&to=2026-01-01",
+            "?branchId=%zz",
+            "?branchId=%ff",
+            "?branchId=%",
+            "?branchId=%2",
+            "?branchId=a\u{0001}b",
+            "?assetId=",
+            "?assetId=a%01b",
+            "?assetId=a1&assetId=a2",
+            "?kind=marketing&assetId=a1&kind=crm",
+        ] {
+            assert!(
+                marketing_report_filters_from_search(search).is_err(),
+                "must reject {search:?}"
+            );
+        }
+        let oversized = format!("?branchId={}", "x".repeat(2100));
+        assert!(marketing_report_filters_from_search(&oversized).is_err());
+        let oversized_asset = format!("?assetId={}", "x".repeat(201));
+        assert!(marketing_report_filters_from_search(&oversized_asset).is_err());
     }
 
     fn case_event(action: &str, reason: &str, version: i64, created_at: i64) -> CaseEvent {
