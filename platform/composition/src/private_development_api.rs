@@ -13824,114 +13824,69 @@ async fn canonical_public_booking_response(
 }
 
 #[cfg(feature = "existing-business")]
-fn marketing_context_transport(
-    headers: &erpx_platform_runtime_server::public::http_support::HeaderMap,
-) -> bool {
-    use erpx_platform_runtime_server::public::http_support::HeaderName;
-    let cookie = headers
-        .get(HeaderName::from_static("cookie"))
-        .is_some_and(|value| !value.as_bytes().is_empty());
-    let user = headers
-        .get(HeaderName::from_static("x-erpx-context-user"))
-        .is_some_and(|value| !value.as_bytes().is_empty());
-    !cookie && user
-}
-
-#[cfg(feature = "existing-business")]
-struct MarketingDualBackend {
+struct MarketingSessionBackend {
     session: Arc<
-        dyn erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpBackend,
-    >,
-    wave2: Arc<
         dyn erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpBackend,
     >,
 }
 
 #[cfg(feature = "existing-business")]
 impl erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpBackend
-    for MarketingDualBackend
+    for MarketingSessionBackend
 {
     fn record_engagement<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.record_engagement(request)
-        } else {
-            self.session.record_engagement(request)
-        }
+        self.session.record_engagement(request)
     }
 
     fn create_campaign<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingCommandHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.create_campaign(request)
-        } else {
-            self.session.create_campaign(request)
-        }
+        self.session.create_campaign(request)
     }
 
     fn create_candidate<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingCommandHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.create_candidate(request)
-        } else {
-            self.session.create_candidate(request)
-        }
+        self.session.create_candidate(request)
     }
 
     fn create_asset<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingCommandHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.create_asset(request)
-        } else {
-            self.session.create_asset(request)
-        }
+        self.session.create_asset(request)
     }
 
     fn review_asset<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingAssetReviewHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.review_asset(request)
-        } else {
-            self.session.review_asset(request)
-        }
+        self.session.review_asset(request)
     }
 
     fn link_campaign_cost<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingCommandHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.link_campaign_cost(request)
-        } else {
-            self.session.link_campaign_cost(request)
-        }
+        self.session.link_campaign_cost(request)
     }
 
     fn handoff_candidate<'a>(
         &'a self,
         request: erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpRequest<'a>,
     ) -> erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpFuture<'a> {
-        if marketing_context_transport(request.headers) {
-            self.wave2.handoff_candidate(request)
-        } else {
-            self.session.handoff_candidate(request)
-        }
+        self.session.handoff_candidate(request)
     }
 }
 
 #[cfg(all(test, feature = "existing-business"))]
 mod marketing_dual_backend_tests {
-    use super::MarketingDualBackend;
+    use super::MarketingSessionBackend;
     use erpx_marketing_server::public::lead_candidate_command_http::{
         MarketingCommandHttpRequest, MarketingLeadCommandHttpBackend, MarketingLeadCommandHttpFuture,
         MarketingLeadCommandHttpRequest,
@@ -13972,7 +13927,7 @@ mod marketing_dual_backend_tests {
     }
 
     async fn campaign_via(
-        dual: &MarketingDualBackend,
+        dual: &MarketingSessionBackend,
         headers: &HeaderMap,
         key: &CommandKey,
         body: &serde_json::Value,
@@ -13991,10 +13946,9 @@ mod marketing_dual_backend_tests {
     }
 
     #[tokio::test]
-    async fn routes_context_transport_to_wave2_and_cookie_to_session() {
-        let dual = MarketingDualBackend {
+    async fn routes_forged_context_headers_to_session_backend() {
+        let dual = MarketingSessionBackend {
             session: Arc::new(Stub("session")),
-            wave2: Arc::new(Stub("wave2")),
         };
         let key = CommandKey::new("key-12345").unwrap();
         let body = serde_json::json!({});
@@ -14006,7 +13960,7 @@ mod marketing_dual_backend_tests {
                 &body
             )
             .await,
-            "wave2"
+            "session"
         );
         assert_eq!(
             campaign_via(&dual, &headers(&[("cookie", "session=proof")]), &key, &body).await,
@@ -17145,6 +17099,8 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut marketing_route_command_targets = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut marketing_route_targets = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut marketing_public_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut marketing_public_presentation_targets = Vec::new();
@@ -18000,9 +17956,8 @@ async fn assemble_checked(
                             host: holding.host.clone(),
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
-                            backend: Arc::new(MarketingDualBackend {
+                            backend: Arc::new(MarketingSessionBackend {
                                 session: marketing_backend.clone(),
-                                wave2: Arc::new(crate::marketing_wave2::MarketingWave2Backend::new(pools[i + 1].clone(), Arc::new(SharedClock(clock.clone())))),
                             }),
                         },
                     );
@@ -18012,6 +17967,16 @@ async fn assemble_checked(
                             holding_slug: holding.registration.slug.clone(),
                             origin: format!("https://{}", holding.host),
                             backend: marketing_backend.clone(),
+                        },
+                    );
+                    marketing_route_targets.push(
+                        erpx_marketing_server::public::marketing_route_http::MarketingRouteHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            company_id: company.as_str().to_owned(),
+                            origin: format!("https://{}", holding.host),
+                            lead_backend: marketing_backend.clone(),
+                            workspace_backend: marketing_backend.clone(),
                         },
                     );
                 }
@@ -18396,18 +18361,6 @@ async fn assemble_checked(
                         ),
                     },
                 );
-                if !marketing_lead_command_targets.iter().any(|target| {
-                    target.host == holding.host && target.holding_slug == holding.registration.slug
-                }) {
-                    marketing_lead_command_targets.push(
-                        erpx_marketing_server::public::lead_candidate_command_http::MarketingLeadCommandHttpTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                            origin: format!("https://{}", holding.host),
-                            backend: Arc::new(crate::marketing_wave2::MarketingWave2Backend::new(pools[i + 1].clone(), Arc::new(SharedClock(clock.clone())))),
-                        },
-                    );
-                }
                 engineering_enrollment_targets.push(
                     erpx_platform_administration_server::public::engineering_enrollment_http::EngineeringEnrollmentHttpTarget {
                         host: holding.host.clone(),
@@ -29941,6 +29894,15 @@ if !finance_payment_export_stub_targets.is_empty() {
                     marketing_route_command_targets,
                 )
                 .map_err(|_| "PRIVATE_API_MARKETING_ROUTE_COMMAND_ROUTER_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !marketing_route_targets.is_empty() {
+            router = router.merge(
+                erpx_marketing_server::public::marketing_route_http::marketing_route_http_router(
+                    marketing_route_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MARKETING_ROUTE_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

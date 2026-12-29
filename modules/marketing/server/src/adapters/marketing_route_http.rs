@@ -65,6 +65,7 @@ pub enum MarketingRouteQuery {
 pub struct MarketingRouteHttpTarget {
     pub host: String,
     pub holding_slug: String,
+    pub company_id: String,
     /// Exact browser origin for this registered Holding.
     pub origin: String,
     pub lead_backend: Arc<dyn MarketingLeadHttpBackend>,
@@ -72,7 +73,7 @@ pub struct MarketingRouteHttpTarget {
 }
 
 struct MarketingRouteHttpState {
-    targets: BTreeMap<(String, String), MarketingRouteHttpTarget>,
+    targets: BTreeMap<(String, String, String), MarketingRouteHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -176,10 +177,46 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(
+        headers,
+        HeaderName::from_static("x-erpx-context-company"),
+    )?;
+    if let Some(company) = requested {
+        if !valid_id(company) || company.chars().any(char::is_whitespace) {
+            return Err(malformed());
+        }
+        if let Some(target) = state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+        {
+            return Ok(target);
+        }
+        if state
+            .targets
+            .keys()
+            .any(|(h, s, _)| h == host && s == slug)
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ));
+        }
+        return Err(missing());
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
+    }
+    Ok(target)
 }
 
 fn hex(value: u8) -> Option<u8> {
@@ -249,17 +286,24 @@ pub fn marketing_route_query(request: &Request) -> Result<MarketingRouteQuery, B
     })
 }
 
-/// Register one exact `host` + `holding_slug` target per registered Holding.
-pub fn marketing_route_http_router(
+fn marketing_route_state(
     targets: Vec<MarketingRouteHttpTarget>,
-) -> Result<Router, BusinessError> {
+) -> Result<Arc<MarketingRouteHttpState>, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
+            || !valid_id(&target.company_id)
             || !valid_origin(&target.origin)
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -268,14 +312,22 @@ pub fn marketing_route_http_router(
     if configured.is_empty() {
         return Err(configuration_invalid());
     }
+    Ok(Arc::new(MarketingRouteHttpState {
+        targets: configured,
+    }))
+}
+
+/// Register one exact `host` + `holding_slug` + `company_id` target per
+/// registered Holding Company; a duplicate triple is configuration-invalid.
+pub fn marketing_route_http_router(
+    targets: Vec<MarketingRouteHttpTarget>,
+) -> Result<Router, BusinessError> {
     Ok(Router::new()
         .route(
             "/api/v1/holdings/{holding_slug}/marketing",
             get(read_marketing_route),
         )
-        .with_state(Arc::new(MarketingRouteHttpState {
-            targets: configured,
-        })))
+        .with_state(marketing_route_state(targets)?))
 }
 
 async fn read_marketing_route(
@@ -327,8 +379,9 @@ mod tests {
     use crate::adapters::lead_candidate_http::{
         MarketingLeadHttpFuture, MarketingLeadHttpResponse,
     };
-    use erpx_platform_runtime_server::public::http_support::{Body, Request as HttpRequest, serve};
+    use erpx_platform_runtime_server::public::http_support::{Body, Request as HttpRequest};
     use serde_json::json;
+    use std::str::FromStr;
     use std::sync::Mutex;
 
     #[derive(Default)]
@@ -370,9 +423,14 @@ mod tests {
     }
 
     fn target(probe: Arc<Probe>) -> MarketingRouteHttpTarget {
+        target_for(probe, "company-1")
+    }
+
+    fn target_for(probe: Arc<Probe>, company_id: &str) -> MarketingRouteHttpTarget {
         MarketingRouteHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
+            company_id: company_id.into(),
             origin: "https://acme.example.test".into(),
             lead_backend: probe.clone(),
             workspace_backend: probe,
@@ -392,7 +450,16 @@ mod tests {
         let probe = Arc::new(Probe::default());
         assert!(marketing_route_http_router(vec![target(probe.clone())]).is_ok());
         assert!(marketing_route_http_router(vec![]).is_err());
-        assert!(marketing_route_http_router(vec![target(probe.clone()), target(probe)]).is_err());
+        assert!(marketing_route_http_router(vec![target(probe.clone()), target(probe.clone())]).is_err());
+        let other = Arc::new(Probe::default());
+        assert!(marketing_route_http_router(vec![
+            target(probe),
+            target_for(other, "company-2"),
+        ])
+        .is_ok());
+        let mut empty = target(Arc::new(Probe::default()));
+        empty.company_id.clear();
+        assert!(marketing_route_http_router(vec![empty]).is_err());
     }
 
     #[test]
@@ -423,54 +490,174 @@ mod tests {
         }
     }
 
-    async fn roundtrip(addr: std::net::SocketAddr, path: &str) -> (u16, String) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let raw =
-            format!("GET {path} HTTP/1.1\r\nHost: acme.example.test\r\nConnection: close\r\n\r\n");
-        let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        stream.write_all(raw.as_bytes()).await.expect("write");
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).await.expect("read");
-        let text = String::from_utf8_lossy(&bytes).to_string();
-        let status = text
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|value| value.parse().ok())
-            .expect("status line");
-        let body = text.split("\r\n\r\n").nth(1).unwrap_or("").to_owned();
-        (status, body)
+    async fn roundtrip(
+        state: &Arc<MarketingRouteHttpState>,
+        path: &str,
+    ) -> (u16, String) {
+        roundtrip_with(state, path, &[]).await
+    }
+
+    async fn roundtrip_with(
+        state: &Arc<MarketingRouteHttpState>,
+        path: &str,
+        extra: &[(&str, &str)],
+    ) -> (u16, String) {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("acme.example.test"));
+        for (name, value) in extra {
+            headers.append(
+                HeaderName::from_str(name).expect("header name"),
+                HeaderValue::from_str(value).expect("header value"),
+            );
+        }
+        let mut request = HttpRequest::builder()
+            .uri(path)
+            .body(Body::empty())
+            .expect("request");
+        *request.headers_mut() = headers;
+        let response = read_marketing_route(
+            State(state.clone()),
+            Path("acme".to_owned()),
+            request,
+        )
+        .await;
+        let status = response.status().as_u16();
+        let bytes = to_bytes(response.into_body(), 1024 * 1024)
+            .await
+            .expect("body");
+        (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
     #[tokio::test]
     async fn exact_path_dispatches_workspace_and_detail() {
         let probe = Arc::new(Probe::default());
-        let router = marketing_route_http_router(vec![target(probe.clone())]).expect("router");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let server = tokio::spawn(async move {
-            let _ = serve(listener, router).await;
-        });
+        let state = marketing_route_state(vec![target(probe.clone())]).expect("state");
 
-        let (status, body) = roundtrip(addr, "/api/v1/holdings/acme/marketing").await;
+        let (status, body) = roundtrip(&state, "/api/v1/holdings/acme/marketing").await;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("\"assets\""), "{body}");
 
         let (status, body) =
-            roundtrip(addr, "/api/v1/holdings/acme/marketing?id=candidate-1").await;
+            roundtrip(&state, "/api/v1/holdings/acme/marketing?id=candidate-1").await;
         assert_eq!(status, 200, "{body}");
         assert!(body.contains("candidate-1"), "{body}");
 
-        let (status, body) = roundtrip(addr, "/api/v1/holdings/acme/marketing?source=spring").await;
+        let (status, body) = roundtrip(&state, "/api/v1/holdings/acme/marketing?source=spring").await;
         assert_eq!(status, 422, "{body}");
         assert!(body.contains("MARKETING_ROUTE_REQUEST_INVALID"), "{body}");
 
-        server.abort();
         assert_eq!(
             probe.seen.lock().unwrap().clone(),
             vec!["workspace".to_owned(), "detail:candidate-1".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn multi_company_selects_exact_company_and_never_guesses() {
+        let first = Arc::new(Probe::default());
+        let second = Arc::new(Probe::default());
+        let state = marketing_route_state(vec![
+            target_for(first.clone(), "company-1"),
+            target_for(second.clone(), "company-2"),
+        ])
+        .expect("state");
+        let path = "/api/v1/holdings/acme/marketing";
+
+        let (status, body) = roundtrip(&state, path).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("WORK_COMPANY_REQUIRED"), "{body}");
+
+        let (status, body) = roundtrip_with(
+            &state,
+            path,
+            &[("x-erpx-context-company", "company-unknown")],
+        )
+        .await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("WORK_CONTEXT_CHANGED"), "{body}");
+
+        let (status, body) = roundtrip_with(
+            &state,
+            path,
+            &[
+                ("x-erpx-context-company", "company-1"),
+                ("x-erpx-context-company", "company-2"),
+            ],
+        )
+        .await;
+        assert_eq!(status, 422, "{body}");
+        assert!(body.contains("MARKETING_ROUTE_REQUEST_INVALID"), "{body}");
+
+        assert!(first.seen.lock().unwrap().is_empty());
+        assert!(second.seen.lock().unwrap().is_empty());
+
+        let (status, body) = roundtrip_with(
+            &state,
+            path,
+            &[("x-erpx-context-company", "company-2")],
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            second.seen.lock().unwrap().clone(),
+            vec!["workspace".to_owned()]
+        );
+        assert!(first.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn single_target_never_ignores_an_unexpected_company_hint() {
+        let probe = Arc::new(Probe::default());
+        let state = marketing_route_state(vec![target(probe.clone())]).expect("state");
+        let path = "/api/v1/holdings/acme/marketing";
+
+        for (extra, status_code, code) in [
+            (
+                vec![("x-erpx-context-company", "company-unknown")],
+                409,
+                "WORK_CONTEXT_CHANGED",
+            ),
+            (
+                vec![("x-erpx-context-company", "")],
+                422,
+                "MARKETING_ROUTE_REQUEST_INVALID",
+            ),
+            (
+                vec![("x-erpx-context-company", "bad id")],
+                422,
+                "MARKETING_ROUTE_REQUEST_INVALID",
+            ),
+            (
+                vec![
+                    ("x-erpx-context-company", "company-1"),
+                    ("x-erpx-context-company", "company-1"),
+                ],
+                422,
+                "MARKETING_ROUTE_REQUEST_INVALID",
+            ),
+        ] {
+            let (status, body) = roundtrip_with(&state, path, &extra).await;
+            assert_eq!(status, status_code, "{body}");
+            assert!(body.contains(code), "{body}");
+            assert!(probe.seen.lock().unwrap().is_empty());
+        }
+
+        let detail = "/api/v1/holdings/acme/marketing?id=candidate-1&id=candidate-2";
+        let (status, body) = roundtrip(&state, detail).await;
+        assert_eq!(status, 422, "{body}");
+        assert!(body.contains("MARKETING_ROUTE_REQUEST_INVALID"), "{body}");
+        assert!(probe.seen.lock().unwrap().is_empty());
+
+        let (status, body) = roundtrip_with(
+            &state,
+            path,
+            &[("x-erpx-context-company", "company-1")],
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(
+            probe.seen.lock().unwrap().clone(),
+            vec!["workspace".to_owned()]
         );
     }
 }

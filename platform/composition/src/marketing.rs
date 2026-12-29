@@ -25,7 +25,7 @@ use erpx_marketing_server::public::lead_candidate::{
     MarketingCommandReceipt, MarketingLeadActionInput, MarketingLeadActor,
     MarketingLeadCandidateInput, PgMarketingLead, asset_profiles,
     create_asset as create_marketing_asset, create_campaign as create_marketing_campaign,
-    create_candidate as create_marketing_candidate, lead_detail,
+    create_candidate as create_marketing_candidate, handoff_candidate_on_connection, lead_detail,
     record_engagement as record_marketing_engagement, review_asset as review_marketing_asset,
 };
 use erpx_marketing_server::public::feature_engagement::{
@@ -47,7 +47,16 @@ use erpx_marketing_server::public::link_cost::{
     campaign_cost_link_command, link_campaign_cost_on_connection,
 };
 use erpx_marketing_server::public::native_commit_postgres::PgMarketingCostLinkCommitPort;
-use erpx_marketing_server::public::native_r3_marketing::link_cost_envelope;
+use erpx_marketing_server::public::marketing_route_http::{
+    MarketingWorkspaceHttpBackend, MarketingWorkspaceHttpFuture, MarketingWorkspaceHttpRequest,
+    MarketingWorkspaceHttpResponse,
+};
+use erpx_marketing_server::public::marketing_workspace::{
+    MarketingPurchaseEnvelope, MarketingWorkspacePorts, workspace as read_marketing_workspace,
+};
+use erpx_marketing_server::public::native_r3_marketing::{
+    NativeR3WorkspacePorts, crm_actor_from_marketing_actor, link_cost_envelope,
+};
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
@@ -400,6 +409,30 @@ impl erpx_marketing_server::public::public_presentation::Backend
     }
 }
 
+const CANDIDATE_SOURCE_WITNESS_SQL: &str = "SELECT (to_jsonb(candidate) - 'status' - 'crm_lead_id' - 'reviewed_by' - 'version' - 'updated_at')::text \
+     FROM marketing_lead_candidates candidate \
+     WHERE candidate.id=$1 AND candidate.company_id=$2 \
+     AND ($3::text IS NULL OR candidate.branch_id=$3) \
+     AND ($4::text IS NULL OR candidate.department_id=$4)";
+
+fn store_witness(
+    slot: &std::sync::Mutex<Option<PurchaseWitness>>,
+    witness: &PurchaseWitness,
+) -> Result<(), BusinessError> {
+    *slot.lock().map_err(|_| unavailable())? = Some(witness.clone());
+    Ok(())
+}
+
+fn take_witness(
+    slot: &std::sync::Mutex<Option<PurchaseWitness>>,
+) -> Result<Option<PurchaseWitness>, BusinessError> {
+    Ok(slot.lock().map_err(|_| unavailable())?.take())
+}
+
+fn sealed_permission(actor: &MarketingLeadActor, permission: &str) -> bool {
+    actor.permissions.iter().any(|value| value == permission)
+}
+
 async fn candidate_source_witness(
     connection: &mut PgConnection,
     actor: &MarketingLeadActor,
@@ -407,13 +440,7 @@ async fn candidate_source_witness(
 ) -> Result<String, Error> {
     let branch = actor.branch_id.as_ref().map(|value| value.as_str());
     let department = actor.department_id.as_ref().map(|value| value.as_str());
-    sqlx::query_scalar(
-        "SELECT (to_jsonb(candidate) - 'status' - 'crm_lead_id' - 'reviewed_by' - 'version' - 'updated_at')::text \
-         FROM marketing_lead_candidates candidate \
-         WHERE candidate.id=$1 AND candidate.company_id=$2 \
-         AND ($3::text IS NULL OR candidate.branch_id IS NULL OR candidate.branch_id=$3) \
-         AND ($4::text IS NULL OR candidate.department_id IS NULL OR candidate.department_id=$4)",
-    )
+    sqlx::query_scalar(CANDIDATE_SOURCE_WITNESS_SQL)
     .bind(candidate_id)
     .bind(&actor.company_id)
     .bind(branch)
@@ -477,6 +504,14 @@ async fn campaign_source_witness(
     .ok_or_else(|| source_not_found().into())
 }
 
+fn handoff_not_eligible() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_HANDOFF_NOT_ELIGIBLE",
+        "This candidate cannot be handed off from the current workspace.",
+    )
+}
+
 fn package_required() -> BusinessError {
     BusinessError::new(
         FailureKind::Forbidden,
@@ -537,6 +572,176 @@ async fn capability_flags(
         settle: allowed(&settle),
         revision: history.revision.clone(),
     })
+}
+
+fn renumbered(sql: &str) -> String {
+    let mut out = String::with_capacity(sql.len() + 8);
+    let mut index = 0usize;
+    for ch in sql.chars() {
+        if ch == '?' {
+            index += 1;
+            out.push('$');
+            out.push_str(&index.to_string());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Composition finance/purchase delegate for the Marketing workspace
+/// ports. `purchase_envelope` mirrors the retained route: disabled
+/// enforcement yields no envelope fields, otherwise the Marketing
+/// history flag gates the read and `costHistory` is the Finance
+/// accounting history for a currently finance-authorized actor. The
+/// history witness is retained for same-unit revalidation after the
+/// owner workspace read. `cost_sources` runs the approved Finance
+/// read plan on the caller's connection for the actor's Company, and
+/// stays empty without Finance history, as the retained route does.
+struct MarketingWorkspaceFinancePort {
+    holding: HoldingId,
+    company: CompanyId,
+    now: TimestampMillis,
+    witness: Arc<std::sync::Mutex<Option<PurchaseWitness>>>,
+    finance_witness: Arc<std::sync::Mutex<Option<PurchaseWitness>>>,
+}
+
+impl MarketingWorkspacePorts for MarketingWorkspaceFinancePort {
+    fn purchase_envelope<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Option<MarketingPurchaseEnvelope>, BusinessError> {
+        Box::pin(async move {
+            let mode = purchase_mode()?;
+            if mode == PackageEnforcementMode::Disabled {
+                return Ok(None);
+            }
+            let flags = capability_flags(
+                c,
+                &self.holding,
+                &self.company,
+                "sales.marketing",
+                mode,
+                self.now,
+            )
+            .await?;
+            if !flags.history {
+                return Err(package_required().into());
+            }
+            store_witness(&self.witness, &flags.witness)?;
+            let has = |permission: &str| sealed_permission(actor, permission);
+            let cost_history = if has("finance.read")
+                && handoff_assignment_allowed(c, actor, "finance.read")
+                    .await
+                    .map_err(business)?
+            {
+                let finance = capability_flags(
+                    c,
+                    &self.holding,
+                    &self.company,
+                    "finance.accounting",
+                    mode,
+                    self.now,
+                )
+                .await?;
+                store_witness(&self.finance_witness, &finance.witness)?;
+                finance.history
+            } else {
+                false
+            };
+            Ok(Some(MarketingPurchaseEnvelope {
+                purchase: serde_json::json!({
+                    "newWork": flags.new_work,
+                    "settleExisting": flags.settle,
+                    "history": flags.history,
+                    "revision": flags.revision,
+                }),
+                can_write: has("records.write"),
+                cost_history: serde_json::json!(cost_history),
+            }))
+        })
+    }
+
+    fn cost_sources<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+    ) -> PgWorkFuture<'a, Vec<Value>, BusinessError> {
+        Box::pin(async move {
+            if !sealed_permission(actor, "finance.read")
+                || !handoff_assignment_allowed(c, actor, "finance.read")
+                    .await
+                    .map_err(business)?
+            {
+                return Ok(Vec::new());
+            }
+            let mode = purchase_mode()?;
+            if mode != PackageEnforcementMode::Disabled {
+                let finance = capability_flags(
+                    c,
+                    &self.holding,
+                    &self.company,
+                    "finance.accounting",
+                    mode,
+                    self.now,
+                )
+                .await?;
+                store_witness(&self.finance_witness, &finance.witness)?;
+                if !finance.history {
+                    return Ok(Vec::new());
+                }
+            }
+            let statement = erpx_finance_server::public::native_finance_read::read_statement(
+                "finance_rd_marketing_expense_sources",
+            )
+            .ok_or_else(|| PgTransactionError::Business(unavailable()))?;
+            let sql = format!(
+                "SELECT to_jsonb(source) FROM ({}) source",
+                renumbered(statement.sql)
+            );
+            let rows = sqlx::query_scalar::<_, Value>(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(&actor.company_id)
+                .fetch_all(&mut *c)
+                .await
+                .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+            Ok(rows)
+        })
+    }
+
+    fn publications<'a>(
+        &'a self,
+        actor: &'a MarketingLeadActor,
+        c: &'a mut PgConnection,
+        asset_id: &'a str,
+    ) -> PgWorkFuture<'a, Vec<Value>, BusinessError> {
+        Box::pin(async move {
+            let rows = sqlx::query_scalar::<_, Value>(
+                "SELECT to_jsonb(publication) FROM (\
+                 SELECT id,source_link_id,target_type,target_id,derivative_media_type,\
+                 derivative_checksum_sha256,derivative_bytes,alt_text,ordinal,revision,state,\
+                 created_by,created_at,approved_by,approved_at,revoked_by,revoked_at,\
+                 revocation_reason FROM attachment_publications publication \
+                 WHERE company_id=$1 AND target_type='marketing_asset' AND target_id=$2 \
+                 AND state='approved' \
+                 AND EXISTS(SELECT 1 FROM attachment_links link \
+                 JOIN attachment_sets set_row ON set_row.id=link.set_id \
+                 WHERE link.id=publication.source_link_id \
+                 AND set_row.company_id=publication.company_id)) publication \
+                 ORDER BY publication.ordinal,publication.revision,publication.id",
+            )
+            .bind(&actor.company_id)
+            .bind(asset_id)
+            .fetch_all(&mut *c)
+            .await
+            .map_err(|error| PgTransactionError::Persistence(error.into()))?;
+            Ok(rows)
+        })
+    }
+
+    fn publications_readable(&self) -> bool {
+        erpx_files_server::public::attachment_features::attachments_v2_readable()
+    }
 }
 
 /// Same-unit handoff assignment guard, mirroring the TS read-plan SQL
@@ -883,6 +1088,136 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                         .await
                         .map_err(business)?
                         .require_allowed()?;
+                        Ok(receipt)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn handoff_candidate<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        candidate_id: String,
+        key: CommandKey,
+        action: MarketingLeadActionInput,
+    ) -> Result<MarketingCommandReceipt, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::write_access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let candidate_id = candidate_id.clone();
+                    let key = key.clone();
+                    let action = action.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let actor = marketing_actor(current)?;
+                        let now = clock.now();
+                        let catalogue = current_package_catalogue()?;
+                        let replayed = command_replayed(
+                            connection,
+                            &key,
+                            &actor,
+                            "marketing.candidate.handoff",
+                            &candidate_id,
+                        )
+                        .await?;
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let witness = {
+                            let mut purchases = PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            );
+                            let inspection = purchases
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: vec![
+                                            "sales.marketing".into(),
+                                            "sales.crm".into(),
+                                        ],
+                                        purpose,
+                                        mode: PackageEnforcementMode::Enforced,
+                                    },
+                                    now,
+                                )
+                                .await
+                                .map_err(business)?;
+                            let witness = inspection.witness.clone();
+                            inspection.require_allowed()?;
+                            witness
+                        };
+                        let has = |permission: &str| {
+                            actor.permissions.iter().any(|value| value == permission)
+                        };
+                        let sales = has("commerce.read")
+                            && has("commerce.sales")
+                            && handoff_assignment_allowed(
+                                connection,
+                                &actor,
+                                "commerce.read",
+                            )
+                            .await
+                            .map_err(business)?
+                            && handoff_assignment_allowed(
+                                connection,
+                                &actor,
+                                "commerce.sales",
+                            )
+                            .await
+                            .map_err(business)?;
+                        if !sales {
+                            return Err(handoff_not_eligible().into());
+                        }
+                        let before =
+                            candidate_source_witness(connection, &actor, &candidate_id).await?;
+                        let (crm_actor, department_id) = crm_actor_from_marketing_actor(&actor);
+                        let receipt = handoff_candidate_on_connection(
+                            &actor,
+                            &candidate_id,
+                            &action,
+                            key.as_str(),
+                            &mut PgMarketingLead,
+                            crm_actor,
+                            department_id,
+                            connection,
+                            now,
+                        )
+                        .await?;
+                        let after =
+                            candidate_source_witness(connection, &actor, &candidate_id).await?;
+                        if before != after {
+                            return Err(source_changed().into());
+                        }
+                        revalidate_marketing_purchase(
+                            connection, &holding, &company, &catalogue, &witness, now,
+                        )
+                        .await?;
                         Ok(receipt)
                     })
                 },
@@ -1438,6 +1773,116 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
             .await
     }
 
+    /// Authenticated bare `GET /marketing` workspace read: the current
+    /// Account session, selected Holding/Company and `records.read`
+    /// role are enforced by the authorizer unit, then the owner
+    /// workspace (assets, candidate list, branches, campaign
+    /// summary/ledger, cost sources, per-form readiness) runs on the
+    /// same connection behind the approved workspace ports, with the
+    /// purchase witness revalidated before commit. This is the
+    /// workspace branch of `marketing_route_http_router`; the `id=`
+    /// branch stays on `lead_read`.
+    pub async fn workspace_read<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+    ) -> Result<MarketingWorkspaceHttpResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.input(input),
+                Self::access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.read")?;
+                        let now = clock.now();
+                        let mode = purchase_mode()?;
+                        let actor = marketing_actor(current)?;
+                        let witness = Arc::new(std::sync::Mutex::new(None));
+                        let finance_witness = Arc::new(std::sync::Mutex::new(None));
+                        let finance = Arc::new(MarketingWorkspaceFinancePort {
+                            holding: holding.clone(),
+                            company: company.clone(),
+                            now,
+                            witness: witness.clone(),
+                            finance_witness: finance_witness.clone(),
+                        });
+                        let ports = NativeR3WorkspacePorts {
+                            campaign_summary_enforced: mode != PackageEnforcementMode::Disabled,
+                            cost_sources: Some(finance.clone()),
+                            form_readiness: None,
+                            publications: Some(finance.clone()),
+                            purchase_envelope: Some(finance),
+                        };
+                        let data = read_marketing_workspace(
+                            &actor,
+                            &mut PgMarketingLead,
+                            &ports,
+                            connection,
+                            now,
+                        )
+                        .await
+                        .map_err(business)?;
+                        let witness =
+                            take_witness(&witness).map_err(PgTransactionError::Business)?;
+                        let finance_witness = take_witness(&finance_witness)
+                            .map_err(PgTransactionError::Business)?;
+                        if mode != PackageEnforcementMode::Disabled && witness.is_none() {
+                            return Err(unavailable().into());
+                        }
+                        if let Some(witness) = witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
+                        if let Some(witness) = finance_witness {
+                            let catalogue = current_package_catalogue()?;
+                            PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            )
+                            .revalidate(&witness, now)
+                            .await
+                            .map_err(business)?
+                            .require_allowed()?;
+                        }
+                        Ok(MarketingWorkspaceHttpResponse {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     pub async fn lead_read<Input>(
         &self,
         host: &str,
@@ -1703,7 +2148,7 @@ where
                             if !flags.history {
                                 return Err(package_required().into());
                             }
-                            witness = Some(flags.witness);
+                            witness = Some(flags.witness.clone());
                             let page = read_engagement_timeline(
                                 &actor,
                                 &query,
@@ -1713,7 +2158,29 @@ where
                             )
                             .await
                             .map_err(business)?;
-                            serde_json::to_value(page).map_err(|_| unavailable())?
+                            let mut data =
+                                serde_json::to_value(page).map_err(|_| unavailable())?;
+                            if let Some(object) = data.as_object_mut() {
+                                object.insert(
+                                    "purchase".into(),
+                                    serde_json::json!({
+                                        "newWork": flags.new_work,
+                                        "settleExisting": flags.settle,
+                                        "history": flags.history,
+                                        "revision": flags.revision,
+                                    }),
+                                );
+                                object.insert(
+                                    "canWrite".into(),
+                                    serde_json::json!(
+                                        actor
+                                            .permissions
+                                            .iter()
+                                            .any(|value| value == "records.write")
+                                    ),
+                                );
+                            }
+                            data
                         };
                         if let Some(witness) = witness {
                             let catalogue = current_package_catalogue()?;
@@ -1888,6 +2355,21 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadHttpBackend for MarketingBac
     }
 }
 
+impl<C: Clock + Send + Sync + 'static> MarketingWorkspaceHttpBackend for MarketingBackend<C> {
+    fn read<'a>(
+        &'a self,
+        request: MarketingWorkspaceHttpRequest<'a>,
+    ) -> MarketingWorkspaceHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.context(request.headers)?;
+            self.service
+                .workspace_read(request.host, proof, move || Ok(selection))
+                .await
+                .map_err(business)
+        })
+    }
+}
+
 impl<C: Clock + Send + Sync + 'static> EngagementTimelineHttpBackend for MarketingBackend<C> {
     fn timeline<'a>(
         &'a self,
@@ -1949,6 +2431,36 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadCommandHttpBackend for Marke
             let receipt = self
                 .service
                 .record_engagement(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.candidate_id.to_owned(),
+                    request.key.clone(),
+                    input,
+                )
+                .await
+                .map_err(business)?;
+            receipt_reply(receipt)
+        })
+    }
+
+    fn handoff_candidate<'a>(
+        &'a self,
+        request: MarketingLeadCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        Box::pin(async move {
+            let (proof, selection) = self.command_context(request.headers)?;
+            let input: MarketingLeadActionInput = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_body_invalid())?;
+            if input.action != "handoff" {
+                return Err(BusinessError::invalid(
+                    "MARKETING_COMMAND_NOT_NATIVE",
+                    "Only the native Marketing handoff command is available.",
+                ));
+            }
+            let receipt = self
+                .service
+                .handoff_candidate(
                     request.host,
                     proof,
                     move || Ok(selection),
@@ -2116,4 +2628,63 @@ fn _router(
     erpx_marketing_server::public::campaign_attribution_http::marketing_campaign_http_router(
         targets,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn actor(permissions: &[&str]) -> MarketingLeadActor {
+        MarketingLeadActor {
+            user_id: "user".into(),
+            company_id: "company".into(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: "assignment".into(),
+            role: Some("role".into()),
+            authority_revision: Some(1),
+            assignment_version: Some(1),
+            permissions: permissions.iter().map(|value| value.to_string()).collect(),
+            modules: vec!["marketing".into()],
+            expires_at: 0,
+        }
+    }
+
+    fn poisoned() -> Arc<std::sync::Mutex<Option<PurchaseWitness>>> {
+        let slot = Arc::new(std::sync::Mutex::new(None));
+        let held = slot.clone();
+        let thread = std::thread::spawn(move || {
+            let _guard = held.lock().unwrap();
+            panic!("poison");
+        });
+        assert!(thread.join().is_err());
+        slot
+    }
+
+    #[test]
+    fn poisoned_witness_fails_closed() {
+        let slot = poisoned();
+        assert!(take_witness(&slot).is_err());
+    }
+
+    #[test]
+    fn sealed_finance_read_comes_from_actor_permissions() {
+        assert!(sealed_permission(&actor(&["finance.read"]), "finance.read"));
+        assert!(!sealed_permission(&actor(&["records.write"]), "finance.read"));
+        assert!(!sealed_permission(&actor(&[]), "finance.read"));
+    }
+
+    #[test]
+    fn candidate_witness_matches_owner_scoped_predicates() {
+        assert!(CANDIDATE_SOURCE_WITNESS_SQL.contains("($3::text IS NULL OR candidate.branch_id=$3)"));
+        assert!(CANDIDATE_SOURCE_WITNESS_SQL.contains("($4::text IS NULL OR candidate.department_id=$4)"));
+        assert!(!CANDIDATE_SOURCE_WITNESS_SQL.contains("candidate.branch_id IS NULL"));
+        assert!(!CANDIDATE_SOURCE_WITNESS_SQL.contains("candidate.department_id IS NULL"));
+    }
+
+    #[test]
+    fn renumbered_binds_in_order() {
+        assert_eq!(renumbered("a=? AND b=?"), "a=$1 AND b=$2");
+        assert_eq!(renumbered("none"), "none");
+    }
 }
