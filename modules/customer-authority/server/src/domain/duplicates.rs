@@ -616,6 +616,9 @@ pub fn change_plan(
         return Err(review_changed());
     }
     let expected_status = if input.action.is_reopen() {
+        if matches!(row.status.as_str(), "pending" | "merged") || !row.pair_active() {
+            return Err(review_changed());
+        }
         row.status.clone()
     } else {
         "pending".to_owned()

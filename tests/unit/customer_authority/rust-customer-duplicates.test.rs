@@ -462,6 +462,115 @@ async fn reopen_resets_the_review_to_pending() {
 }
 
 #[tokio::test]
+async fn reopen_rejects_pending_review_with_changed_error() {
+    let mut repo = Fake::ready();
+    let actor = reviewer();
+    let key = CommandKey::new(KEY).unwrap();
+    let err = change_duplicate_review(
+        &mut repo,
+        &actor,
+        &key,
+        &format!("customer-duplicate-{KEY}"),
+        &change("reopen", 1),
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "CUSTOMER_DUPLICATE_CHANGED");
+    assert_eq!(err.kind, FailureKind::Conflict);
+    assert!(repo.changes.lock().unwrap().is_empty());
+    assert!(repo.merges.lock().unwrap().is_empty());
+    assert!(repo.commits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reopen_rejects_merged_review_with_changed_error() {
+    let mut repo = Fake::ready();
+    repo.review = Some(DuplicateReviewRow {
+        status: "merged".into(),
+        canonical_customer_id: Some("customer-a".into()),
+        version: 3,
+        reviewed_by: Some("reviewer".into()),
+        ..row()
+    });
+    let actor = reviewer();
+    let key = CommandKey::new(KEY).unwrap();
+    let err = change_duplicate_review(
+        &mut repo,
+        &actor,
+        &key,
+        &format!("customer-duplicate-{KEY}"),
+        &change("reopen", 3),
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "CUSTOMER_DUPLICATE_CHANGED");
+    assert_eq!(err.kind, FailureKind::Conflict);
+    assert!(repo.changes.lock().unwrap().is_empty());
+    assert!(repo.merges.lock().unwrap().is_empty());
+    assert!(repo.commits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reopen_rejects_inactive_pair_with_changed_error() {
+    let mut repo = Fake::ready();
+    repo.review = Some(DuplicateReviewRow {
+        status: "distinct".into(),
+        left_status: "blocked".into(),
+        version: 2,
+        reviewed_by: Some("reviewer".into()),
+        ..row()
+    });
+    let actor = reviewer();
+    let key = CommandKey::new(KEY).unwrap();
+    let err = change_duplicate_review(
+        &mut repo,
+        &actor,
+        &key,
+        &format!("customer-duplicate-{KEY}"),
+        &change("reopen", 2),
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "CUSTOMER_DUPLICATE_CHANGED");
+    assert_eq!(err.kind, FailureKind::Conflict);
+    assert!(repo.changes.lock().unwrap().is_empty());
+    assert!(repo.merges.lock().unwrap().is_empty());
+    assert!(repo.commits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn reopen_rejects_merged_into_pair_with_changed_error() {
+    let mut repo = Fake::ready();
+    repo.review = Some(DuplicateReviewRow {
+        status: "distinct".into(),
+        right_merged_into_id: Some("customer-a".into()),
+        version: 2,
+        reviewed_by: Some("reviewer".into()),
+        ..row()
+    });
+    let actor = reviewer();
+    let key = CommandKey::new(KEY).unwrap();
+    let err = change_duplicate_review(
+        &mut repo,
+        &actor,
+        &key,
+        &format!("customer-duplicate-{KEY}"),
+        &change("reopen", 2),
+        NOW,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "CUSTOMER_DUPLICATE_CHANGED");
+    assert_eq!(err.kind, FailureKind::Conflict);
+    assert!(repo.changes.lock().unwrap().is_empty());
+    assert!(repo.merges.lock().unwrap().is_empty());
+    assert!(repo.commits.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn merge_requires_a_confirmed_duplicate_decision() {
     let mut repo = Fake::ready();
     let actor = reviewer();
