@@ -418,6 +418,10 @@ fn shared_entry(path: &str) -> bool {
     matches!(path, "/" | "/product-entry")
 }
 
+fn chooser_entry(path: &str) -> bool {
+    matches!(path, "/applications" | "/dom/applications" | "/blitz/applications")
+}
+
 fn authorized_host(host: &str) -> bool {
     erpx_client::slug_for_host(host).is_some()
 }
@@ -453,6 +457,15 @@ fn entry(path: &str, host: Option<&str>, selection: select::Selection) -> Entry 
     }
     if holding_denied(path, host) {
         return Entry::Denied;
+    }
+    if chooser_entry(path)
+        && matches!(
+            selection,
+            select::Selection::Product(select::Product::Apps)
+                | select::Selection::Saved(select::Product::Apps)
+        )
+    {
+        return Entry::Workspace;
     }
     match selection {
         select::Selection::Invalid(source) => Entry::Invalid(source),
@@ -964,6 +977,103 @@ mod tests {
                     select::Selection::Invalid("?product=")
                 ),
                 super::Entry::Invalid("?product=")
+            );
+        }
+    }
+
+    #[test]
+    fn entry_applications_paths_reach_root_chooser_without_bypassing_gates() {
+        let authorized = Some("acme.jesadakorn.com");
+        let workspace = [
+            select::Selection::None,
+            select::Selection::Product(select::Product::Apps),
+            select::Selection::Saved(select::Product::Apps),
+        ];
+        let standalone = [
+            (
+                select::Selection::Product(select::Product::Finance),
+                select::Product::Finance,
+            ),
+            (
+                select::Selection::Product(select::Product::Booking),
+                select::Product::Booking,
+            ),
+            (
+                select::Selection::Saved(select::Product::Finance),
+                select::Product::Finance,
+            ),
+            (
+                select::Selection::Saved(select::Product::Booking),
+                select::Product::Booking,
+            ),
+        ];
+        for path in ["/applications", "/dom/applications", "/blitz/applications"] {
+            assert!(super::chooser_entry(path), "{path}");
+            for selection in workspace {
+                assert_eq!(
+                    super::entry(path, authorized, selection),
+                    super::Entry::Workspace,
+                    "{path}"
+                );
+                for host in ["evil.example", "account-dev-erpx.jesadakorn.com"] {
+                    assert_eq!(
+                        super::entry(path, Some(host), selection),
+                        super::Entry::Denied,
+                        "{path} on {host}"
+                    );
+                }
+            }
+            for (selection, product) in standalone {
+                assert_eq!(
+                    super::entry(path, authorized, selection),
+                    super::Entry::Standalone(product),
+                    "{path}"
+                );
+                for host in ["evil.example", "account-dev-erpx.jesadakorn.com"] {
+                    assert_eq!(
+                        super::entry(path, Some(host), selection),
+                        super::Entry::Denied,
+                        "{path} on {host}"
+                    );
+                }
+            }
+            assert_eq!(
+                super::entry(
+                    path,
+                    authorized,
+                    select::Selection::Invalid("?product=")
+                ),
+                super::Entry::Invalid("?product="),
+                "{path}"
+            );
+        }
+        for path in [
+            "/applications/",
+            "/dom/applications/",
+            "/applications/extra",
+            "/dom/applications/extra",
+            "/Applications",
+            "/dom/Applications",
+            "/x/applications",
+        ] {
+            assert!(!super::chooser_entry(path), "{path}");
+            assert_eq!(
+                super::entry(
+                    path,
+                    authorized,
+                    select::Selection::Saved(select::Product::Finance)
+                ),
+                super::Entry::Standalone(select::Product::Finance),
+                "{path}"
+            );
+            assert_eq!(
+                super::entry(
+                    path,
+                    authorized,
+                    select::Selection::Product(select::Product::Finance)
+                ),
+                super::Entry::Standalone(select::Product::Finance),
+                "{path}"
             );
         }
     }
