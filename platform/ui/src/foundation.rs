@@ -4625,6 +4625,11 @@ enum FinanceScreen {
     Accounts,
     Today,
     App,
+    Contracts,
+    GroupFinance,
+    GroupEditions,
+    ThaiTax,
+    ExpenseSetup,
 }
 
 fn finance_id(text: &str) -> Option<String> {
@@ -4962,6 +4967,31 @@ fn ExpenseRecordView(port: FinPort, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn ContractsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::Contracts(port.0, slug)
+}
+
+#[component]
+fn GroupFinanceView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::GroupFinance(port.0, slug)
+}
+
+#[component]
+fn GroupEditionsView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::GroupEditions(port.0, slug)
+}
+
+#[component]
+fn ThaiTaxView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::ThaiTax(port.0, slug)
+}
+
+#[component]
+fn ExpenseSetupView(port: FinPort, slug: String) -> Element {
+    erpx_finance_product_ui::ExpenseSetup(port.0, slug)
+}
+
+#[component]
 fn SalesView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::Sales(port.0, slug)
 }
@@ -5088,12 +5118,13 @@ fn FinanceAppView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::FinanceApp(port.0, slug)
 }
 
-const FIN_IDS: [&str; 31] = [
+const FIN_IDS: [&str; 36] = [
     "fx-fin-0", "fx-fin-1", "fx-fin-2", "fx-fin-3", "fx-fin-4", "fx-fin-5", "fx-fin-6",
     "fx-fin-7", "fx-fin-8", "fx-fin-9", "fx-fin-10", "fx-fin-11", "fx-fin-12", "fx-fin-13",
     "fx-fin-14", "fx-fin-15", "fx-fin-16", "fx-fin-17", "fx-fin-18", "fx-fin-19", "fx-fin-20",
     "fx-fin-21", "fx-fin-22", "fx-fin-23", "fx-fin-24", "fx-fin-25", "fx-fin-26",
-    "fx-fin-27", "fx-fin-28", "fx-fin-29", "fx-fin-30",
+    "fx-fin-27", "fx-fin-28", "fx-fin-29", "fx-fin-30", "fx-fin-31", "fx-fin-32",
+    "fx-fin-33", "fx-fin-34", "fx-fin-35",
 ];
 
 #[component]
@@ -5464,6 +5495,56 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     span { class: "fx-tile-label", "Sales settings" }
                     span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
                 }
+                button {
+                    class: if now == FinanceScreen::Contracts { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::Contracts { "true" } else { "false" },
+                    id: FIN_IDS[31],
+                    aria_label: "Open contracts",
+                    onfocus: move |_| fin_focus.set(31),
+                    onclick: move |_| go.call(FinanceScreen::Contracts),
+                    span { class: "fx-tile-label", "Contracts" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::GroupFinance { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::GroupFinance { "true" } else { "false" },
+                    id: FIN_IDS[32],
+                    aria_label: "Open group finance",
+                    onfocus: move |_| fin_focus.set(32),
+                    onclick: move |_| go.call(FinanceScreen::GroupFinance),
+                    span { class: "fx-tile-label", "Group finance" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::GroupEditions { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::GroupEditions { "true" } else { "false" },
+                    id: FIN_IDS[33],
+                    aria_label: "Open group editions",
+                    onfocus: move |_| fin_focus.set(33),
+                    onclick: move |_| go.call(FinanceScreen::GroupEditions),
+                    span { class: "fx-tile-label", "Group editions" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::ThaiTax { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::ThaiTax { "true" } else { "false" },
+                    id: FIN_IDS[34],
+                    aria_label: "Open Thai tax",
+                    onfocus: move |_| fin_focus.set(34),
+                    onclick: move |_| go.call(FinanceScreen::ThaiTax),
+                    span { class: "fx-tile-label", "Thai tax" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
+                button {
+                    class: if now == FinanceScreen::ExpenseSetup { "fx-tile fx-tile-active" } else { "fx-tile" },
+                    aria_pressed: if now == FinanceScreen::ExpenseSetup { "true" } else { "false" },
+                    id: FIN_IDS[35],
+                    aria_label: "Open expense setup",
+                    onfocus: move |_| fin_focus.set(35),
+                    onclick: move |_| go.call(FinanceScreen::ExpenseSetup),
+                    span { class: "fx-tile-label", "Expense setup" }
+                    span { class: "fx-tile-arrow", aria_hidden: "true", "›" }
+                }
             }
             match now {
                 FinanceScreen::Home => rsx! {
@@ -5650,6 +5731,21 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 FinanceScreen::App => rsx! {
                     FinanceAppView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::Contracts => rsx! {
+                    ContractsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::GroupFinance => rsx! {
+                    GroupFinanceView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::GroupEditions => rsx! {
+                    GroupEditionsView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::ThaiTax => rsx! {
+                    ThaiTaxView { port: port.clone(), slug: slug.clone() }
+                },
+                FinanceScreen::ExpenseSetup => rsx! {
+                    ExpenseSetupView { port: port.clone(), slug: slug.clone() }
                 },
             }
             match &record {
@@ -46358,7 +46454,7 @@ mod tests {
 
     #[test]
     fn finance_tab_ids_are_unique_for_every_screen() {
-        assert_eq!(FIN_IDS.len(), 31);
+        assert_eq!(FIN_IDS.len(), 36);
         let mut seen = std::collections::HashSet::new();
         for id in FIN_IDS {
             assert!(seen.insert(id), "duplicate finance tab id {id}");
