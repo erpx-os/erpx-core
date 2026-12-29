@@ -10,6 +10,8 @@ pub mod customer_portal_attachments_http;
 pub mod customer_portal_http;
 pub mod customer_portal_quick_access;
 pub mod customer_portal_quick_access_http;
+pub mod customer_sales_summary;
+pub mod customer_sales_summary_http;
 pub mod customer_timeline;
 pub mod customer_timeline_activity;
 pub mod customer_timeline_activity_http;
