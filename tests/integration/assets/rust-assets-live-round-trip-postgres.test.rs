@@ -5450,6 +5450,525 @@ async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
     .await;
 }
 
+fn depreciate_unavailable() -> BusinessError {
+    BusinessError::new(
+        erpx_platform_shared_server::public::FailureKind::Unavailable,
+        "ASSETS_ACCOUNTING_UNAVAILABLE",
+        "Unavailable.",
+    )
+}
+
+struct DepreciateOnlyBackend {
+    session: Arc<DenyFinancialSession>,
+    ports: Arc<dyn erpx_finance_server::public::asset_accounting::AssetAccountingPorts>,
+}
+
+impl erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpBackend
+    for DepreciateOnlyBackend
+{
+    fn create<'a>(
+        &'a self,
+        _request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetCreateRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move { Err(depreciate_unavailable()) })
+    }
+
+    fn edit<'a>(
+        &'a self,
+        _request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetEditRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move { Err(depreciate_unavailable()) })
+    }
+
+    fn cancel<'a>(
+        &'a self,
+        _request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetDecisionRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move { Err(depreciate_unavailable()) })
+    }
+
+    fn activate<'a>(
+        &'a self,
+        _request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetActivateRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move { Err(depreciate_unavailable()) })
+    }
+
+    fn depreciate<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetDepreciateRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move {
+            let actor = erpx_finance_server::public::asset_accounting::AssetAccountingAuthorityPort::actor(
+                &*self.session,
+                "company",
+                request.headers,
+            )
+            .await?;
+            let ports = self.ports.clone();
+            let work_ports = ports.clone();
+            let actor_owned = actor.clone();
+            let key = request.key.as_str().to_owned();
+            let asset_id = request.asset_id.to_owned();
+            let input = request.input;
+            ports
+                .transaction(
+                    &actor,
+                    Box::new(move || {
+                        let ports = work_ports.clone();
+                        Box::pin(async move {
+                            erpx_finance_server::public::finance_asset_command::depreciate_financial_asset(
+                                &ports,
+                                &actor_owned,
+                                &erpx_finance_server::public::finance_asset_command::AssetCommandFacts {
+                                    purchased: true,
+                                    enforcement_disabled: false,
+                                },
+                                &asset_id,
+                                &key,
+                                input,
+                            )
+                            .await
+                        })
+                    }),
+                )
+                .await
+        })
+    }
+
+    fn prepare_disposal<'a>(
+        &'a self,
+        _request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetPrepareDisposalRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move { Err(depreciate_unavailable()) })
+    }
+
+    fn decide_disposal<'a>(
+        &'a self,
+        _request: erpx_finance_server::public::finance_asset_command_http::FinanceAssetDecideDisposalRequest<'a>,
+    ) -> erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpFuture<'a>
+    {
+        Box::pin(async move { Err(depreciate_unavailable()) })
+    }
+}
+
+fn depreciate_router(p: &review::Prepared) -> axum::Router {
+    let session = Arc::new(DenyFinancialSession {
+        authorizer: p.authorizer.clone(),
+        policy: Arc::new(review::account::fixture::account::policy()),
+    });
+    let asset_ports = Arc::new(
+        erpx_platform_composition::financial_asset_ports::FinancialAssetPorts::new(
+            HoldingId::new("h001").unwrap(),
+            p.system.scenario.clock.clone(),
+            p.system.holdings[0].raw().clone(),
+        ),
+    );
+    let ports: Arc<dyn erpx_finance_server::public::asset_accounting::AssetAccountingPorts> =
+        Arc::new(
+            erpx_finance_server::public::asset_accounting::PgAssetAccountingPorts::new(
+                p.system.holdings[0].raw().clone(),
+                erpx_finance_server::public::asset_accounting::PgAssetAccountingPortsOptions {
+                    authorization: Some(asset_ports.clone()),
+                    journal: Some(asset_ports.clone()),
+                    money: Some(asset_ports.clone()),
+                    policy: Some(asset_ports.clone()),
+                    decision: Some(asset_ports.clone()),
+                    fixed_now: None,
+                },
+            ),
+        );
+    let backend: Arc<
+        dyn erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpBackend,
+    > = Arc::new(DepreciateOnlyBackend { session, ports });
+    erpx_finance_server::public::finance_asset_command_http::finance_asset_command_http_router(vec![
+        erpx_finance_server::public::finance_asset_command_http::FinanceAssetCommandHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend,
+        },
+    ])
+    .unwrap()
+}
+
+#[tokio::test]
+async fn assets_live_depreciation_then_disposal_reverses_accumulated_and_rejects_predated_entry() {
+    if std::env::var("ERPX_TEST_ADMIN_URL").is_err() {
+        panic!("ASSETS_LIVE_DEPRECIATION_DISPOSAL_PG_REQUIRED: ERPX_TEST_ADMIN_URL absent; refusing silent skip");
+    }
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        let pool = p.system.holdings[0].raw();
+        let run = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos().to_string())
+            .unwrap_or_else(|_| "0".to_owned());
+        seed(&p, &run).await;
+        let all_modules = "[\"finance\",\"assets\",\"maintenance\"]";
+        let full_perms: [&str; 8] = [
+            "finance.read",
+            "finance.write",
+            "finance.approve",
+            "records.read",
+            "records.write",
+            "module.assets.read",
+            "module.finance.read",
+            "module.maintenance.read",
+        ];
+        deny_grant(&p, 2, &full_perms, all_modules, 4).await;
+        let accum = format!("accum-dep156-{run}");
+        let expense = format!("expense-dep156-{run}");
+        let gain = format!("gain-dep156-{run}");
+        let proceeds_acct = format!("proceeds-dep156-{run}");
+        sqlx::query(
+            "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES($1,'company','chart','101','Accumulated Depreciation','asset',0,0),($2,'company','chart','500','Depreciation Expense','expense',0,0),($3,'company','chart','700','Disposal Gain','other_income',0,0),($4,'company','chart','102','Disposal Proceeds','asset',0,0)",
+        )
+        .bind(&accum)
+        .bind(&expense)
+        .bind(&gain)
+        .bind(&proceeds_acct)
+        .execute(pool)
+        .await
+        .unwrap();
+        let addr = serve(deny_financial_command_router(&p).merge(depreciate_router(&p))).await;
+        let asset_addr = serve(router(&p)).await;
+        let create_key = format!("dep156-create-{run}");
+        let asset_id = format!("asset-{create_key}");
+        let create_body = serde_json::json!({
+            "assetNumber": format!("FA-DEP156-{run}"),
+            "name": "Depreciation Disposal Asset",
+            "accountId": "cash",
+            "depreciationAccountId": accum.clone(),
+            "depreciationExpenseAccountId": expense.clone(),
+            "currency": "THB",
+            "cost": "1000.00",
+            "residual": "0",
+            "usefulLifeMonths": 12,
+            "inServiceDate": "2026-01-15"
+        })
+        .to_string();
+        let mut ch = hdrs(&p, "4", Some(&create_key));
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            ch,
+            Some(create_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        assert_eq!(created["data"]["id"], asset_id.as_str(), "{created}");
+        assert_eq!(created["data"]["status"], "draft", "{created}");
+        assert_eq!(created["data"]["version"], 1, "{created}");
+        let recognize_key = format!("dep156-recognize-{run}");
+        let recognize_body = serde_json::json!({
+            "expectedVersion": 1,
+            "periodId": "period",
+            "entryDate": "2026-01-15",
+            "offsetAccountId": "sales",
+            "evidenceRef": format!("EV-DEP156-{run}")
+        })
+        .to_string();
+        let mut rh = deny_reviewer_hdrs(&p, Some(&recognize_key));
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, recognized) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/recognize"),
+            rh,
+            Some(recognize_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{recognized}");
+        assert_eq!(recognized["data"]["status"], "in_service", "{recognized}");
+        assert_eq!(recognized["data"]["version"], 2, "{recognized}");
+        let op_key = format!("dep156-operational-{run}");
+        let mut oh = hdrs(&p, "4", Some(&op_key));
+        oh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, operational) = call(
+            asset_addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            oh,
+            Some(
+                serde_json::json!({
+                    "branchId": "branch",
+                    "departmentId": "department",
+                    "code": format!("DEP156-{run}"),
+                    "name": "Depreciation Disposal Asset",
+                    "category": "equipment",
+                    "currency": "THB",
+                    "costMinor": 100000,
+                    "acquiredDate": "2026-01-15",
+                    "financeAssetId": asset_id,
+                    "financeAssetVersion": 2
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{operational}");
+        let op_id = operational["data"]["id"]
+            .as_str()
+            .expect("operational asset id")
+            .to_owned();
+        let op_place_key = format!("dep156-op-place-{run}");
+        let mut oph = hdrs(&p, "4", Some(&op_place_key));
+        oph.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, placed) = call(
+            asset_addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            oph,
+            Some(
+                serde_json::json!({
+                    "id": op_id,
+                    "action": "place",
+                    "expectedVersion": 1,
+                    "placement": "Depreciation desk",
+                    "custodianId": "fixture-a",
+                    "reason": "Assign the live custodian"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{placed}");
+        assert_eq!(placed["data"]["version"], 2, "{placed}");
+        let op_retire_key = format!("dep156-op-retire-{run}");
+        let mut orh = hdrs(&p, "4", Some(&op_retire_key));
+        orh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, retire_requested) = call(
+            asset_addr,
+            "POST",
+            "/api/v1/holdings/acme/assets",
+            orh,
+            Some(
+                serde_json::json!({
+                    "id": op_id,
+                    "action": "retire-request",
+                    "expectedVersion": 2,
+                    "reason": "End of service life"
+                })
+                .to_string(),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200, "{retire_requested}");
+        assert_eq!(retire_requested["data"]["version"], 3, "{retire_requested}");
+        assert_eq!(
+            retire_requested["data"]["status"], "retirement_pending",
+            "{retire_requested}"
+        );
+        let dep_key = format!("dep156-depreciate-{run}");
+        let dep_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-31"
+        })
+        .to_string();
+        let mut dh = hdrs(&p, "4", Some(&dep_key));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, depreciated) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/finance/assets/{asset_id}/depreciate"),
+            dh,
+            Some(dep_body),
+        )
+        .await;
+        assert_eq!(status, 200, "{depreciated}");
+        assert_eq!(depreciated["data"]["status"], "posted", "{depreciated}");
+        assert_eq!(depreciated["data"]["version"], 3, "{depreciated}");
+        let dep_journal = depreciated["data"]["journalId"]
+            .as_str()
+            .expect("depreciation journal id")
+            .to_owned();
+        assert!(!dep_journal.is_empty(), "{depreciated}");
+        let (accumulated, asset_version, asset_status): (i64, i64, String) = sqlx::query_as(
+            "SELECT accumulated_depreciation_minor,version,status FROM finance_assets WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&asset_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert!(accumulated > 0, "DEP156_ACCUMULATED_POSITIVE");
+        assert_eq!(asset_version, 3, "DEP156_VERSION_AFTER_DEPRECIATION");
+        assert_eq!(asset_status, "in_service", "DEP156_STATUS_AFTER_DEPRECIATION");
+        let dep_lines: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT account_id,sum(debit_minor)::bigint,sum(credit_minor)::bigint FROM finance_journal_lines WHERE journal_id=$1 GROUP BY account_id ORDER BY account_id",
+        )
+        .bind(&dep_journal)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(dep_lines.len(), 2, "DEP156_LINES: {dep_lines:?}");
+        assert!(
+            dep_lines.contains(&(expense.clone(), accumulated, 0)),
+            "DEP156_EXPENSE_DEBIT: {dep_lines:?}"
+        );
+        assert!(
+            dep_lines.contains(&(accum.clone(), 0, accumulated)),
+            "DEP156_ACCUMULATED_CREDIT: {dep_lines:?}"
+        );
+        let predated_key = format!("dep156-predated-{run}");
+        let predated_body = serde_json::json!({
+            "expectedVersion": 3,
+            "periodId": "period",
+            "entryDate": "2026-01-20",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-DEP156-PREDATED-{run}")
+        })
+        .to_string();
+        let mut ph = hdrs(&p, "4", Some(&predated_key));
+        ph.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, predated) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/disposals"),
+            ph,
+            Some(predated_body),
+        )
+        .await;
+        assert_eq!(status, 422, "DEP156_PREDATED_STATUS: {predated}");
+        assert_eq!(
+            predated["error"]["code"], "ASSET_DISPOSAL_DATE",
+            "DEP156_PREDATED_CODE: {predated}"
+        );
+        assert!(predated.get("data").is_none(), "{predated}");
+        let predated_counts: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM finance_asset_disposals WHERE asset_id=$1),(SELECT count(*)::bigint FROM command_receipts WHERE command_id=$2),(SELECT count(*)::bigint FROM finance_assets WHERE id=$1 AND version=3 AND status='in_service')",
+        )
+        .bind(&asset_id)
+        .bind(&predated_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(predated_counts, (0, 0, 1), "DEP156_PREDATED_LEDGER");
+        let prepare_key = format!("dep156-prepare-{run}");
+        let disposal_id = format!("asset-disposal-{prepare_key}");
+        let prepare_body = serde_json::json!({
+            "expectedVersion": 3,
+            "periodId": "period",
+            "entryDate": "2026-01-31",
+            "proceeds": "100.00",
+            "proceedsAccountId": proceeds_acct.clone(),
+            "gainAccountId": gain.clone(),
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-DEP156-DISP-{run}")
+        })
+        .to_string();
+        let mut ph = hdrs(&p, "4", Some(&prepare_key));
+        ph.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, prepared) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{asset_id}/disposals"),
+            ph,
+            Some(prepare_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{prepared}");
+        assert_eq!(prepared["data"]["id"], disposal_id.as_str(), "{prepared}");
+        assert_eq!(prepared["data"]["status"], "draft", "{prepared}");
+        assert_eq!(prepared["data"]["version"], 1, "{prepared}");
+        let decide_key = format!("dep156-decide-{run}");
+        let decide_body = serde_json::json!({
+            "expectedVersion": 1,
+            "reason": "Depreciation disposal reversal case"
+        })
+        .to_string();
+        let mut dh = deny_reviewer_hdrs(&p, Some(&decide_key));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, decided) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/disposals/{disposal_id}/post"),
+            dh,
+            Some(decide_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{decided}");
+        assert_eq!(decided["data"]["id"], disposal_id.as_str(), "{decided}");
+        assert_eq!(decided["data"]["status"], "posted", "{decided}");
+        assert_eq!(decided["data"]["version"], 2, "{decided}");
+        assert_eq!(decided["data"]["assetVersion"], 4, "{decided}");
+        let disp_journal = decided["data"]["journalId"]
+            .as_str()
+            .expect("disposal journal id")
+            .to_owned();
+        assert!(!disp_journal.is_empty(), "{decided}");
+        let retired_status: String = sqlx::query_scalar(
+            "SELECT status FROM finance_assets WHERE id=$1 AND company_id='company'",
+        )
+        .bind(&asset_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(retired_status, "retired", "DEP156_RETIRED");
+        let book_minor = 100000 - accumulated;
+        let loss_minor = book_minor - 10000;
+        assert!(loss_minor > 0, "DEP156_LOSS_POSITIVE");
+        let disp_lines: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT account_id,sum(debit_minor)::bigint,sum(credit_minor)::bigint FROM finance_journal_lines WHERE journal_id=$1 GROUP BY account_id ORDER BY account_id",
+        )
+        .bind(&disp_journal)
+        .fetch_all(pool)
+        .await
+        .unwrap();
+        assert_eq!(disp_lines.len(), 4, "DEP156_DISPOSAL_LINES: {disp_lines:?}");
+        assert!(
+            disp_lines.contains(&("cash".to_owned(), 0, 100000)),
+            "DEP156_COST_CREDIT: {disp_lines:?}"
+        );
+        assert!(
+            disp_lines.contains(&(accum.clone(), accumulated, 0)),
+            "DEP156_ACCUMULATED_DEBIT: {disp_lines:?}"
+        );
+        assert!(
+            disp_lines.contains(&(proceeds_acct.clone(), 10000, 0)),
+            "DEP156_PROCEEDS_DEBIT: {disp_lines:?}"
+        );
+        assert!(
+            disp_lines.contains(&(expense.clone(), loss_minor, 0)),
+            "DEP156_LOSS_DEBIT: {disp_lines:?}"
+        );
+        assert!(
+            !disp_lines.iter().any(|row| row.0 == gain),
+            "DEP156_NO_GAIN_LINE: {disp_lines:?}"
+        );
+        let (status, detail) = call(
+            asset_addr,
+            "GET",
+            &format!("/api/v1/holdings/acme/assets?id={op_id}"),
+            hdrs(&p, "4", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(
+            detail["data"]["finance"]["has_posted_disposal"], true,
+            "DEP156_HAS_POSTED_DISPOSAL: {detail}"
+        );
+        assert_eq!(
+            detail["data"]["finance"]["status"], "retired",
+            "DEP156_DETAIL_RETIRED: {detail}"
+        );
+    })
+    .await;
+}
+
 mod s2_lease {
     use super::*;
     use erpx_identity_access_server::public::PasswordHashing;
