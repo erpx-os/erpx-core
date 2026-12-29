@@ -3035,6 +3035,269 @@ impl AttachmentContentAuthority for GenericContentAuthority<'_> {
 }
 
 #[cfg(feature = "existing-business")]
+const BANK_STATEMENT_TARGET: &str = "finance_bank_statement";
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_content_fence(
+    target_type: &str,
+    purpose_key: &str,
+    component_kind: &str,
+) -> bool {
+    target_type == BANK_STATEMENT_TARGET
+        && purpose_key == "bank_statement"
+        && component_kind == "record"
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_permission_and_record_denial(
+    finance_read: bool,
+    module_finance_read: bool,
+    exists_in_company: Option<bool>,
+) -> Option<BusinessError> {
+    if !finance_read || !module_finance_read {
+        Some(owner_denied())
+    } else if exists_in_company == Some(false) {
+        Some(owner_missing())
+    } else {
+        None
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_expected_attachment_denial(
+    actual_attachment_id: Option<&str>,
+    expected_attachment_id: &str,
+) -> Option<BusinessError> {
+    (actual_attachment_id != Some(expected_attachment_id)).then(attachment_read_changed)
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_revoked_actor_denial() -> BusinessError {
+    attachment_read_changed()
+}
+
+#[cfg(feature = "existing-business")]
+struct BankStatementContentAuthority<'a> {
+    current: &'a AuthorizedWorkContext,
+    company: CompanyId,
+}
+
+#[cfg(feature = "existing-business")]
+impl AttachmentContentAuthority for BankStatementContentAuthority<'_> {
+    fn authorize<'a>(
+        &'a self,
+        connection: &'a mut PgConnection,
+        facts: &'a ContentFacts,
+    ) -> PgWorkFuture<'a, (), BusinessError> {
+        Box::pin(async move {
+            if !bank_statement_content_fence(
+                &facts.target_type,
+                facts.purpose_key.as_deref().unwrap_or_default(),
+                facts.component_kind.as_deref().unwrap_or_default(),
+            ) || facts.target_id.is_empty()
+                || facts.target_id.chars().count() > 400
+            {
+                return Err(PgTransactionError::Business(generic_link_not_found()));
+            }
+            let routing = crate::field_attachment_link_routing::inspect_withdraw_link_routing(
+                connection,
+                &self.company,
+                &facts.link_id,
+            )
+            .await?;
+            if routing.route() != crate::field_attachment_link_routing::WithdrawLinkRoute::Generic {
+                return Err(PgTransactionError::Business(generic_link_not_found()));
+            }
+            let finance_read = self.current.require_permission("finance.read").is_ok();
+            let module_finance_read = self
+                .current
+                .require_permission("module.finance.read")
+                .is_ok();
+            if let Some(denial) =
+                bank_statement_permission_and_record_denial(finance_read, module_finance_read, None)
+            {
+                return Err(PgTransactionError::Business(denial));
+            }
+            let target =
+                erpx_finance_server::public::attachment_version::attachment_version_target(
+                    BANK_STATEMENT_TARGET,
+                )
+                .ok_or_else(|| PgTransactionError::Business(generic_link_not_found()))?;
+            let sql = format!(
+                "SELECT EXISTS(SELECT 1 FROM {} WHERE id=$1 AND company_id=$2)",
+                target.table
+            );
+            let exists: bool = sqlx::query_scalar::<_, bool>(sqlx::AssertSqlSafe(sql))
+                .bind(&facts.target_id)
+                .bind(self.company.as_str())
+                .fetch_one(connection)
+                .await?;
+            if let Some(denial) = bank_statement_permission_and_record_denial(
+                finance_read,
+                module_finance_read,
+                Some(exists),
+            ) {
+                return Err(PgTransactionError::Business(denial));
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "existing-business")]
+struct BankStatementLinkRead<'a, C: Clock> {
+    connection: &'a mut PgConnection,
+    current: &'a AuthorizedWorkContext,
+    company: &'a CompanyId,
+    store: &'a crate::files_object_store::HoldingOriginalStore,
+    clock: &'a C,
+    link_id: &'a str,
+    variant: ContentVariant,
+    deny_outside: bool,
+    expected_attachment: Option<&'a RecordId>,
+}
+
+#[cfg(feature = "existing-business")]
+async fn read_bank_statement_link_content<C: Clock>(
+    args: BankStatementLinkRead<'_, C>,
+) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    let BankStatementLinkRead {
+        connection,
+        current,
+        company,
+        store,
+        clock,
+        link_id,
+        variant,
+        deny_outside,
+        expected_attachment,
+    } = args;
+    use crate::field_attachment_link_routing::{WithdrawLinkRoute, inspect_withdraw_link_routing};
+    use erpx_files_server::public::attachment_content::{
+        ReadContent, read_attachment_content, read_private_attachment_source,
+    };
+
+    let id = RecordId::new(link_id)?;
+    let Some(witness) = read_private_attachment_source(connection, company, &id).await? else {
+        return Ok(Ok(None));
+    };
+    if !bank_statement_content_fence(
+        &witness.target_type,
+        &witness.purpose_key,
+        &witness.component_kind,
+    ) {
+        return if deny_outside {
+            Ok(Err(generic_link_not_found()))
+        } else {
+            Ok(Ok(None))
+        };
+    }
+    if let Some(expected) = expected_attachment {
+        require_talent_expected_attachment(connection, company, link_id, Some(expected)).await?;
+    }
+    let routing = inspect_withdraw_link_routing(connection, company, link_id).await?;
+    if routing.route() != WithdrawLinkRoute::Generic {
+        return if deny_outside {
+            Ok(Err(generic_link_not_found()))
+        } else {
+            Ok(Ok(None))
+        };
+    }
+    routing.require_current(connection).await?;
+    let ports = PgContentPorts::new(BankStatementContentAuthority {
+        current,
+        company: company.clone(),
+    });
+    let result = read_attachment_content(
+        connection,
+        &ports,
+        store,
+        ReadContent {
+            company_id: company.as_str(),
+            user_id: current.user_id().as_str(),
+            link_id,
+            variant,
+            now: clock.now().get(),
+        },
+    )
+    .await;
+    require_selected_actor_current(connection, current, clock.now().get())
+        .await
+        .map_err(|error| match error {
+            PgTransactionError::Business(_) => bank_statement_revoked_actor_denial().into(),
+            error => error,
+        })?;
+    routing.require_current(connection).await.map_err(|error| {
+        if matches!(&error, PgTransactionError::Business(reason) if reason.code == "FIELD_LINK_ROUTE_CHANGED") {
+            attachment_read_changed().into()
+        } else {
+            error
+        }
+    })?;
+    if read_private_attachment_source(connection, company, &id)
+        .await?
+        .as_ref()
+        != Some(&witness)
+    {
+        return Err(attachment_read_changed().into());
+    }
+    match result {
+        Ok(read) => Ok(Ok(Some(content_http_reply(read)))),
+        Err(PgTransactionError::Business(error)) => Ok(Err(error)),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(feature = "existing-business")]
+async fn read_files_link_content<C: Clock>(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    company: &CompanyId,
+    store: &crate::files_object_store::HoldingOriginalStore,
+    clock: &C,
+    link_id: &str,
+    variant: ContentVariant,
+    deny_outside: bool,
+) -> Result<Result<Option<AttachmentContentHttpReply>, BusinessError>, Error> {
+    use erpx_files_server::public::attachment_content::read_private_attachment_source;
+    let id = RecordId::new(link_id)?;
+    let bank_statement = read_private_attachment_source(connection, company, &id)
+        .await?
+        .is_some_and(|witness| {
+            bank_statement_content_fence(
+                &witness.target_type,
+                &witness.purpose_key,
+                &witness.component_kind,
+            )
+        });
+    if bank_statement {
+        return read_bank_statement_link_content(BankStatementLinkRead {
+            connection,
+            current,
+            company,
+            store,
+            clock,
+            link_id,
+            variant,
+            deny_outside,
+            expected_attachment: None,
+        })
+        .await;
+    }
+    read_generic_link_content(GenericLinkRead {
+        connection,
+        current,
+        company,
+        store,
+        clock,
+        link_id,
+        variant,
+        deny_outside,
+    })
+    .await
+}
+
+#[cfg(feature = "existing-business")]
 struct GenericLinkRead<'a, C: Clock> {
     connection: &'a mut PgConnection,
     current: &'a AuthorizedWorkContext,
@@ -3164,8 +3427,10 @@ async fn require_talent_expected_attachment(
     .fetch_optional(&mut *connection)
     .await?
     .flatten();
-    if attachment_id.as_deref() != Some(expected.as_str()) {
-        return Err(attachment_read_changed().into());
+    if let Some(denial) =
+        bank_statement_expected_attachment_denial(attachment_id.as_deref(), expected.as_str())
+    {
+        return Err(denial.into());
     }
     Ok(())
 }
@@ -3496,6 +3761,32 @@ async fn read_attachment_content_by_attachment<C: Clock + Send + Sync>(
                     }
                 }
                 Some(_) => denial = Some(scope()),
+                None => denial = Some(unavailable()),
+            },
+            "finance_bank_statement" => match generic_store {
+                Some(_) if company != configured_company => denial = Some(scope()),
+                Some(store) => {
+                    match read_bank_statement_link_content(BankStatementLinkRead {
+                        connection: &mut *connection,
+                        current,
+                        company,
+                        store,
+                        clock,
+                        link_id: &link_id,
+                        variant,
+                        deny_outside: true,
+                        expected_attachment: Some(&expected),
+                    })
+                    .await?
+                    {
+                        Ok(Some(reply)) => return Ok(Ok(reply)),
+                        Ok(None) => {}
+                        Err(error) if error.code == "ATTACHMENT_NOT_AVAILABLE" => {
+                            return Ok(Err(error));
+                        }
+                        Err(error) => denial = Some(error),
+                    }
+                }
                 None => denial = Some(unavailable()),
             },
             other if generic_content_target(other) => match generic_store {
@@ -4395,16 +4686,16 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         if company != &configured_company {
                             return Ok(Ok(None));
                         }
-                        read_generic_link_content(GenericLinkRead {
-                            connection: &mut *connection,
+                        read_files_link_content(
+                            &mut *connection,
                             current,
                             company,
-                            store: &store,
-                            clock: clock.as_ref(),
-                            link_id: &link_id,
+                            &store,
+                            clock.as_ref(),
+                            &link_id,
                             variant,
-                            deny_outside: false,
-                        }).await
+                            false,
+                        ).await
                     })
                 },
             ).await.map_err(business)?
@@ -4458,16 +4749,16 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
                         if company != &configured_company {
                             return Err(scope().into());
                         }
-                        read_generic_link_content(GenericLinkRead {
-                            connection: &mut *connection,
+                        read_files_link_content(
+                            &mut *connection,
                             current,
                             company,
-                            store: &store,
-                            clock: clock.as_ref(),
-                            link_id: &link_id,
+                            &store,
+                            clock.as_ref(),
+                            &link_id,
                             variant,
-                            deny_outside: true,
-                        }).await
+                            true,
+                        ).await
                     })
                 },
             ).await.map_err(business)?;
@@ -5186,7 +5477,90 @@ impl AttachmentReadHttpBackend for GenericUploadMountBackend {
 
 #[cfg(all(test, feature = "existing-business"))]
 mod tests {
-    use super::{CompanyId, reserve_snapshot};
+    use super::{
+        BANK_STATEMENT_TARGET, CompanyId, FailureKind, bank_statement_content_fence,
+        bank_statement_expected_attachment_denial, bank_statement_permission_and_record_denial,
+        bank_statement_revoked_actor_denial, generic_content_target, reserve_snapshot,
+    };
+
+    #[test]
+    fn bank_statement_fence_is_exact_and_generic_stays_excluded() {
+        assert_eq!(BANK_STATEMENT_TARGET, "finance_bank_statement");
+        assert!(bank_statement_content_fence(
+            "finance_bank_statement",
+            "bank_statement",
+            "record"
+        ));
+        for (target_type, purpose_key, component_kind) in [
+            ("finance_bank_statement", "bank_statement", "action"),
+            ("finance_bank_statement", "invoice_document", "record"),
+            ("finance_bank_statement", "", "record"),
+            ("finance_bank_transaction", "bank_statement", "record"),
+            ("finance_journal", "bank_statement", "record"),
+            ("FINANCE_BANK_STATEMENT", "bank_statement", "record"),
+            ("finance_bank_statement ", "bank_statement", "record"),
+            ("", "bank_statement", "record"),
+        ] {
+            assert!(
+                !bank_statement_content_fence(target_type, purpose_key, component_kind),
+                "{target_type}/{purpose_key}/{component_kind} must fail closed"
+            );
+        }
+        assert!(
+            !generic_content_target("finance_bank_statement"),
+            "finance_bank_statement must never fall through to the generic reader"
+        );
+    }
+
+    #[test]
+    fn bank_statement_missing_record_and_company_mismatch_deny_target_not_found() {
+        let denial = bank_statement_permission_and_record_denial(true, true, Some(false))
+            .expect("missing or foreign-company record must deny");
+        assert_eq!(denial.kind, FailureKind::NotFound);
+        assert_eq!(denial.code, "ATTACHMENT_TARGET_NOT_FOUND");
+    }
+
+    #[test]
+    fn bank_statement_revoked_permission_denies_forbidden_before_record() {
+        for (finance_read, module_finance_read, exists_in_company) in [
+            (false, true, Some(true)),
+            (true, false, Some(true)),
+            (false, false, Some(false)),
+        ] {
+            let denial = bank_statement_permission_and_record_denial(
+                finance_read,
+                module_finance_read,
+                exists_in_company,
+            )
+            .expect("revoked permission must deny");
+            assert_eq!(denial.kind, FailureKind::Forbidden);
+            assert_eq!(denial.code, "ATTACHMENT_FORBIDDEN");
+        }
+    }
+
+    #[test]
+    fn bank_statement_authorizes_only_with_permissions_and_company_record() {
+        assert!(bank_statement_permission_and_record_denial(true, true, Some(true)).is_none());
+        assert!(bank_statement_permission_and_record_denial(true, true, None).is_none());
+    }
+
+    #[test]
+    fn bank_statement_mismatched_attachment_denies_read_changed() {
+        for actual_attachment_id in [Some("att-other"), None] {
+            let denial = bank_statement_expected_attachment_denial(actual_attachment_id, "att-1")
+                .expect("mismatched attachment must deny");
+            assert_eq!(denial.kind, FailureKind::Conflict);
+            assert_eq!(denial.code, "ATTACHMENT_FILE_READ_CHANGED");
+        }
+        assert!(bank_statement_expected_attachment_denial(Some("att-1"), "att-1").is_none());
+    }
+
+    #[test]
+    fn bank_statement_revoked_actor_denies_read_changed() {
+        let denial = bank_statement_revoked_actor_denial();
+        assert_eq!(denial.kind, FailureKind::Conflict);
+        assert_eq!(denial.code, "ATTACHMENT_FILE_READ_CHANGED");
+    }
 
     #[test]
     fn reserve_storage_policy_snapshot_keeps_explicit_limits() {
