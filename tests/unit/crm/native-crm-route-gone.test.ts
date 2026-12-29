@@ -14,6 +14,7 @@ const gone = [
   'modules/sales/ui/src/public/native-crm-command.ts',
   'modules/crm/server/src/adapters/native-guest-history.ts',
   'tests/unit/crm/native-crm-command-transport.test.ts',
+  'modules/crm/server/src/adapters/native-crm-command.ts',
 ];
 
 describe('crm route gone (native-owned)', () => {
@@ -54,9 +55,6 @@ describe('crm route gone (native-owned)', () => {
   });
 
   it('keeps retained boundaries intact', () => {
-    expect(read('modules/crm/server/src/adapters/native-crm-command.ts')).toContain(
-      'CRM_NATIVE_COMMAND_UNAVAILABLE',
-    );
     expect(read('modules/crm/server/src/public/crm-identities.ts')).toContain(
       'changeCRMIdentity',
     );
