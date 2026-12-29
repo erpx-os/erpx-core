@@ -344,6 +344,36 @@ async fn record_fact_rows(
     ))
 }
 
+fn exclude_close_bind(exclude_close: bool) -> &'static str {
+    if exclude_close { "1" } else { "0" }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn record_fact_rows_for_account(
+    connection: &mut sqlx::PgConnection,
+    company: &str,
+    account_id: &str,
+    chart_id: &str,
+    exclude_close: bool,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    offset: i64,
+) -> Result<Value, PgTransactionError<BusinessError>> {
+    let request = RecordFactsRequest {
+        kind: RF_KIND_ROWS.to_owned(),
+        id: Some(account_id.to_owned()),
+        chart_id: Some(chart_id.to_owned()),
+        value: Some(exclude_close_bind(exclude_close).to_owned()),
+        value2: start_date.map(str::to_owned),
+        value3: start_date.map(str::to_owned),
+        value4: end_date.map(str::to_owned),
+        value5: end_date.map(str::to_owned),
+        offset: Some(offset),
+    };
+    domain::validate_record_facts(&request).map_err(PgTransactionError::Business)?;
+    record_fact_rows(connection, &request, company).await
+}
+
 pub struct PgRecordFactsRead {
     pool: DatabasePool,
 }
@@ -813,5 +843,11 @@ mod tests {
         assert!(wrapped.contains(&pg(RF_ROWS_SQL)));
         assert!(wrapped.starts_with("SELECT to_jsonb(__r)::text FROM ("));
         assert!(pg(RF_ROWS_SQL).contains("$4='0'"));
+    }
+
+    #[test]
+    fn native_lane_5_exclude_close_bind_matches_rows_sql() {
+        assert_eq!(exclude_close_bind(true), "1");
+        assert_eq!(exclude_close_bind(false), "0");
     }
 }

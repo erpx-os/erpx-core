@@ -16,7 +16,9 @@
 //! a permission itself. The trial-balance `data` is the report's bare
 //! `trialBalance` array; the statements `data` is the full report
 //! object, as the TS route returns them.
-use crate::adapters::finance_reports::{BalanceSheet, FinancialReport, ProfitAndLoss};
+use crate::adapters::finance_reports::{
+    BalanceSheet, FinancialReport, FinancialReportAccountLines, ProfitAndLoss,
+};
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     get, header, serde_json,
@@ -39,6 +41,12 @@ pub struct FinancialReportQuery {
     pub start_date: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub end_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exclude_year_close: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<i64>,
 }
 
 pub type FinanceReportHttpFuture<'a, T> =
@@ -56,6 +64,11 @@ pub struct FinanceReportHttpResponse {
     pub context: Value,
 }
 
+pub struct FinanceReportAccountLinesHttpResponse {
+    pub data: FinancialReportAccountLines,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. The backend
 /// resolves the full selected WorkContext (including `finance.read` and the
 /// Company scope), locks the report sources, and runs
@@ -65,6 +78,13 @@ pub trait FinanceReportHttpBackend: Send + Sync {
         &'a self,
         request: FinanceReportHttpRequest<'a>,
     ) -> FinanceReportHttpFuture<'a, FinanceReportHttpResponse>;
+
+    fn account_lines<'a>(
+        &'a self,
+        _request: FinanceReportHttpRequest<'a>,
+    ) -> FinanceReportHttpFuture<'a, FinanceReportAccountLinesHttpResponse> {
+        Box::pin(async { Err(query_invalid()) })
+    }
 }
 
 pub struct FinanceReportHttpTarget {
@@ -179,9 +199,24 @@ fn valid_origin(origin: &str, host: &str, policy: FinanceReportOriginPolicy) -> 
 }
 
 fn parse_query(raw: Option<&str>) -> Result<FinancialReportQuery, BusinessError> {
+    parse_strict_query(raw, false)
+}
+
+fn parse_account_query(raw: Option<&str>) -> Result<FinancialReportQuery, BusinessError> {
+    parse_strict_query(raw, true)
+}
+
+fn parse_strict_query(
+    raw: Option<&str>,
+    drilldown: bool,
+) -> Result<FinancialReportQuery, BusinessError> {
     let mut query = FinancialReportQuery::default();
     let Some(raw) = raw.filter(|value| !value.is_empty()) else {
-        return Ok(query);
+        return if drilldown {
+            Err(query_invalid())
+        } else {
+            Ok(query)
+        };
     };
     let mut seen = BTreeSet::new();
     for pair in raw.split('&') {
@@ -205,9 +240,25 @@ fn parse_query(raw: Option<&str>) -> Result<FinancialReportQuery, BusinessError>
             }
             "startDate" if !value.is_empty() => query.start_date = Some(value),
             "endDate" if !value.is_empty() => query.end_date = Some(value),
+            "accountId" if drilldown && !value.is_empty() => query.account_id = Some(value),
+            "excludeYearClose" if drilldown => match value.as_str() {
+                "1" => query.exclude_year_close = Some(true),
+                "0" => query.exclude_year_close = Some(false),
+                _ => return Err(query_invalid()),
+            },
+            "page" if drilldown => {
+                let page = value.parse::<i64>().map_err(|_| query_invalid())?;
+                if page < 1 {
+                    return Err(query_invalid());
+                }
+                query.page = Some(page);
+            }
             "periodId" | "chartId" | "chart" | "startDate" | "endDate" => {}
             _ => return Err(query_invalid()),
         }
+    }
+    if drilldown && query.account_id.is_none() {
+        return Err(query_invalid());
     }
     Ok(query)
 }
@@ -419,6 +470,42 @@ impl FinanceReportHttpState {
         }
     }
 
+    pub async fn account_lines(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query_raw: Option<&str>,
+    ) -> Response {
+        match self.account_lines_inner(headers, holding_slug, query_raw).await {
+            Ok(response) => bounded(
+                serde_json::json!({"data": response.data, "context": response.context}),
+            ),
+            Err(error) => error_response(error),
+        }
+    }
+
+    async fn account_lines_inner(
+        &self,
+        headers: &HeaderMap,
+        holding_slug: &str,
+        query_raw: Option<&str>,
+    ) -> Result<FinanceReportAccountLinesHttpResponse, BusinessError> {
+        let target = self.target(headers, holding_slug)?;
+        let query = parse_account_query(query_raw)?;
+        let response = target
+            .target
+            .backend
+            .account_lines(FinanceReportHttpRequest {
+                host: target.host,
+                holding_slug: &target.target.holding_slug,
+                headers,
+                query,
+            })
+            .await?;
+        authorized_context(&response.context, &target.target.company_id)?;
+        Ok(response)
+    }
+
     /// Exact GET handler used by both the Router and owner tests.
     pub async fn statements(
         &self,
@@ -468,6 +555,17 @@ async fn trial_balance_handler(
         .await
 }
 
+async fn account_lines_handler(
+    State(state): State<Arc<FinanceReportHttpState>>,
+    Path(slug): Path<String>,
+    request: Request,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    state
+        .account_lines(&parts.headers, &slug, parts.uri.query())
+        .await
+}
+
 async fn statements_handler(
     State(state): State<Arc<FinanceReportHttpState>>,
     Path(slug): Path<String>,
@@ -500,6 +598,10 @@ pub fn finance_report_http_router_with_origin_policy(
             "/api/v1/holdings/{holding_slug}/finance/statements",
             get(statements_handler),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/finance/reports/account-lines",
+            get(account_lines_handler),
+        )
         .with_state(Arc::new(state)))
 }
 
@@ -529,6 +631,22 @@ mod tests {
                 net_profit: "0.00".to_owned(),
             },
             trial_balance: vec![serde_json::json!({"id": "acct-cash", "code": "1000", "name": "Cash", "category": "asset", "debit": "1000", "credit": "0", "balance": "1000"})],
+        }
+    }
+
+    fn sample_account_lines(query: &FinancialReportQuery) -> FinancialReportAccountLines {
+        FinancialReportAccountLines {
+            account_id: query.account_id.clone().unwrap_or_default(),
+            chart_id: query.chart_id.clone().unwrap_or_default(),
+            category: "asset".to_owned(),
+            dates: ReportDates {
+                start_date: Some("2026-01-01".to_owned()),
+                end_date: Some("2026-01-31".to_owned()),
+            },
+            exclude_year_close: query.exclude_year_close.unwrap_or(false),
+            page: query.page.unwrap_or(1),
+            has_next: false,
+            lines: vec![serde_json::json!({"id": "line-1"})],
         }
     }
 
@@ -645,6 +763,32 @@ mod tests {
     }
 
     impl FinanceReportHttpBackend for Fake {
+        fn account_lines<'a>(
+            &'a self,
+            request: FinanceReportHttpRequest<'a>,
+        ) -> FinanceReportHttpFuture<'a, FinanceReportAccountLinesHttpResponse> {
+            let query = &request.query;
+            self.seen.lock().unwrap().push(format!(
+                "lines:{}:{}:{}:{}:{}:{}:{}",
+                query.account_id.as_deref().unwrap_or("-"),
+                query.chart_id.as_deref().unwrap_or("-"),
+                query.period_id.as_deref().unwrap_or("-"),
+                query.start_date.as_deref().unwrap_or("-"),
+                query.end_date.as_deref().unwrap_or("-"),
+                query.page.map(|page| page.to_string()).unwrap_or_else(|| "-".to_owned()),
+                query.exclude_year_close.map(|value| value.to_string()).unwrap_or_else(|| "-".to_owned()),
+            ));
+            if let Some(error) = &self.error {
+                let error = error.clone();
+                return Box::pin(async move { Err(error) });
+            }
+            let data = sample_account_lines(query);
+            let context = self.context.clone();
+            Box::pin(async move {
+                Ok(FinanceReportAccountLinesHttpResponse { data, context })
+            })
+        }
+
         fn financial_report<'a>(
             &'a self,
             request: FinanceReportHttpRequest<'a>,
@@ -688,6 +832,9 @@ mod tests {
     const TRIAL_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}"#;
     const STATEMENTS_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
     const STATELESS_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
+    const ACCOUNT_QUERY: &str = "accountId=acct-cash&chartId=chart-1&periodId=period-1&startDate=2026-01-01&endDate=2026-01-31&page=2&excludeYearClose=1";
+    const ACCOUNT_SEEN: &str = "lines:acct-cash:chart-1:period-1:2026-01-01:2026-01-31:2:true";
+    const ACCOUNT_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"accountId":"acct-cash","category":"asset","chartId":"chart-1","dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"excludeYearClose":true,"hasNext":false,"lines":[{"id":"line-1"}],"page":2}}"#;
     const NOT_FOUND: (&str, &str) = ("NOT_FOUND", "Not found.");
     const ORIGIN_FORBIDDEN: (&str, &str) = ("ORIGIN_FORBIDDEN", "Use the application origin.");
     const QUERY_INVALID: (&str, &str) = (
@@ -767,6 +914,79 @@ mod tests {
         let (actual, text) = body_text(response).await;
         assert_eq!(actual, status);
         assert_eq!(text, exact_error(error.0, error.1));
+    }
+
+    #[test]
+    fn parse_account_query_is_strict() {
+        let query = parse_account_query(Some(ACCOUNT_QUERY)).unwrap();
+        assert_eq!(query.account_id.as_deref(), Some("acct-cash"));
+        assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
+        assert_eq!(query.period_id.as_deref(), Some("period-1"));
+        assert_eq!(query.page, Some(2));
+        assert_eq!(query.exclude_year_close, Some(true));
+        let query = parse_account_query(Some("accountId=acct-cash&chart=chart-1&excludeYearClose=0")).unwrap();
+        assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
+        assert_eq!(query.exclude_year_close, Some(false));
+        assert_eq!(query.page, None);
+        for raw in [
+            None,
+            Some(""),
+            Some("page=2"),
+            Some("excludeYearClose=1"),
+            Some("accountId="),
+            Some("accountId=acct-cash&accountId=other"),
+            Some("accountId=acct-cash&page=0"),
+            Some("accountId=acct-cash&page=-1"),
+            Some("accountId=acct-cash&page=abc"),
+            Some("accountId=acct-cash&page="),
+            Some("accountId=acct-cash&excludeYearClose=yes"),
+            Some("accountId=acct-cash&excludeYearClose="),
+            Some("accountId=acct-cash&statementId=stmt-1"),
+            Some("accountId=acct-cash&statementId="),
+            Some("accountId=acct-cash&bogus=1"),
+        ] {
+            let error = parse_account_query(raw).unwrap_err();
+            assert_eq!(error.code, "FINANCE_REPORT_QUERY_INVALID", "{raw:?}");
+        }
+        for raw in [
+            "accountId=acct-cash",
+            "page=2",
+            "excludeYearClose=1",
+            "statementId=stmt-1",
+        ] {
+            let error = parse_query(Some(raw)).unwrap_err();
+            assert_eq!(error.code, "FINANCE_REPORT_QUERY_INVALID", "{raw}");
+        }
+    }
+
+    #[tokio::test]
+    async fn account_lines_success_and_query_errors_are_exact() {
+        let (state, fake) = make_state(None, false);
+        assert_success(
+            state
+                .account_lines(&headers(Some(ORIGIN)), "acme", Some(ACCOUNT_QUERY))
+                .await,
+            ACCOUNT_BODY,
+        )
+        .await;
+        assert_eq!(fake.seen.lock().unwrap().as_slice(), [ACCOUNT_SEEN]);
+        for query in [
+            Some("page=2"),
+            Some("accountId=acct-cash&page=0"),
+            Some("accountId=acct-cash&excludeYearClose=yes"),
+            Some("accountId=acct-cash&statementId=stmt-1"),
+            Some("accountId=acct-cash&bogus=1"),
+        ] {
+            assert_error(
+                state
+                    .account_lines(&headers(Some(ORIGIN)), "acme", query)
+                    .await,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                QUERY_INVALID,
+            )
+            .await;
+        }
+        assert_eq!(fake.seen.lock().unwrap().as_slice(), [ACCOUNT_SEEN]);
     }
 
     #[tokio::test]
@@ -1141,5 +1361,37 @@ mod tests {
         assert_eq!(text, "");
 
         assert_eq!(fake.seen.lock().unwrap().as_slice(), [SEEN, SEEN]);
+    }
+
+    #[tokio::test]
+    async fn router_serves_account_lines_and_rejects_statement_id() {
+        let fake = Arc::new(Fake {
+            seen: Mutex::new(Vec::new()),
+            error: None,
+            dateless: false,
+            context: valid_context(),
+        });
+        let addr = serve_router(fake.clone()).await;
+        let (status, _, text) = http_raw(
+            addr,
+            raw_get(
+                &format!("/api/v1/holdings/acme/finance/reports/account-lines?{ACCOUNT_QUERY}"),
+                Some(ORIGIN),
+            ),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(text, ACCOUNT_BODY);
+        let (status, _, text) = http_raw(
+            addr,
+            raw_get(
+                "/api/v1/holdings/acme/finance/reports/account-lines?accountId=acct-cash&statementId=stmt-1",
+                Some(ORIGIN),
+            ),
+        )
+        .await;
+        assert_eq!(status, 422);
+        assert_eq!(text, exact_error(QUERY_INVALID.0, QUERY_INVALID.1));
+        assert_eq!(fake.seen.lock().unwrap().as_slice(), [ACCOUNT_SEEN]);
     }
 }

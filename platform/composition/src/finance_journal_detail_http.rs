@@ -3572,6 +3572,51 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
             )
         })
     }
+
+    fn account_lines<'a>(
+        &'a self,
+        request: erpx_finance_server::public::finance_report_http::FinanceReportHttpRequest<'a>,
+    ) -> erpx_finance_server::public::finance_report_http::FinanceReportHttpFuture<
+        'a,
+        erpx_finance_server::public::finance_report_http::FinanceReportAccountLinesHttpResponse,
+    > {
+        Box::pin(async move {
+            let account_id = request.query.account_id.clone().ok_or_else(|| {
+                BusinessError::invalid(
+                    "FINANCE_REPORT_QUERY_INVALID",
+                    "Use a valid ledger, period and date range.",
+                )
+            })?;
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(missing());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
+            let company = self.service.company_id().clone();
+            let query = request.query.clone();
+            let response = self
+                .service
+                .finance_report_account_lines(
+                    request.host,
+                    inbound.into_proof(),
+                    move || captured.resolve_read(company),
+                    account_id,
+                    query.chart_id.clone(),
+                    query.period_id.clone(),
+                    query.start_date.clone(),
+                    query.end_date.clone(),
+                    query.exclude_year_close,
+                    query.page.unwrap_or(1),
+                )
+                .await
+                .map_err(Self::business)?;
+            Ok(erpx_finance_server::public::finance_report_http::FinanceReportAccountLinesHttpResponse {
+                data: response.data,
+                context: finance_report_context(response.context)?,
+            })
+        })
+    }
 }
 
 fn reject_stale_selection(

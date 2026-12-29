@@ -6,6 +6,9 @@ use serde::Serialize;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
 
+use super::native_lane_5::domain::valid_id;
+use super::native_lane_5::postgres::record_fact_rows_for_account;
+
 type Error = PgTransactionError<BusinessError>;
 
 #[derive(Clone, Debug, Serialize)]
@@ -48,6 +51,22 @@ pub struct FinancialReport {
     #[cfg_attr(feature = "contracts", ts(type = "Array<Record<string, unknown>>"))]
     #[cfg_attr(feature = "contracts", schema(value_type = Vec<Object>))]
     pub trial_balance: Vec<Value>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct FinancialReportAccountLines {
+    pub account_id: String,
+    pub chart_id: String,
+    pub category: String,
+    pub dates: ReportDates,
+    pub exclude_year_close: bool,
+    pub page: i64,
+    pub has_next: bool,
+    #[cfg_attr(feature = "contracts", ts(type = "Array<Record<string, unknown>>"))]
+    #[cfg_attr(feature = "contracts", schema(value_type = Vec<Object>))]
+    pub lines: Vec<Value>,
 }
 
 fn invalid(code: &'static str, message: &'static str) -> Error {
@@ -189,6 +208,47 @@ fn category(rows: &[Value], name: &str) -> Result<i128, Error> {
     Ok(total)
 }
 
+async fn resolve_report_dates(
+    c: &mut PgConnection,
+    company: &str,
+    period_id: Option<&str>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> Result<(Option<String>, Option<String>), Error> {
+    let (start_date, end_date) = if let Some(period_id) = period_id {
+        let row = sqlx::query(
+            "SELECT start_date,end_date FROM finance_periods WHERE id=$1 AND company_id=$2",
+        )
+        .bind(period_id)
+        .bind(company)
+        .fetch_optional(&mut *c)
+        .await?
+        .ok_or_else(|| {
+            not_found(
+                "PERIOD_NOT_FOUND",
+                "Report period not found in this Company.",
+            )
+        })?;
+        (
+            Some(row.try_get::<String, _>("start_date")?),
+            Some(row.try_get::<String, _>("end_date")?),
+        )
+    } else {
+        (start_date.map(str::to_owned), end_date.map(str::to_owned))
+    };
+    if start_date
+        .as_deref()
+        .zip(end_date.as_deref())
+        .is_some_and(|(start, end)| start > end)
+    {
+        return Err(invalid(
+            "FINANCE_REPORT_QUERY_INVALID",
+            "The report start date must not follow its end date.",
+        ));
+    }
+    Ok((start_date, end_date))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn read_financial_report(
     c: &mut PgConnection,
@@ -227,37 +287,8 @@ pub async fn read_financial_report(
             ));
         }
     }
-    let (start_date, end_date) = if let Some(period_id) = period_id {
-        let row = sqlx::query(
-            "SELECT start_date,end_date FROM finance_periods WHERE id=$1 AND company_id=$2",
-        )
-        .bind(period_id)
-        .bind(company)
-        .fetch_optional(&mut *c)
-        .await?
-        .ok_or_else(|| {
-            not_found(
-                "PERIOD_NOT_FOUND",
-                "Report period not found in this Company.",
-            )
-        })?;
-        (
-            Some(row.try_get::<String, _>("start_date")?),
-            Some(row.try_get::<String, _>("end_date")?),
-        )
-    } else {
-        (start_date.map(str::to_owned), end_date.map(str::to_owned))
-    };
-    if start_date
-        .as_deref()
-        .zip(end_date.as_deref())
-        .is_some_and(|(start, end)| start > end)
-    {
-        return Err(invalid(
-            "FINANCE_REPORT_QUERY_INVALID",
-            "The report start date must not follow its end date.",
-        ));
-    }
+    let (start_date, end_date) =
+        resolve_report_dates(c, company, period_id, start_date, end_date).await?;
     let trial_balance = trial_query(
         c,
         company,
@@ -306,5 +337,108 @@ pub async fn read_financial_report(
             net_profit: minor_decimal(net_profit),
         },
         trial_balance,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn read_financial_report_account_lines(
+    c: &mut PgConnection,
+    company: &str,
+    account_id: &str,
+    chart_id: Option<&str>,
+    period_id: Option<&str>,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+    exclude_year_close: Option<bool>,
+    page: i64,
+) -> Result<FinancialReportAccountLines, Error> {
+    serializable(c).await?;
+    let offset = page
+        .checked_sub(1)
+        .and_then(|index| index.checked_mul(30))
+        .filter(|offset| *offset >= 0)
+        .ok_or_else(|| {
+            invalid(
+                "FINANCE_REPORT_QUERY_INVALID",
+                "Use a valid ledger, period and date range.",
+            )
+        })?;
+    if company.is_empty()
+        || company.chars().count() > 200
+        || !valid_id(account_id)
+        || chart_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200)
+        || period_id.is_some_and(|value| value.is_empty() || value.chars().count() > 200)
+        || start_date.is_some_and(|value| !valid_date(value))
+        || end_date.is_some_and(|value| !valid_date(value))
+    {
+        return Err(invalid(
+            "FINANCE_REPORT_QUERY_INVALID",
+            "Use a valid ledger, period and date range.",
+        ));
+    }
+    let account = sqlx::query(
+        "SELECT a.chart_id,a.category FROM finance_accounts a \
+         JOIN finance_charts c ON c.id=a.chart_id AND c.company_id=a.company_id \
+         WHERE a.id=$1 AND a.company_id=$2",
+    )
+    .bind(account_id)
+    .bind(company)
+    .fetch_optional(&mut *c)
+    .await?;
+    let account = account.ok_or_else(|| {
+        not_found(
+            "ACCOUNT_NOT_FOUND",
+            "Account not found in this Company.",
+        )
+    })?;
+    let account_chart: String = account.try_get::<String, _>("chart_id")?;
+    let category: String = account.try_get::<String, _>("category")?;
+    if chart_id.is_some_and(|value| value != account_chart) {
+        return Err(not_found(
+            "ACCOUNT_NOT_FOUND",
+            "Account is outside the selected ledger.",
+        ));
+    }
+    let derived_exclude_close = match category.as_str() {
+        "revenue" | "expense" | "other_income" | "other_expense" => true,
+        "asset" | "liability" | "equity" => false,
+        _ => {
+            return Err(invalid(
+                "FINANCE_REPORT_QUERY_INVALID",
+                "Use a valid ledger, period and date range.",
+            ));
+        }
+    };
+    let exclude_close = exclude_year_close.unwrap_or(derived_exclude_close);
+    let (start_date, end_date) =
+        resolve_report_dates(c, company, period_id, start_date, end_date).await?;
+    let value = record_fact_rows_for_account(
+        c,
+        company,
+        account_id,
+        &account_chart,
+        exclude_close,
+        start_date.as_deref(),
+        end_date.as_deref(),
+        offset,
+    )
+    .await?;
+    let Value::Array(mut lines) = value else {
+        return Err(unavailable());
+    };
+    let has_next = lines.len() > 30;
+    lines.truncate(30);
+    Ok(FinancialReportAccountLines {
+        account_id: account_id.to_owned(),
+        chart_id: account_chart,
+        category,
+        dates: ReportDates {
+            start_date,
+            end_date,
+        },
+        exclude_year_close: exclude_close,
+        page,
+        has_next,
+        lines,
     })
 }

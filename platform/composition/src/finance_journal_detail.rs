@@ -376,6 +376,12 @@ pub struct FinanceFinancialReportResponse {
 }
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
+pub struct FinanceFinancialReportAccountLinesResponse {
+    pub data: FinancialReportAccountLines,
+    pub context: FinanceRenderedWorkContext,
+}
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "contracts", derive(ts_rs::TS, utoipa::ToSchema))]
 pub struct FinanceOpeningPreviewResponse {
     pub data: OpeningPreview,
 }
@@ -2553,6 +2559,92 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         )
                         .await?;
                         Ok(FinanceFinancialReportResponse {
+                            data,
+                            context: rendered(current)?,
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn finance_report_account_lines<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        account_id: String,
+        chart_id: Option<String>,
+        period_id: Option<String>,
+        start_date: Option<String>,
+        end_date: Option<String>,
+        exclude_year_close: Option<bool>,
+        page: i64,
+    ) -> Result<FinanceFinancialReportAccountLinesResponse, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let company = self.configuration.company.clone();
+        let input = move || {
+            let mut request = input()?;
+            if request.company_id != company {
+                return Err(scope());
+            }
+            request.mutation = false;
+            Ok(request)
+        };
+        let configuration = self.configuration.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                input,
+                WorkAuthorizationRequest {
+                    permission: "finance.read".into(),
+                    module: Some("finance".into()),
+                    destination: "finance/reports".into(),
+                    api: true,
+                },
+                FinanceReportSources,
+                move |c, current| {
+                    let configuration = configuration.clone();
+                    let clock = clock.clone();
+                    let account_id = account_id.clone();
+                    let chart_id = chart_id.clone();
+                    let period_id = period_id.clone();
+                    let start_date = start_date.clone();
+                    let end_date = end_date.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &configuration.holding
+                            || current.selection().workspace().company_id != configuration.company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("finance.read")?;
+                        current.require_permission("module.finance.read")?;
+                        Self::require_sales_purchase(
+                            c,
+                            current,
+                            &configuration,
+                            CapabilityPurpose::History,
+                            clock.now(),
+                        )
+                        .await?;
+                        let data = read_financial_report_account_lines(
+                            c,
+                            configuration.company.as_str(),
+                            &account_id,
+                            chart_id.as_deref(),
+                            period_id.as_deref(),
+                            start_date.as_deref(),
+                            end_date.as_deref(),
+                            exclude_year_close,
+                            page,
+                        )
+                        .await?;
+                        Ok(FinanceFinancialReportAccountLinesResponse {
                             data,
                             context: rendered(current)?,
                         })
