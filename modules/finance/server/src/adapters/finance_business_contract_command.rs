@@ -2548,21 +2548,6 @@ pub async fn decide_business_contract(
             "Refresh the contract edition before deciding.",
         ));
     }
-    let evidence_id = fresh_id(c).await?;
-    sqlx::query(
-        "INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
-    )
-    .bind(&evidence_id)
-    .bind(command.as_str())
-    .bind(contract_id)
-    .bind(operation)
-    .bind(&actor.user_id)
-    .bind(&actor.assignment_id)
-    .bind(decision.expected_version)
-    .bind(sha256_hex(&input_json))
-    .bind(now)
-    .execute(&mut *c)
-    .await?;
     let result = DecidedBusinessContractResult {
         id: contract_id.to_owned(),
         status: status.to_owned(),
@@ -2582,7 +2567,23 @@ pub async fn decide_business_contract(
             result: &result,
         },
     )
-    .await
+    .await?;
+    let evidence_id = fresh_id(c).await?;
+    sqlx::query(
+        "INSERT INTO decision_evidence(id,command_id,record_id,action,actor_id,assignment_id,reviewed_version,input_digest,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+    )
+    .bind(&evidence_id)
+    .bind(command.as_str())
+    .bind(contract_id)
+    .bind(operation)
+    .bind(&actor.user_id)
+    .bind(&actor.assignment_id)
+    .bind(decision.expected_version)
+    .bind(sha256_hex(&input_json))
+    .bind(now)
+    .execute(&mut *c)
+    .await?;
+    Ok(result)
 }
 
 pub async fn prepare_business_billing(
