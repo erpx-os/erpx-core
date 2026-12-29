@@ -1036,26 +1036,36 @@ fn local_change_state(
     id_change_view_for(row, intent, result)
 }
 
+fn fresh_scoped<'a, T>(
+    seen_port: &Arc<dyn CustomerPort>,
+    seen_stamp: &str,
+    current: &Arc<dyn CustomerPort>,
+    value: &'a T,
+) -> Option<&'a T> {
+    if Arc::ptr_eq(seen_port, current) && seen_stamp == scoped_stamp(current) {
+        Some(value)
+    } else {
+        None
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn IdentityReview(
     port: Arc<dyn CustomerPort>,
     change_id: String,
     on_refresh: Callback<()>,
 ) -> Element {
-    let want = change_id.clone();
-    let load_port = port.clone();
-    let load = use_resource(move || {
-        let p = load_port.clone();
-        let want = want.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.get_identity(&want).await;
-            if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            }
-        }
+    let scope = use_signal(|| (port.clone(), scoped_stamp(&port), change_id.clone()));
+    let load = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.get_identity(&want).await;
+        let outcome = if stamp != scoped_stamp(&p) || org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (p, stamp, want, outcome)
     });
     let mut change_intent = use_signal(|| None::<IdChangeIntent>);
     let mut change_local = use_signal(|| None::<CustomerError>);
@@ -1074,26 +1084,68 @@ pub fn IdentityReview(
         use_signal(String::new),
         use_signal(String::new),
     ];
-    let change_port = port.clone();
-    let change_submit = use_resource(move || {
-        let p = change_port.clone();
-        async move {
-            match change_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.change_identity(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let change_submit = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let outcome = match change_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p.change_identity(&intent.input, &intent.key).await.map(Some);
+                if stamp != scoped_stamp(&p) || org_changed(&org, &p.active_organization()) {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
-        }
+            None => Ok(None),
+        };
+        (p, stamp, want, outcome)
     });
+    {
+        let current_stamp = scoped_stamp(&port);
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port)
+            || seen_scope.1 != current_stamp
+            || seen_scope.2 != change_id
+        {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp, change_id.clone());
+            let mut next_intent = change_intent;
+            next_intent.set(None);
+            let mut next_local = change_local;
+            next_local.set(None);
+            let mut next_action = ch_action;
+            next_action.set(String::new());
+            let mut next_reason = ch_reason;
+            next_reason.set(String::new());
+            for mut field in ch_fields {
+                field.set(String::new());
+            }
+            let mut next_load = load;
+            next_load.restart();
+            let mut next_change = change_submit;
+            next_change.restart();
+        }
+    }
     let got = load.read();
     let got_change = change_submit.read();
+    let fresh_load = (*got)
+        .as_ref()
+        .and_then(|(seen_port, seen_stamp, seen_want, outcome)| {
+            if seen_want != &change_id {
+                None
+            } else {
+                fresh_scoped(seen_port, seen_stamp, &port, outcome)
+            }
+        });
+    let fresh_change = (*got_change)
+        .as_ref()
+        .and_then(|(seen_port, seen_stamp, seen_want, outcome)| {
+            if seen_want != &change_id {
+                None
+            } else {
+                fresh_scoped(seen_port, seen_stamp, &port, outcome)
+            }
+        });
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -1102,7 +1154,7 @@ pub fn IdentityReview(
         let mut c = change_submit;
         c.restart();
     });
-    match view((*got).as_ref()) {
+    match view(fresh_load) {
         View::Wait => rsx! {
             div { class: "cus-ack",
                 p { class: "cus-muted", "Loading identity review…" }
@@ -1155,7 +1207,7 @@ pub fn IdentityReview(
                 &row,
                 change_intent.read().as_ref(),
                 change_local.read().as_ref(),
-                (*got_change).as_ref(),
+                fresh_change,
             );
             let submit_ok = id_change_input_for(
                 &row,
@@ -1432,23 +1484,21 @@ fn identity_body(
         use_signal(String::new),
         use_signal(String::new),
     ];
-    let request_port = port.clone();
-    let request_submit = use_resource(move || {
-        let p = request_port.clone();
-        async move {
-            match request_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.request_identity(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let request_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let outcome = match request_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p.request_identity(&intent.input, &intent.key).await.map(Some);
+                if stamp != scoped_stamp(&p) || org_changed(&org, &p.active_organization()) {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
-        }
+            None => Ok(None),
+        };
+        (stamp, outcome)
     });
     let got = load.read();
     let got_request = request_submit.read();
@@ -1464,8 +1514,16 @@ fn identity_body(
             next_request_intent.set(None);
             let mut next_request_local = request_local;
             next_request_local.set(None);
+            let mut next_load = load;
+            next_load.restart();
+            let mut next_request_submit = request_submit;
+            next_request_submit.restart();
         }
     }
+    let fresh_request = match (*got_request).as_ref() {
+        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
+        _ => None,
+    };
     let fresh_load = match (*got).as_ref() {
         Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
         _ => None,
@@ -1521,7 +1579,7 @@ fn identity_body(
                 can_create,
                 request_intent.read().as_ref(),
                 request_local.read().as_ref(),
-                (*got_request).as_ref(),
+                fresh_request,
             );
             let mut handlers: [Callback<String>; 11] = [
                 Callback::new(|_: String| {}),
@@ -2437,6 +2495,17 @@ mod http_tests {
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    #[test]
+    fn fresh_scoped_rejects_other_port_and_stamp() {
+        let old: Arc<dyn CustomerPort> = Arc::new(http(Rec::queued(&[])));
+        let new_port: Arc<dyn CustomerPort> = Arc::new(http(Rec::queued(&[])));
+        let stamp = scoped_stamp(&old);
+        let value = 1;
+        assert_eq!(fresh_scoped(&old, &stamp, &old, &value), Some(&1));
+        assert_eq!(fresh_scoped(&old, &stamp, &new_port, &value), None);
+        assert_eq!(fresh_scoped(&old, "stale", &old, &value), None);
     }
 
     fn snap(name: &str) -> Value {

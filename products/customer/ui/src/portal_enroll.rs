@@ -40,16 +40,49 @@ pub struct HttpPortalEnrollPort<T: Transport> {
     transport: T,
 }
 
+fn enroll_headers(
+    headers: Vec<(String, String)>,
+    origin: &str,
+    authority: &str,
+) -> Vec<(String, String)> {
+    let mut kept: Vec<(String, String)> = headers
+        .into_iter()
+        .filter(|(name, _)| {
+            !(name.eq_ignore_ascii_case("authorization")
+                || name.eq_ignore_ascii_case("host")
+                || name.eq_ignore_ascii_case("origin")
+                || name.eq_ignore_ascii_case("content-type")
+                || name.eq_ignore_ascii_case("idempotency-key")
+                || name.to_ascii_lowercase().starts_with("x-erpx-"))
+        })
+        .collect();
+    kept.push(("origin".to_owned(), origin.to_owned()));
+    kept.push(("host".to_owned(), authority.to_owned()));
+    kept
+}
+
 impl<T: Transport> HttpPortalEnrollPort<T> {
     pub fn new(
         base_url: impl Into<String>,
         headers: Vec<(String, String)>,
         transport: T,
     ) -> Self {
-        Self {
-            base: base_url.into().trim_end_matches('/').to_owned(),
-            headers,
-            transport,
+        match enroll_origin_of(&base_url.into()).and_then(|origin| {
+            enroll_host_of(&origin).map(|authority| (origin, authority))
+        }) {
+            Some((origin, authority)) => {
+                let kept = enroll_headers(headers, &origin, &authority);
+                Self {
+                    base: origin,
+                    headers: kept,
+                    transport,
+                }
+            }
+            None => Self {
+                base: String::new(),
+                headers: Vec::new(),
+                transport,
+            },
         }
     }
 
@@ -60,19 +93,7 @@ impl<T: Transport> HttpPortalEnrollPort<T> {
     ) -> Option<Self> {
         let origin = enroll_origin_of(&base_url.into())?;
         let authority = enroll_host_of(&origin)?;
-        let mut kept: Vec<(String, String)> = headers
-            .into_iter()
-            .filter(|(name, _)| {
-                !(name.eq_ignore_ascii_case("authorization")
-                    || name.eq_ignore_ascii_case("host")
-                    || name.eq_ignore_ascii_case("origin")
-                    || name.eq_ignore_ascii_case("content-type")
-                    || name.eq_ignore_ascii_case("idempotency-key")
-                    || name.to_ascii_lowercase().starts_with("x-erpx-"))
-            })
-            .collect();
-        kept.push(("origin".to_owned(), origin.clone()));
-        kept.push(("host".to_owned(), authority));
+        let kept = enroll_headers(headers, &origin, &authority);
         Some(Self {
             base: origin,
             headers: kept,
@@ -92,15 +113,23 @@ impl<T: Transport> HttpPortalEnrollPort<T> {
     }
 
     fn send_headers(&self, key: &str, keep_cookie: bool) -> Vec<(String, String)> {
-        let kept: Vec<(String, String)> = scoped_headers(&self.headers, None, None)
+        let mut kept: Vec<(String, String)> = scoped_headers(&self.headers, None, None)
             .into_iter()
             .filter(|(name, _)| {
                 !(name.eq_ignore_ascii_case("authorization")
+                    || name.eq_ignore_ascii_case("host")
+                    || name.eq_ignore_ascii_case("origin")
                     || name.eq_ignore_ascii_case("idempotency-key")
                     || name.to_ascii_lowercase().starts_with("x-erpx-")
                     || (!keep_cookie && name.eq_ignore_ascii_case("cookie")))
             })
             .collect();
+        if let Some(origin) = enroll_origin_of(&self.base)
+            && let Some(authority) = enroll_host_of(&origin)
+        {
+            kept.push(("origin".to_owned(), origin));
+            kept.push(("host".to_owned(), authority));
+        }
         command_headers(kept, key)
     }
 
@@ -782,5 +811,171 @@ mod tests {
         assert!(!rendered.contains("key-secret"), "{rendered}");
         assert_eq!(signup.token, "enroll-secret");
         assert_eq!(accept.token, "enroll-secret");
+    }
+
+    #[derive(Clone)]
+    struct Rec {
+        status: u16,
+        body: String,
+        calls: Arc<std::sync::Mutex<Vec<(String, Vec<(String, String)>)>>>,
+    }
+
+    impl Rec {
+        fn new(body: &str) -> Self {
+            Self {
+                status: 200,
+                body: body.to_owned(),
+                calls: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+
+        fn calls(&self) -> Vec<(String, Vec<(String, String)>)> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    impl erpx_client::Transport for Rec {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("unused".into())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((url.to_owned(), headers.to_vec()));
+            Ok(erpx_client::TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<erpx_client::TransportResponse, String> {
+            Err("unused".into())
+        }
+    }
+
+    fn header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+        headers
+            .iter()
+            .find(|(entry, _)| entry.eq_ignore_ascii_case(name))
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn header_count(headers: &[(String, String)], name: &str) -> usize {
+        headers
+            .iter()
+            .filter(|(entry, _)| entry.eq_ignore_ascii_case(name))
+            .count()
+    }
+
+    fn stale_port(rec: Rec) -> HttpPortalEnrollPort<Rec> {
+        HttpPortalEnrollPort::new(
+            "https://account.example.test/",
+            vec![
+                (
+                    "cookie".to_owned(),
+                    "erpx-account.session_token=session-secret".to_owned(),
+                ),
+                ("authorization".to_owned(), "Bearer secret".to_owned()),
+                ("host".to_owned(), "stale.example.test".to_owned()),
+                ("origin".to_owned(), "https://evil.example.test".to_owned()),
+                ("x-erpx-context-company".to_owned(), "co1".to_owned()),
+            ],
+            rec,
+        )
+    }
+
+    #[test]
+    fn new_canonicalizes_enroll_origin_and_headers() {
+        let key = "penroll0123456789abcdef0123456789abcdef";
+        let rec = Rec::new(
+            r#"{"token":null,"user":{"id":"u1","name":"Ada","email":"ada@example.test","emailVerified":false,"image":null,"createdAt":"2026-01-01T00:00:00.000Z","updatedAt":"2026-01-01T00:00:00.000Z"}}"#,
+        );
+        let created = stale_port(rec.clone())
+            .signup_sync("invite-secret", "Ada", "password-password", key)
+            .expect("signup");
+        assert_eq!(created.email, "ada@example.test");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].0,
+            "https://account.example.test/api/customer-portal/enroll"
+        );
+        assert!(!calls[0].0.contains("invite-secret"));
+        assert_eq!(header(&calls[0].1, "cookie"), None);
+        assert_eq!(header(&calls[0].1, "authorization"), None);
+        assert_eq!(header(&calls[0].1, "x-erpx-context-company"), None);
+        assert_eq!(header_count(&calls[0].1, "origin"), 1);
+        assert_eq!(
+            header(&calls[0].1, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header_count(&calls[0].1, "host"), 1);
+        assert_eq!(header(&calls[0].1, "host"), Some("account.example.test"));
+        assert_eq!(header(&calls[0].1, "content-type"), Some("application/json"));
+        assert_eq!(header(&calls[0].1, "idempotency-key"), Some(key));
+
+        let rec = Rec::new(
+            r#"{"data":{"bindingId":"bind-1","holdingSlug":"acme","accepted":true,"portalUrl":"/customer-portal/acme"}}"#,
+        );
+        let accepted = stale_port(rec.clone())
+            .accept_sync("invite-secret", key)
+            .expect("accept");
+        assert_eq!(accepted.portal_url.as_deref(), Some("/customer-portal/acme"));
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            header(&calls[0].1, "cookie"),
+            Some("erpx-account.session_token=session-secret")
+        );
+        assert_eq!(header(&calls[0].1, "authorization"), None);
+        assert_eq!(header_count(&calls[0].1, "origin"), 1);
+        assert_eq!(
+            header(&calls[0].1, "origin"),
+            Some("https://account.example.test")
+        );
+        assert_eq!(header(&calls[0].1, "host"), Some("account.example.test"));
+    }
+
+    #[test]
+    fn new_with_invalid_base_fails_closed_without_call() {
+        let key = "penroll0123456789abcdef0123456789abcdef";
+        let want = CustomerError::Invalid("portal address is required".into());
+        for base in [
+            "",
+            "not-a-url",
+            "http://account.example.test",
+            "https://account.example.test/path",
+            "https://account.example.test?x=1",
+        ] {
+            let rec = Rec::new("{}");
+            let port = HttpPortalEnrollPort::new(base, Vec::new(), rec.clone());
+            assert_eq!(
+                port.signup_sync("invite-secret", "Ada", "password-password", key),
+                Err(want.clone()),
+                "{base}"
+            );
+            assert_eq!(
+                port.accept_sync("invite-secret", key),
+                Err(want.clone()),
+                "{base}"
+            );
+            assert!(rec.calls().is_empty(), "{base}");
+        }
     }
 }
