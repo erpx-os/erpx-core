@@ -867,9 +867,14 @@ impl FinanceExpenseSetupCommandHttpBackend for FinanceExpenseSetupCommandBackend
                             expense_mapping_view(c, &mactor, &mfacts, Some(&ports)).await?;
                         let mapping_value = serde_json::to_value(&mapping)
                             .map_err(|_| unavailable())?;
+                        let context = serde_json::to_value(
+                            crate::finance_journal_detail::rendered(current)?,
+                        )
+                        .map_err(|_| unavailable())?;
                         Ok(FinanceExpenseSetupViewBundle {
                             prerequisites,
                             mapping: mapping_value,
+                            context,
                         })
                     })
                 },

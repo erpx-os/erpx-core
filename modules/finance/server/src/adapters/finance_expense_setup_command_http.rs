@@ -58,6 +58,7 @@ pub struct FinanceExpenseSetupViewRequest<'a> {
 pub struct FinanceExpenseSetupViewBundle {
     pub prerequisites: ExpenseSetupView,
     pub mapping: serde_json::Value,
+    pub context: serde_json::Value,
 }
 
 pub struct FinanceExpenseSetupCreateRequest<'a> {
@@ -210,7 +211,11 @@ fn error_response(error: BusinessError) -> Response {
 }
 
 fn bounded_value(data: serde_json::Value, status: StatusCode) -> Response {
-    let mut response = (status, Json(serde_json::json!({"data": data}))).into_response();
+    bounded_envelope(serde_json::json!({"data": data}), status)
+}
+
+fn bounded_envelope(value: serde_json::Value, status: StatusCode) -> Response {
+    let mut response = (status, Json(value)).into_response();
     for (name, value) in [
         (header::CACHE_CONTROL, "private, no-store"),
         (header::REFERRER_POLICY, "no-referrer"),
@@ -221,6 +226,67 @@ fn bounded_value(data: serde_json::Value, status: StatusCode) -> Response {
             .insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_EXPENSE_SETUP_CONTEXT_INVALID",
+        "The expense setup context is unavailable.",
+    )
+}
+
+fn authorized_context(
+    context: &serde_json::Value,
+    company_id: &str,
+) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    if context
+        .get("companyId")
+        .and_then(serde_json::Value::as_str)
+        != Some(company_id)
+    {
+        return Err(context_invalid());
+    }
+    Ok(())
+}
+
+fn limited_context(context: &serde_json::Value) -> serde_json::Value {
+    serde_json::json!({
+        "companyId": context.get("companyId").cloned().unwrap_or(serde_json::Value::Null),
+        "permissions": context.get("permissions").cloned().unwrap_or(serde_json::Value::Null),
+        "role": context.get("role").cloned().unwrap_or(serde_json::Value::Null),
+        "userId": context.get("userId").cloned().unwrap_or(serde_json::Value::Null),
+    })
 }
 
 fn valid_context_key(value: &str) -> bool {
@@ -405,10 +471,19 @@ impl FinanceExpenseSetupCommandHttpState {
         .await;
         match outcome {
             Ok(bundle) => match serde_json::to_value(&bundle.prerequisites) {
-                Ok(prerequisites) => bounded_value(
-                    serde_json::json!({"prerequisites": prerequisites, "mapping": bundle.mapping}),
-                    StatusCode::OK,
-                ),
+                Ok(prerequisites) => match authorized_context(
+                    &bundle.context,
+                    &bundle.prerequisites.company_id,
+                ) {
+                    Ok(()) => bounded_envelope(
+                        serde_json::json!({
+                            "data": {"prerequisites": prerequisites, "mapping": bundle.mapping},
+                            "context": limited_context(&bundle.context),
+                        }),
+                        StatusCode::OK,
+                    ),
+                    Err(error) => error_response(error),
+                },
                 Err(_) => error_response(invalid("Invalid expense setup view.")),
             },
             Err(error) => error_response(error),
@@ -574,9 +649,31 @@ mod tests {
     const KEY: &str = "expense-setup-command-1";
     const VALID_CHART: &[u8] = br#"{"expectedVersion":0,"contextKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","input":{"name":"Main THB Chart","baseCurrency":"THB","accountingBasis":"TFRS"}}"#;
 
+    fn ctx() -> serde_json::Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "role": "accountant",
+            "userId": "user-1",
+            "permissions": ["finance.read", "finance.write"],
+            "holdingId": "holding-1",
+            "branchId": "branch-1",
+            "departmentId": "department-1",
+            "branchSlug": "main",
+            "departmentSlug": "finance",
+            "assignmentId": "assignment-1",
+            "assignmentVersion": 3,
+            "revision": 7,
+            "assignmentScopeKind": "holding",
+            "modules": ["finance"],
+            "expiresAt": 4102444800_i64,
+            "sessionId": "session-1"
+        })
+    }
+
     #[derive(Default)]
     struct Fake {
         seen: Mutex<Vec<String>>,
+        ctx: Mutex<Option<serde_json::Value>>,
     }
 
     impl FinanceExpenseSetupCommandHttpBackend for Fake {
@@ -586,6 +683,7 @@ mod tests {
         ) -> FinanceExpenseSetupCommandHttpFuture<'a, FinanceExpenseSetupViewBundle> {
             Box::pin(async move {
                 self.seen.lock().unwrap().push("view".to_owned());
+                let ctx = self.ctx.lock().unwrap().clone().unwrap_or_else(ctx);
                 Ok(FinanceExpenseSetupViewBundle {
                     prerequisites: ExpenseSetupView {
                         company_id: "company-1".to_owned(),
@@ -605,6 +703,7 @@ mod tests {
                         unavailable_reason: None,
                     },
                     mapping: serde_json::json!({"configured": false}),
+                    context: ctx,
                 })
             })
         }
@@ -718,6 +817,43 @@ mod tests {
         .await;
         assert_eq!(status, 200);
         assert!(body.windows(15).any(|w| w == b"\"prerequisites\""));
+        let view: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(view["context"]["companyId"], "company-1");
+        assert_eq!(view["context"]["userId"], "user-1");
+        assert_eq!(
+            view["context"]["permissions"],
+            serde_json::json!(["finance.read", "finance.write"])
+        );
+        assert_eq!(view["context"]["role"], "accountant");
+        let mut keys: Vec<&str> = view["context"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["companyId", "permissions", "role", "userId"]);
+        for key in [
+            "holdingId",
+            "branchId",
+            "departmentId",
+            "branchSlug",
+            "departmentSlug",
+            "assignmentId",
+            "assignmentVersion",
+            "revision",
+            "assignmentScopeKind",
+            "modules",
+            "expiresAt",
+            "sessionId",
+        ] {
+            assert!(
+                view["context"].get(key).is_none(),
+                "{key} must not be exposed"
+            );
+        }
+        assert!(view["data"]["context"].is_null());
+        assert!(view["data"]["prerequisites"]["companyId"] == "company-1");
 
         let (status, body) = http_raw(
             addr,
@@ -771,6 +907,52 @@ mod tests {
             fake.seen.lock().unwrap().as_slice(),
             ["view", "create|Chart"]
         );
+    }
+
+    #[tokio::test]
+    async fn expense_setup_context_forbidden_and_invalid() {
+        let mut no_read = ctx();
+        no_read["permissions"] = serde_json::json!(["finance.write"]);
+        let mut no_user = ctx();
+        no_user.as_object_mut().unwrap().remove("userId");
+        let mut wrong_co = ctx();
+        wrong_co["companyId"] = serde_json::json!("company-2");
+        let cases = [
+            (
+                no_read,
+                403,
+                &br#"{"error":{"code":"FINANCE_PERMISSION_REQUIRED","message":"Finance read permission is required."}}"#[..],
+            ),
+            (
+                no_user,
+                503,
+                &br#"{"error":{"code":"FINANCE_EXPENSE_SETUP_CONTEXT_INVALID","message":"The expense setup context is unavailable."}}"#[..],
+            ),
+            (
+                wrong_co,
+                503,
+                &br#"{"error":{"code":"FINANCE_EXPENSE_SETUP_CONTEXT_INVALID","message":"The expense setup context is unavailable."}}"#[..],
+            ),
+        ];
+        for (value, want, body) in cases {
+            let fake = Arc::new(Fake {
+                ctx: Mutex::new(Some(value)),
+                ..Fake::default()
+            });
+            let addr = serve_router(fake).await;
+            let (status, got) = http_raw(
+                addr,
+                &request(
+                    "GET",
+                    "/api/v1/holdings/acme/finance/expense-setup",
+                    None,
+                    b"",
+                ),
+            )
+            .await;
+            assert_eq!(status, want);
+            assert_eq!(got, body);
+        }
     }
 
     #[test]
