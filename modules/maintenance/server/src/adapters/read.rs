@@ -76,9 +76,9 @@ const DOWNTIME_SQL: &str = "SELECT w.id,w.version::text version,w.status,w.title
                  AND w.downtime_ended_at > w.downtime_started_at \
                  AND w.downtime_started_at < $4 AND w.downtime_ended_at > $5 \
                  AND ($6::text IS NULL OR position(lower($6::text) in lower(concat_ws(' ',w.title,a.code,a.name)))>0) \
-                 AND ($7::bigint IS NULL OR (w.downtime_ended_at,w.id)<($7::bigint,$8::text)) \
+                 AND ($7::bigint IS NULL OR (w.downtime_ended_at,w.id COLLATE \"C\")<($7::bigint,$8::text COLLATE \"C\")) \
                  AND ($9::text IS NULL OR w.id=$9::text) \
-                 ORDER BY w.downtime_ended_at DESC,w.id DESC LIMIT $10";
+                 ORDER BY w.downtime_ended_at DESC,w.id COLLATE \"C\" DESC LIMIT $10";
 
 fn read_limit(code: &'static str) -> BusinessError {
     BusinessError::new(
@@ -965,9 +965,9 @@ mod tests {
         assert!(DOWNTIME_SQL.contains("w.downtime_started_at IS NOT NULL AND w.downtime_ended_at IS NOT NULL"));
         assert!(DOWNTIME_SQL.contains("w.downtime_ended_at > w.downtime_started_at"));
         assert!(DOWNTIME_SQL.contains("w.downtime_started_at < $4 AND w.downtime_ended_at > $5"));
-        assert!(DOWNTIME_SQL.contains("($7::bigint IS NULL OR (w.downtime_ended_at,w.id)<($7::bigint,$8::text))"));
+        assert!(DOWNTIME_SQL.contains("($7::bigint IS NULL OR (w.downtime_ended_at,w.id COLLATE \"C\")<($7::bigint,$8::text COLLATE \"C\"))"));
         assert!(DOWNTIME_SQL.contains("($9::text IS NULL OR w.id=$9::text)"));
-        assert!(DOWNTIME_SQL.contains("ORDER BY w.downtime_ended_at DESC,w.id DESC LIMIT $10"));
+        assert!(DOWNTIME_SQL.contains("ORDER BY w.downtime_ended_at DESC,w.id COLLATE \"C\" DESC LIMIT $10"));
     }
 
     #[test]

@@ -5831,6 +5831,12 @@ impl<T: Transport + Send + Sync> AssetsPort for HttpAssetsPort<T> {
                 .iter()
                 .map(downtime_of)
                 .collect::<Result<Vec<DowntimeEvidence>, AssetsError>>()?;
+            if items
+                .windows(2)
+                .any(|pair| (pair[0].ended_at, &pair[0].id) <= (pair[1].ended_at, &pair[1].id))
+            {
+                return Err(malformed("downtime"));
+            }
             if let Some(record_id) = &record_id
                 && (items.len() > 1 || items.iter().any(|item| item.id != *record_id))
             {
@@ -7132,6 +7138,47 @@ mod downtime_tests {
         let err = run(port(fake.clone()).list_downtime(&blank)).expect_err("blank record id");
         assert!(matches!(err, AssetsError::Invalid(_)));
         assert!(fake.urls().is_empty());
+    }
+
+    #[test]
+    fn downtime_unordered_or_duplicate_page_fails_closed() {
+        let cases = [
+            format!(
+                "{{\"data\":[{},{}],\"context\":{{}}}}",
+                row("w1", 1000, 7000),
+                row("w2", 1000, 8000)
+            ),
+            format!(
+                "{{\"data\":[{},{}],\"context\":{{}}}}",
+                row("w2", 1000, 9000),
+                row("w9", 1000, 9000)
+            ),
+            format!(
+                "{{\"data\":[{},{}],\"context\":{{}}}}",
+                row("w9", 1000, 9000),
+                row("w9", 1000, 9000)
+            ),
+            format!(
+                "{{\"data\":[{},{},{}],\"context\":{{}}}}",
+                row("w3", 1000, 9000),
+                row("w2", 1000, 8000),
+                row("w4", 1000, 8500)
+            ),
+        ];
+        for body in cases {
+            let err = run(port(Fake::new(200, &body)).list_downtime(&query()))
+                .expect_err("unordered or duplicate downtime page");
+            assert!(matches!(err, AssetsError::Unavailable(_)));
+        }
+        let body = format!(
+            "{{\"data\":[{},{}],\"context\":{{}}}}",
+            row("w9", 1000, 9000),
+            row("w2", 1000, 9000)
+        );
+        let page = run(port(Fake::new(200, &body)).list_downtime(&query()))
+            .expect("tie broken by descending id");
+        assert_eq!(page.items.len(), 2);
+        assert!(!page.has_next);
     }
 
     #[test]
