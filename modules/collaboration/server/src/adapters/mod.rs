@@ -156,6 +156,8 @@ pub(crate) mod supplier_bill_match_notification;
 
 pub(crate) mod staff_facts;
 pub(crate) mod staff_http;
+pub(crate) mod staff_notification_scope;
+pub(crate) mod staff_notifications;
 pub(crate) mod support_notification;
 
 pub(crate) mod roster_position_notifications;

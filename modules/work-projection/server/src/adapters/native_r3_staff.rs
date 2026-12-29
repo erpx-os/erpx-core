@@ -651,6 +651,8 @@ impl StaffApiAuthority for PgStaffApiAuthority {
             let selection =
                 CapturedHoldingMutation::capture(&headers, branch, department).resolve()?;
             let proof = inbound.into_proof();
+            let actor_proof = proof.clone();
+            let actor_selection = selection.clone();
             authorizer
                 .execute_with_sources_deferred(
                     &host,
@@ -663,14 +665,26 @@ impl StaffApiAuthority for PgStaffApiAuthority {
                         api: true,
                     },
                     StaffSources,
-                    |_connection: &mut PgConnection, current: &AuthorizedWorkContext| {
+                    move |_connection: &mut PgConnection, current: &AuthorizedWorkContext| {
+                        let actor_proof = actor_proof.clone();
+                        let actor_selection = actor_selection.clone();
                         Box::pin(async move {
                             let selection = current.selection();
+                            let assignment = selection.assignment();
+                            if actor_selection.company_id != selection.workspace().company_id
+                                || actor_selection.expected.as_ref().is_some_and(|expected| {
+                                    expected.assignment_id != assignment.id
+                                })
+                            {
+                                return Err(PgTransactionError::Business(authority_missing()));
+                            }
                             Ok(StaffApiActor {
                                 company_id: selection.workspace().company_id.as_str().to_owned(),
                                 user_id: current.user_id().as_str().to_owned(),
                                 beta: current.beta(),
-                                assignment_id: Some(selection.assignment().id.as_str().to_owned()),
+                                assignment_id: Some(assignment.id.as_str().to_owned()),
+                                proof: Some(actor_proof),
+                                selection: Some(actor_selection),
                             })
                         })
                     },

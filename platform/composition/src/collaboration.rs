@@ -213,6 +213,12 @@ use erpx_collaboration_server::public::collaboration_plan_execute::PgCollaborati
 use erpx_collaboration_server::public::notification_statement_http::{
     StatementBackend, StatementExecuteFuture, StatementFuture, StatementRequest,
 };
+use erpx_collaboration_server::public::staff_notifications::{
+    InitialStockDestination, InitialStockDestinationKind, NativeStaffRow, PreparedStaffNotificationList,
+    StaffNotificationAuthorityFacts, StaffNotificationPackageMode, StaffNotificationPackageModes,
+    StaffNotificationScheduled, StaffNotificationScopeFacts, list_staff_notifications,
+    prepare_staff_notification_list, staff_notification_finance_clock, staff_notification_scopes,
+};
 use erpx_collaboration_server::public::social::{
     PgSocialUnit, SocialRecordFuture, SocialRecordPort, SocialScope, SocialUploadFilesFuture,
     SocialUploadFilesPort, execute, lock_social_sources,
@@ -257,6 +263,12 @@ use erpx_platform_runtime_server::public::postgres::{
 use erpx_platform_shared_server::public::{
     BusinessError, Clock, CompanyId, FailureKind, HoldingId, TimestampMillis,
 };
+#[cfg(feature = "field-service")]
+use erpx_identity_access_server::public::effective_authority::WorkPermissionRequirement;
+#[cfg(feature = "field-service")]
+use erpx_work_projection_server::public::native_r3_staff::StaffNotificationsPort;
+#[cfg(feature = "field-service")]
+use erpx_work_projection_server::public::staff_api::{StaffApiActor, StaffApiFuture};
 use erpx_records_server::public::record_context::{
     PgRecordContext, RecordContextActor, record_context,
 };
@@ -481,6 +493,390 @@ async fn display_name(connection: &mut PgConnection, company: &CompanyId, user_i
     .ok()
     .flatten()
     .unwrap_or_else(|| user_id.to_owned())
+}
+
+fn staff_mode(key: &str) -> Result<StaffNotificationPackageMode, BusinessError> {
+    Ok(match crate::work_probe::package_mode(key)? {
+        PackageEnforcementMode::Disabled => StaffNotificationPackageMode::Disabled,
+        PackageEnforcementMode::Shadow => StaffNotificationPackageMode::Shadow,
+        PackageEnforcementMode::Enforced => StaffNotificationPackageMode::Enforced,
+    })
+}
+
+fn staff_scheduled(predicate: String) -> StaffNotificationScheduled {
+    match predicate.as_str() {
+        "TRUE" => StaffNotificationScheduled::True,
+        "FALSE" => StaffNotificationScheduled::False,
+        _ => StaffNotificationScheduled::Engineering,
+    }
+}
+
+pub async fn staff_notification_facts(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    now: TimestampMillis,
+) -> Result<StaffNotificationScopeFacts, BusinessError> {
+    let selected = current.selection();
+    let workspace = selected.workspace();
+    let assignment = selected.assignment();
+    let iam = current.command_iam_metadata();
+    let learning = staff_mode("ERPX_LEARNING_PACKAGE_ENFORCEMENT")?;
+    let learning_histories = if learning == StaffNotificationPackageMode::Enforced {
+        let mut histories = [false; 4];
+        for (slot, capability) in histories.iter_mut().zip([
+            "learn.courses",
+            "learn.assignments",
+            "learn.results",
+            "learn.certificates",
+        ]) {
+            *slot = crate::records::capability_history(
+                connection,
+                &workspace.company_id,
+                capability,
+                PackageEnforcementMode::Enforced,
+                now,
+            )
+            .await
+            .map_err(business)?
+            .allowed;
+        }
+        Some(histories)
+    } else {
+        None
+    };
+    Ok(StaffNotificationScopeFacts {
+        company_id: workspace.company_id.as_str().to_owned(),
+        user_id: current.user_id().as_str().to_owned(),
+        assignment_id: assignment.id.as_str().to_owned(),
+        branch_id: workspace
+            .branch_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        department_id: workspace
+            .department_id
+            .as_ref()
+            .map(|value| value.as_str().to_owned()),
+        role: assignment.role.clone(),
+        modules: current.modules().to_vec(),
+        permissions: iam.permissions.clone(),
+        authority: Some(StaffNotificationAuthorityFacts {
+            session_id: current.session_id().as_str().to_owned(),
+            revision: selected.revision(),
+            assignment_version: assignment.version,
+        }),
+        queued_assignment_version: None,
+        role_revision: Some(iam.role_revision),
+        identity_version: Some(current.identity_version()),
+        selected_at: None,
+        emergency_until: current.emergency_until(),
+        hr_appointment_version: current.hr_appointment_version(),
+        modes: StaffNotificationPackageModes {
+            finance: Some(staff_mode("ERPX_FINANCE_PACKAGE_ENFORCEMENT")?),
+            commerce: Some(staff_mode("ERPX_COMMERCE_PACKAGE_ENFORCEMENT")?),
+            projects: Some(staff_mode("ERPX_PROJECTS_PACKAGE_ENFORCEMENT")?),
+            legal: Some(staff_mode("ERPX_LEGAL_PACKAGE_ENFORCEMENT")?),
+            assets: Some(staff_mode("ERPX_ASSETS_PACKAGE_ENFORCEMENT")?),
+            talent: Some(staff_mode("ERPX_TALENT_PACKAGE_ENFORCEMENT")?),
+            manufacturing: Some(staff_mode("ERPX_MANUFACTURING_PACKAGE_ENFORCEMENT")?),
+            people: Some(staff_mode("ERPX_PEOPLE_PACKAGE_ENFORCEMENT")?),
+            learning: Some(learning),
+            apps: Some(staff_mode("ERPX_APPS_PACKAGE_ENFORCEMENT")?),
+        },
+        learning_histories,
+        learning_scheduled: staff_scheduled(
+            erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+                "learning_source.company_id",
+                "learning",
+            ),
+        ),
+        benefits_scheduled: staff_scheduled(
+            erpx_pms_server::public::feature_availability::scheduled_feature_predicate(
+                "benefit_source.company_id",
+                "benefits",
+            ),
+        ),
+    })
+}
+
+pub async fn prepare_staff_notifications(
+    connection: &mut PgConnection,
+    current: &AuthorizedWorkContext,
+    rows: &[NativeStaffRow],
+    now: TimestampMillis,
+) -> Result<PreparedStaffNotificationList, BusinessError> {
+    let facts = staff_notification_facts(connection, current, now).await?;
+    let actor = facts.actor()?;
+    let scopes = staff_notification_scopes(&facts)?;
+    prepare_staff_notification_list(
+        &actor,
+        rows,
+        staff_notification_finance_clock(),
+        &scopes,
+    )
+}
+
+#[cfg(feature = "field-service")]
+pub struct PgStaffNotificationsPort<C> {
+    authorizer: Arc<HoldingWorkAuthorizer>,
+    holding: HoldingId,
+    host: String,
+    clock: Arc<C>,
+}
+
+#[cfg(feature = "field-service")]
+impl<C: Clock + Send + Sync + 'static> PgStaffNotificationsPort<C> {
+    pub fn new(
+        authorizer: Arc<HoldingWorkAuthorizer>,
+        holding: HoldingId,
+        host: String,
+        clock: Arc<C>,
+    ) -> Self {
+        Self {
+            authorizer,
+            holding,
+            host,
+            clock,
+        }
+    }
+}
+
+#[cfg(feature = "field-service")]
+impl<C: Clock + Send + Sync + 'static> StaffNotificationsPort for PgStaffNotificationsPort<C> {
+    fn list<'a>(&'a self, actor: &'a StaffApiActor) -> StaffApiFuture<'a, serde_json::Value> {
+        let (company, user, assignment) = (
+            actor.company_id.clone(),
+            actor.user_id.clone(),
+            actor.assignment_id.clone(),
+        );
+        let authorizer = self.authorizer.clone();
+        let holding = self.holding.clone();
+        let host = self.host.clone();
+        let clock = self.clock.clone();
+        Box::pin(async move {
+            let assignment_id = assignment
+                .filter(|value| !value.is_empty())
+                .ok_or_else(scope_error)?;
+            let proof = actor
+                .proof
+                .clone()
+                .ok_or_else(scope_error)?;
+            let captured = actor
+                .selection
+                .clone()
+                .ok_or_else(scope_error)?;
+            if captured.company_id.as_str() != company
+                || captured.expected.as_ref().is_some_and(|expected| {
+                    expected.assignment_id.as_str() != assignment_id
+                })
+            {
+                return Err(scope_error());
+            }
+            authorizer
+                .execute_with_sources_deferred(
+                    &host,
+                    proof,
+                    move || Ok(captured),
+                    WorkAuthorizationRequest {
+                        permission: WorkPermissionRequirement::SelectedAssignment,
+                        module: None,
+                        destination: "work/staff".into(),
+                        api: true,
+                    },
+                    CanonicalInboxSources(Some(crate::field_inbox_read::InboxSources {
+                        initial_count: None,
+                    })),
+                    move |connection, current| {
+                        let clock = clock.clone();
+                        let company = company.clone();
+                        let user = user.clone();
+                        let assignment_id = assignment_id.clone();
+                        let holding = holding.clone();
+                        Box::pin(async move {
+                            if current.holding_id() != &holding {
+                                return Err(scope_error().into());
+                            }
+                            let selected = current.selection();
+                            let workspace = selected.workspace();
+                            let pinned = selected.assignment();
+                            if current.user_id().as_str() != user
+                                || workspace.company_id.as_str() != company
+                                || pinned.id.as_str() != assignment_id
+                            {
+                                return Err(scope_error().into());
+                            }
+                            let scoped = match pinned.scope_kind {
+                                WorkScopeKind::Holding => true,
+                                WorkScopeKind::Branch => workspace
+                                    .branch_id
+                                    .as_ref()
+                                    .is_some_and(|value| {
+                                        Some(value.as_str())
+                                            == pinned.scope_node_id.as_ref().map(|id| id.as_str())
+                                    }),
+                                WorkScopeKind::Department => workspace
+                                    .department_id
+                                    .as_ref()
+                                    .is_some_and(|value| {
+                                        Some(value.as_str())
+                                            == pinned.scope_node_id.as_ref().map(|id| id.as_str())
+                                    }),
+                            };
+                            if !scoped {
+                                return Err(scope_error().into());
+                            }
+                            let now = clock.now();
+                            let facts = staff_notification_facts(connection, current, now)
+                                .await
+                                .map_err(PgTransactionError::Business)?;
+                            let notification_actor =
+                                facts.actor().map_err(PgTransactionError::Business)?;
+                            let scopes = staff_notification_scopes(&facts)
+                                .map_err(PgTransactionError::Business)?;
+                            let inbox_actor =
+                                erpx_collaboration_server::public::inbox_post_http::InboxActor {
+                                    company_id: workspace.company_id.as_str().to_owned(),
+                                    user_id: current.user_id().as_str().to_owned(),
+                                    role: pinned.role.clone(),
+                                    branch_id: workspace
+                                        .branch_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    department_id: workspace
+                                        .department_id
+                                        .as_ref()
+                                        .map(|value| value.as_str().to_owned()),
+                                    can_broadcast: current.has_permission("inbox.notice.broadcast"),
+                                    assignment_id: pinned.id.as_str().to_owned(),
+                                };
+                            let mut visibility =
+                                InboxStaffVisibility::new(current, &inbox_actor, now.get())?;
+                            use erpx_collaboration_server::public::inbox::{
+                                InboxFieldTargetPort as _, InboxTargetPort as _,
+                            };
+                            let purchase = erpx_commercial_server::public::purchases::bind_purchase_read_sources(
+                                connection,
+                            )
+                            .await?;
+                            let field_sources = crate::field_inbox_read::InboxSources {
+                                initial_count: None,
+                            };
+                            let mut field_targets =
+                                crate::field_inbox_read::CanonicalFieldInboxTargets::new(
+                                    current,
+                                    crate::field_collaboration_command::FieldCollaborationTarget {
+                                        holding: holding.clone(),
+                                        company: workspace.company_id.clone(),
+                                        clock: clock.clone(),
+                                        catalogue: Arc::new(current_package_catalogue()?),
+                                    },
+                                    &purchase,
+                                    &field_sources,
+                                );
+                            let candidates = erpx_collaboration_server::public::field_inbox::read_field_inbox_candidates(
+                                connection,
+                                &workspace.company_id,
+                                current.user_id(),
+                                &erpx_collaboration_server::public::field_inbox::FieldInboxQuery {
+                                    projection: erpx_collaboration_server::public::field_inbox::FieldInboxProjection::StaffList,
+                                    reverse: false,
+                                    all: true,
+                                    category: None,
+                                    search: String::new(),
+                                    before: None,
+                                    limit: 100,
+                                },
+                            )
+                            .await?;
+                            let mut native_rows = Vec::with_capacity(candidates.len());
+                            let mut destinations: Vec<InitialStockDestination> = Vec::new();
+                            let mut destination_ids: Vec<&str> = Vec::new();
+                            for candidate in &candidates {
+                                match field_targets
+                                    .target(connection, &candidate.source_type, &candidate.source_id)
+                                    .await
+                                {
+                                    Ok(Some(target)) => {
+                                        if let Some(href) = target.href {
+                                            let mut row = serde_json::to_value(candidate)
+                                                .map_err(|_| PgTransactionError::Business(unavailable()))?;
+                                            row["native_field_item"] = serde_json::json!({"href": href});
+                                            native_rows.push(
+                                                NativeStaffRow::from_native_inbox_row(
+                                                    &notification_actor,
+                                                    &row,
+                                                )
+                                                .map_err(PgTransactionError::Business)?,
+                                            );
+                                        }
+                                    }
+                                    Ok(None) => {}
+                                    Err(PgTransactionError::Business(error))
+                                        if error.code == "INBOX_COUNT_RUNTIME_UNAVAILABLE" => {}
+                                    Err(error) => return Err(error),
+                                }
+                                if candidate.source_type == "stock_count"
+                                    && !destination_ids.contains(&candidate.source_id.as_str())
+                                {
+                                    destination_ids.push(candidate.source_id.as_str());
+                                    let resolved = visibility
+                                        .targets
+                                        .target(
+                                            connection,
+                                            &inbox_actor.company_id,
+                                            &inbox_actor.user_id,
+                                            "stock_count",
+                                            &candidate.source_id,
+                                            candidate.source_version,
+                                        )
+                                        .await;
+                                    match resolved {
+                                        Ok(Some(target)) => {
+                                            if let Some(href) = target.href {
+                                                for (kind, owner) in [
+                                                    (InitialStockDestinationKind::Sales, "sales"),
+                                                    (InitialStockDestinationKind::Manufacturing, "manufacturing"),
+                                                    (InitialStockDestinationKind::Pos, "pos"),
+                                                    (InitialStockDestinationKind::Service, "service"),
+                                                ] {
+                                                    if erpx_collaboration_server::public::inbox::initial_count_landing(owner, &candidate.source_id).as_deref() == Some(href.as_str()) {
+                                                        destinations.push(InitialStockDestination::new(candidate.source_id.clone(), kind).map_err(PgTransactionError::Business)?);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Ok(None) => {}
+                                        Err(error)
+                                            if matches!(error.kind, FailureKind::Forbidden | FailureKind::NotFound) => {}
+                                        Err(error) => return Err(PgTransactionError::Business(error)),
+                                    }
+                                }
+                            }
+                            field_targets.require_current(connection).await?;
+                            let prepared = prepare_staff_notification_list(
+                                &notification_actor,
+                                &native_rows,
+                                staff_notification_finance_clock(),
+                                &scopes,
+                            )
+                            .map_err(PgTransactionError::Business)?;
+                            let rows = list_staff_notifications(
+                                connection,
+                                &mut visibility.targets,
+                                &notification_actor,
+                                &prepared,
+                                &destinations,
+                            )
+                            .await
+                            .map_err(PgTransactionError::Business)?;
+                            Ok(serde_json::Value::Array(rows))
+                        })
+                    },
+                )
+                .await
+                .map_err(business)
+        })
+    }
 }
 
 fn social_scope(

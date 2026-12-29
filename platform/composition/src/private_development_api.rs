@@ -215,6 +215,11 @@ use erpx_identity_access_server::public::{
     work_context::{HoldingWorkContextInspector, WorkScopeKind},
 };
 #[cfg(feature = "existing-business")]
+use erpx_work_projection_server::public::{
+    native_r3_staff::{PgStaffApiAuthority, PgStaffApiPorts, PgStaffHolding},
+    staff_api::{StaffApiAuthority, StaffApiPorts, StaffApiTarget, staff_api_router, staff_approvals_router},
+};
+#[cfg(feature = "existing-business")]
 use erpx_organization_server::public::authority_flow_preview::{
     FlowPreviewActor, PgAuthorityFlowPreviewRead, handle_flow_preview,
 };
@@ -15698,6 +15703,10 @@ async fn assemble_checked(
     };
     let mut staff_work_targets = Vec::new();
     #[cfg(feature = "existing-business")]
+    let mut staff_api_holdings = Vec::new();
+    #[cfg(feature = "existing-business")]
+    let mut staff_api_parts: Vec<(String, String, Arc<dyn StaffApiPorts>)> = Vec::new();
+    #[cfg(feature = "existing-business")]
     let mut apps_staff_task_page_targets = Vec::new();
     #[cfg(feature = "existing-business")]
     let mut pms_record_bind_targets = Vec::new();
@@ -15874,6 +15883,26 @@ async fn assemble_checked(
         let Some(company) = operations_company else {
             continue;
         };
+        #[cfg(feature = "existing-business")]
+        staff_api_holdings.push(PgStaffHolding {
+            slug: holding.registration.slug.clone(),
+            authorizer: authorizer.clone(),
+        });
+        #[cfg(feature = "existing-business")]
+        staff_api_parts.push((
+            holding.host.clone(),
+            holding.registration.slug.clone(),
+            Arc::new(
+                PgStaffApiPorts::new(pools[index + 1].clone()).with_notifications_port(Arc::new(
+                    crate::collaboration::PgStaffNotificationsPort::new(
+                        authorizer.clone(),
+                        holding_id.clone(),
+                        holding.host.clone(),
+                        Arc::new(SharedClock(clock.clone())),
+                    ),
+                )),
+            ) as Arc<dyn StaffApiPorts>,
+        ));
         let service = crate::operations::StaffWorkService::new(
             authorizer,
             crate::operations::StaffWorkConfiguration::new(holding_id.clone(), company.clone()),
@@ -15918,6 +15947,35 @@ async fn assemble_checked(
         router = router.merge(
             erpx_operations_server::public::staff_work_http::staff_work_router(staff_work_targets)
                 .map_err(|_| "PRIVATE_API_OPERATIONS_CONFIGURATION_INVALID")?,
+        );
+    }
+    #[cfg(feature = "existing-business")]
+    if !staff_api_parts.is_empty() {
+        let authority: Arc<dyn StaffApiAuthority> = Arc::new(
+            PgStaffApiAuthority::new(config.policy.clone(), staff_api_holdings)
+                .map_err(|_| "PRIVATE_API_STAFF_CONFIGURATION_INVALID")?,
+        );
+        let staff_targets: Vec<StaffApiTarget> = staff_api_parts
+            .into_iter()
+            .map(|(host, holding_slug, ports)| StaffApiTarget {
+                origin: format!("https://{host}"),
+                host,
+                holding_slug,
+                authority: authority.clone(),
+                ports,
+                now_ms: Arc::new(
+                    erpx_work_projection_server::public::native_r3_staff::now_ms,
+                ),
+            })
+            .collect();
+        let approvals_targets = staff_targets.clone();
+        router = router.merge(
+            staff_api_router(staff_targets)
+                .map_err(|_| "PRIVATE_API_STAFF_CONFIGURATION_INVALID")?,
+        );
+        router = router.merge(
+            staff_approvals_router(approvals_targets)
+                .map_err(|_| "PRIVATE_API_STAFF_CONFIGURATION_INVALID")?,
         );
     }
     #[cfg(feature = "existing-business")]
@@ -36930,6 +36988,25 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
             .contains(&(host.to_owned(), (*slug).to_owned())),
         _ => false,
     };
+    let staff_api = match (
+        request.method(),
+        request
+            .uri()
+            .path()
+            .split('/')
+            .collect::<Vec<_>>()
+            .as_slice(),
+    ) {
+        (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "staff", ..],
+        )
+        | (
+            &axum::http::Method::GET | &axum::http::Method::POST,
+            ["", "api", "v1", "holdings", slug, "approvals", ..],
+        ) => state.policy.audience(host).is_some() && !slug.is_empty(),
+        _ => false,
+    };
     let workflow_approvals = match (
         request.method(),
         request
@@ -39218,6 +39295,7 @@ fn validate_request(state: &Boundary, request: &Request) -> Result<(), BoundaryD
         || organization_nodes
         || organization_setup
         || workflow_approvals
+        || staff_api
         || handbook
         || learning
         || brand

@@ -32,6 +32,7 @@ use erpx_platform_runtime_server::public::http_support::{
     routing::get,
     serde_json,
 };
+use erpx_identity_access_server::public::{DeviceProof, work_context::HoldingWorkspaceRequest};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::Value;
 use std::{collections::BTreeMap, future::Future, pin::Pin, sync::Arc};
@@ -54,13 +55,44 @@ pub enum StaffApiResource {
 /// through this struct. `assignment_id` carries the selected assignment
 /// the Operations authority facts bind (`companyAuthority` /
 /// `staffSettings`); `None` keeps those ports fail-closed unless a
-/// composition resolver supplies it.
-#[derive(Clone, Debug, PartialEq)]
+/// composition resolver supplies it. `proof` and `selection` carry the
+/// authentic Account proof and captured branch/department selection
+/// from that resolution so downstream ports re-verify them instead of
+/// re-seeding actor strings; `None` keeps proof-bound ports fail-closed.
+#[derive(Clone)]
 pub struct StaffApiActor {
     pub company_id: String,
     pub user_id: String,
     pub beta: bool,
     pub assignment_id: Option<String>,
+    pub proof: Option<DeviceProof>,
+    pub selection: Option<HoldingWorkspaceRequest>,
+}
+
+impl std::fmt::Debug for StaffApiActor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StaffApiActor")
+            .field("company_id", &self.company_id)
+            .field("user_id", &self.user_id)
+            .field("beta", &self.beta)
+            .field("assignment_id", &self.assignment_id)
+            .field("proof_present", &self.proof.is_some())
+            .field("branch_slug", &self.branch_slug())
+            .field("department_slug", &self.department_slug())
+            .finish()
+    }
+}
+
+impl StaffApiActor {
+    pub fn branch_slug(&self) -> Option<&str> {
+        self.selection.as_ref().and_then(|value| value.branch_slug.as_deref())
+    }
+
+    pub fn department_slug(&self) -> Option<&str> {
+        self.selection
+            .as_ref()
+            .and_then(|value| value.department_slug.as_deref())
+    }
 }
 
 /// Parsed `POST approvals/{id}/reroute` body (TS zod object; unknown keys
@@ -670,7 +702,34 @@ mod tests {
             user_id: "user-1".into(),
             beta,
             assignment_id: None,
+            proof: None,
+            selection: None,
         }
+    }
+
+    #[test]
+    fn actor_debug_redacts_proof_and_keeps_verified_slugs() {
+        let mut who = actor(false);
+        who.proof = Some(DeviceProof {
+            browser: None,
+            active: None,
+            saved: vec![(
+                "proof-marker".into(),
+                erpx_identity_access_server::public::SecretDigest::new("a".repeat(64)).unwrap(),
+            )],
+        });
+        who.selection = Some(HoldingWorkspaceRequest {
+            company_id: erpx_platform_shared_server::public::CompanyId::new("company-1").unwrap(),
+            branch_slug: Some("main-branch".into()),
+            department_slug: Some("ops".into()),
+            expected: None,
+            mutation: true,
+        });
+        let rendered = format!("{who:?}");
+        assert!(!rendered.contains("proof-marker"));
+        assert!(rendered.contains("proof_present: true"));
+        assert_eq!(who.branch_slug(), Some("main-branch"));
+        assert_eq!(who.department_slug(), Some("ops"));
     }
 
     fn path(segments: &[&str]) -> Vec<String> {

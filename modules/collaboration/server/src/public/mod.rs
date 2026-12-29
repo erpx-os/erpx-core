@@ -74,6 +74,7 @@ pub mod supplier_bill_match_notification;
 
 pub mod staff_facts;
 pub mod staff_http;
+pub mod staff_notifications;
 
 pub mod support_notification;
 
