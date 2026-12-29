@@ -74,11 +74,13 @@ export const businessRoles = {
   ],
   "people_manager": [
     "people_payroll",
-    "collaboration"
+    "collaboration",
+    "talent"
   ],
   "hr_admin": [
     "people_payroll",
-    "collaboration"
+    "collaboration",
+    "talent"
   ],
   "payroll_preparer": [
     "people_payroll"
