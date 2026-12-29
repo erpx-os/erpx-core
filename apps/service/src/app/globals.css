@@ -477,6 +477,7 @@
 @source "../../../../modules/files/server/src/adapters/attachments/hospitality-purchases.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/native-field-attachment.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/native-field-bind.ts";
+@source "../../../../modules/files/server/src/adapters/attachments/native-planning-facts.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/policy.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/portal-collaboration-policy.ts";
 @source "../../../../modules/files/server/src/adapters/attachments/preview.ts";
