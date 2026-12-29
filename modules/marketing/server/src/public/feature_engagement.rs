@@ -6,7 +6,8 @@ pub use crate::adapters::feature_engagement_http::{
     engagement_timeline_http_router,
 };
 pub use crate::domain::feature_engagement::{
-    ENGAGEMENT_EVENT_LIMIT, ENGAGEMENT_REASON_LIMIT, EngagementTimelinePage,
-    EngagementTimelineQuery, RecordEngagementCommand, TIMELINE_DEFAULT_LIMIT, TIMELINE_MAX_LIMIT,
-    engagement_timeline_page, timeline_text_valid,
+    CampaignCostFact, ENGAGEMENT_EVENT_LIMIT, ENGAGEMENT_REASON_LIMIT, EngagementRoi,
+    EngagementTimelinePage, EngagementTimelineQuery, RecordEngagementCommand,
+    TIMELINE_DEFAULT_LIMIT, TIMELINE_MAX_LIMIT, candidate_campaign_id, engagement_roi,
+    engagement_timeline_page, engagement_timeline_page_with_roi, timeline_text_valid,
 };

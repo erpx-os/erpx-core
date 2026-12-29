@@ -52,7 +52,12 @@ impl Transport for Fixture {
                     "candidateStatus": "pending",
                     "candidateVersion": *self.version.lock().expect("version"),
                     "items": self.rows.lock().expect("rows").clone(),
-                    "nextCursorVersion": Value::Null
+                    "nextCursorVersion": Value::Null,
+                    "roi": {
+                        "financePostedRevenueMinor": Value::Null,
+                        "linkedCostMinor": 50_000,
+                        "currency": "THB"
+                    }
                 }
             })
             .to_string(),
@@ -607,6 +612,15 @@ fn mounted_panel_saves_reloads_and_shows_new_row() {
     assert!(shown.contains("Engagement activity"), "{shown}");
     assert!(shown.contains("form_submit"), "{shown}");
     assert!(shown.contains("Candidate status pending"), "{shown}");
+    assert!(
+        shown.contains("Finance-posted revenue: not reported yet (absent, not zero)"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("Explicitly linked cost: 50000 minor units THB"),
+        "{shown}"
+    );
+    assert!(shown.contains("ROI: not calculable yet"), "{shown}");
     fill_and_submit(
         &mut dom,
         &mut tree,

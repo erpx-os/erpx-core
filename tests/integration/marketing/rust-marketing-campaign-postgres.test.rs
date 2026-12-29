@@ -718,6 +718,9 @@ async fn campaign_source_bounds_reject_excess_rows() {
 mod lead_candidate_commands {
     use super::fixture;
     use super::setup;
+    use erpx_marketing_server::public::feature_engagement::{
+        EngagementTimelineQuery, engagement_timeline,
+    };
     use erpx_marketing_server::public::lead_candidate::{
         MarketingAssetReviewInput, MarketingCampaignCreateInput, MarketingCrmHandoffPort,
         MarketingCrmLeadRequest, MarketingCrmLeadResult, MarketingLeadActionInput,
@@ -1182,6 +1185,122 @@ mod lead_candidate_commands {
                 .map_err(business)
                 .unwrap_err();
             assert_eq!(stale.code, "MARKETING_CANDIDATE_CHANGED");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn engagement_roi_excludes_forged_foreign_company_line() {
+        fixture::with_database(3, |pool| async move {
+            setup(&pool).await;
+            add_iam(&pool).await;
+            let actor = lead_actor("owner", "assignment-owner");
+            PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let input = candidate_input();
+                    move |c| {
+                        let actor = actor.clone();
+                        let input = input.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            create_candidate(
+                                &actor,
+                                &input,
+                                "candidate-roi",
+                                &mut repository,
+                                c,
+                                NOW,
+                            )
+                            .await
+                        })
+                    }
+                })
+                .await
+                .unwrap();
+            sqlx::raw_sql(
+                "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) VALUES \
+                 ('chart-company','company','Company chart','THB','owner',0,0),\
+                 ('chart-foreign','foreign','Foreign chart','THB','owner',0,0);\
+                 INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) VALUES \
+                 ('period-company','company','Company period','2026-01-01','2026-12-31',0),\
+                 ('period-foreign','foreign','Foreign period','2026-01-01','2026-12-31',0);\
+                 INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) VALUES \
+                 ('acct-expense-company','company','chart-company','600','Company expense','expense',0,0),\
+                 ('acct-cash-company','company','chart-company','100','Company cash','asset',0,0),\
+                 ('acct-expense-foreign','foreign','chart-foreign','600','Foreign expense','expense',0,0),\
+                 ('acct-cash-foreign','foreign','chart-foreign','100','Foreign cash','asset',0,0);\
+                 INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) VALUES \
+                 ('journal-company','company','chart-company','period-company','J-ROI-COMPANY','2026-01-01','THB','posted','owner',0,0),\
+                 ('journal-foreign','foreign','chart-foreign','period-foreign','J-ROI-FOREIGN','2026-01-01','THB','posted','owner',0,0);\
+                 INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) VALUES \
+                 ('line-expense-company','journal-company','acct-expense-company',1000,0,1000,0,0),\
+                 ('line-cash-company','journal-company','acct-cash-company',0,1000,0,1000,1),\
+                 ('line-expense-foreign-1','journal-foreign','acct-expense-foreign',500,0,500,0,0),\
+                 ('line-expense-foreign-2','journal-foreign','acct-expense-foreign',700,0,700,0,1),\
+                 ('line-cash-foreign','journal-foreign','acct-cash-foreign',0,1200,0,1200,2);\
+                 INSERT INTO marketing_campaign_costs(id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at) VALUES \
+                 ('cost-company','company','campaign-autumn','line-expense-company','Synthetic posted company cost','reviewer',10),\
+                 ('cost-foreign','foreign','campaign-autumn','line-expense-foreign-1','Synthetic posted foreign cost','reviewer',10);",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let query =
+                EngagementTimelineQuery::new("marketing-candidate-candidate-roi", 50, None)
+                    .unwrap();
+            PgUnitOfWork::new(pool.clone())
+                .run::<(), BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let query = query.clone();
+                    move |c| {
+                        let actor = actor.clone();
+                        let query = query.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            let page = engagement_timeline(
+                                &actor,
+                                &query,
+                                &mut repository,
+                                c,
+                                NOW,
+                            )
+                            .await?;
+                            let roi = page.roi.expect("roi from company cost only");
+                            assert_eq!(roi.finance_posted_revenue_minor, None);
+                            assert_eq!(roi.linked_cost_minor, Some(1000));
+                            assert_eq!(roi.currency, "THB");
+                            Ok(())
+                        })
+                    }
+                })
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO marketing_campaign_costs(id,company_id,campaign_id,journal_line_id,evidence,reviewed_by,created_at) \
+                 VALUES('cost-forged','company','campaign-autumn','line-expense-foreign-2',\
+                 'Forged foreign line attributed to company','reviewer',11)",
+            )
+            .execute(pool.raw())
+            .await
+            .unwrap();
+            let forged = PgUnitOfWork::new(pool.clone())
+                .run::<_, BusinessError, _>(TransactionOptions::default(), {
+                    let actor = actor.clone();
+                    let query = query.clone();
+                    move |c| {
+                        let actor = actor.clone();
+                        let query = query.clone();
+                        Box::pin(async move {
+                            let mut repository = PgMarketingLead;
+                            engagement_timeline(&actor, &query, &mut repository, c, NOW).await
+                        })
+                    }
+                })
+                .await
+                .map_err(business)
+                .unwrap_err();
+            assert_eq!(forged.code, "MARKETING_SOURCE_INVALID");
         })
         .await;
     }
