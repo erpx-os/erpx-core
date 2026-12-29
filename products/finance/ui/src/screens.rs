@@ -74911,9 +74911,20 @@ fn SalesBody(
     let mut end_in = use_signal(String::new);
     let mut cursor_in = use_signal(|| None::<String>);
     let mut picked_edition = use_signal(|| None::<String>);
+    let tab_prop = initial_tab.clone();
+    let tab_sync = tab_prop.clone();
+    let mut tab_seen = use_signal(move || tab_prop);
     let mut tab_in = use_signal(move || {
         sales_tab_for_tail(&initial_tab).unwrap_or("invoices").to_owned()
     });
+    if tab_seen.peek().as_str() != tab_sync.as_str() {
+        tab_seen.set(tab_sync.clone());
+        if let Some(want) = sales_tab_for_tail(&tab_sync) {
+            if tab_in.peek().as_str() != want {
+                tab_in.set(want.to_owned());
+            }
+        }
+    }
     let mut issue_attempt = use_signal(|| None::<(String, String)>);
     let mut issue_tick = use_signal(|| 0u64);
     let mut issue_error = use_signal(|| None::<String>);
@@ -75104,8 +75115,6 @@ fn SalesBody(
                                     issue_done.set(None);
                                     issue_error.set(None);
                                     cb.call(tab.to_owned());
-                                    let mut w = ws_res;
-                                    w.restart();
                                 }
                             },
                             "{sales_tab_label(tab)}"
@@ -82613,5 +82622,471 @@ mod tax_package_record_section_tests {
                 assert!(!has(&texts, "VAT workpaper package not found"), "{texts:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sales_tab_click_tests {
+    use std::any::Any;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+    use std::sync::{Arc, Mutex};
+
+    use dioxus::prelude::dioxus_vdom::{
+        ElementId, Event, Mutation, Mutations, RenderTargetId, VirtualDom,
+    };
+    use dioxus::prelude::*;
+
+    use super::*;
+
+    struct SalesTabFake {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl FinancePort for SalesTabFake {
+        fn list_invoices<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, InvoicePage> {
+            Box::pin(async move {
+                Ok(InvoicePage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_invoice<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Invoice>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_journals<'a>(&'a self, _cursor: Option<&'a str>) -> crate::port::Fut<'a, JournalPage> {
+            Box::pin(async move {
+                Ok(JournalPage {
+                    items: Vec::new(),
+                    next_cursor: None,
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_journal<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<Journal>> {
+            Box::pin(async move { Ok(None) })
+        }
+
+        fn list_expenses<'a>(&'a self) -> crate::port::Fut<'a, ExpensePage> {
+            Box::pin(async move {
+                Ok(ExpensePage {
+                    items: Vec::new(),
+                    access: Access::none(),
+                })
+            })
+        }
+
+        fn get_sales_workspace<'a>(
+            &'a self,
+            tab: &'a str,
+            _filters: &'a SalesListFilters,
+        ) -> crate::port::Fut<'a, SalesWorkspaceData> {
+            self.seen
+                .lock()
+                .expect("seen lock")
+                .push(tab.to_owned());
+            let tab = tab.to_owned();
+            Box::pin(async move {
+                Ok(SalesWorkspaceData {
+                    tab,
+                    items: vec![SalesDocumentRow {
+                        id: "pay-1".to_owned(),
+                        number: "RCPT-77".to_owned(),
+                        party_name: "Ada".to_owned(),
+                        date: "2026-01-02".to_owned(),
+                        status: "ready".to_owned(),
+                        currency: "THB".to_owned(),
+                        total_minor: 1000,
+                        outstanding_minor: None,
+                        receipt_id: None,
+                    }],
+                    summary: Vec::new(),
+                    received: Vec::new(),
+                    next_cursor: None,
+                    previous_cursor: None,
+                    has_more: false,
+                    permission_required: None,
+                    access: Access {
+                        read: true,
+                        write: false,
+                        approve: false,
+                        pay: false,
+                        role: None,
+                    },
+                })
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct SalesTestPort(Arc<dyn FinancePort>);
+
+    impl PartialEq for SalesTestPort {
+        fn eq(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    #[derive(Clone, PartialEq, Props)]
+    struct SalesTabProps {
+        port: SalesTestPort,
+    }
+
+    fn sales_tab_root(props: SalesTabProps) -> Element {
+        rsx! {
+            SalesBodyView {
+                port: AppPort(props.port.0.clone()),
+                holding_slug: "acme".to_owned(),
+                initial_tab: "invoices".to_owned(),
+                on_tab: Callback::new(move |_: String| {})
+            }
+        }
+    }
+
+    struct El {
+        tag: String,
+        text: String,
+        kids: Vec<usize>,
+        parent: Option<usize>,
+    }
+
+    struct Tree {
+        els: Vec<El>,
+        by_id: HashMap<usize, usize>,
+        stack: Vec<usize>,
+    }
+
+    impl Tree {
+        fn new() -> Self {
+            Self {
+                els: vec![El {
+                    tag: String::new(),
+                    text: String::new(),
+                    kids: Vec::new(),
+                    parent: None,
+                }],
+                by_id: HashMap::from([(0, 0)]),
+                stack: Vec::new(),
+            }
+        }
+
+        fn top(&self) -> usize {
+            *self.stack.last().expect("mutation stack")
+        }
+
+        fn detach(&mut self, idx: usize) {
+            if let Some(parent) = self.els[idx].parent.take() {
+                self.els[parent].kids.retain(|kid| *kid != idx);
+            }
+        }
+
+        fn insert(&mut self, parent: usize, at: usize, items: &[usize]) {
+            for (offset, item) in items.iter().enumerate() {
+                self.detach(*item);
+                self.els[*item].parent = Some(parent);
+                self.els[parent].kids.insert(at + offset, *item);
+            }
+        }
+
+        fn clone_sub(&mut self, idx: usize) -> usize {
+            let src = &self.els[idx];
+            let copy = El {
+                tag: src.tag.clone(),
+                text: src.text.clone(),
+                kids: Vec::new(),
+                parent: None,
+            };
+            let at = self.els.len();
+            self.els.push(copy);
+            let kids = self.els[idx].kids.clone();
+            for kid in kids {
+                let kid_copy = self.clone_sub(kid);
+                self.els[kid_copy].parent = Some(at);
+                self.els[at].kids.push(kid_copy);
+            }
+            at
+        }
+
+        fn apply(&mut self, mutations: Mutations) {
+            for edit in mutations.edits {
+                match edit {
+                    Mutation::PushId { id } => {
+                        let node = self.by_id[&id.raw()];
+                        self.stack.push(node);
+                    }
+                    Mutation::SetId { id } => {
+                        let node = self.top();
+                        self.by_id.insert(id.raw(), node);
+                    }
+                    Mutation::Child { index } => {
+                        let parent = self.top();
+                        let kid = self.els[parent].kids[index];
+                        *self.stack.last_mut().expect("mutation stack") = kid;
+                    }
+                    Mutation::Pop => {
+                        self.stack.pop();
+                    }
+                    Mutation::CreateElement { tag, .. } => {
+                        let at = self.els.len();
+                        self.els.push(El {
+                            tag,
+                            text: String::new(),
+                            kids: Vec::new(),
+                            parent: None,
+                        });
+                        self.stack.push(at);
+                    }
+                    Mutation::CreateText { value } => {
+                        let at = self.els.len();
+                        self.els.push(El {
+                            tag: String::new(),
+                            text: value,
+                            kids: Vec::new(),
+                            parent: None,
+                        });
+                        self.stack.push(at);
+                    }
+                    Mutation::Clone => {
+                        let node = self.top();
+                        let copy = self.clone_sub(node);
+                        *self.stack.last_mut().expect("mutation stack") = copy;
+                    }
+                    Mutation::AppendChildren { m } => {
+                        let parent_at = self.stack.len() - m - 1;
+                        let parent = self.stack[parent_at];
+                        let items: Vec<usize> = self.stack.drain(parent_at + 1..).collect();
+                        let at = self.els[parent].kids.len();
+                        self.insert(parent, at, &items);
+                    }
+                    Mutation::ReplaceWith { m } => {
+                        let target_at = self.stack.len() - m - 1;
+                        let target = self.stack[target_at];
+                        let items: Vec<usize> = self.stack.drain(target_at + 1..).collect();
+                        self.stack.pop();
+                        if let Some(parent) = self.els[target].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == target)
+                                .expect("replace target");
+                            self.detach(target);
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertAfter { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor")
+                                + 1;
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::InsertBefore { m } => {
+                        let anchor_at = self.stack.len() - m - 1;
+                        let anchor = self.stack[anchor_at];
+                        let items: Vec<usize> = self.stack.drain(anchor_at + 1..).collect();
+                        if let Some(parent) = self.els[anchor].parent {
+                            let at = self.els[parent]
+                                .kids
+                                .iter()
+                                .position(|kid| *kid == anchor)
+                                .expect("insert anchor");
+                            self.insert(parent, at, &items);
+                        }
+                    }
+                    Mutation::SetAttribute { value, .. } => {
+                        let _ = value;
+                    }
+                    Mutation::SetText { value } => {
+                        let node = self.top();
+                        self.els[node].text = value;
+                    }
+                    Mutation::NewEventListener { .. } | Mutation::RemoveEventListener { .. } => {}
+                    Mutation::Remove => {
+                        if let Some(node) = self.stack.pop() {
+                            self.detach(node);
+                        }
+                    }
+                }
+            }
+        }
+
+        fn text_of(&self, idx: usize) -> String {
+            let mut text = self.els[idx].text.clone();
+            for kid in self.els[idx].kids.clone() {
+                text.push_str(&self.text_of(kid));
+            }
+            text
+        }
+
+        fn text(&self) -> String {
+            self.text_of(0)
+        }
+
+        fn button_id(&self, label: &str) -> ElementId {
+            fn walk(tree: &Tree, idx: usize, out: &mut Vec<usize>) {
+                out.push(idx);
+                for kid in tree.els[idx].kids.clone() {
+                    walk(tree, kid, out);
+                }
+            }
+            let mut live = Vec::new();
+            walk(self, 0, &mut live);
+            let node = live
+                .iter()
+                .copied()
+                .find(|&idx| self.els[idx].tag == "button" && self.text_of(idx).trim() == label)
+                .expect("button element");
+            let raw = self
+                .by_id
+                .iter()
+                .find(|(_, found)| **found == node)
+                .map(|(raw, _)| *raw)
+                .expect("element id");
+            ElementId::from_raw(raw)
+        }
+    }
+
+    struct DlClick;
+
+    impl dioxus::html::InteractionLocation for DlClick {
+        fn client_coordinates(&self) -> dioxus::html::geometry::ClientPoint {
+            dioxus::html::geometry::ClientPoint::new(0.0, 0.0)
+        }
+
+        fn screen_coordinates(&self) -> dioxus::html::geometry::ScreenPoint {
+            dioxus::html::geometry::ScreenPoint::new(0.0, 0.0)
+        }
+
+        fn page_coordinates(&self) -> dioxus::html::geometry::PagePoint {
+            dioxus::html::geometry::PagePoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::InteractionElementOffset for DlClick {
+        fn element_coordinates(&self) -> dioxus::html::geometry::ElementPoint {
+            dioxus::html::geometry::ElementPoint::new(0.0, 0.0)
+        }
+    }
+
+    impl dioxus::html::ModifiersInteraction for DlClick {
+        fn modifiers(&self) -> dioxus::html::Modifiers {
+            dioxus::html::Modifiers::empty()
+        }
+    }
+
+    impl dioxus::html::PointerInteraction for DlClick {
+        fn trigger_button(&self) -> Option<dioxus::html::input_data::MouseButton> {
+            None
+        }
+
+        fn held_buttons(&self) -> dioxus::html::input_data::MouseButtonSet {
+            dioxus::html::input_data::MouseButtonSet::empty()
+        }
+    }
+
+    impl dioxus::html::HasMouseData for DlClick {
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
+    struct DlConv;
+
+    impl dioxus::html::HtmlEventConverter for DlConv {
+        fn convert_animation_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::AnimationData { panic!("unsupported") }
+        fn convert_before_input_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::BeforeInputData { panic!("unsupported") }
+        fn convert_cancel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CancelData { panic!("unsupported") }
+        fn convert_clipboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ClipboardData { panic!("unsupported") }
+        fn convert_composition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::CompositionData { panic!("unsupported") }
+        fn convert_drag_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::DragData { panic!("unsupported") }
+        fn convert_focus_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FocusData { panic!("unsupported") }
+        fn convert_form_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::FormData { panic!("unsupported") }
+        fn convert_image_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ImageData { panic!("unsupported") }
+        fn convert_keyboard_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::KeyboardData { panic!("unsupported") }
+        fn convert_media_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MediaData { panic!("unsupported") }
+        fn convert_mounted_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::MountedData { panic!("unsupported") }
+        fn convert_mouse_data(&self, e: &dioxus::html::PlatformEventData) -> dioxus::html::MouseData {
+            let _ = e.downcast::<DlClick>().expect("click events carry click data");
+            dioxus::html::MouseData::new(DlClick)
+        }
+        fn convert_pointer_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::PointerData { panic!("unsupported") }
+        fn convert_resize_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ResizeData { panic!("unsupported") }
+        fn convert_scroll_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ScrollData { panic!("unsupported") }
+        fn convert_selection_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::SelectionData { panic!("unsupported") }
+        fn convert_toggle_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::ToggleData { panic!("unsupported") }
+        fn convert_touch_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TouchData { panic!("unsupported") }
+        fn convert_transition_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::TransitionData { panic!("unsupported") }
+        fn convert_visible_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::VisibleData { panic!("unsupported") }
+        fn convert_wheel_data(&self, _e: &dioxus::html::PlatformEventData) -> dioxus::html::WheelData { panic!("unsupported") }
+    }
+
+    fn install() {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| dioxus::html::set_event_converter(Box::new(DlConv)));
+    }
+
+    fn pump(dom: &mut VirtualDom, tree: &mut Tree) {
+        for _ in 0..48 {
+            dom.process_events();
+            let mutations = dom.render_immediate_to_vec();
+            let done = mutations.edits.is_empty();
+            tree.apply(mutations);
+            if done {
+                break;
+            }
+        }
+    }
+
+    #[test]
+    fn sales_receipts_tab_click_renders_workspace_row() {
+        install();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let port: Arc<dyn FinancePort> = Arc::new(SalesTabFake {
+            seen: seen.clone(),
+        });
+        let mut dom = VirtualDom::new_with_props(
+            sales_tab_root,
+            SalesTabProps {
+                port: SalesTestPort(port),
+            },
+        );
+        let mut tree = Tree::new();
+        tree.apply(dom.rebuild_to_vec());
+        pump(&mut dom, &mut tree);
+        assert!(
+            seen.lock().expect("seen lock").is_empty(),
+            "invoices tab must not load the workspace: {:?}",
+            seen.lock().expect("seen lock")
+        );
+        assert!(!tree.text().contains("RCPT-77"), "text:\n{}", tree.text());
+        let id = tree.button_id("Receipts");
+        let event = Event::new(
+            Rc::new(dioxus::html::PlatformEventData::new(Box::new(DlClick))) as Rc<dyn Any>,
+            true,
+        );
+        dom.runtime()
+            .handle_event_for_target(RenderTargetId::ROOT, "click", event, id);
+        pump(&mut dom, &mut tree);
+        assert!(
+            seen.lock()
+                .expect("seen lock")
+                .iter()
+                .any(|tab| tab == "receipts"),
+            "receipts workspace must load after click: {:?}",
+            seen.lock().expect("seen lock")
+        );
+        assert!(tree.text().contains("RCPT-77"), "text:\n{}", tree.text());
     }
 }
