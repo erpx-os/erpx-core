@@ -31825,6 +31825,17 @@ pub fn group_edition_for<'a>(items: &'a [GroupEdition], id: &str) -> Option<&'a 
     }
 }
 
+pub fn group_edition_detail_id<'a>(
+    access: &Access,
+    items: &'a [GroupEdition],
+    id: &str,
+) -> Option<&'a str> {
+    if !access.read {
+        return None;
+    }
+    group_edition_for(items, id).map(|edition| edition.id.as_str())
+}
+
 fn group_edition_detail(edition: &GroupEdition) -> Element {
     rsx! {
         dl { class: "fin-fields",
@@ -52658,6 +52669,8 @@ fn GroupEditionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
         let mut t = tools_res;
         t.restart();
     });
+    let mut picked = use_signal(|| None::<String>);
+    let picked_now = picked.read().clone();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -52709,6 +52722,14 @@ fn GroupEditionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
                                     p { class: "fin-muted", key: "{edition.id}",
                                         "Edition {edition.edition} · {edition.start_date} to {edition.end_date} · {edition.currency} · {edition.status} · version {edition.version}"
                                     }
+                                    if let Some(detail_id) = group_edition_detail_id(&page.access, &page.items, &edition.id).map(str::to_owned) {
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            aria_pressed: if picked_now.as_deref() == Some(edition.id.as_str()) { "true" } else { "false" },
+                                            onclick: move |_| picked.set(Some(detail_id.clone())),
+                                            "View edition"
+                                        }
+                                    }
                                     if group_edition_can_decide(
                                         edition,
                                         &page.access,
@@ -52737,6 +52758,9 @@ fn GroupEditionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
                                             done: done,
                                         }
                                     }
+                                }
+                                if let Some(id) = picked_now.as_deref().filter(|id| group_edition_detail_id(&page.access, &page.items, *id).is_some()) {
+                                    {GroupEditionRecordPane(port.clone(), holding_slug.clone(), id.to_owned())}
                                 }
                                 h2 { class: "fin-h2", "Ownership and control" }
                                 if page.ownership.is_empty() {
@@ -72243,6 +72267,19 @@ mod intercompany_tests {
         let href = group_export_href("\"Cash\",\"100\"\n");
         assert!(href.starts_with("data:text/csv;charset=utf-8,"));
         assert!(href.contains("Cash"));
+        let items = std::slice::from_ref(&edition);
+        assert_eq!(
+            group_edition_detail_id(&approve, items, "edition-1"),
+            Some("edition-1")
+        );
+        assert_eq!(
+            group_edition_detail_id(&approve, items, " edition-1 "),
+            Some("edition-1")
+        );
+        assert!(group_edition_detail_id(&Access::none(), items, "edition-1").is_none());
+        assert!(group_edition_detail_id(&approve, items, "missing").is_none());
+        assert!(group_edition_detail_id(&approve, items, "  ").is_none());
+        assert!(group_edition_detail_id(&approve, &[], "edition-1").is_none());
     }
 }
 
