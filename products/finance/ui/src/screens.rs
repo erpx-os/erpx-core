@@ -10,8 +10,9 @@ use crate::port::{
     AssetPolicyDetail, AssetPolicyDetailOutcome, AssetPolicyPrepareInput,
     AssetPolicyReversalInput, AssetPolicyRun, AssetPolicyRunDetail,
     AssetPolicyRunDetailOutcome, AssetPolicyRunInput,
-    AssetPolicyWorkspace, AssetRef, BankMatch, BankPage, BankTransaction, BookAdjustment, CalcDetail,
-    CalcLabel, CalcRun, DecidedAssetPolicy, DecidedAssetPolicyRun, DecidedCalc, EngineWorkspace,
+    AssetPolicyWorkspace, AssetRef, BankMatch, BankPage, BankTransaction, BookAdjustment,
+    CalcDetail, CalcLabel, CalcRun, CalculationCreateInput, CreatedCalc, DecidedAssetPolicy,
+    DecidedAssetPolicyRun, DecidedCalc, EngineWorkspace,
     BookAdjustmentLineInput, BookAdjustmentPage, BookAdjustmentPrepareInput, BookMapping, BookRule,
     BookRuleMappingInput, BookRulePrepareInput, BookWorkspace, ChartRef, CreatedAccrual,
     CreatedDimension, CreatedExpense, CreatedJournal, CreatedPayment, CreatedPeriod,
@@ -38,16 +39,22 @@ use crate::port::{
     BusinessBill, BusinessBillCorrectionInput, BusinessBillInput, BusinessBillRevisionInput,
     BusinessBillingFields, BusinessContract, BusinessContractPrepareInput,
     ContractCorrection, DecidedBillingCorrection, PreparedBillingCorrection,
-    BusinessContractWorkspace, BusinessRecognition, ContractAccount, ContractChart,
+    BusinessContractWorkspace, BusinessRecognition, BusinessRecognitionItem, ContractAccount, ContractChart,
+    DecidedRecognitionPlan, PreparedRecognitionPlan, RecognitionPrepareInput,
+    RecognitionReverseInput, ReversedRecognitionPlan, instrument_money_minor,
+    recognition_decision_body, recognition_decision_key, recognition_prepare_key,
+    recognition_reverse_key, validate_recognition_prepare, validate_recognition_reverse,
     ContractMilestoneInput, ContractObligationInput, ContractParty, ContractPeriod,
     ContractPricing,
     DecidedBusinessContract, PreparedBusinessBill, PreparedBusinessContract,
     CreatedSalesInvoice, IssuedSalesReceipt, SalesAccountRef, SalesChartRef,
     SalesDefaultsDecideInput, SalesDefaultsEdition, SalesDefaultsOutcome,
     SalesDefaultsPrepareInput, SalesDefaultsWorkspaceData, SalesInvoiceCreateInput,
-    SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
-    SalesMoneyRow, SalesReceiptAllocation, SalesReceiptDetail,
+    SalesDocumentRow, SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow,
+    SalesListFilters, SalesMoneyRow, SalesReceiptAllocation, SalesReceiptDetail,
+    SalesWorkspaceData,
     SalesReceiptExportData, StatementPackage, StatementSourceRecord, SupplierBatchPage,
+    CreatedSupplierBatch, SupplierBatchCreateInput, SupplierBatchItemDraft,
     CashForecast, CashForecastMonth, CollectionCase, CollectionInvoice, CollectionPage,
     CollectionPrepareInput,
     CollectionReviseInput, CollectionWorkspace, DecidedCollection, PreparedCollection,
@@ -69,14 +76,18 @@ use crate::port::{
     PreparedYearClosing,
     Reconciled, Refund, RefundAccountRef, RefundConfirmContext, RefundDetail, RefundExport,
     RefundExportItem, RefundInstruction, RefundInstructionInput, RefundPage,
-    RefundPayoutContext, ReversedAssetPolicyRun, ReversedBookAdjustment, ReversedJournal, ReversedPayment,
+    PmsBookingRefund, PmsBookingRefundOutcome, PmsBookingRefundPage, PmsCounterRefund,
+    PmsCounterRefundOutcome, PmsCounterRefundPage, PmsRefundAccess, RefundPayoutContext,
+    ReversedAssetPolicyRun,
+    ReversedBookAdjustment, ReversedJournal, ReversedPayment,
     ScheduledDueDraft, Voided,
     YearClosing, YearClosingAccount, YearClosingPrepareInput, YearClosingWorkspace,
     accrual_create_key, accrual_decision_key, accrual_post_key, accrual_prepare_key,
     asset_decision_key, asset_policy_action, asset_prepare_key, asset_reverse_key, asset_run_action,
     asset_run_decide_key, asset_run_prepare_key,
     adjustment_decision_key, adjustment_prepare_key, adjustment_reverse_key, approve_key,
-    book_decision_key, book_prepare_key, calc_action, calc_decision_key, command_key, create_key,
+    book_decision_key, book_prepare_key, calc_action, calc_create_key, calc_decision_key,
+    command_key, create_key,
     dimension_key, draft_totals,
     due_decision_key, due_schedule_key, edit_key, minor_text, parse_fx_micros, parse_minor,
     payment_create_amount_minor, payment_create_key, payment_decision_key, payment_allocate_key, payment_reverse_command_key,
@@ -84,10 +95,11 @@ use crate::port::{
     period_create_key, period_decision_key, profile_action, starter_create_key,
     profile_decision_key, profile_prepare_key,
     post_command_key, reconcile_key, refund_confirm_key, refund_exception_key, refund_export_key,
-    refund_instruction_key, reverse_key, valid_date,
+    pms_booking_refund_key, pms_counter_refund_key, refund_instruction_key, reverse_key,
+    valid_date,
     validate_accrual_create, validate_accrual_decision, validate_adjustment_decision,
     validate_adjustment_reverse, validate_approve, validate_book_adjustment_prepare,
-    validate_calc_decision,
+    validate_calc_create, validate_calc_decision,
     group_source_edition_id, group_source_record_of, group_source_record_section,
     validate_book_decision, validate_book_prepare, validate_decision, validate_dimension,
     expense_decide_key, validate_expense_create, validate_payment_allocate, validate_payment_create,
@@ -99,16 +111,19 @@ use crate::port::{
     BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvImportInput, BankCsvMapping,
     BankCsvMappingInput, BankMatchGroup, BankMatchGroupBank, BankMatchGroupInput,
     BankMatchGroupLine, BankMatchSuggestion, CreatedBankCsvMapping,
-    DecidedBankMatchGroup, ImportedBankCsv, ProposedBankMatchGroup, bank_csv_import_key,
+    DecidedBankMatchGroup, ImportedBankCsv, ImportedBankStatement, ProposedBankMatchGroup,
+    bank_csv_import_key, bank_statement_import_key,
     bank_csv_mapping_key, bank_match_decide_key, bank_match_propose_key,
     validate_bank_csv_import, validate_bank_csv_mapping, validate_bank_match_decision,
-    validate_bank_match_group,
+    validate_bank_match_group, validate_bank_statement_import,
+    BankStatementImportInput, BankStatementRowInput,
     business_contract_bill_key, business_contract_decision_key, business_contract_prepare_key,
     parse_contract_dimensions, parse_contract_obligations, parse_contract_tiers,
     validate_business_bill, validate_business_contract_prepare, billing_correction_decision_body,
     billing_correction_decision_key, business_bill_correction_key,
     business_bill_revision_key,
-    sales_invoice_create_key, sales_receipt_issue_key, validate_business_bill_correction,
+    sales_invoice_create_key, sales_receipt_issue_key, supplier_batch_create_key,
+    validate_business_bill_correction,
     sales_defaults_decision_key, sales_defaults_prepare_key,
     validate_business_bill_revision, validate_sales_defaults_decide,
     validate_sales_defaults_prepare, validate_sales_invoice_create,
@@ -9123,6 +9138,240 @@ pub fn confirm_calc_decision(
     Ok(())
 }
 
+pub const CALC_CREATE_KINDS: [(&str, &str); 6] = [
+    ("allocation", "Allocation"),
+    ("cash_flow", "Cash flow"),
+    ("consolidation", "Group reporting / NCI / Goodwill"),
+    ("thai_statutory", "Thai statutory"),
+    ("manufacturing_cost", "Manufacturing cost"),
+    ("reconciliation", "Reconciliation"),
+];
+
+pub const CALC_CREATE_SCALES: [i64; 3] = [0, 2, 3];
+
+pub fn calc_create_fields(kind: &str) -> Option<Vec<(&'static str, &'static str, &'static str)>> {
+    let fields = match kind {
+        "allocation" => vec![
+            ("total", "Total amount", "100.00"),
+            ("weightA", "Weight A", "1"),
+            ("weightB", "Weight B", "1"),
+        ],
+        "cash_flow" => vec![
+            ("openingCash", "Opening cash", "0"),
+            ("closingCash", "Closing cash", "0"),
+            ("profit", "Net profit", "0"),
+            ("nonCashAdjustments", "Non-cash adjustments", "0"),
+            ("workingCapitalChange", "Working-capital change", "0"),
+            ("investing", "Investing cash flow", "0"),
+            ("financing", "Financing cash flow", "0"),
+            ("fxEffect", "Foreign-exchange effect", "0"),
+        ],
+        "consolidation" => vec![
+            ("consideration", "Transferred consideration", "0"),
+            ("fairValueNetAssets", "Fair-value net assets", "0"),
+            ("nciFairValue", "NCI fair value at acquisition", "0"),
+            ("parentBps", "Parent ownership (bps)", "8000"),
+            ("openingNci", "Opening NCI", "0"),
+            ("subsidiaryProfit", "Subsidiary profit", "0"),
+            ("subsidiaryOci", "Subsidiary OCI", "0"),
+            ("subsidiaryDividends", "Subsidiary dividends", "0"),
+            ("associateOpening", "Opening associate investment", "0"),
+            ("associateBps", "Associate ownership (bps)", "3000"),
+            ("associateProfit", "Associate profit", "0"),
+        ],
+        "thai_statutory" => vec![
+            ("outputVat", "Output VAT", "0"),
+            ("inputVat", "Input VAT", "0"),
+            ("disallowedInputVat", "Disallowed input VAT", "0"),
+            ("priorCredit", "Prior credit", "0"),
+            ("pnd3Withholding", "P.N.D.3 withholding", "0"),
+            ("pnd53Withholding", "P.N.D.53 withholding", "0"),
+            ("pp36Vat", "P.P.36 VAT", "0"),
+            ("pnd54Withholding", "P.N.D.54 withholding", "0"),
+        ],
+        "manufacturing_cost" => vec![
+            ("openingQuantityMilli", "Opening material quantity (milli-units)", "1000"),
+            ("openingValue", "Opening material value", "0"),
+            ("receiptQuantityMilli", "Receipt quantity (milli-units)", "0"),
+            ("receiptValue", "Receipt value", "0"),
+            ("issueQuantityMilli", "Issue quantity (milli-units)", "0"),
+            ("labor", "Labor", "0"),
+            ("overhead", "Allocated overhead", "0"),
+            ("abnormalScrapCost", "Abnormal scrap", "0"),
+            ("outputQuantityMilli", "Output quantity (milli-units)", "1000"),
+        ],
+        "reconciliation" => vec![
+            ("bankAmount", "Bank amount", "0"),
+            ("allocationA", "Allocation A", "0"),
+            ("allocationB", "Allocation B", "0"),
+        ],
+        _ => return None,
+    };
+    Some(fields)
+}
+
+pub fn can_create_calc(access: &Access) -> bool {
+    access.can_write()
+}
+
+pub fn calc_create_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view calculation runs but cannot prepare one. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalcCreateDraft {
+    pub input: CalculationCreateInput,
+}
+
+pub fn build_calc_create(
+    access: &Access,
+    kind: &str,
+    currency: &str,
+    currency_scale: i64,
+    period_id: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) -> Result<CalcCreateDraft, String> {
+    if let Some(note) = calc_create_write_note(access) {
+        return Err(note);
+    }
+    let kind = kind.trim();
+    let fields = calc_create_fields(kind)
+        .ok_or_else(|| "Review the calculation run details.".to_owned())?;
+    let value = |key: &str, default: &str| -> String {
+        values
+            .get(key)
+            .map(|item| item.trim().to_owned())
+            .unwrap_or_else(|| default.to_owned())
+    };
+    let payload = match kind {
+        "allocation" => serde_json::json!({
+            "total": value("total", "100.00"),
+            "weights": [
+                {"key": "A", "weight": value("weightA", "1")},
+                {"key": "B", "weight": value("weightB", "1")},
+            ],
+        }),
+        "reconciliation" => serde_json::json!({
+            "bankAmount": value("bankAmount", "0"),
+            "allocations": [
+                {"reference": "A", "amount": value("allocationA", "0")},
+                {"reference": "B", "amount": value("allocationB", "0")},
+            ],
+        }),
+        "manufacturing_cost" => {
+            let receipt_quantity = value("receiptQuantityMilli", "0");
+            let issue_quantity = value("issueQuantityMilli", "0");
+            serde_json::json!({
+                "openingQuantityMilli": value("openingQuantityMilli", "1000"),
+                "openingValue": value("openingValue", "0"),
+                "receipts": if receipt_quantity == "0" {
+                    serde_json::json!([])
+                } else {
+                    serde_json::json!([{
+                        "quantityMilli": receipt_quantity,
+                        "value": value("receiptValue", "0"),
+                    }])
+                },
+                "issues": if issue_quantity == "0" {
+                    serde_json::json!([])
+                } else {
+                    serde_json::json!([{"quantityMilli": issue_quantity}])
+                },
+                "labor": value("labor", "0"),
+                "overhead": value("overhead", "0"),
+                "abnormalScrapCost": value("abnormalScrapCost", "0"),
+                "outputQuantityMilli": value("outputQuantityMilli", "1000"),
+            })
+        }
+        "consolidation" => {
+            let mut object = serde_json::Map::new();
+            for (key, _, default) in &fields {
+                if key.ends_with("Bps") {
+                    let parsed: i64 = value(key, default).parse().map_err(|_| {
+                        "Review the calculation run details.".to_owned()
+                    })?;
+                    object.insert((*key).to_owned(), serde_json::json!(parsed));
+                } else {
+                    object.insert((*key).to_owned(), serde_json::json!(value(key, default)));
+                }
+            }
+            object.insert("previousInterest".to_owned(), serde_json::json!("0"));
+            object.insert("nciOwnershipChange".to_owned(), serde_json::json!("0"));
+            object.insert("associateOci".to_owned(), serde_json::json!("0"));
+            object.insert("associateDividends".to_owned(), serde_json::json!("0"));
+            object.insert("associateImpairment".to_owned(), serde_json::json!("0"));
+            serde_json::Value::Object(object)
+        }
+        _ => {
+            let mut object = serde_json::Map::new();
+            for (key, _, default) in &fields {
+                object.insert((*key).to_owned(), serde_json::json!(value(key, default)));
+            }
+            serde_json::Value::Object(object)
+        }
+    };
+    let period = period_id.trim();
+    let input = CalculationCreateInput {
+        kind: kind.to_owned(),
+        currency: currency.trim().to_owned(),
+        currency_scale,
+        period_id: if period.is_empty() {
+            None
+        } else {
+            Some(period.to_owned())
+        },
+        policy_version: 1,
+        input_json: payload.to_string(),
+    };
+    validate_calc_create(&input)?;
+    Ok(CalcCreateDraft { input })
+}
+
+pub fn calc_create_notice(created: &CreatedCalc, _draft: &CalcCreateDraft, labels: &[CalcLabel]) -> String {
+    format!(
+        "{} calculation ({}) prepared — server confirms state {} (version {}).",
+        calc_kind_label(labels, &created.kind),
+        created.id,
+        created.status,
+        created.version
+    )
+}
+
+pub fn confirm_calc_create(
+    created: &CreatedCalc,
+    draft: &CalcCreateDraft,
+    found: &CalcDetail,
+) -> Result<(), String> {
+    let run = &found.run;
+    let period_ok = match (&draft.input.period_id, &run.period_id) {
+        (None, None) => true,
+        (Some(want), Some(got)) => want.trim() == got.trim(),
+        _ => false,
+    };
+    if created.id != run.id
+        || created.kind != draft.input.kind.trim()
+        || run.kind != created.kind
+        || created.status != "prepared"
+        || run.status != created.status
+        || created.version != run.version
+        || created.version != 1
+        || created.source_hash != run.source_hash
+        || !run.currency.eq_ignore_ascii_case(draft.input.currency.trim())
+        || run.currency_scale != draft.input.currency_scale
+        || !period_ok
+    {
+        return Err("Confirmation mismatch: the calculation run differs.".into());
+    }
+    Ok(())
+}
+
 pub fn asset_label(asset: &AssetRef) -> String {
     let number = asset.asset_number.trim();
     let name = asset.name.trim();
@@ -10566,8 +10815,8 @@ impl PartialEq for BankPort {
 }
 
 #[component]
-fn BankReconcileView(port: BankPort) -> Element {
-    BankReconcileForm(port.0)
+fn BankReconcileView(port: BankPort, initial: Option<String>) -> Element {
+    BankReconcileForm(port.0, initial)
 }
 
 #[component]
@@ -13397,9 +13646,9 @@ fn JournalPostForm(
 }
 
 #[allow(non_snake_case)]
-fn BankReconcileForm(port: Arc<dyn FinancePort>) -> Element {
+fn BankReconcileForm(port: Arc<dyn FinancePort>, initial: Option<String>) -> Element {
     let mut list_tick = use_signal(|| 0u64);
-    let mut picked = use_signal(|| None::<String>);
+    let mut picked = use_signal(move || initial.clone());
     let mut candidate_sel = use_signal(String::new);
     let mut proof_in = use_signal(String::new);
     let mut prepared = use_signal(|| None::<PreparedReconcile>);
@@ -18918,7 +19167,7 @@ fn FinanceHomeBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                 }
             }
             if home_ready {
-                BankReconcileView { port: BankPort(port.clone()) }
+                BankReconcileView { port: BankPort(port.clone()), initial: None }
             }
         }
     }
@@ -20299,11 +20548,428 @@ fn BankReconciliationBodyView(port: AppPort, holding_slug: String) -> Element {
 
 #[allow(non_snake_case)]
 fn BankReconciliationBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let mut chart_in = use_signal(String::new);
+    let mut view_in = use_signal(|| "all".to_owned());
+    let mut q_in = use_signal(String::new);
+    let mut applied = use_signal(|| crate::port::BankListFilters {
+        view: "all".to_owned(),
+        q: String::new(),
+        chart_id: None,
+    });
+    let charts_port = port.clone();
+    let charts = use_resource(move || {
+        let p = charts_port.clone();
+        async move { p.list_charts().await }
+    });
+    let first = port.clone();
+    let list = use_resource(move || {
+        let p = first.clone();
+        let filters = applied.read().clone();
+        async move { p.list_bank_workspace(&filters, None, None).await }
+    });
+    let mut txn_cursor = use_signal(|| None::<String>);
+    let mut stmt_cursor = use_signal(|| None::<String>);
+    let mut cursor_ready = use_signal(|| false);
+    let mut txn_more = use_signal(Vec::<BankTransaction>::new);
+    let mut stmt_more = use_signal(Vec::<crate::port::BankStatementSummary>::new);
+    let mut txn_more_req = use_signal(|| None::<String>);
+    let mut stmt_more_req = use_signal(|| None::<String>);
+    let mut txn_more_tick = use_signal(|| 0u64);
+    let mut stmt_more_tick = use_signal(|| 0u64);
+    let mut txn_more_error = use_signal(|| None::<FinanceError>);
+    let mut stmt_more_error = use_signal(|| None::<FinanceError>);
+    use_effect(move || {
+        if *cursor_ready.read() {
+            return;
+        }
+        if let Some(Ok(page)) = &*list.read() {
+            let next_txn = page.transactions.next_cursor.clone();
+            let next_stmt = page.statement_next_cursor.clone();
+            txn_cursor.set(next_txn);
+            stmt_cursor.set(next_stmt);
+            cursor_ready.set(true);
+        }
+    });
+    let txn_more_port = port.clone();
+    let txn_more_res = use_resource(move || {
+        let p = txn_more_port.clone();
+        let filters = applied.read().clone();
+        async move {
+            let _run = txn_more_tick.read();
+            match txn_more_req.read().clone() {
+                Some(cursor) => Some((
+                    cursor.clone(),
+                    p.list_bank_workspace(&filters, Some(&cursor), None).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = txn_more_req.read().clone() else {
+            return;
+        };
+        let outcome = (*txn_more_res.read()).clone().flatten();
+        let Some((came_cursor, result)) = outcome else {
+            return;
+        };
+        if came_cursor != current {
+            return;
+        }
+        txn_more_req.set(None);
+        match result {
+            Ok(page) => {
+                let mut seen: Vec<String> = Vec::new();
+                if let Some(Ok(first_page)) = &*list.read() {
+                    seen.extend(
+                        first_page
+                            .transactions
+                            .items
+                            .iter()
+                            .map(|txn| txn.id.clone()),
+                    );
+                }
+                seen.extend(txn_more.read().iter().map(|txn| txn.id.clone()));
+                let mut merged = txn_more.read().clone();
+                for item in page.transactions.items {
+                    if !seen.contains(&item.id) {
+                        seen.push(item.id.clone());
+                        merged.push(item);
+                    }
+                }
+                txn_more.set(merged);
+                txn_cursor.set(page.transactions.next_cursor);
+                txn_more_error.set(None);
+            }
+            Err(error) => {
+                txn_more_error.set(Some(error));
+            }
+        }
+    });
+    let stmt_more_port = port.clone();
+    let stmt_more_res = use_resource(move || {
+        let p = stmt_more_port.clone();
+        let filters = applied.read().clone();
+        async move {
+            let _run = stmt_more_tick.read();
+            match stmt_more_req.read().clone() {
+                Some(cursor) => Some((
+                    cursor.clone(),
+                    p.list_bank_workspace(&filters, None, Some(&cursor)).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = stmt_more_req.read().clone() else {
+            return;
+        };
+        let outcome = (*stmt_more_res.read()).clone().flatten();
+        let Some((came_cursor, result)) = outcome else {
+            return;
+        };
+        if came_cursor != current {
+            return;
+        }
+        stmt_more_req.set(None);
+        match result {
+            Ok(page) => {
+                let mut seen: Vec<String> = Vec::new();
+                if let Some(Ok(first_page)) = &*list.read() {
+                    seen.extend(
+                        first_page
+                            .statements
+                            .iter()
+                            .map(|statement| statement.id.clone()),
+                    );
+                }
+                seen.extend(stmt_more.read().iter().map(|statement| statement.id.clone()));
+                let mut merged = stmt_more.read().clone();
+                for item in page.statements {
+                    if !seen.contains(&item.id) {
+                        seen.push(item.id.clone());
+                        merged.push(item);
+                    }
+                }
+                stmt_more.set(merged);
+                stmt_cursor.set(page.statement_next_cursor);
+                stmt_more_error.set(None);
+            }
+            Err(error) => {
+                stmt_more_error.set(Some(error));
+            }
+        }
+    });
+    let reset_more = Callback::new(move |_: ()| {
+        txn_more.set(Vec::new());
+        stmt_more.set(Vec::new());
+        txn_more_req.set(None);
+        stmt_more_req.set(None);
+        txn_more_error.set(None);
+        stmt_more_error.set(None);
+        txn_cursor.set(None);
+        stmt_cursor.set(None);
+        cursor_ready.set(false);
+    });
+    let apply_filters = Callback::new(move |_: ()| {
+        let chart_text = chart_in.read().trim().to_owned();
+        applied.set(crate::port::BankListFilters {
+            view: view_in.read().clone(),
+            q: q_in.read().trim().to_owned(),
+            chart_id: if chart_text.is_empty() {
+                None
+            } else {
+                Some(chart_text)
+            },
+        });
+        reset_more.call(());
+        let mut l = list;
+        l.restart();
+    });
+    let retry_list = Callback::new(move |_: ()| {
+        reset_more.call(());
+        let mut l = list;
+        l.restart();
+    });
+    let load_more_txns = Callback::new(move |_: ()| {
+        if txn_more_req.read().is_some() {
+            return;
+        }
+        let mut cursor = txn_cursor.read().clone();
+        if cursor.is_none() {
+            if let Some(Ok(page)) = &*list.read() {
+                cursor = page.transactions.next_cursor.clone();
+            }
+        }
+        let Some(cursor) = cursor else {
+            return;
+        };
+        txn_more_error.set(None);
+        txn_more_req.set(Some(cursor));
+        let next_tick = txn_more_tick.read().saturating_add(1);
+        txn_more_tick.set(next_tick);
+    });
+    let retry_txns = Callback::new(move |_: ()| {
+        if txn_more_req.read().is_some() {
+            return;
+        }
+        let Some(cursor) = txn_cursor.read().clone() else {
+            return;
+        };
+        txn_more_error.set(None);
+        txn_more_req.set(Some(cursor));
+        let next_tick = txn_more_tick.read().saturating_add(1);
+        txn_more_tick.set(next_tick);
+    });
+    let load_more_stmts = Callback::new(move |_: ()| {
+        if stmt_more_req.read().is_some() {
+            return;
+        }
+        let mut cursor = stmt_cursor.read().clone();
+        if cursor.is_none() {
+            if let Some(Ok(page)) = &*list.read() {
+                cursor = page.statement_next_cursor.clone();
+            }
+        }
+        let Some(cursor) = cursor else {
+            return;
+        };
+        stmt_more_error.set(None);
+        stmt_more_req.set(Some(cursor));
+        let next_tick = stmt_more_tick.read().saturating_add(1);
+        stmt_more_tick.set(next_tick);
+    });
+    let retry_stmts = Callback::new(move |_: ()| {
+        if stmt_more_req.read().is_some() {
+            return;
+        }
+        let Some(cursor) = stmt_cursor.read().clone() else {
+            return;
+        };
+        stmt_more_error.set(None);
+        stmt_more_req.set(Some(cursor));
+        let next_tick = stmt_more_tick.read().saturating_add(1);
+        stmt_more_tick.set(next_tick);
+    });
+    let charts_now = charts.read().clone();
+    let (chart_options, charts_failed) = match view(charts_now.as_ref()) {
+        View::Ready(ready) => (ready.clone(), false),
+        View::Fail(_) => (Vec::new(), true),
+        View::Wait => (Vec::new(), false),
+    };
+    let got = list.read();
+    let (txn_items, stmt_items, list_error, waiting, denied): (
+        Vec<BankTransaction>,
+        Vec<crate::port::BankStatementSummary>,
+        Option<FinanceError>,
+        bool,
+        Option<String>,
+    ) = match view((*got).as_ref()) {
+        View::Ready(page) => {
+            let note = bank_transaction_denied_note(&page.transactions.access);
+            if note.is_some() {
+                (Vec::new(), Vec::new(), None, false, note)
+            } else {
+                let mut txns = page.transactions.items.clone();
+                txns.extend(txn_more.read().iter().cloned());
+                let mut stmts = page.statements.clone();
+                stmts.extend(stmt_more.read().iter().cloned());
+                (txns, stmts, None, false, None)
+            }
+        }
+        View::Fail(error) => (Vec::new(), Vec::new(), Some(error.clone()), false, None),
+        View::Wait => (Vec::new(), Vec::new(), None, true, None),
+    };
+    let txn_rows: Vec<Row> = txn_items
+        .iter()
+        .map(|txn| {
+            let mut row = bank_row(txn);
+            row.sub = join_bits(&[
+                &txn.transaction_date,
+                &txn.description,
+                &txn.statement_number,
+                &txn.match_status,
+            ]);
+            row
+        })
+        .collect();
+    let txn_cursor_now = txn_cursor.read().clone();
+    let stmt_cursor_now = stmt_cursor.read().clone();
+    let txn_more_busy = txn_more_req.read().is_some();
+    let stmt_more_busy = stmt_more_req.read().is_some();
+    let txn_more_error_now = txn_more_error.read().clone();
+    let stmt_more_error_now = stmt_more_error.read().clone();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
             {head("Bank reconciliation", &holding_slug)}
-            BankReconcileView { port: BankPort(port.clone()) }
+            section { class: "fin-card", aria_label: "Bank filters",
+                h2 { class: "fin-h2", "Bank reconciliation" }
+                p { class: "fin-muted", "Review bank movements and statement balances." }
+                div {
+                    label { class: "fin-label", r#for: "fin-bank-chart", "Chart"
+                        select {
+                            id: "fin-bank-chart",
+                            value: "{chart_in}",
+                            disabled: charts_failed,
+                            onchange: move |event| chart_in.set(event.value()),
+                            option { value: "", "All charts" }
+                            for chart in chart_options.clone() {
+                                option { key: "{chart.id}", value: "{chart.id}", "{chart.name} \u{00b7} {chart.base_currency}" }
+                            }
+                        }
+                    }
+                    if charts_failed {
+                        p { class: "fin-muted", "Chart list unavailable. The chart filter is disabled." }
+                    }
+                    label { class: "fin-label", r#for: "fin-bank-view", "View"
+                        select {
+                            id: "fin-bank-view",
+                            value: "{view_in}",
+                            onchange: move |event| view_in.set(event.value()),
+                            option { value: "all", "All movements" }
+                            option { value: "unmatched", "Needs reconciliation" }
+                        }
+                    }
+                    label { class: "fin-label", r#for: "fin-bank-q", "Search movements"
+                        input {
+                            id: "fin-bank-q",
+                            r#type: "text",
+                            placeholder: "Bank reference or description",
+                            value: "{q_in}",
+                            oninput: move |event| q_in.set(event.value()),
+                        }
+                    }
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            onclick: move |_| apply_filters.call(()),
+                            "Apply filters"
+                        }
+                    }
+                }
+            }
+            section { class: "fin-card", aria_label: "Bank movements",
+                h2 { class: "fin-h2", "Bank movements" }
+                if !waiting && list_error.is_none() && denied.is_none() {
+                    p { class: "fin-muted", "{txn_rows.len()} shown" }
+                }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if let Some(note) = &denied {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+                if !waiting && list_error.is_none() && denied.is_none() && txn_rows.is_empty() {
+                    p { class: "fin-muted", "No bank movements match these filters." }
+                }
+                div { class: "fin-rows",
+                    for row in txn_rows.clone() {
+                        div { key: "{row.id}", class: "fin-row",
+                            span {
+                                span { class: "fin-row-title", "{row.title}" }
+                                span { class: "fin-row-sub", "{row.sub}" }
+                            }
+                            span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if denied.is_none() && !waiting && list_error.is_none() && txn_cursor_now.is_some() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: txn_more_busy,
+                            onclick: move |_| load_more_txns.call(()),
+                            if txn_more_busy { "Loading more bank rows…" } else { "Load more bank rows" }
+                        }
+                    }
+                }
+                if let Some(error) = &txn_more_error_now {
+                    {fail_block(error, retry_txns)}
+                }
+            }
+            section { class: "fin-card", aria_label: "Statements",
+                h2 { class: "fin-h2", "Statements" }
+                p { class: "fin-muted", "Statement balances & source files" }
+                if waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if denied.is_none() && !waiting && list_error.is_none() && stmt_items.is_empty() {
+                    p { class: "fin-muted", "No imported statements yet." }
+                }
+                div { class: "fin-rows",
+                    for stmt in stmt_items.clone() {
+                        div { key: "{stmt.id}", class: "fin-row",
+                            span {
+                                span { class: "fin-row-title", "{stmt.statement_number}" }
+                                span { class: "fin-row-sub", "{stmt.statement_date} \u{00b7} {stmt.currency} \u{00b7} Functional currency {stmt.base_currency}" }
+                            }
+                            span {
+                                "Opening {money(stmt.opening_minor, &stmt.currency)}"
+                                br {}
+                                "Closing {money(stmt.closing_minor, &stmt.currency)}"
+                            }
+                        }
+                    }
+                }
+                if denied.is_none() && !waiting && list_error.is_none() && stmt_cursor_now.is_some() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: stmt_more_busy,
+                            onclick: move |_| load_more_stmts.call(()),
+                            if stmt_more_busy { "Loading more statements…" } else { "Load more statements" }
+                        }
+                    }
+                }
+                if let Some(error) = &stmt_more_error_now {
+                    {fail_block(error, retry_stmts)}
+                }
+            }
             { BankAutomationView(port.clone()) }
         }
     }
@@ -20319,6 +20985,1001 @@ pub fn RefundList(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmsBookingRecovery {
+    Retry,
+    RecoverReceipt,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PmsBookingAction {
+    Approve,
+    Retry,
+    RecoverReceipt,
+}
+
+pub fn pms_short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
+pub fn pms_refund_status_text(state: &str) -> &'static str {
+    match state {
+        "requires_action" => "Waiting for guest bank details",
+        "processing" => "Waiting for Stripe",
+        "succeeded" => "Confirmed by Stripe",
+        _ => "Finance review",
+    }
+}
+
+pub fn pms_booking_row(row: &PmsBookingRefund) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: pms_short_id(&row.id),
+        sub: join_bits(&[
+            &row.refund_state,
+            row.last_error.as_deref().unwrap_or(""),
+        ]),
+        amount: money(row.amount_minor, "THB"),
+    }
+}
+
+pub fn pms_booking_rows(page: &PmsBookingRefundPage) -> Vec<Row> {
+    page.items.iter().map(pms_booking_row).collect()
+}
+
+pub fn pms_booking_can_approve(row: &PmsBookingRefund, access: &PmsRefundAccess) -> bool {
+    access.approve && row.refund_state == "requested"
+}
+
+pub fn pms_booking_recovery(
+    row: &PmsBookingRefund,
+    access: &PmsRefundAccess,
+) -> Option<PmsBookingRecovery> {
+    if row.needs_receipt_recovery {
+        access
+            .finance_approve
+            .then_some(PmsBookingRecovery::RecoverReceipt)
+    } else if access.approve && row.refund_state == "failed" {
+        Some(PmsBookingRecovery::Retry)
+    } else {
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsBookingRecoveryDraft {
+    pub id: String,
+    pub kind: PmsBookingRecovery,
+    pub reason: String,
+    pub amount_minor: i64,
+}
+
+pub fn build_pms_booking_recovery(
+    row: &PmsBookingRefund,
+    access: &PmsRefundAccess,
+    reason: &str,
+) -> Result<PmsBookingRecoveryDraft, String> {
+    let kind = pms_booking_recovery(row, access).ok_or_else(|| {
+        if row.needs_receipt_recovery {
+            "Recovering the original receipt needs the finance.approve permission.".to_owned()
+        } else if row.refund_state == "failed" {
+            "Retrying a failed refund needs the pms.approve permission.".to_owned()
+        } else {
+            "Refresh the booking refund, then try again.".to_owned()
+        }
+    })?;
+    let reason = reason.trim();
+    if !(3..=500).contains(&reason.chars().count()) {
+        return Err("Enter a recovery reason of at least 3 characters.".into());
+    }
+    Ok(PmsBookingRecoveryDraft {
+        id: row.id.clone(),
+        kind,
+        reason: reason.to_owned(),
+        amount_minor: row.amount_minor,
+    })
+}
+
+pub fn pms_booking_recovery_title(kind: PmsBookingRecovery) -> &'static str {
+    match kind {
+        PmsBookingRecovery::RecoverReceipt => "Recover original receipt",
+        PmsBookingRecovery::Retry => "Review and retry failed refund",
+    }
+}
+
+pub fn pms_booking_recovery_action(kind: PmsBookingRecovery) -> &'static str {
+    match kind {
+        PmsBookingRecovery::RecoverReceipt => "Recover original receipt",
+        PmsBookingRecovery::Retry => "Approve retry",
+    }
+}
+
+pub fn pms_booking_recovery_note(kind: PmsBookingRecovery) -> &'static str {
+    match kind {
+        PmsBookingRecovery::RecoverReceipt => {
+            "Verify and post the original Stripe receipt before approving its refund."
+        }
+        PmsBookingRecovery::Retry => {
+            "Stripe must confirm the previous refund failed before another attempt can start. The refund liability remains outstanding."
+        }
+    }
+}
+
+pub fn pms_booking_action_notice(
+    outcome: &PmsBookingRefundOutcome,
+    action: PmsBookingAction,
+    amount_minor: i64,
+) -> String {
+    let lead = match action {
+        PmsBookingAction::Approve => "Stripe refund approved",
+        PmsBookingAction::Retry => "Refund retry approved",
+        PmsBookingAction::RecoverReceipt => "Original receipt recovered",
+    };
+    format!(
+        "{lead} — server confirms state {} for booking refund {} ({}).",
+        outcome.state,
+        pms_short_id(&outcome.id),
+        money(amount_minor, "THB")
+    )
+}
+
+pub fn confirm_pms_booking_refund(
+    page: &PmsBookingRefundPage,
+    outcome: &PmsBookingRefundOutcome,
+    action: PmsBookingAction,
+) -> Result<(), String> {
+    let found = page
+        .items
+        .iter()
+        .find(|row| row.id == outcome.id)
+        .ok_or_else(|| {
+            "Confirmation mismatch: the booking refund is missing from the refreshed list.".to_owned()
+        })?;
+    match action {
+        PmsBookingAction::Approve | PmsBookingAction::Retry => {
+            if outcome.state != "approved" || found.refund_state != "approved" {
+                return Err(
+                    "Confirmation mismatch: the booking refund is not approved on re-read."
+                        .into(),
+                );
+            }
+        }
+        PmsBookingAction::RecoverReceipt => {
+            if outcome.state != "receipt_recovered" || found.needs_receipt_recovery {
+                return Err(
+                    "Confirmation mismatch: the booking refund still needs receipt recovery."
+                        .into(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn pms_counter_amount_minor(row: &PmsCounterRefund) -> i64 {
+    row.refund_amount_minor.unwrap_or(row.amount_minor)
+}
+
+pub fn pms_counter_row(row: &PmsCounterRefund) -> Row {
+    Row {
+        id: row.id.clone(),
+        title: pms_short_id(&row.id),
+        sub: join_bits(&[
+            row.refund_reason.as_deref().unwrap_or("Late payment review"),
+            &row.refund_state,
+            row.last_error.as_deref().unwrap_or(""),
+        ]),
+        amount: money(pms_counter_amount_minor(row), "THB"),
+    }
+}
+
+pub fn pms_counter_rows(rows: &[PmsCounterRefund]) -> Vec<Row> {
+    rows.iter().map(pms_counter_row).collect()
+}
+
+pub fn pms_counter_can_approve(row: &PmsCounterRefund, access: &PmsRefundAccess) -> bool {
+    access.approve && row.refund_state == "requested"
+}
+
+pub fn pms_counter_can_recover(row: &PmsCounterRefund, access: &PmsRefundAccess) -> bool {
+    access.approve
+        && matches!(
+            row.refund_state.as_str(),
+            "approved" | "processing" | "requires_action" | "failed"
+        )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsCounterRecoveryDraft {
+    pub id: String,
+    pub reason: String,
+    pub payer_email: Option<String>,
+    pub amount_minor: i64,
+}
+
+pub fn build_pms_counter_recovery(
+    row: &PmsCounterRefund,
+    access: &PmsRefundAccess,
+    reason: &str,
+    payer_email: &str,
+) -> Result<PmsCounterRecoveryDraft, String> {
+    if !pms_counter_can_recover(row, access) {
+        return Err(
+            "Recovering a counter refund needs the pms.approve permission and a refund waiting for recovery."
+                .into(),
+        );
+    }
+    let reason = reason.trim();
+    if !(3..=500).contains(&reason.chars().count()) {
+        return Err("Enter a recovery reason of at least 3 characters.".into());
+    }
+    let email = payer_email.trim();
+    let payer_email = if email.is_empty() {
+        None
+    } else if email.chars().count() > 254
+        || email
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return Err("Enter a valid payer email or leave it blank.".into());
+    } else {
+        Some(email.to_owned())
+    };
+    Ok(PmsCounterRecoveryDraft {
+        id: row.id.clone(),
+        reason: reason.to_owned(),
+        payer_email,
+        amount_minor: pms_counter_amount_minor(row),
+    })
+}
+
+pub fn pms_counter_recovery_note() -> &'static str {
+    "The original refund liability remains outstanding. A new provider attempt starts only after Stripe confirms the previous attempt failed."
+}
+
+pub fn pms_counter_action_notice(
+    outcome: &PmsCounterRefundOutcome,
+    recover: bool,
+    amount_minor: i64,
+) -> String {
+    let lead = if recover {
+        "Counter refund recovery approved"
+    } else {
+        "Stripe refund approved"
+    };
+    format!(
+        "{lead} — server confirms state {} for counter refund {} ({}).",
+        outcome.state,
+        pms_short_id(&outcome.id),
+        money(amount_minor, "THB")
+    )
+}
+
+pub fn confirm_pms_counter_refund(
+    page: &PmsCounterRefundPage,
+    outcome: &PmsCounterRefundOutcome,
+    recover: bool,
+) -> Result<(), String> {
+    let found = page
+        .items
+        .iter()
+        .find(|row| row.id == outcome.id)
+        .ok_or_else(|| {
+            "Confirmation mismatch: the counter refund is missing from the refreshed list."
+                .to_owned()
+        })?;
+    if recover {
+        if outcome.state != "recovery_approved" {
+            return Err(
+                "Confirmation mismatch: the counter refund recovery is not confirmed."
+                    .into(),
+            );
+        }
+    } else if outcome.state != "approved" || found.refund_state != "approved" {
+        return Err(
+            "Confirmation mismatch: the counter refund is not approved on re-read.".into(),
+        );
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PmsBookingPrepared {
+    action: PmsBookingAction,
+    id: String,
+    reason: Option<String>,
+    key: String,
+    amount_minor: i64,
+}
+
+#[component]
+fn PmsBookingActionView(
+    port: RefundPort,
+    row: PmsBookingRefund,
+    access: PmsRefundAccess,
+    done: Callback<()>,
+) -> Element {
+    let recovery = pms_booking_recovery(&row, &access);
+    if recovery.is_none() && !pms_booking_can_approve(&row, &access) {
+        rsx! {
+            p { class: "fin-muted", "{pms_refund_status_text(&row.refund_state)}" }
+        }
+    } else {
+        PmsBookingActionForm(port.0, row, access, recovery, done)
+    }
+}
+
+#[allow(non_snake_case)]
+fn PmsBookingActionForm(
+    port: Arc<dyn FinancePort>,
+    row: PmsBookingRefund,
+    access: PmsRefundAccess,
+    recovery: Option<PmsBookingRecovery>,
+    done: Callback<()>,
+) -> Element {
+    let short = pms_short_id(&row.id);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PmsBookingPrepared>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PmsBookingPrepared>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<(PmsBookingPrepared, PmsBookingRefundOutcome)>);
+    let attempt_port = port.clone();
+    let attempt_res = use_resource(move || {
+        let p = attempt_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => {
+                    let result = match a.action {
+                        PmsBookingAction::Approve => {
+                            p.approve_pms_booking_refund(&a.id, &a.key).await
+                        }
+                        PmsBookingAction::Retry => {
+                            p.retry_pms_booking_refund(
+                                &a.id,
+                                a.reason.as_deref().unwrap_or_default(),
+                                &a.key,
+                            )
+                            .await
+                        }
+                        PmsBookingAction::RecoverReceipt => {
+                            p.recover_pms_booking_receipt(
+                                &a.id,
+                                a.reason.as_deref().unwrap_or_default(),
+                                &a.key,
+                            )
+                            .await
+                        }
+                    };
+                    Some((a.key.clone(), result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*attempt_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(done_outcome) => {
+                latched_uncertain.set(false);
+                receipt.set(Some((current, done_outcome)));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key.clone(), error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_pms_booking_refunds().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let row_prepare = row.clone();
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let draft = match recovery {
+            Some(_) => match build_pms_booking_recovery(
+                &row_prepare,
+                &access_prepare,
+                &reason_in.read().clone(),
+            ) {
+                Ok(draft) => Some(draft),
+                Err(message) => {
+                    prep_error.set(Some(message));
+                    prepared.set(None);
+                    return;
+                }
+            },
+            None => None,
+        };
+        let (action, reason, amount_minor) = match (&draft, recovery) {
+            (Some(d), Some(PmsBookingRecovery::Retry)) => (
+                PmsBookingAction::Retry,
+                Some(d.reason.clone()),
+                d.amount_minor,
+            ),
+            (Some(d), Some(PmsBookingRecovery::RecoverReceipt)) => (
+                PmsBookingAction::RecoverReceipt,
+                Some(d.reason.clone()),
+                d.amount_minor,
+            ),
+            _ => (PmsBookingAction::Approve, None, row_prepare.amount_minor),
+        };
+        match erpx_client::new_intent_nonce().and_then(|nonce| pms_booking_refund_key(&nonce)) {
+            Some(key) => {
+                prepared.set(Some(PmsBookingPrepared {
+                    action,
+                    id: row_prepare.id.clone(),
+                    reason,
+                    key,
+                    amount_minor,
+                }));
+                prep_error.set(None);
+                failed.set(None);
+            }
+            None => {
+                prep_error.set(Some(
+                    "A secure reference is unavailable — reload the page, then try again."
+                        .to_owned(),
+                ));
+                prepared.set(None);
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        receipt.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read();
+    let locked = receipt_now.is_some() || uncertain;
+    let confirm_label = match prepared_now.as_ref().map(|item| item.action) {
+        Some(PmsBookingAction::Approve) => "Approve Stripe refund",
+        Some(PmsBookingAction::Retry) => "Approve retry",
+        Some(PmsBookingAction::RecoverReceipt) => "Recover original receipt",
+        None => "Continue",
+    };
+    rsx! {
+        div { class: "fin-void",
+            if let Some(kind) = recovery {
+                p { class: "fin-void-title", "{pms_booking_recovery_title(kind)}" }
+                p { class: "fin-muted", "{pms_booking_recovery_note(kind)}" }
+            }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This booking refund was actioned below. Its current record is in the list above." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                if recovery.is_some() {
+                    label { class: "fin-label", r#for: "fin-pms-booking-reason-{short}", "Recovery reason" }
+                    input {
+                        id: "fin-pms-booking-reason-{short}",
+                        class: "fin-input",
+                        value: "{reason_now}",
+                        disabled: busy || locked,
+                        oninput: move |event| {
+                            reason_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                    }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            if recovery.is_some() { "Prepare recovery" } else { "Approve Stripe refund" }
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared action" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Booking refund" } dd { "{pms_short_id(&current.id)}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.amount_minor, \"THB\")}" } }
+                            div { class: "fin-field", dt { "State" } dd { "{row.refund_state}" } }
+                            if let Some(reason) = &current.reason {
+                                div { class: "fin-field", dt { "Reason" } dd { "{reason}" } }
+                            }
+                        }
+                        p { class: "fin-muted", "This action uses the secure reference held for this prepared action. Editing the reason discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Sending…" } else { "{confirm_label}" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh booking refunds"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "This action may have reached the server. Refresh the booking refunds and check its state before trying again." }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this action, so the booking refund is unchanged. Try again resends exactly this action under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh booking refunds"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((current_receipt, outcome)) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Action confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{pms_booking_action_notice(outcome, current_receipt.action, current_receipt.amount_minor)}" }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the booking refunds…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The action was confirmed, but the booking refunds could not be re-read ({error_line(error)}). Refresh the list before doing anything else with this refund." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(page))) => match confirm_pms_booking_refund(page, outcome, current_receipt.action) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the booking refund record matches the confirmed action." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Refresh the list before doing anything else with this refund." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PmsCounterPrepared {
+    recover: bool,
+    id: String,
+    reason: Option<String>,
+    payer_email: Option<String>,
+    key: String,
+    amount_minor: i64,
+}
+
+#[component]
+fn PmsCounterActionView(
+    port: RefundPort,
+    row: PmsCounterRefund,
+    access: PmsRefundAccess,
+    done: Callback<()>,
+) -> Element {
+    if !pms_counter_can_recover(&row, &access) && !pms_counter_can_approve(&row, &access) {
+        rsx! {
+            p { class: "fin-muted", "{pms_refund_status_text(&row.refund_state)}" }
+        }
+    } else {
+        PmsCounterActionForm(port.0, row, access, done)
+    }
+}
+
+#[allow(non_snake_case)]
+fn PmsCounterActionForm(
+    port: Arc<dyn FinancePort>,
+    row: PmsCounterRefund,
+    access: PmsRefundAccess,
+    done: Callback<()>,
+) -> Element {
+    let recover = pms_counter_can_recover(&row, &access);
+    let short = pms_short_id(&row.id);
+    let mut reason_in = use_signal(String::new);
+    let mut email_in = use_signal(|| row.payer_email.clone().unwrap_or_default());
+    let mut prepared = use_signal(|| None::<PmsCounterPrepared>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PmsCounterPrepared>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<(PmsCounterPrepared, PmsCounterRefundOutcome)>);
+    let attempt_port = port.clone();
+    let attempt_res = use_resource(move || {
+        let p = attempt_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => {
+                    let result = if a.recover {
+                        p.recover_pms_counter_refund(
+                            &a.id,
+                            a.reason.as_deref().unwrap_or_default(),
+                            a.payer_email.as_deref(),
+                            &a.key,
+                        )
+                        .await
+                    } else {
+                        p.approve_pms_counter_refund(&a.id, &a.key).await
+                    };
+                    Some((a.key.clone(), result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*attempt_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(done_outcome) => {
+                latched_uncertain.set(false);
+                receipt.set(Some((current, done_outcome)));
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key.clone(), error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.list_counter_refunds_finance().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let row_prepare = row.clone();
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let draft = if recover {
+            match build_pms_counter_recovery(
+                &row_prepare,
+                &access_prepare,
+                &reason_in.read().clone(),
+                &email_in.read().clone(),
+            ) {
+                Ok(draft) => Some(draft),
+                Err(message) => {
+                    prep_error.set(Some(message));
+                    prepared.set(None);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let (reason, payer_email, amount_minor) = match &draft {
+            Some(d) => (
+                Some(d.reason.clone()),
+                d.payer_email.clone(),
+                d.amount_minor,
+            ),
+            None => (None, None, pms_counter_amount_minor(&row_prepare)),
+        };
+        match erpx_client::new_intent_nonce().and_then(|nonce| pms_counter_refund_key(&nonce)) {
+            Some(key) => {
+                prepared.set(Some(PmsCounterPrepared {
+                    recover,
+                    id: row_prepare.id.clone(),
+                    reason,
+                    payer_email,
+                    key,
+                    amount_minor,
+                }));
+                prep_error.set(None);
+                failed.set(None);
+            }
+            None => {
+                prep_error.set(Some(
+                    "A secure reference is unavailable — reload the page, then try again."
+                        .to_owned(),
+                ));
+                prepared.set(None);
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        receipt.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let reason_now = reason_in.read().clone();
+    let email_now = email_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read();
+    let locked = receipt_now.is_some() || uncertain;
+    let confirm_label = match prepared_now.as_ref().map(|item| item.recover) {
+        Some(true) => "Approve recovery",
+        Some(false) => "Approve Stripe refund",
+        None => "Continue",
+    };
+    rsx! {
+        div { class: "fin-void",
+            if recover {
+                p { class: "fin-void-title", "Review refund recovery" }
+                p { class: "fin-muted", "{pms_counter_recovery_note()}" }
+            }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This counter refund was actioned below. Its current record is in the list above." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                if recover {
+                    label { class: "fin-label", r#for: "fin-pms-counter-email-{short}", "Payer email" }
+                    input {
+                        id: "fin-pms-counter-email-{short}",
+                        class: "fin-input",
+                        value: "{email_now}",
+                        disabled: busy || locked,
+                        oninput: move |event| {
+                            email_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                    }
+                    label { class: "fin-label", r#for: "fin-pms-counter-reason-{short}", "Recovery reason" }
+                    input {
+                        id: "fin-pms-counter-reason-{short}",
+                        class: "fin-input",
+                        value: "{reason_now}",
+                        disabled: busy || locked,
+                        oninput: move |event| {
+                            reason_in.set(event.value());
+                            reset_prepared.call(());
+                        },
+                    }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button {
+                            class: "fin-btn",
+                            disabled: busy || locked,
+                            onclick: move |_| prepare_cb.call(()),
+                            if recover { "Approve recovery" } else { "Approve Stripe refund" }
+                        }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending request…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared action" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Counter refund" } dd { "{pms_short_id(&current.id)}" } }
+                            div { class: "fin-field", dt { "Amount" } dd { "{money(current.amount_minor, \"THB\")}" } }
+                            div { class: "fin-field", dt { "State" } dd { "{row.refund_state}" } }
+                            if let Some(reason) = &current.reason {
+                                div { class: "fin-field", dt { "Reason" } dd { "{reason}" } }
+                            }
+                            if let Some(email) = &current.payer_email {
+                                div { class: "fin-field", dt { "Payer email" } dd { "{email}" } }
+                            }
+                        }
+                        p { class: "fin-muted", "This action uses the secure reference held for this prepared action. Editing the reason discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy,
+                                onclick: move |_| submit_cb.call(()),
+                                if busy { "Sending…" } else { "{confirm_label}" }
+                            }
+                            button {
+                                class: "fin-btn fin-btn-ghost",
+                                disabled: busy,
+                                onclick: move |_| refresh_cb.call(()),
+                                "Refresh counter refunds"
+                            }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "This action may have reached the server. Refresh the counter refunds and check its state before trying again." }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this action, so the counter refund is unchanged. Try again resends exactly this action under the same reference; editing the reason discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            disabled: busy,
+                                            onclick: move |_| submit_cb.call(()),
+                                            "Try again"
+                                        }
+                                        button {
+                                            class: "fin-btn fin-btn-ghost",
+                                            onclick: move |_| refresh_cb.call(()),
+                                            "Refresh counter refunds"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((current_receipt, outcome)) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Action confirmed" }
+                    p { class: "fin-balance-ok", role: "status", "{pms_counter_action_notice(outcome, current_receipt.recover, current_receipt.amount_minor)}" }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the counter refunds…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The action was confirmed, but the counter refunds could not be re-read ({error_line(error)}). Refresh the list before doing anything else with this refund." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(page))) => match confirm_pms_counter_refund(page, outcome, current_receipt.recover) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the counter refund record matches the confirmed action." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Refresh the list before doing anything else with this refund." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn RefundListBodyView(port: AppPort, holding_slug: String) -> Element {
     RefundListBody(port.0, holding_slug)
@@ -20330,6 +21991,16 @@ fn RefundListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let list = use_resource(move || {
         let p = first.clone();
         async move { p.list_refunds().await }
+    });
+    let pms_first = port.clone();
+    let pms_list = use_resource(move || {
+        let p = pms_first.clone();
+        async move { p.list_pms_booking_refunds().await }
+    });
+    let counter_first = port.clone();
+    let counter_list = use_resource(move || {
+        let p = counter_first.clone();
+        async move { p.list_counter_refunds_finance().await }
     });
     let mut picked = use_signal(|| None::<String>);
     let second = port.clone();
@@ -20367,11 +22038,93 @@ fn RefundListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         r.restart();
         let mut l = list;
         l.restart();
+        let mut p = pms_list;
+        p.restart();
     });
+    let retry_pms = Callback::new(move |_: ()| {
+        let mut r = pms_list;
+        r.restart();
+    });
+    let refreshed_pms = Callback::new(move |_: ()| {
+        let mut r = pms_list;
+        r.restart();
+    });
+    let retry_counter = Callback::new(move |_: ()| {
+        let mut r = counter_list;
+        r.restart();
+    });
+    let refreshed_counter = Callback::new(move |_: ()| {
+        let mut r = counter_list;
+        r.restart();
+    });
+    let pms_got = pms_list.read();
+    let counter_got = counter_list.read();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
             {head("Refunds", &holding_slug)}
+            section { class: "fin-card", aria_label: "Online booking refunds",
+                h2 { class: "fin-h2", "Online booking refunds" }
+                match view((*pms_got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_pms),
+                    View::Ready(page) => match page.access.read {
+                        false => rsx! {
+                            p { class: "fin-error", role: "alert", "Your role cannot view online booking refunds." }
+                        },
+                        true if page.items.is_empty() => rsx! {
+                            p { class: "fin-muted", "No online booking refunds require review." }
+                        },
+                        true => rsx! {
+                            div { class: "fin-rows",
+                                for row in page.items.clone() {
+                                    div { key: "{row.id}", class: "fin-pms-row",
+                                        div { class: "fin-row",
+                                            span {
+                                                span { class: "fin-row-title", "{pms_short_id(&row.id)}" }
+                                                span { class: "fin-row-sub", "{join_bits(&[&row.refund_state, row.last_error.as_deref().unwrap_or(\"\")])}" }
+                                            }
+                                            span { class: "fin-row-amount", "{money(row.amount_minor, \"THB\")}" }
+                                        }
+                                        PmsBookingActionView { port: RefundPort(port.clone()), row: row.clone(), access: page.access.clone(), done: refreshed_pms }
+                                    }
+                                }
+                            }
+                        },
+                    },
+                }
+            }
+            section { class: "fin-card", aria_label: "Counter PromptPay refunds",
+                h2 { class: "fin-h2", "Counter PromptPay refunds" }
+                match view((*counter_got).as_ref()) {
+                    View::Wait => rsx! { p { class: "fin-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry_counter),
+                    View::Ready(page) => match page.access.read {
+                        false => rsx! {
+                            p { class: "fin-error", role: "alert", "Your role cannot view counter refunds." }
+                        },
+                        true if page.items.is_empty() => rsx! {
+                            p { class: "fin-muted", "No counter refunds are waiting or recorded." }
+                        },
+                        true => rsx! {
+                            div { class: "fin-rows",
+                                for row in page.items.clone() {
+                                    div { key: "{row.id}", class: "fin-pms-row",
+                                        div { class: "fin-row",
+                                            span {
+                                                span { class: "fin-row-title", "{pms_short_id(&row.id)}" }
+                                                span { class: "fin-row-sub", "{join_bits(&[row.refund_reason.as_deref().unwrap_or(\"Late payment review\"), &row.refund_state, row.last_error.as_deref().unwrap_or(\"\")])}" }
+                                            }
+                                            span { class: "fin-row-amount", "{money(pms_counter_amount_minor(&row), \"THB\")}" }
+                                        }
+                                        PmsCounterActionView { port: RefundPort(port.clone()), row: row.clone(), access: page.access.clone(), done: refreshed_counter }
+                                    }
+                                }
+                            }
+                        },
+                    },
+                }
+            }
             section { class: "fin-card", aria_label: "Refunds",
                 h2 { class: "fin-h2", "Refunds" }
                 if waiting {
@@ -20652,6 +22405,32 @@ fn BankTransactionRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, i
                     View::Ready(None) => not_found("Bank transaction not found"),
                 }
             }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankMatchReview(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, &id);
+    rsx! {
+        div { key: "{scope}",
+            BankMatchReviewBodyView { port: AppPort(port), holding_slug: holding_slug, id: id }
+        }
+    }
+}
+
+#[component]
+fn BankMatchReviewBodyView(port: AppPort, holding_slug: String, id: String) -> Element {
+    BankMatchReviewBody(port.0, holding_slug, id)
+}
+
+#[allow(non_snake_case)]
+fn BankMatchReviewBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            { head("Review bank match", &holding_slug) }
+            BankReconcileView { port: BankPort(port.clone()), initial: Some(id) }
         }
     }
 }
@@ -21054,6 +22833,69 @@ fn payment_panel(
     }
 }
 
+pub fn payment_obligation_due(item: &crate::port::PaymentObligation) -> &str {
+    item.due_date.as_deref().unwrap_or("\u{2014}")
+}
+
+pub fn payment_obligation_statuses(items: &[crate::port::PaymentObligation]) -> Vec<String> {
+    let mut statuses: Vec<String> = Vec::new();
+    for item in items {
+        if !statuses.contains(&item.status) {
+            statuses.push(item.status.clone());
+        }
+    }
+    statuses.sort();
+    statuses
+}
+
+pub fn filter_payment_obligations<'a>(
+    items: &'a [crate::port::PaymentObligation],
+    source: &str,
+    status: &str,
+) -> Vec<&'a crate::port::PaymentObligation> {
+    items
+        .iter()
+        .filter(|item| {
+            (source.is_empty() || item.source_type == source)
+                && (status.is_empty() || item.status == status)
+        })
+        .collect()
+}
+
+pub fn payment_obligation_totals(
+    items: &[&crate::port::PaymentObligation],
+) -> Vec<(String, i64)> {
+    let mut totals: Vec<(String, i64)> = Vec::new();
+    for item in items {
+        match totals.iter_mut().find(|(currency, _)| currency == &item.currency) {
+            Some((_, total)) => {
+                *total = total.checked_add(item.amount_minor).unwrap_or(i64::MAX);
+            }
+            None => totals.push((item.currency.clone(), item.amount_minor)),
+        }
+    }
+    totals
+}
+
+pub fn payment_obligation_summary(items: &[&crate::port::PaymentObligation]) -> String {
+    let lead = format!(
+        "{} {}",
+        items.len(),
+        if items.len() == 1 { "obligation" } else { "obligations" }
+    );
+    let totals = payment_obligation_totals(items);
+    if totals.is_empty() {
+        lead
+    } else {
+        let parts = totals
+            .iter()
+            .map(|(currency, amount)| format!("{currency} {}", money(*amount, "")))
+            .collect::<Vec<String>>()
+            .join(" · ");
+        format!("{lead} · {parts}")
+    }
+}
+
 fn listed_payment<'a>(page: Option<&PaymentPage>, selected: Option<&'a str>) -> Option<&'a str> {
     let page = page?;
     selected.filter(|id| page.access.read && page.items.iter().any(|row| row.id == *id))
@@ -21064,10 +22906,26 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     let scope_now = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
     let mut live_scope = use_signal(|| scope_now.clone());
     let mut picked = use_signal(|| None::<String>);
+    let mut obl_source_in = use_signal(String::new);
+    let mut obl_status_in = use_signal(String::new);
+    let mut obl_source = use_signal(String::new);
+    let mut obl_status = use_signal(String::new);
+    let mut rec_q_in = use_signal(String::new);
+    let mut rec_status_in = use_signal(String::new);
+    let mut rec_filters = use_signal(crate::port::PaymentListFilters::default);
+    let mut rec_stack = use_signal(Vec::<Option<String>>::new);
     let receipt = use_signal(|| None::<crate::port::SettlementReceipt>);
     if *live_scope.read() != scope_now {
         live_scope.set(scope_now.clone());
         picked.set(None);
+        obl_source_in.set(String::new());
+        obl_status_in.set(String::new());
+        obl_source.set(String::new());
+        obl_status.set(String::new());
+        rec_q_in.set(String::new());
+        rec_status_in.set(String::new());
+        rec_filters.set(crate::port::PaymentListFilters::default());
+        rec_stack.set(Vec::new());
     }
     let first = port.clone();
     let list = use_resource(move || {
@@ -21075,6 +22933,24 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         async move {
             let stamp = live_scope.read().clone();
             (stamp, p.list_payments().await)
+        }
+    });
+    let fourth = port.clone();
+    let obligations_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let stamp = live_scope.read().clone();
+            (stamp, p.list_payment_obligations().await)
+        }
+    });
+    let fifth = port.clone();
+    let records_res = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let stamp = live_scope.read().clone();
+            let filters = rec_filters.read().clone();
+            let cursor = rec_stack.read().last().cloned().flatten();
+            (stamp, p.list_payments_filtered(&filters, cursor.as_deref()).await)
         }
     });
     let second = port.clone();
@@ -21100,7 +22976,7 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
     });
     let got = list.read();
     let current = fresh(&*got, &scope_now);
-    let (rows, list_error, denied) = match view(current) {
+    let (_rows, list_error, denied) = match view(current) {
         View::Ready(page) => {
             let (rows, denied) = payment_list_rows(page);
             (rows, None, denied)
@@ -21117,7 +22993,7 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         View::Ready(page) if denied.is_none() => page.items.clone(),
         View::Ready(_) | View::Fail(_) | View::Wait => Vec::new(),
     };
-    let waiting = current.is_none();
+    let _waiting = current.is_none();
     let want = picked.read().clone();
     let want_key = want.as_ref().map(|id| format!("{scope_now}\u{1f}{id}"));
     let got_record = record.read();
@@ -21134,30 +23010,227 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
         r.restart();
         let mut l = list;
         l.restart();
+        let mut o = obligations_res;
+        o.restart();
+        let mut c = records_res;
+        c.restart();
+    });
+    let got_obligations = obligations_res.read();
+    let (obligation_items, obligations_error, obligations_denied, obligations_waiting) =
+        match view(fresh(&*got_obligations, &scope_now)) {
+            View::Ready(page) => match payment_denied_note(&page.access) {
+                Some(note) => (Vec::new(), None, Some(note), false),
+                None => (page.items.clone(), None, None, false),
+            },
+            View::Fail(error) => (Vec::new(), Some(error.clone()), None, false),
+            View::Wait => (Vec::new(), None, None, true),
+        };
+    let applied_source = obl_source.read().clone();
+    let applied_status = obl_status.read().clone();
+    let visible_obligations = filter_payment_obligations(
+        &obligation_items,
+        &applied_source,
+        &applied_status,
+    );
+    let obligation_statuses = payment_obligation_statuses(&obligation_items);
+    let obligation_summary = payment_obligation_summary(&visible_obligations);
+    let got_records = records_res.read();
+    let (record_items, records_error, records_denied, records_waiting, records_next) =
+        match view(fresh(&*got_records, &scope_now)) {
+            View::Ready(page) => match payment_denied_note(&page.access) {
+                Some(note) => (Vec::new(), None, Some(note), false, None),
+                None => (
+                    page.items.clone(),
+                    None,
+                    None,
+                    false,
+                    page.next_cursor.clone(),
+                ),
+            },
+            View::Fail(error) => (Vec::new(), Some(error.clone()), None, false, None),
+            View::Wait => (Vec::new(), None, None, true, None),
+        };
+    let record_rows: Vec<Row> = record_items.iter().map(payment_row).collect();
+    let applied_filters = rec_filters.read().clone();
+    let obl_source_now = obl_source_in.read().clone();
+    let obl_status_now = obl_status_in.read().clone();
+    let rec_q_now = rec_q_in.read().clone();
+    let rec_status_now = rec_status_in.read().clone();
+    let has_prev_page = !rec_stack.read().is_empty();
+    let retry_obligations = Callback::new(move |_: ()| {
+        let mut r = obligations_res;
+        r.restart();
+    });
+    let retry_records = Callback::new(move |_: ()| {
+        rec_stack.set(Vec::new());
+        let mut r = records_res;
+        r.restart();
+    });
+    let apply_obligations = Callback::new(move |_: ()| {
+        obl_source.set(obl_source_in.read().clone());
+        obl_status.set(obl_status_in.read().clone());
+    });
+    let clear_obligations = Callback::new(move |_: ()| {
+        obl_source_in.set(String::new());
+        obl_status_in.set(String::new());
+        obl_source.set(String::new());
+        obl_status.set(String::new());
+    });
+    let apply_records = Callback::new(move |_: ()| {
+        rec_filters.set(crate::port::PaymentListFilters {
+            q: rec_q_in.read().trim().chars().take(180).collect(),
+            status: rec_status_in.read().clone(),
+        });
+        rec_stack.set(Vec::new());
+        picked.set(None);
+        let mut r = records_res;
+        r.restart();
+    });
+    let upcoming_page = records_next.clone();
+    let next_records = Callback::new(move |_: ()| {
+        if let Some(next) = upcoming_page.clone() {
+            rec_stack.write().push(Some(next));
+            let mut r = records_res;
+            r.restart();
+        }
+    });
+    let prev_records = Callback::new(move |_: ()| {
+        rec_stack.write().pop();
+        let mut r = records_res;
+        r.restart();
     });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
             {head("Payments", &holding_slug)}
-            section { class: "fin-card", aria_label: "Payments",
-                h2 { class: "fin-h2", "Payments" }
-                if waiting {
+            section { class: "fin-card", aria_label: "Payment obligations",
+                h2 { class: "fin-h2", "Payment obligations" }
+                p { class: "fin-muted", "Amounts are grouped by source. Open a row to continue in the owning workflow; the queue never bypasses its source authorization or approval controls." }
+                div { class: "fin-form-row",
+                    div {
+                        label { class: "fin-label", r#for: "fin-payment-source", "Source" }
+                        select {
+                            id: "fin-payment-source",
+                            class: "fin-select",
+                            value: "{obl_source_now}",
+                            onchange: move |event| obl_source_in.set(event.value()),
+                            option { value: "", "All sources" }
+                            option { value: "generic_payment", "Customer/supplier payments" }
+                            option { value: "supplier_batch", "Supplier batches" }
+                            option { value: "refund", "Refunds" }
+                            option { value: "people_payment", "Payroll, expense and contractor" }
+                        }
+                    }
+                    div {
+                        label { class: "fin-label", r#for: "fin-payment-obligation-status", "Status" }
+                        select {
+                            id: "fin-payment-obligation-status",
+                            class: "fin-select",
+                            value: "{obl_status_now}",
+                            onchange: move |event| obl_status_in.set(event.value()),
+                            option { value: "", "All statuses" }
+                            for status in obligation_statuses.clone() {
+                                option { key: "{status}", value: "{status}", "{status}" }
+                            }
+                        }
+                    }
+                }
+                div { class: "fin-form-row",
+                    button { class: "fin-btn", onclick: move |_| apply_obligations.call(()), "Filter" }
+                    if !applied_source.is_empty() || !applied_status.is_empty() {
+                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| clear_obligations.call(()), "Clear filters" }
+                    }
+                }
+                if obligations_waiting {
                     p { class: "fin-muted", "Loading…" }
                 }
-                if let Some(error) = &list_error {
-                    {fail_block(error, retry_list)}
+                if let Some(error) = &obligations_error {
+                    {fail_block(error, retry_obligations)}
                 }
-                if let Some(note) = &denied {
+                if let Some(note) = &obligations_denied {
                     p { class: "fin-error", role: "alert", "{note}" }
                 }
-                if !waiting && list_error.is_none() && denied.is_none() && rows.is_empty() {
-                    div { class: "fin-empty",
-                        p { class: "fin-empty-title", "No payments yet" }
-                        p { class: "fin-muted", "Controlled payments and receipts will appear here as soon as they arrive." }
+                if !obligations_waiting && obligations_error.is_none() && obligations_denied.is_none() {
+                    p { class: "fin-muted", role: "status", "{obligation_summary}" }
+                    p { class: "fin-muted", "Counts and totals cover the loaded most-recent obligations only." }
+                    if applied_source == "people_payment" {
+                        p { class: "fin-muted", "Payroll, expense and contractor payment batches are not available on this connection." }
+                    }
+                    if visible_obligations.is_empty() {
+                        p { class: "fin-muted", "No payment obligations match these filters." }
+                    }
+                    div { class: "fin-rows",
+                        for item in visible_obligations.clone() {
+                            div { key: "{item.source_type}:{item.id}", class: "fin-row",
+                                span {
+                                    span { class: "fin-row-title", "{item.source_label}" }
+                                    span { class: "fin-row-sub", "{item.source_id} · {payment_obligation_due(item)} · {item.status}" }
+                                    span { class: "fin-row-sub", "{item.next_action}" }
+                                }
+                                span { class: "fin-row-amount", "{money(item.amount_minor, &item.currency)}" }
+                            }
+                        }
+                    }
+                }
+            }
+            section { class: "fin-card", aria_label: "Payment records",
+                h2 { class: "fin-h2", "Payment records" }
+                p { class: "fin-muted", "Open an existing record to inspect allocations, accounting and retained corrections. Each amount stays in its transaction currency." }
+                p { class: "fin-muted", "Search covers the loaded most-recent records only." }
+                div { class: "fin-form-row",
+                    div {
+                        label { class: "fin-label", r#for: "fin-payment-search", "Find payment records" }
+                        input {
+                            id: "fin-payment-search",
+                            class: "fin-input",
+                            r#type: "text",
+                            placeholder: "Payment number or party",
+                            value: "{rec_q_now}",
+                            oninput: move |event| rec_q_in.set(event.value()),
+                        }
+                    }
+                    div {
+                        label { class: "fin-label", r#for: "fin-payment-record-status", "Payment status" }
+                        select {
+                            id: "fin-payment-record-status",
+                            class: "fin-select",
+                            value: "{rec_status_now}",
+                            onchange: move |event| rec_status_in.set(event.value()),
+                            option { value: "", "All statuses" }
+                            option { value: "draft", "draft" }
+                            option { value: "approved", "approved" }
+                            option { value: "released", "released" }
+                            option { value: "settled", "settled" }
+                            option { value: "voided", "voided" }
+                        }
+                    }
+                }
+                button { class: "fin-btn", onclick: move |_| apply_records.call(()), "Find records" }
+                if records_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(error) = &records_error {
+                    {fail_block(error, retry_records)}
+                } else if let Some(error) = &list_error {
+                    {fail_block(error, retry_list)}
+                }
+                if let Some(note) = &records_denied {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                } else if let Some(note) = &denied {
+                    p { class: "fin-error", role: "alert", "{note}" }
+                }
+                if !records_waiting && records_error.is_none() && records_denied.is_none() && denied.is_none() && record_rows.is_empty() {
+                    if applied_filters.is_empty() && !has_prev_page {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No payments yet" }
+                            p { class: "fin-muted", "Controlled payments and receipts will appear here as soon as they arrive." }
+                        }
+                    } else {
+                        p { class: "fin-muted", "No payment records match this search among the loaded records." }
                     }
                 }
                 div { class: "fin-rows",
-                    for row in rows.clone() {
+                    for row in record_rows.clone() {
                         button {
                             key: "{row.id}",
                             class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
@@ -21168,6 +23241,22 @@ fn PaymentListBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element 
                                 span { class: "fin-row-sub", "{row.sub}" }
                             }
                             span { class: "fin-row-amount", "{row.amount}" }
+                        }
+                    }
+                }
+                if records_error.is_none() && records_denied.is_none() && !record_rows.is_empty() {
+                    div { class: "fin-form-row",
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: !has_prev_page,
+                            onclick: move |_| prev_records.call(()),
+                            "Previous"
+                        }
+                        button {
+                            class: "fin-btn fin-btn-ghost",
+                            disabled: records_next.is_none(),
+                            onclick: move |_| next_records.call(()),
+                            "Next"
                         }
                     }
                 }
@@ -33602,6 +35691,13 @@ fn EnginesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         div { class: "fin-root",
             style { "{CSS}" }
             {head("Calculations", &holding_slug)}
+            if let Some(found) = &workspace {
+                section { class: "fin-card", aria_label: "Prepare a calculation run",
+                    h2 { class: "fin-h2", "Prepare a calculation run" }
+                    CalcCreateSectionView { port: AppPort(port.clone()), workspace: found.clone(), done }
+                }
+            }
+            {EnginesAccrualsView(port.clone())}
             section { class: "fin-card", aria_label: "Calculation runs",
                 h2 { class: "fin-h2", "Calculation runs" }
                 if list_waiting {
@@ -33659,6 +35755,481 @@ fn EnginesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     }
                     if !detail_waiting && detail_error.is_none() && detail.is_none() {
                         {not_found("Calculation run not found")}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn EnginesAccrualsView(port: Arc<dyn FinancePort>) -> Element {
+    let first = port.clone();
+    let workspace_res = use_resource(move || {
+        let p = first.clone();
+        async move { p.get_accrual_workspace().await }
+    });
+    let mut picked = use_signal(|| None::<String>);
+    let got = workspace_res.read();
+    let (rows, data, error) = match view((*got).as_ref()) {
+        View::Ready(page) => (accrual_rows(page), Some(page.clone()), None),
+        View::Fail(err) => (Vec::new(), None, Some(err.clone())),
+        View::Wait => (Vec::new(), None, None),
+    };
+    let waiting = (*got).is_none();
+    let want = picked.read().clone();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = workspace_res;
+        r.restart();
+    });
+    rsx! {
+        section { class: "fin-card", aria_label: "Accrual schedules",
+            h2 { class: "fin-h2", "Recurring accrual schedules" }
+            p { class: "fin-muted", "Prepare recurring expense recognition once, require independent approval, then post each due period into the open ledger period. Every run keeps its source schedule and amount evidence." }
+            if waiting {
+                p { class: "fin-muted", "Loading…" }
+            }
+            if let Some(err) = &error {
+                {fail_block(err, retry)}
+            }
+            if let Some(page) = &data {
+                p { class: "fin-muted", "{accrual_summary(page)}" }
+            }
+            if !waiting && error.is_none() && rows.is_empty() {
+                div { class: "fin-empty",
+                    p { class: "fin-empty-title", "No recurring accrual schedules." }
+                    p { class: "fin-muted", "Recurring accruals will appear here as soon as a schedule is prepared." }
+                }
+            }
+            div { class: "fin-rows",
+                for row in rows.clone() {
+                    button {
+                        key: "{row.id}",
+                        class: if want.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                        aria_pressed: if want.as_ref() == Some(&row.id) { "true" } else { "false" },
+                        onclick: move |_| picked.set(Some(row.id.clone())),
+                        span {
+                            span { class: "fin-row-title", "{row.title}" }
+                            span { class: "fin-row-sub", "{row.sub}" }
+                        }
+                        span { class: "fin-row-amount", "{row.amount}" }
+                    }
+                }
+            }
+            if let Some(id) = &want {
+                match &data {
+                    Some(page) => {
+                        let found = page.schedules.iter().find(|item| &item.id == id);
+                        rsx! {
+                            match found {
+                                Some(item) => {
+                                    let runs = accrual_runs_for(page, &item.id);
+                                    rsx! {
+                                        h2 { class: "fin-h2", "{item.description}" }
+                                        div { {accrual_schedule_detail(item, page)} }
+                                        {AccrualDecisionView(port.clone(), item.clone(), page.clone(), done)}
+                                        {AccrualPrepareView(port.clone(), item.clone(), page.clone(), done)}
+                                        if runs.is_empty() {
+                                            p { class: "fin-muted", "No runs yet for this schedule." }
+                                        }
+                                        for run in runs {
+                                            div { key: "{run.id}", class: "fin-void",
+                                                p { class: "fin-void-title", "Accrual run {run.period_start} to {run.period_end}" }
+                                                div { {accrual_run_detail(run)} }
+                                                {AccrualPostView(port.clone(), run.clone(), page.clone(), done)}
+                                            }
+                                        }
+                                    }
+                                },
+                                None => not_found("Accrual schedule not found"),
+                            }
+                        }
+                    }
+                    None => rsx! {
+                        if error.is_none() && !waiting {
+                            {not_found("Accrual schedule not found")}
+                        }
+                    },
+                }
+            }
+            if let Some(page) = &data {
+                h2 { class: "fin-h2", "New accrual schedule" }
+                {AccrualCreateView(port.clone(), page.clone(), done)}
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedCalcCreate {
+    input: CalcCreateDraft,
+    key: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CalcCreateAttempt {
+    key: String,
+    input: CalcCreateDraft,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct CalcCreateReceipt {
+    created: CreatedCalc,
+    input: CalcCreateDraft,
+}
+
+fn held_calc_create_uncertain(
+    held: Option<&PreparedCalcCreate>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn uncertain_calc_create_line(held: &PreparedCalcCreate) -> String {
+    format!(
+        "Result unknown: this calculation run ({}) may already have been prepared. Try again resends exactly this run under the same reference, so it cannot prepare twice. Terms are locked until this resolves — check the calculation runs, or reload, to see whether it landed before changing anything.",
+        held.input.input.kind
+    )
+}
+
+#[component]
+fn CalcCreateSectionView(port: AppPort, workspace: EngineWorkspace, done: Callback<()>) -> Element {
+    CalcCreateView(port.0, workspace, done)
+}
+
+fn CalcCreateView(
+    port: Arc<dyn FinancePort>,
+    workspace: EngineWorkspace,
+    done: Callback<()>,
+) -> Element {
+    if can_create_calc(&workspace.access) {
+        CalcCreateForm(port, workspace, done)
+    } else {
+        match calc_create_write_note(&workspace.access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn CalcCreateForm(
+    port: Arc<dyn FinancePort>,
+    workspace: EngineWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let periods = workspace.periods.clone();
+    let labels = workspace.labels.clone();
+    let access = workspace.access.clone();
+    let mut kind_in = use_signal(|| "cash_flow".to_owned());
+    let mut currency_in = use_signal(|| "THB".to_owned());
+    let mut scale_in = use_signal(|| "2".to_owned());
+    let mut period_in = use_signal(String::new);
+    let mut values_in = use_signal(std::collections::BTreeMap::<String, String>::new);
+    let mut prepared = use_signal(|| None::<PreparedCalcCreate>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<CalcCreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<CalcCreateReceipt>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_calc_run(&a.input.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(created) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(CalcCreateReceipt {
+                    created,
+                    input: current.input.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(done_receipt) => Some(p.get_calc_detail(&done_receipt.created.id).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let access_prepare = access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_calc_create_uncertain(held.as_ref(), failed_now.as_ref()) {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_calc_create_line(held_item)));
+            }
+            return;
+        }
+        let scale_now: i64 = scale_in.read().trim().parse().unwrap_or(-1);
+        match build_calc_create(
+            &access_prepare,
+            &kind_in.read().clone(),
+            &currency_in.read().clone(),
+            scale_now,
+            &period_in.read().clone(),
+            &values_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| calc_create_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedCalcCreate { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(CalcCreateAttempt {
+            key: current.key.clone(),
+            input: current.input.clone(),
+        }));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let kind_now = kind_in.read().clone();
+    let currency_now = currency_in.read().clone();
+    let scale_now = scale_in.read().clone();
+    let period_now = period_in.read().clone();
+    let values_now = values_in.read().clone();
+    let fields_now = calc_create_fields(&kind_now).unwrap_or_default();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_calc_create_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-muted", "The deterministic engine stores a source hash before another person reviews the result. Preparing needs finance.write — the server re-checks the inputs. A different person reviews and approves it afterwards." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This calculation run was prepared below. Reopen it in the list to review its result." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "fin-calc-kind", "Type" }
+                select { id: "fin-calc-kind", class: "fin-select", value: "{kind_now}", disabled: busy || locked,
+                    onchange: move |event| {
+                        kind_in.set(event.value());
+                        values_in.set(std::collections::BTreeMap::new());
+                        reset_prepared.call(());
+                    },
+                    for (value, label) in CALC_CREATE_KINDS {
+                        option { key: "{value}", value: "{value}", "{label}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-calc-period", "Period" }
+                select { id: "fin-calc-period", class: "fin-select", value: "{period_now}", disabled: busy || locked,
+                    onchange: move |event| { period_in.set(event.value()); reset_prepared.call(()); },
+                    option { value: "", "No period" }
+                    for period in periods.clone() {
+                        option { key: "{period.id}", value: "{period.id}", "{period.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-calc-currency", "Currency" }
+                input { id: "fin-calc-currency", class: "fin-input", value: "{currency_now}", maxlength: "3", disabled: busy || locked,
+                    oninput: move |event| { currency_in.set(event.value()); reset_prepared.call(()); } }
+                label { class: "fin-label", r#for: "fin-calc-scale", "Decimals" }
+                select { id: "fin-calc-scale", class: "fin-select", value: "{scale_now}", disabled: busy || locked,
+                    onchange: move |event| { scale_in.set(event.value()); reset_prepared.call(()); },
+                    for scale in CALC_CREATE_SCALES {
+                        option { key: "{scale}", value: "{scale}", "{scale}" }
+                    }
+                }
+                for (key, label, default) in fields_now.clone() {
+                    label { class: "fin-label", r#for: "fin-calc-{key}", "{label}" }
+                    input { id: "fin-calc-{key}", class: "fin-input",
+                        value: "{values_now.get(key).cloned().unwrap_or_else(|| default.to_owned())}",
+                        disabled: busy || locked,
+                        oninput: move |event| {
+                            let mut next = values_in.read().clone();
+                            next.insert(key.to_owned(), event.value());
+                            values_in.set(next);
+                            reset_prepared.call(());
+                        } }
+                }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare calculation" }
+                    }
+                }
+                if busy {
+                    p { class: "fin-muted", role: "status", aria_live: "polite", "Sending calculation run…" }
+                }
+                if let Some(current) = &prepared_now {
+                    div { class: "fin-void",
+                        p { class: "fin-void-title", "Prepared calculation run" }
+                        dl { class: "fin-fields",
+                            div { class: "fin-field", dt { "Type" } dd { "{calc_kind_label(&labels, &current.input.input.kind)}" } }
+                            div { class: "fin-field", dt { "Currency" } dd { "{current.input.input.currency}" } }
+                            div { class: "fin-field", dt { "Decimals" } dd { "{current.input.input.currency_scale}" } }
+                            div { class: "fin-field", dt { "Period" } dd { "{current.input.input.period_id.clone().unwrap_or_else(|| \"No period\".to_owned())}" } }
+                            div { class: "fin-field", dt { "Policy version" } dd { "{current.input.input.policy_version}" } }
+                            div { class: "fin-field", dt { "Input" } dd { "{current.input.input.input_json}" } }
+                        }
+                        p { class: "fin-muted", "Preparing uses the secure reference held for this run. Editing any field discards it — prepare again to mint a new reference." }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()),
+                                if busy { "Calculating…" } else { "Calculate and save draft" } }
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh calculations" }
+                        }
+                        if let Some((failed_key, error)) = &failed_now {
+                            if *failed_key == current.key {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    if uncertain {
+                                        p { class: "fin-muted", "{uncertain_calc_create_line(current)}" }
+                                    } else {
+                                        p { class: "fin-muted", "The server rejected this run, so none was prepared. Try again resends exactly this run under the same reference; editing any field discards it." }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh calculations" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(current_receipt) = &receipt_now {
+                div { class: "fin-void",
+                    p { class: "fin-void-title", "Calculation run prepared" }
+                    p { class: "fin-balance-ok", role: "status", "{calc_create_notice(&current_receipt.created, &current_receipt.input, &labels)}" }
+                    dl { class: "fin-fields",
+                        div { class: "fin-field", dt { "Status" } dd { "{current_receipt.created.status}" } }
+                        div { class: "fin-field", dt { "Version" } dd { "{current_receipt.created.version}" } }
+                        div { class: "fin-field", dt { "Source hash" } dd { "{current_receipt.created.source_hash}" } }
+                    }
+                    match (*receipt_got).as_ref() {
+                        None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the calculation run…" } },
+                        Some(None) => rsx! {},
+                        Some(Some(Err(error))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The run was confirmed, but it could not be re-read ({error_line(error)}). Reopen the calculations list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(None))) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "The run was confirmed, but it could not be found on re-read. Reopen the calculations list before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                        Some(Some(Ok(Some(found)))) => match confirm_calc_create(&current_receipt.created, &current_receipt.input, found) {
+                            Ok(()) => rsx! {
+                                p { class: "fin-balance-ok", role: "status", "Verified — the prepared run carries these terms." }
+                            },
+                            Err(message) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "{message} Reopen the calculations list before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                        },
                     }
                 }
             }
@@ -45586,6 +48157,776 @@ fn TaxFilingForm(
     }
 }
 
+use crate::port::{
+    BudgetCsvImportInput, DecidedPlanEdition, DecidedStatementEdition, FinancialReportDefinitionInput,
+    ForecastEditionInput, ForecastLineInput, PlanEdition, PlanningAccount, PlanningWorkspace,
+    PreparedPlanEdition, PreparedStatementEdition, ReportCashFlowClassInput, ReportCashFlowInput,
+    ReportDefinitionRowInput, ReportSnapshotResult, SnapshotValueRow, STATEMENT_NOTE_TITLES,
+    StatementEditionNotes,
+    StatementEditionPrepareInput, StatementEditionWorkspace, StatementPresentationInput,
+    budget_csv_import_key, financial_report_definition_key,
+    forecast_edition_key, plan_action, plan_decision_key, plan_family, statement_action,
+    statement_decision_key, statement_edition_prepare_key, statement_presentation_lines,
+    report_snapshot_key, validate_budget_csv_import, validate_financial_report_definition,
+    validate_forecast_edition, validate_plan_decision, validate_report_snapshot_range,
+    validate_statement_edition_prepare,
+};
+
+pub fn statement_write_note(access: &Access) -> Option<String> {
+    if access.can_write() {
+        None
+    } else {
+        Some(
+            "Your role can view statement editions but cannot prepare one. Preparing needs the finance.write permission."
+                .to_owned(),
+        )
+    }
+}
+
+pub fn statement_decide_basis(
+    package: &StatementPackage,
+    workspace: &StatementEditionWorkspace,
+    action: &str,
+) -> Option<i64> {
+    let action = statement_action(action)?;
+    if package.status != "draft" {
+        return None;
+    }
+    let current = workspace.current_user_id.as_deref();
+    if !matches!(current, Some(user) if !user.trim().is_empty()) {
+        return None;
+    }
+    let permitted = match action {
+        "issue" | "reject" => {
+            workspace.access.approve && accrual_different_user(current, &package.prepared_by)
+        }
+        _ => {
+            workspace.access.write
+                && (accrual_same_user(current, &package.prepared_by) || workspace.access.approve)
+        }
+    };
+    if !permitted {
+        return None;
+    }
+    accrual_version(package.version)
+}
+
+pub fn can_decide_statement(
+    package: &StatementPackage,
+    workspace: &StatementEditionWorkspace,
+    action: &str,
+) -> bool {
+    statement_decide_basis(package, workspace, action).is_some()
+}
+
+pub fn statement_decide_note(
+    package: &StatementPackage,
+    workspace: &StatementEditionWorkspace,
+    action: &str,
+) -> Option<String> {
+    if can_decide_statement(package, workspace, action) {
+        return None;
+    }
+    let label = statement_action(action).unwrap_or("issue");
+    if package.status == "issued" {
+        return Some("This statement edition is already issued.".to_owned());
+    }
+    if package.status == "rejected" {
+        return Some("This statement edition was rejected and is closed.".to_owned());
+    }
+    if package.status == "cancelled" {
+        return Some("This statement edition was cancelled and is closed.".to_owned());
+    }
+    if package.status != "draft" {
+        return Some("Only a draft statement edition can be decided here.".to_owned());
+    }
+    let current = workspace.current_user_id.as_deref();
+    if !matches!(current, Some(user) if !user.trim().is_empty()) {
+        return Some(
+            "Your session has no signed-in user, so this statement edition cannot be decided here. Sign in, refresh the editions, then decide it again."
+                .to_owned(),
+        );
+    }
+    if label != "cancel" && accrual_same_user(current, &package.prepared_by) {
+        return Some(
+            "Only a reviewer other than the preparer can issue or reject this statement edition. The server refuses self-approval."
+                .to_owned(),
+        );
+    }
+    if label == "cancel"
+        && !accrual_same_user(current, &package.prepared_by)
+        && !workspace.access.approve
+    {
+        return Some(
+            "Your role can view this statement edition but cannot cancel it. Cancelling another preparer's edition needs the finance.write and finance.approve permissions."
+                .to_owned(),
+        );
+    }
+    if label != "cancel" && !workspace.access.approve {
+        return Some(
+            "Your role can view this statement edition but cannot decide it. Issuing or rejecting needs the finance.approve permission."
+                .to_owned(),
+        );
+    }
+    if label == "cancel" && !workspace.access.write {
+        return Some(
+            "Your role can view this statement edition but cannot cancel it. Cancelling needs the finance.write permission."
+                .to_owned(),
+        );
+    }
+    Some(
+        "Only a draft statement edition with a recorded version can be decided here. Refresh the editions, then decide it again."
+            .to_owned(),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementDecisionDraft {
+    pub package_id: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+    pub edition: i64,
+}
+
+pub fn build_statement_decision(
+    package: &StatementPackage,
+    workspace: &StatementEditionWorkspace,
+    action: &str,
+    reason: &str,
+) -> Result<StatementDecisionDraft, String> {
+    let action = statement_action(action)
+        .ok_or_else(|| "Refresh the statement edition, then decide it again.".to_owned())?;
+    if !can_decide_statement(package, workspace, action) {
+        return Err(statement_decide_note(package, workspace, action)
+            .unwrap_or_else(|| "Refresh the statement edition, then decide it again.".to_owned()));
+    }
+    let version = statement_decide_basis(package, workspace, action)
+        .ok_or_else(|| "Refresh the statement edition, then decide it again.".to_owned())?;
+    validate_year_closing_decision(version, reason)?;
+    Ok(StatementDecisionDraft {
+        package_id: package.id.clone(),
+        expected_version: version,
+        action: action.to_owned(),
+        reason: reason.trim().to_owned(),
+        edition: package.edition,
+    })
+}
+
+pub fn statement_decision_notice(
+    decided: &DecidedStatementEdition,
+    draft: &StatementDecisionDraft,
+) -> String {
+    format!(
+        "Statement edition {} decision {} — server confirms status {} (version {}).",
+        draft.edition, draft.action, decided.status, decided.version
+    )
+}
+
+pub fn confirm_statement_decision(
+    decided: &DecidedStatementEdition,
+    draft: &StatementDecisionDraft,
+    found: &StatementEditionWorkspace,
+) -> Result<(), String> {
+    if decided.id != draft.package_id {
+        return Err(
+            "Confirmation mismatch: the confirmed decision is for a different statement edition."
+                .into(),
+        );
+    }
+    let Some(item) = found
+        .packages
+        .iter()
+        .find(|item| item.id == draft.package_id)
+    else {
+        return Err("Confirmation mismatch: the statement edition was not found on re-read.".into());
+    };
+    if item.status != decided.status
+        || item.version != decided.version
+        || item.edition != decided.edition
+        || item.edition != draft.edition
+    {
+        return Err("Confirmation mismatch: the statement edition differs.".into());
+    }
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementPrepareDraft {
+    pub input: StatementEditionPrepareInput,
+}
+
+pub fn build_statement_prepare(
+    workspace: &StatementEditionWorkspace,
+    chart_id: &str,
+    start_date: &str,
+    end_date: &str,
+    comparative_start_date: &str,
+    comparative_end_date: &str,
+    previous_package_id: Option<&str>,
+    presentation: &[(String, String)],
+    notes: &StatementEditionNotes,
+    reason: &str,
+) -> Result<StatementPrepareDraft, String> {
+    if let Some(note) = statement_write_note(&workspace.access) {
+        return Err(note);
+    }
+    if chart_id.trim().is_empty() {
+        return Err("Choose the chart.".into());
+    }
+    let previous = previous_package_id.map(str::trim).filter(|v| !v.is_empty());
+    if let Some(previous_id) = previous {
+        if !workspace
+            .packages
+            .iter()
+            .any(|pkg| pkg.id == previous_id && pkg.status == "issued")
+        {
+            return Err("Choose an earlier issued edition from this chart.".into());
+        }
+    }
+    let mut rows: Vec<StatementPresentationInput> = Vec::new();
+    for (account_id, line) in presentation {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let account = match workspace
+            .accounts
+            .iter()
+            .find(|item| item.id == account_id.trim())
+        {
+            Some(account) => account,
+            None => {
+                return Err("Choose presentation lines from this chart's accounts.".into());
+            }
+        };
+        if !statement_presentation_lines(&account.category)
+            .iter()
+            .any(|(code, _)| *code == line)
+        {
+            return Err(format!(
+                "Choose a presentation line that matches the {} category of {} · {}.",
+                account.category, account.code, account.name
+            ));
+        }
+        rows.push(StatementPresentationInput {
+            account_id: account.id.clone(),
+            line: line.to_owned(),
+        });
+    }
+    let input = StatementEditionPrepareInput {
+        chart_id: chart_id.trim().to_owned(),
+        start_date: start_date.trim().to_owned(),
+        end_date: end_date.trim().to_owned(),
+        comparative_start_date: comparative_start_date.trim().to_owned(),
+        comparative_end_date: comparative_end_date.trim().to_owned(),
+        previous_package_id: previous.map(str::to_owned),
+        presentation: rows,
+        notes: notes.clone(),
+        reason: reason.trim().to_owned(),
+    };
+    validate_statement_edition_prepare(&input)?;
+    Ok(StatementPrepareDraft { input })
+}
+
+pub fn statement_prepare_notice(
+    prepared: &PreparedStatementEdition,
+    draft: &StatementPrepareDraft,
+) -> String {
+    format!(
+        "Statement edition {} ({} to {}) prepared — server confirms status {} (version {}).",
+        prepared.edition, draft.input.start_date, draft.input.end_date, prepared.status,
+        prepared.version
+    )
+}
+
+pub fn confirm_statement_prepare(
+    prepared: &PreparedStatementEdition,
+    draft: &StatementPrepareDraft,
+    found: &StatementEditionWorkspace,
+) -> Result<(), String> {
+    let Some(item) = found.packages.iter().find(|item| item.id == prepared.id) else {
+        return Err("Confirmation mismatch: the statement edition was not found on re-read.".into());
+    };
+    if item.status != prepared.status
+        || item.version != prepared.version
+        || item.edition != prepared.edition
+        || item.start_date != draft.input.start_date
+        || item.end_date != draft.input.end_date
+        || item.comparative_start_date != draft.input.comparative_start_date
+        || item.comparative_end_date != draft.input.comparative_end_date
+        || item.previous_package_id != draft.input.previous_package_id
+    {
+        return Err("Confirmation mismatch: the statement edition differs.".into());
+    }
+    Ok(())
+}
+
+pub fn plan_family_of_kind(kind: &str) -> Option<&'static str> {
+    match kind.trim() {
+        "budget" => Some("budget-revisions"),
+        "forecast" => Some("forecasts"),
+        "report" => Some("report-definitions"),
+        _ => None,
+    }
+}
+
+pub fn plan_write_note(workspace: &PlanningWorkspace, planning_enabled: bool) -> Option<String> {
+    if !planning_enabled {
+        return Some(
+            "Planning is not enabled for this Company, so budgets, forecasts and report definitions cannot be prepared here."
+                .to_owned(),
+        );
+    }
+    if !workspace.access.can_write() {
+        return Some(
+            "Your role can view plans but cannot prepare one. Preparing needs the finance.write permission."
+                .to_owned(),
+        );
+    }
+    None
+}
+
+pub fn plan_amendment_parents<'a>(
+    workspace: &'a PlanningWorkspace,
+    kind: &str,
+) -> Vec<&'a PlanEdition> {
+    workspace
+        .editions
+        .iter()
+        .filter(|edition| {
+            edition.kind == kind
+                && edition.status == "approved"
+                && !workspace
+                    .editions
+                    .iter()
+                    .any(|child| child.parent_id.as_deref() == Some(edition.id.as_str()) && child.status != "rejected")
+        })
+        .collect()
+}
+
+fn plan_parent_of<'a>(
+    workspace: &'a PlanningWorkspace,
+    kind: &str,
+    parent_id: Option<&str>,
+) -> Result<(Option<String>, Option<i64>), String> {
+    let Some(parent_id) = parent_id.map(str::trim).filter(|v| !v.is_empty()) else {
+        return Ok((None, None));
+    };
+    let Some(parent) = plan_amendment_parents(workspace, kind)
+        .into_iter()
+        .find(|edition| edition.id == parent_id)
+    else {
+        return Err("Choose an approved edition that has no live amendment yet.".into());
+    };
+    Ok((Some(parent.id.clone()), Some(parent.version)))
+}
+
+pub fn build_budget_csv(
+    workspace: &PlanningWorkspace,
+    chart_id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+    year: i64,
+    csv: &str,
+) -> Result<BudgetCsvImportInput, String> {
+    if chart_id.trim().is_empty() {
+        return Err("Choose the chart.".into());
+    }
+    let (parent_id, expected_version) = plan_parent_of(workspace, "budget", parent_id)?;
+    let input = BudgetCsvImportInput {
+        chart_id: chart_id.trim().to_owned(),
+        name: name.trim().to_owned(),
+        parent_id,
+        expected_version,
+        year,
+        csv: csv.to_owned(),
+    };
+    validate_budget_csv_import(&input)?;
+    Ok(input)
+}
+
+pub fn csv_table(text: &str) -> Result<Vec<Vec<String>>, String> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<&str>>();
+    if lines.is_empty() {
+        return Err("Add at least one CSV row.".into());
+    }
+    let header: Vec<String> = lines
+        .remove(0)
+        .split(',')
+        .map(|cell| cell.trim().to_ascii_lowercase())
+        .collect();
+    if header.iter().any(|cell| cell.is_empty()) {
+        return Err("Check the CSV header row.".into());
+    }
+    let mut rows = Vec::with_capacity(lines.len());
+    for line in lines {
+        let cells: Vec<String> = line.split(',').map(|cell| cell.trim().to_owned()).collect();
+        if cells.len() != header.len() {
+            return Err("Check the CSV rows — every row needs the same columns as the header.".into());
+        }
+        rows.push(cells);
+    }
+    if rows.is_empty() {
+        return Err("Add at least one CSV row.".into());
+    }
+    let mut out = vec![header];
+    out.extend(rows);
+    Ok(out)
+}
+
+pub fn forecast_lines_from_csv(
+    accounts: &[PlanningAccount],
+    csv: &str,
+) -> Result<Vec<ForecastLineInput>, String> {
+    let flat = csv_table(csv)?;
+    let header = &flat[0];
+    let column = |name: &str| header.iter().position(|cell| cell == name);
+    let Some(account_col) = column("account") else {
+        return Err("Forecast CSV needs an account column.".into());
+    };
+    let Some(amount_col) = column("amount") else {
+        return Err("Forecast CSV needs an amount column.".into());
+    };
+    let number = |row: &[String], name: &str, fallback: i64| -> Result<i64, String> {
+        match column(name) {
+            Some(index) => row[index]
+                .parse::<i64>()
+                .map_err(|_| format!("Check the forecast CSV {name} values.")),
+            None => Ok(fallback),
+        }
+    };
+    let mut lines = Vec::new();
+    for row in &flat[1..] {
+        let code = &row[account_col];
+        let Some(account) = accounts.iter().find(|item| item.code == *code) else {
+            return Err(format!("Forecast CSV account {code} is not in this chart."));
+        };
+        if row[amount_col].is_empty() {
+            return Err("Check the forecast CSV amounts.".into());
+        }
+        lines.push(ForecastLineInput {
+            account_id: account.id.clone(),
+            monthly_amount: row[amount_col].clone(),
+            monthly_growth_bps: number(row, "growth_bps", 0)?,
+            good_bps: number(row, "good_bps", 1000)?,
+            bad_bps: number(row, "bad_bps", -1000)?,
+        });
+    }
+    Ok(lines)
+}
+
+pub fn build_forecast(
+    workspace: &PlanningWorkspace,
+    chart_id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+    start_month: &str,
+    assumptions: &str,
+    csv: &str,
+) -> Result<ForecastEditionInput, String> {
+    if chart_id.trim().is_empty() {
+        return Err("Choose the chart.".into());
+    }
+    let (parent_id, expected_version) = plan_parent_of(workspace, "forecast", parent_id)?;
+    let input = ForecastEditionInput {
+        chart_id: chart_id.trim().to_owned(),
+        name: name.trim().to_owned(),
+        parent_id,
+        expected_version,
+        start_month: start_month.trim().to_owned(),
+        assumptions: assumptions.trim().to_owned(),
+        lines: forecast_lines_from_csv(&workspace.accounts, csv)?,
+    };
+    validate_forecast_edition(&input)?;
+    Ok(input)
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReportRowDraft {
+    pub key: String,
+    pub label: String,
+    pub kind: String,
+    pub accounts: String,
+    pub references: String,
+    pub basis: String,
+    pub sign: String,
+}
+
+pub fn build_report_definition(
+    workspace: &PlanningWorkspace,
+    chart_id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+    drafts: &[ReportRowDraft],
+    bank_codes: &str,
+    flow_csv: &str,
+) -> Result<FinancialReportDefinitionInput, String> {
+    if chart_id.trim().is_empty() {
+        return Err("Choose the chart.".into());
+    }
+    let (parent_id, expected_version) = plan_parent_of(workspace, "report", parent_id)?;
+    let account_id = |code: &str| -> Result<String, String> {
+        workspace
+            .accounts
+            .iter()
+            .find(|item| item.code == code.trim())
+            .map(|item| item.id.clone())
+            .ok_or_else(|| format!("Account code {} is not in this chart.", code.trim()))
+    };
+    let mut rows = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        let kind = draft.kind.trim();
+        let (account_ids, references) = if kind == "accounts" {
+            let ids = draft
+                .accounts
+                .split(',')
+                .map(|code| account_id(code))
+                .collect::<Result<Vec<String>, String>>()?;
+            (ids, Vec::new())
+        } else {
+            (
+                Vec::new(),
+                draft
+                    .references
+                    .split(',')
+                    .map(|key| key.trim().to_owned())
+                    .filter(|key| !key.is_empty())
+                    .collect(),
+            )
+        };
+        rows.push(ReportDefinitionRowInput {
+            key: draft.key.trim().to_owned(),
+            label: draft.label.trim().to_owned(),
+            kind: kind.to_owned(),
+            account_ids,
+            references,
+            sign: if draft.sign.trim().is_empty() {
+                "debit".to_owned()
+            } else {
+                draft.sign.trim().to_owned()
+            },
+            basis: if draft.basis.trim().is_empty() {
+                "period".to_owned()
+            } else {
+                draft.basis.trim().to_owned()
+            },
+        });
+    }
+    let cash_flow = if bank_codes.trim().is_empty() {
+        None
+    } else {
+        let bank_account_ids = bank_codes
+            .split(',')
+            .map(|code| account_id(code))
+            .collect::<Result<Vec<String>, String>>()?;
+        let flat = csv_table(flow_csv)?;
+        let header = &flat[0];
+        let account_col = header.iter().position(|cell| cell == "account");
+        let kind_col = header.iter().position(|cell| cell == "kind");
+        let (Some(account_col), Some(kind_col)) = (account_col, kind_col) else {
+            return Err("Cash-flow CSV needs account and kind columns.".into());
+        };
+        let mut classifications = Vec::new();
+        for row in &flat[1..] {
+            classifications.push(ReportCashFlowClassInput {
+                account_id: account_id(&row[account_col])?,
+                kind: row[kind_col].clone(),
+            });
+        }
+        Some(ReportCashFlowInput {
+            bank_account_ids,
+            classifications,
+        })
+    };
+    let input = FinancialReportDefinitionInput {
+        chart_id: chart_id.trim().to_owned(),
+        name: name.trim().to_owned(),
+        parent_id,
+        expected_version,
+        rows,
+        cash_flow,
+    };
+    validate_financial_report_definition(&input)?;
+    Ok(input)
+}
+
+pub fn plan_decide_basis(
+    edition: &PlanEdition,
+    workspace: &PlanningWorkspace,
+    action: &str,
+) -> Option<i64> {
+    plan_action(action)?;
+    if edition.status != "draft" {
+        return None;
+    }
+    let current = workspace.current_user_id.as_deref();
+    if !workspace.access.approve || !accrual_different_user(current, &edition.prepared_by) {
+        return None;
+    }
+    accrual_version(edition.version)
+}
+
+pub fn can_decide_plan(edition: &PlanEdition, workspace: &PlanningWorkspace, action: &str) -> bool {
+    plan_decide_basis(edition, workspace, action).is_some()
+}
+
+pub fn plan_decide_note(
+    edition: &PlanEdition,
+    workspace: &PlanningWorkspace,
+    action: &str,
+) -> Option<String> {
+    if can_decide_plan(edition, workspace, action) {
+        return None;
+    }
+    plan_action(action)?;
+    if edition.status == "approved" {
+        return Some("This plan edition is already approved.".to_owned());
+    }
+    if edition.status == "rejected" {
+        return Some("This plan edition was rejected and is closed.".to_owned());
+    }
+    if edition.status != "draft" {
+        return Some("Only a draft plan edition can be decided here.".to_owned());
+    }
+    let current = workspace.current_user_id.as_deref();
+    if accrual_same_user(current, &edition.prepared_by) {
+        return Some(
+            "Only a reviewer other than the preparer can approve or reject this plan edition. The server refuses self-approval."
+                .to_owned(),
+        );
+    }
+    if !workspace.access.approve {
+        return Some(
+            "Your role can view this plan edition but cannot decide it. Approving or rejecting needs the finance.approve permission."
+                .to_owned(),
+        );
+    }
+    Some(
+        "Only a draft plan edition with a recorded version can be decided here. Refresh the plans, then decide it again."
+            .to_owned(),
+    )
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanDecisionDraft {
+    pub family: String,
+    pub edition_id: String,
+    pub expected_version: i64,
+    pub action: String,
+    pub reason: String,
+}
+
+pub fn build_plan_decision(
+    edition: &PlanEdition,
+    workspace: &PlanningWorkspace,
+    action: &str,
+    reason: &str,
+) -> Result<PlanDecisionDraft, String> {
+    let action = plan_action(action)
+        .ok_or_else(|| "Refresh the plan edition, then decide it again.".to_owned())?;
+    let family = plan_family_of_kind(&edition.kind)
+        .ok_or_else(|| "Refresh the plan edition, then decide it again.".to_owned())?;
+    if !can_decide_plan(edition, workspace, action) {
+        return Err(plan_decide_note(edition, workspace, action)
+            .unwrap_or_else(|| "Refresh the plan edition, then decide it again.".to_owned()));
+    }
+    let version = plan_decide_basis(edition, workspace, action)
+        .ok_or_else(|| "Refresh the plan edition, then decide it again.".to_owned())?;
+    validate_plan_decision(version, reason)?;
+    Ok(PlanDecisionDraft {
+        family: family.to_owned(),
+        edition_id: edition.id.clone(),
+        expected_version: version,
+        action: action.to_owned(),
+        reason: reason.trim().to_owned(),
+    })
+}
+
+pub fn plan_decision_notice(decided: &DecidedPlanEdition, draft: &PlanDecisionDraft) -> String {
+    format!(
+        "Plan edition decision {} — server confirms status {} (version {}).",
+        draft.action, decided.status, decided.version
+    )
+}
+
+pub fn confirm_plan_decision(
+    decided: &DecidedPlanEdition,
+    draft: &PlanDecisionDraft,
+    found: &PlanningWorkspace,
+) -> Result<(), String> {
+    if decided.id != draft.edition_id {
+        return Err("Confirmation mismatch: the confirmed decision is for a different plan edition.".into());
+    }
+    let Some(item) = found.editions.iter().find(|item| item.id == draft.edition_id) else {
+        return Err("Confirmation mismatch: the plan edition was not found on re-read.".into());
+    };
+    if item.status != decided.status || item.version != decided.version {
+        return Err("Confirmation mismatch: the plan edition differs.".into());
+    }
+    Ok(())
+}
+
+pub fn plan_edition_row(edition: &PlanEdition) -> Row {
+    Row {
+        id: edition.id.clone(),
+        title: format!("{} · {}", edition.name, edition.kind),
+        sub: join_bits(&[
+            &format!("edition {}", edition.edition),
+            &format!("{} · v{}", edition.status, edition.version),
+            &format!("prepared by {}", edition.prepared_by),
+        ]),
+        amount: String::new(),
+    }
+}
+
+pub fn plan_edition_rows(editions: &[PlanEdition]) -> Vec<Row> {
+    editions.iter().map(plan_edition_row).collect()
+}
+
+pub fn snapshot_row_amount(row: &SnapshotValueRow) -> String {
+    if let Some(value) = &row.value {
+        return value.clone();
+    }
+    row.minor
+        .map(|value| value.to_string())
+        .unwrap_or_else(|| "-".to_owned())
+}
+
+pub fn plan_prepare_notice(prepared: &PreparedPlanEdition) -> String {
+    format!(
+        "Plan edition prepared — server confirms status {} (version {}), edition {}.",
+        prepared.status, prepared.version, prepared.edition
+    )
+}
+
+pub fn confirm_plan_prepare(
+    prepared: &PreparedPlanEdition,
+    found: &PlanningWorkspace,
+) -> Result<(), String> {
+    let Some(item) = found.editions.iter().find(|item| item.id == prepared.id) else {
+        return Err("Confirmation mismatch: the plan edition was not found on re-read.".into());
+    };
+    if item.status != prepared.status
+        || item.version != prepared.version
+        || item.edition != prepared.edition
+    {
+        return Err("Confirmation mismatch: the plan edition differs.".into());
+    }
+    Ok(())
+}
+
+pub fn reports_write_section_visible(error: Option<&FinanceError>) -> bool {
+    !matches!(
+        error,
+        Some(FinanceError::Forbidden(_)) | Some(FinanceError::Unauthorized)
+    )
+}
+
 #[allow(non_snake_case)]
 pub fn Reports(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
@@ -45649,11 +48990,88 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             }
         }
     });
+    let fourth = port.clone();
+    let stmt_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            let chart_id = if chart.is_empty() {
+                let charts = p.list_charts().await?;
+                charts.first().map(|first| first.id.clone()).unwrap_or_default()
+            } else {
+                chart
+            };
+            if chart_id.is_empty() {
+                Ok::<Option<StatementEditionWorkspace>, FinanceError>(None)
+            } else {
+                p.get_statement_edition_workspace(&chart_id).await.map(Some)
+            }
+        }
+    });
+    let fifth = port.clone();
+    let year_res = use_resource(move || {
+        let p = fifth.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            let chart_id = if chart.is_empty() {
+                let charts = p.list_charts().await?;
+                charts.first().map(|first| first.id.clone()).unwrap_or_default()
+            } else {
+                chart
+            };
+            if chart_id.is_empty() {
+                Ok::<Option<YearClosingWorkspace>, FinanceError>(None)
+            } else {
+                p.get_year_closing_workspace(&chart_id).await.map(Some)
+            }
+        }
+    });
+    let sixth = port.clone();
+    let plan_res = use_resource(move || {
+        let p = sixth.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            let chart_id = if chart.is_empty() {
+                let charts = p.list_charts().await?;
+                charts.first().map(|first| first.id.clone()).unwrap_or_default()
+            } else {
+                chart
+            };
+            if chart_id.is_empty() {
+                Ok::<Option<PlanningWorkspace>, FinanceError>(None)
+            } else {
+                p.get_planning_workspace(&chart_id).await.map(Some)
+            }
+        }
+    });
+    let seventh = port.clone();
+    let tools_res = use_resource(move || {
+        let p = seventh.clone();
+        async move { p.get_planning_enabled().await }
+    });
+    let eighth = port.clone();
+    let periods_res = use_resource(move || {
+        let p = eighth.clone();
+        async move { p.list_periods().await }
+    });
+    let mut stmt_picked = use_signal(|| None::<String>);
+    let mut closing_picked = use_signal(|| None::<String>);
+    let mut plan_picked = use_signal(|| None::<String>);
     let apply_cb = Callback::new(move |_: ()| {
         let mut r = report_res;
         r.restart();
         let mut p = packages_res;
         p.restart();
+        let mut s = stmt_res;
+        s.restart();
+        let mut y = year_res;
+        y.restart();
+        let mut pl = plan_res;
+        pl.restart();
+        let mut t = tools_res;
+        t.restart();
+        let mut pe = periods_res;
+        pe.restart();
     });
     let retry_charts = Callback::new(move |_: ()| {
         let mut r = charts_res;
@@ -45665,6 +49083,38 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     });
     let retry_packages = Callback::new(move |_: ()| {
         let mut r = packages_res;
+        r.restart();
+    });
+    let retry_stmt = Callback::new(move |_: ()| {
+        let mut r = stmt_res;
+        r.restart();
+        let mut p = packages_res;
+        p.restart();
+    });
+    let retry_year = Callback::new(move |_: ()| {
+        let mut r = year_res;
+        r.restart();
+        let mut p = periods_res;
+        p.restart();
+    });
+    let retry_plan = Callback::new(move |_: ()| {
+        let mut r = plan_res;
+        r.restart();
+        let mut t = tools_res;
+        t.restart();
+    });
+    let done_stmt = Callback::new(move |_: ()| {
+        let mut r = stmt_res;
+        r.restart();
+        let mut p = packages_res;
+        p.restart();
+    });
+    let done_year = Callback::new(move |_: ()| {
+        let mut r = year_res;
+        r.restart();
+    });
+    let done_plan = Callback::new(move |_: ()| {
+        let mut r = plan_res;
         r.restart();
     });
     let got_charts = charts_res.read();
@@ -45687,10 +49137,55 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         View::Wait => (Vec::new(), None),
     };
     let packages_waiting = (*got_packages).is_none();
+    let got_stmt = stmt_res.read();
+    let (stmt_workspace, stmt_error) = match view((*got_stmt).as_ref()) {
+        View::Ready(page) => (page.clone(), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let stmt_waiting = (*got_stmt).is_none();
+    let got_year = year_res.read();
+    let (year_workspace, year_error) = match view((*got_year).as_ref()) {
+        View::Ready(page) => (page.clone(), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let year_waiting = (*got_year).is_none();
+    let got_plan = plan_res.read();
+    let (plan_workspace, plan_error) = match view((*got_plan).as_ref()) {
+        View::Ready(page) => (page.clone(), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let plan_waiting = (*got_plan).is_none();
+    let got_tools = tools_res.read();
+    let planning_enabled = matches!((*got_tools).as_ref(), Some(Ok(true)));
+    let got_periods = periods_res.read();
+    let periods_now = match view((*got_periods).as_ref()) {
+        View::Ready(list) => list.clone(),
+        View::Fail(_) | View::Wait => Vec::new(),
+    };
     let chart_now = chart_sel.read().clone();
     let period_now = period_in.read().clone();
     let start_now = start_in.read().clone();
     let end_now = end_in.read().clone();
+    let chart_id_now = if !chart_now.trim().is_empty() {
+        chart_now.clone()
+    } else {
+        charts
+            .as_ref()
+            .and_then(|list| list.first())
+            .map(|first| first.id.clone())
+            .unwrap_or_default()
+    };
+    let chart_currency = charts
+        .as_ref()
+        .and_then(|list| list.iter().find(|chart| chart.id == chart_id_now))
+        .map(|chart| chart.base_currency.clone())
+        .unwrap_or_default();
+    let stmt_pick = stmt_picked.read().clone();
+    let closing_pick = closing_picked.read().clone();
+    let plan_pick = plan_picked.read().clone();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -45796,6 +49291,1680 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                                     span { class: "fin-row-sub", "{row.sub}" }
                                 }
                                 span { class: "fin-row-amount", "{row.amount}" }
+                                if let Some(ws) = &stmt_workspace {
+                                    if let Some(pkg) = ws.packages.iter().find(|item| item.id == row.id) {
+                                        if pkg.status == "draft" {
+                                            button { class: "fin-btn fin-btn-ghost",
+                                                onclick: move |_| stmt_picked.set(Some(row.id.clone())),
+                                                "Review draft" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if stmt_waiting && !chart_id_now.is_empty() {
+                section { class: "fin-card", aria_label: "Statement edition workspace",
+                    p { class: "fin-muted", "Loading…" }
+                }
+            }
+            if let Some(err) = &stmt_error {
+                if reports_write_section_visible(Some(err)) {
+                    section { class: "fin-card", aria_label: "Statement edition workspace",
+                        {fail_block(err, retry_stmt)}
+                    }
+                }
+            }
+            if let Some(ws) = &stmt_workspace {
+                section { class: "fin-card", aria_label: "Prepare statement edition",
+                    h2 { class: "fin-h2", "Prepare statement edition" }
+                    {StatementPrepareView(port.clone(), ws.clone(), chart_id_now.clone(), done_stmt)}
+                }
+            }
+            if let (Some(ws), Some(want)) = (&stmt_workspace, &stmt_pick) {
+                section { class: "fin-card", aria_label: "Statement edition",
+                    match ws.packages.iter().find(|item| &item.id == want) {
+                        Some(pkg) => {
+                            rsx! {
+                                h2 { class: "fin-h2", "Statement edition {pkg.edition}" }
+                                dl { class: "fin-fields",
+                                    div { class: "fin-field", dt { "Reporting dates" } dd { "{pkg.start_date} to {pkg.end_date}" } }
+                                    div { class: "fin-field", dt { "Comparative dates" } dd { "{pkg.comparative_start_date} to {pkg.comparative_end_date}" } }
+                                    div { class: "fin-field", dt { "Status" } dd { "{pkg.status}" } }
+                                    div { class: "fin-field", dt { "Version" } dd { "{pkg.version}" } }
+                                    div { class: "fin-field", dt { "Prepared by" } dd { "{pkg.prepared_by}" } }
+                                }
+                                {StatementDecisionView(port.clone(), pkg.clone(), ws.clone(), chart_id_now.clone(), done_stmt)}
+                            }
+                        }
+                        None => rsx! { {not_found("Statement edition not found")} },
+                    }
+                }
+            }
+            if !chart_id_now.is_empty() && year_waiting {
+                section { class: "fin-card", aria_label: "Fiscal year closing",
+                    h2 { class: "fin-h2", "Fiscal year closing" }
+                    p { class: "fin-muted", "Loading…" }
+                }
+            }
+            if let Some(err) = &year_error {
+                if reports_write_section_visible(Some(err)) {
+                    section { class: "fin-card", aria_label: "Fiscal year closing",
+                        h2 { class: "fin-h2", "Fiscal year closing" }
+                        {fail_block(err, retry_year)}
+                    }
+                }
+            }
+            if let Some(ws) = &year_workspace {
+                section { class: "fin-card", aria_label: "Fiscal year closing",
+                    h2 { class: "fin-h2", "Fiscal year closing" }
+                    p { class: "fin-muted", "Close earlier periods first. A different Finance approver posts the result to retained earnings; complete the final period close afterward." }
+                    if ws.closings.is_empty() {
+                        div { class: "fin-empty",
+                            p { class: "fin-empty-title", "No fiscal closings yet" }
+                            p { class: "fin-muted", "Prepared fiscal closings will appear here as soon as one is prepared." }
+                        }
+                    }
+                    div { class: "fin-rows",
+                        for row in year_rows(ws, &chart_currency) {
+                            button {
+                                key: "{row.id}",
+                                class: if closing_pick.as_ref() == Some(&row.id) { "fin-row fin-row-active" } else { "fin-row" },
+                                aria_pressed: if closing_pick.as_ref() == Some(&row.id) { "true" } else { "false" },
+                                onclick: move |_| closing_picked.set(Some(row.id.clone())),
+                                span {
+                                    span { class: "fin-row-title", "{row.title}" }
+                                    span { class: "fin-row-sub", "{row.sub}" }
+                                }
+                                span { class: "fin-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if let Some(found) = closing_pick.as_ref().and_then(|want| ws.closings.iter().find(|item| &item.id == want)) {
+                        h2 { class: "fin-h2", "Fiscal closing {found.start_date} to {found.end_date}" }
+                        div { {year_closing_detail(found, ws, &chart_currency)} }
+                        {YearDecisionView(port.clone(), found.clone(), ws.clone(), chart_id_now.clone(), done_year)}
+                    }
+                    h2 { class: "fin-h2", "New fiscal closing" }
+                    {YearPrepareView(port.clone(), ws.clone(), chart_id_now.clone(), periods_now.clone(), done_year)}
+                }
+            }
+            if !chart_id_now.is_empty() && plan_waiting {
+                section { class: "fin-card", aria_label: "Planning workspace",
+                    h2 { class: "fin-h2", "Budgets, forecasts and saved reports" }
+                    p { class: "fin-muted", "Loading…" }
+                }
+            }
+            if let Some(err) = &plan_error {
+                if reports_write_section_visible(Some(err)) {
+                    section { class: "fin-card", aria_label: "Planning workspace",
+                        h2 { class: "fin-h2", "Budgets, forecasts and saved reports" }
+                        {fail_block(err, retry_plan)}
+                    }
+                }
+            }
+            if let Some(ws) = &plan_workspace {
+                if planning_enabled || !ws.editions.is_empty() {
+                    section { class: "fin-card", aria_label: "Budgets forecasts and reports",
+                        h2 { class: "fin-h2", "Budgets, forecasts and saved reports" }
+                        p { class: "fin-muted", "Prepare an edition and have another person approve it. Amendments retain earlier approved amounts and report definitions." }
+                        if ws.editions.is_empty() {
+                            div { class: "fin-empty",
+                                p { class: "fin-empty-title", "No plan editions yet" }
+                                p { class: "fin-muted", "Prepared budgets, forecasts and report definitions will appear here as soon as one is prepared." }
+                            }
+                        }
+                        div { class: "fin-rows",
+                            for row in plan_edition_rows(&ws.editions) {
+                                div { class: "fin-row", key: "{row.id}",
+                                    span {
+                                        span { class: "fin-row-title", "{row.title}" }
+                                        span { class: "fin-row-sub", "{row.sub}" }
+                                    }
+                                    span { class: "fin-row-amount", "{row.amount}" }
+                                    if let Some(edition) = ws.editions.iter().find(|item| item.id == row.id) {
+                                        if edition.status == "draft" {
+                                            button { class: "fin-btn fin-btn-ghost",
+                                                onclick: move |_| plan_picked.set(Some(row.id.clone())),
+                                                "Review draft" }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if !ws.snapshots.is_empty() {
+                            h2 { class: "fin-h2", "Retained reports" }
+                            div { class: "fin-rows",
+                                for snapshot in ws.snapshots.clone() {
+                                    div { class: "fin-row", key: "snapshot-{snapshot.id}",
+                                        span {
+                                            span { class: "fin-row-title", "{snapshot.name}" }
+                                            span { class: "fin-row-sub", "{snapshot.start_date} to {snapshot.end_date}" }
+                                        }
+                                        span { class: "fin-row-amount", "" }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(found) = plan_pick.as_ref().and_then(|want| ws.editions.iter().find(|item| &item.id == want)) {
+                            h2 { class: "fin-h2", "{found.name}" }
+                            dl { class: "fin-fields",
+                                div { class: "fin-field", dt { "Kind" } dd { "{found.kind}" } }
+                                div { class: "fin-field", dt { "Edition" } dd { "{found.edition}" } }
+                                div { class: "fin-field", dt { "Status" } dd { "{found.status}" } }
+                                div { class: "fin-field", dt { "Version" } dd { "{found.version}" } }
+                                div { class: "fin-field", dt { "Prepared by" } dd { "{found.prepared_by}" } }
+                            }
+                            {PlanDecisionView(port.clone(), found.clone(), ws.clone(), chart_id_now.clone(), done_plan)}
+                            if found.kind == "report" && found.status == "approved" {
+                                {SnapshotCreateView(port.clone(), found.clone(), ws.access.can_write() && planning_enabled, done_plan)}
+                            }
+                            if found.kind == "budget" && found.status == "approved" {
+                                div { {BudgetActualsView(port.clone(), found.clone(), ws.accounts.clone())} }
+                            }
+                        }
+                        {PlanningWritesView(port.clone(), ws.clone(), chart_id_now.clone(), planning_enabled, done_plan)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn StatementPrepareView(
+    port: Arc<dyn FinancePort>,
+    workspace: StatementEditionWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    if workspace.access.can_write() {
+        StatementPrepareForm(port, workspace, chart_id, done)
+    } else {
+        match statement_write_note(&workspace.access) {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn StatementPrepareForm(
+    port: Arc<dyn FinancePort>,
+    workspace: StatementEditionWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    let issued: Vec<StatementPackage> = workspace
+        .packages
+        .iter()
+        .filter(|pkg| pkg.status == "issued")
+        .cloned()
+        .collect();
+    let accounts = workspace.accounts.clone();
+    let mut start_in = use_signal(String::new);
+    let mut end_in = use_signal(String::new);
+    let mut comp_start_in = use_signal(String::new);
+    let mut comp_end_in = use_signal(String::new);
+    let mut previous_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut notes_in = use_signal(StatementEditionNotes::default);
+    let mut presentation_in = use_signal(move || {
+        accounts
+            .iter()
+            .map(|account| (account.id.clone(), String::new()))
+            .collect::<Vec<(String, String)>>()
+    });
+    let mut prepared = use_signal(|| None::<(StatementPrepareDraft, String)>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<(String, StatementPrepareDraft)>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut receipt = use_signal(|| None::<(PreparedStatementEdition, StatementPrepareDraft)>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some((key, draft)) => {
+                    Some((key.clone(), p.prepare_statement_edition(&draft.input, &key).await))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some((current_key, current_draft)) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current_key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(prepared_item) => {
+                receipt.set(Some((prepared_item, current_draft)));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                failed.set(Some((current_key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_chart = chart_id.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let chart = receipt_chart.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_statement_edition_workspace(&chart).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let workspace_prepare = workspace.clone();
+    let chart_prepare = chart_id.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() || prepared.read().is_some() {
+            return;
+        }
+        match build_statement_prepare(
+            &workspace_prepare,
+            &chart_prepare,
+            &start_in.read().clone(),
+            &end_in.read().clone(),
+            &comp_start_in.read().clone(),
+            &comp_end_in.read().clone(),
+            Some(&previous_in.read().clone()),
+            &presentation_in.read().clone(),
+            &notes_in.read().clone(),
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+            }
+            Ok(draft) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| statement_edition_prepare_key(&nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some((draft, key)));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some((draft, key)) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some((key, draft)));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        prepared.set(None);
+        prep_error.set(None);
+        attempt.set(None);
+        done.call(());
+    });
+    let reset_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let failed_now = failed.read().clone();
+        let uncertain = matches!(
+            (&prepared.read().clone(), &failed_now),
+            (Some((_, key)), Some((failed_key, FinanceError::Unavailable(_))))
+                if failed_key == key
+        );
+        if uncertain {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let busy = attempt.read().is_some();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let notes_now = notes_in.read().clone();
+    let presentation_now = presentation_in.read().clone();
+    let locked = busy || prepared_now.is_some() || receipt_now.is_some();
+    let note_field = |key: &str, value: &str| {
+        let mut signal = notes_in;
+        let owned = key.to_owned();
+        let text = value.to_owned();
+        rsx! {
+            div {
+                label { class: "fin-label", "{STATEMENT_NOTE_TITLES.iter().find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or(key)}" }
+                textarea { class: "fin-input", value: "{text}", disabled: locked,
+                    oninput: move |event| {
+                        let mut notes = signal.read().clone();
+                        let value = event.value();
+                        match owned.as_str() {
+                            "basis" => notes.basis = value,
+                            "policies" => notes.policies = value,
+                            "going_concern" => notes.going_concern = value,
+                            "judgments" => notes.judgments = value,
+                            _ => notes.disclosures = value,
+                        }
+                        signal.set(notes);
+                    } }
+            }
+        }
+    };
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare statement edition" }
+            p { class: "fin-muted", "Classify every account with activity and complete the five notes. A different Finance approver issues the edition; the server re-checks the ledger before saving." }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some((_, error)) = &failed_now {
+                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Retry with the same reference" }
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh editions" }
+                }
+            }
+            div { class: "fin-form-row",
+                div {
+                    label { class: "fin-label", r#for: "fin-statement-start", "Current start date" }
+                    input { id: "fin-statement-start", class: "fin-input", value: "{start_in.read()}", disabled: locked, placeholder: "YYYY-MM-DD", oninput: move |event| start_in.set(event.value()) }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-statement-end", "Current end date" }
+                    input { id: "fin-statement-end", class: "fin-input", value: "{end_in.read()}", disabled: locked, placeholder: "YYYY-MM-DD", oninput: move |event| end_in.set(event.value()) }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-statement-comp-start", "Comparative start date" }
+                    input { id: "fin-statement-comp-start", class: "fin-input", value: "{comp_start_in.read()}", disabled: locked, placeholder: "YYYY-MM-DD", oninput: move |event| comp_start_in.set(event.value()) }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-statement-comp-end", "Comparative end date" }
+                    input { id: "fin-statement-comp-end", class: "fin-input", value: "{comp_end_in.read()}", disabled: locked, placeholder: "YYYY-MM-DD", oninput: move |event| comp_end_in.set(event.value()) }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-statement-previous", "Earlier issued edition, for an amendment" }
+            select { id: "fin-statement-previous", class: "fin-select", value: "{previous_in.read()}", disabled: locked,
+                onchange: move |event| previous_in.set(event.value()),
+                option { value: "", "First edition for these dates" }
+                for pkg in issued.clone() {
+                    option { key: "prev-{pkg.id}", value: "{pkg.id}", "{pkg.start_date} to {pkg.end_date} · edition {pkg.edition}" }
+                }
+            }
+            h3 { class: "fin-h3", "Account presentation" }
+            p { class: "fin-muted", "Classify every account with activity. Its native ledger category is unchanged." }
+            for (index, account) in workspace.accounts.iter().enumerate() {
+                div { key: "pres-{account.id}",
+                    label { class: "fin-label", "{account.code} · {account.name}" }
+                    select { class: "fin-select", value: "{presentation_now.get(index).map(|row| row.1.as_str()).unwrap_or_default()}", disabled: locked,
+                        onchange: move |event| {
+                            let mut rows = presentation_in.read().clone();
+                            if let Some(row) = rows.get_mut(index) {
+                                row.1 = event.value();
+                            }
+                            presentation_in.set(rows);
+                        },
+                        option { value: "", "Choose a presentation line" }
+                        for (code, label) in statement_presentation_lines(&account.category) {
+                            option { key: "line-{code}", value: "{code}", "{label}" }
+                        }
+                    }
+                }
+            }
+            {note_field("basis", &notes_now.basis)}
+            {note_field("policies", &notes_now.policies)}
+            {note_field("going_concern", &notes_now.going_concern)}
+            {note_field("judgments", &notes_now.judgments)}
+            {note_field("disclosures", &notes_now.disclosures)}
+            label { class: "fin-label", r#for: "fin-statement-reason", "Preparation evidence" }
+            textarea { id: "fin-statement-reason", class: "fin-input", value: "{reason_in.read()}", disabled: locked,
+                oninput: move |event| reason_in.set(event.value()) }
+            if receipt_now.is_none() {
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| prepare_cb.call(()), "Prepare statement edition" }
+                    }
+                } else {
+                    p { class: "fin-muted", "Review the edition above, then submit it. The reference is fixed once prepared." }
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Submit prepared edition" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_cb.call(()), "Change details" }
+                    }
+                }
+            }
+            if let Some((prepared_item, draft)) = &receipt_now {
+                p { class: "fin-balance-ok", role: "status", "{statement_prepare_notice(prepared_item, draft)}" }
+                match (*receipt_got).as_ref() {
+                    None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the editions list…" } },
+                    Some(None) => rsx! {},
+                    Some(Some(Err(error))) => rsx! {
+                        div { class: "fin-void-fail",
+                            p { class: "fin-error", role: "alert", "The edition was prepared, but the editions could not be re-read ({error_line(error)}). Reopen the editions list before doing anything else with it." }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                            }
+                        }
+                    },
+                    Some(Some(Ok(found))) => match confirm_statement_prepare(prepared_item, draft, found) {
+                        Ok(()) => rsx! {
+                            p { class: "fin-balance-ok", role: "status", "Verified — the editions list carries this edition." }
+                        },
+                        Err(message) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "{message} Reopen this edition before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn StatementDecisionView(
+    port: Arc<dyn FinancePort>,
+    package: StatementPackage,
+    workspace: StatementEditionWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    if can_decide_statement(&package, &workspace, "issue")
+        || can_decide_statement(&package, &workspace, "reject")
+        || can_decide_statement(&package, &workspace, "cancel")
+    {
+        StatementDecisionForm(port, package, workspace, chart_id, done)
+    } else {
+        let note = statement_decide_note(&package, &workspace, "issue")
+            .or_else(|| statement_decide_note(&package, &workspace, "cancel"));
+        match note {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn StatementDecisionForm(
+    port: Arc<dyn FinancePort>,
+    package: StatementPackage,
+    workspace: StatementEditionWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<(StatementDecisionDraft, String)>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<(String, StatementDecisionDraft)>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut receipt = use_signal(|| None::<(DecidedStatementEdition, StatementDecisionDraft)>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some((key, draft)) => Some((
+                    key.clone(),
+                    p.decide_statement_edition(
+                        &draft.package_id,
+                        &draft.action,
+                        draft.expected_version,
+                        &draft.reason,
+                        &key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some((current_key, current_draft)) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current_key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                receipt.set(Some((decided, current_draft)));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                failed.set(Some((current_key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_chart = chart_id.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let chart = receipt_chart.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_statement_edition_workspace(&chart).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let package_prepare = package.clone();
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |action: String| {
+        if attempt.read().is_some() || prepared.read().is_some() {
+            return;
+        }
+        match build_statement_decision(
+            &package_prepare,
+            &workspace_prepare,
+            &action,
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+            }
+            Ok(draft) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| statement_decision_key(&draft.action, &nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some((draft, key)));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some((draft, key)) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some((key, draft)));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        prepared.set(None);
+        prep_error.set(None);
+        attempt.set(None);
+        done.call(());
+    });
+    let reset_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let failed_now = failed.read().clone();
+        let uncertain = matches!(
+            (&prepared.read().clone(), &failed_now),
+            (Some((_, key)), Some((failed_key, FinanceError::Unavailable(_))))
+                if failed_key == key
+        );
+        if uncertain {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let busy = attempt.read().is_some();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let locked = busy || prepared_now.is_some() || receipt_now.is_some();
+    let issue_ok = can_decide_statement(&package, &workspace, "issue");
+    let reject_ok = can_decide_statement(&package, &workspace, "reject");
+    let cancel_ok = can_decide_statement(&package, &workspace, "cancel");
+    let reason_id = format!("fin-statement-decision-reason-{}", package.id);
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this statement edition" }
+            p { class: "fin-muted", "Issuing or rejecting needs finance.approve by a reviewer other than the preparer; cancelling needs finance.write by the preparer, or finance.write plus finance.approve otherwise. The server re-checks this and refuses an edition that changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This edition was decided below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some((_, error)) = &failed_now {
+                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Retry with the same reference" }
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh editions" }
+                }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "{reason_id}", "Decision reason" }
+                input { id: "{reason_id}", class: "fin-input", value: "{reason_in.read()}", disabled: locked,
+                    oninput: move |event| reason_in.set(event.value()) }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        if issue_ok {
+                            button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call("issue".to_owned()), "Prepare issue" }
+                        }
+                        if reject_ok {
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked, onclick: move |_| prepare_cb.call("reject".to_owned()), "Prepare reject" }
+                        }
+                        if cancel_ok {
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked, onclick: move |_| prepare_cb.call("cancel".to_owned()), "Prepare cancel" }
+                        }
+                    }
+                } else {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Submit decision" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_cb.call(()), "Change decision" }
+                    }
+                }
+            }
+            if let Some((decided, draft)) = &receipt_now {
+                p { class: "fin-balance-ok", role: "status", "{statement_decision_notice(decided, draft)}" }
+                match (*receipt_got).as_ref() {
+                    None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the editions list…" } },
+                    Some(None) => rsx! {},
+                    Some(Some(Err(error))) => rsx! {
+                        div { class: "fin-void-fail",
+                            p { class: "fin-error", role: "alert", "The decision was recorded, but the editions could not be re-read ({error_line(error)}). Reopen the editions list before doing anything else with it." }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                            }
+                        }
+                    },
+                    Some(Some(Ok(found))) => match confirm_statement_decision(decided, draft, found) {
+                        Ok(()) => rsx! {
+                            p { class: "fin-balance-ok", role: "status", "Verified — the editions list carries this decision." }
+                        },
+                        Err(message) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "{message} Reopen this edition before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PlanPrepare {
+    Budget(BudgetCsvImportInput),
+    Forecast(ForecastEditionInput),
+    Report(FinancialReportDefinitionInput),
+}
+
+fn PlanningWritesView(
+    port: Arc<dyn FinancePort>,
+    workspace: PlanningWorkspace,
+    chart_id: String,
+    planning_enabled: bool,
+    done: Callback<()>,
+) -> Element {
+    match plan_write_note(&workspace, planning_enabled) {
+        None => PlanningWritesForm(port, workspace, chart_id, done),
+        Some(note) => rsx! {
+            div { class: "fin-void",
+                p { class: "fin-muted", "{note}" }
+            }
+        },
+    }
+}
+
+#[allow(non_snake_case)]
+fn PlanningWritesForm(
+    port: Arc<dyn FinancePort>,
+    workspace: PlanningWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut budget_name = use_signal(String::new);
+    let mut budget_parent = use_signal(String::new);
+    let mut budget_year = use_signal(|| "2026".to_owned());
+    let mut budget_csv = use_signal(String::new);
+    let mut forecast_name = use_signal(String::new);
+    let mut forecast_parent = use_signal(String::new);
+    let mut forecast_month = use_signal(String::new);
+    let mut forecast_assumptions = use_signal(String::new);
+    let mut forecast_csv = use_signal(String::new);
+    let mut report_name = use_signal(String::new);
+    let mut report_parent = use_signal(String::new);
+    let mut report_rows = use_signal(|| {
+        vec![ReportRowDraft {
+            kind: "accounts".to_owned(),
+            basis: "period".to_owned(),
+            sign: "debit".to_owned(),
+            ..ReportRowDraft::default()
+        }]
+    });
+    let mut bank_codes = use_signal(String::new);
+    let mut flow_csv = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<(PlanPrepare, String)>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<(String, PlanPrepare)>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut receipt = use_signal(|| None::<PreparedPlanEdition>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some((key, input)) => {
+                    let result = match &input {
+                        PlanPrepare::Budget(value) => p.prepare_budget_csv(value, &key).await,
+                        PlanPrepare::Forecast(value) => p.prepare_forecast(value, &key).await,
+                        PlanPrepare::Report(value) => p.prepare_financial_report(value, &key).await,
+                    };
+                    Some((key, result))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some((current_key, _)) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current_key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(prepared_item) => {
+                receipt.set(Some(prepared_item));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                failed.set(Some((current_key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_chart = chart_id.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let chart = receipt_chart.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_planning_workspace(&chart).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let workspace_prepare = workspace.clone();
+    let chart_prepare = chart_id.clone();
+    let stage = Callback::new(move |input: PlanPrepare| {
+        if attempt.read().is_some() || prepared.read().is_some() {
+            return;
+        }
+        let key_for = match &input {
+            PlanPrepare::Budget(_) => budget_csv_import_key,
+            PlanPrepare::Forecast(_) => forecast_edition_key,
+            PlanPrepare::Report(_) => financial_report_definition_key,
+        };
+        match erpx_client::new_intent_nonce().and_then(|nonce| key_for(&nonce)) {
+            Some(key) => {
+                prepared.set(Some((input, key)));
+                prep_error.set(None);
+                failed.set(None);
+            }
+            None => {
+                prep_error.set(Some(
+                    "A secure reference is unavailable — reload the page, then try again."
+                        .to_owned(),
+                ));
+            }
+        }
+    });
+    let budget_cb = {
+        let ws = workspace_prepare.clone();
+        let chart = chart_prepare.clone();
+        Callback::new(move |_: ()| {
+            let parent = budget_parent.read().clone();
+            let year = budget_year.read().trim().parse::<i64>().unwrap_or_default();
+            match build_budget_csv(
+                &ws,
+                &chart,
+                &budget_name.read().clone(),
+                Some(&parent),
+                year,
+                &budget_csv.read().clone(),
+            ) {
+                Ok(input) => stage.call(PlanPrepare::Budget(input)),
+                Err(message) => prep_error.set(Some(message)),
+            }
+        })
+    };
+    let forecast_cb = {
+        let ws = workspace_prepare.clone();
+        let chart = chart_prepare.clone();
+        Callback::new(move |_: ()| {
+            let parent = forecast_parent.read().clone();
+            match build_forecast(
+                &ws,
+                &chart,
+                &forecast_name.read().clone(),
+                Some(&parent),
+                &forecast_month.read().clone(),
+                &forecast_assumptions.read().clone(),
+                &forecast_csv.read().clone(),
+            ) {
+                Ok(input) => stage.call(PlanPrepare::Forecast(input)),
+                Err(message) => prep_error.set(Some(message)),
+            }
+        })
+    };
+    let report_cb = {
+        let ws = workspace_prepare.clone();
+        let chart = chart_prepare.clone();
+        Callback::new(move |_: ()| {
+            let parent = report_parent.read().clone();
+            match build_report_definition(
+                &ws,
+                &chart,
+                &report_name.read().clone(),
+                Some(&parent),
+                &report_rows.read().clone(),
+                &bank_codes.read().clone(),
+                &flow_csv.read().clone(),
+            ) {
+                Ok(input) => stage.call(PlanPrepare::Report(input)),
+                Err(message) => prep_error.set(Some(message)),
+            }
+        })
+    };
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some((input, key)) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some((key, input)));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        prepared.set(None);
+        prep_error.set(None);
+        attempt.set(None);
+        done.call(());
+    });
+    let reset_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let failed_now = failed.read().clone();
+        let uncertain = matches!(
+            (&prepared.read().clone(), &failed_now),
+            (Some((_, key)), Some((failed_key, FinanceError::Unavailable(_))))
+                if failed_key == key
+        );
+        if uncertain {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let add_row = Callback::new(move |_: ()| {
+        let mut rows = report_rows.read().clone();
+        rows.push(ReportRowDraft {
+            kind: "accounts".to_owned(),
+            basis: "period".to_owned(),
+            sign: "debit".to_owned(),
+            ..ReportRowDraft::default()
+        });
+        report_rows.set(rows);
+    });
+    let busy = attempt.read().is_some();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let rows_now = report_rows.read().clone();
+    let locked = busy || prepared_now.is_some() || receipt_now.is_some();
+    let parent_options = |kind: &str| {
+        plan_amendment_parents(&workspace, kind)
+            .iter()
+            .map(|edition| (edition.id.clone(), format!("{} · edition {}", edition.name, edition.edition)))
+            .collect::<Vec<(String, String)>>()
+    };
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare a plan edition" }
+            p { class: "fin-muted", "Prepare an edition and have another person approve it. Amendments retain earlier approved amounts and report definitions." }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some((_, error)) = &failed_now {
+                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Retry with the same reference" }
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh plans" }
+                }
+            }
+            h3 { class: "fin-h3", "Budget" }
+            label { class: "fin-label", r#for: "fin-plan-budget-name", "Name" }
+            input { id: "fin-plan-budget-name", class: "fin-input", value: "{budget_name.read()}", disabled: locked, oninput: move |event| budget_name.set(event.value()) }
+            label { class: "fin-label", r#for: "fin-plan-budget-parent", "Amend approved edition" }
+            select { id: "fin-plan-budget-parent", class: "fin-select", value: "{budget_parent.read()}", disabled: locked,
+                onchange: move |event| budget_parent.set(event.value()),
+                option { value: "", "New plan" }
+                for (id, label) in parent_options("budget") {
+                    option { key: "budget-parent-{id}", value: "{id}", "{label}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-plan-budget-year", "Year" }
+            input { id: "fin-plan-budget-year", class: "fin-input", value: "{budget_year.read()}", disabled: locked, oninput: move |event| budget_year.set(event.value()) }
+            label { class: "fin-label", r#for: "fin-plan-budget-csv", "CSV: account, month (YYYY-MM), amount; optional dimension:code columns" }
+            textarea { id: "fin-plan-budget-csv", class: "fin-input", rows: "6", value: "{budget_csv.read()}", disabled: locked, placeholder: "account,month,amount\n5000,2026-09,10000.00", oninput: move |event| budget_csv.set(event.value()) }
+            if prepared_now.is_none() && receipt_now.is_none() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| budget_cb.call(()), "Prepare budget" }
+                }
+            }
+            h3 { class: "fin-h3", "Forecast" }
+            label { class: "fin-label", r#for: "fin-plan-forecast-name", "Name" }
+            input { id: "fin-plan-forecast-name", class: "fin-input", value: "{forecast_name.read()}", disabled: locked, oninput: move |event| forecast_name.set(event.value()) }
+            label { class: "fin-label", r#for: "fin-plan-forecast-parent", "Amend approved edition" }
+            select { id: "fin-plan-forecast-parent", class: "fin-select", value: "{forecast_parent.read()}", disabled: locked,
+                onchange: move |event| forecast_parent.set(event.value()),
+                option { value: "", "New plan" }
+                for (id, label) in parent_options("forecast") {
+                    option { key: "forecast-parent-{id}", value: "{id}", "{label}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-plan-forecast-month", "Start month" }
+            input { id: "fin-plan-forecast-month", class: "fin-input", value: "{forecast_month.read()}", disabled: locked, placeholder: "YYYY-MM", oninput: move |event| forecast_month.set(event.value()) }
+            label { class: "fin-label", r#for: "fin-plan-forecast-assumptions", "Assumptions" }
+            textarea { id: "fin-plan-forecast-assumptions", class: "fin-input", value: "{forecast_assumptions.read()}", disabled: locked, oninput: move |event| forecast_assumptions.set(event.value()) }
+            label { class: "fin-label", r#for: "fin-plan-forecast-csv", "CSV: account, amount, growth_bps, good_bps, bad_bps" }
+            textarea { id: "fin-plan-forecast-csv", class: "fin-input", rows: "5", value: "{forecast_csv.read()}", disabled: locked, placeholder: "account,amount,growth_bps,good_bps,bad_bps\n4000,10000.00,0,1000,-1000", oninput: move |event| forecast_csv.set(event.value()) }
+            if prepared_now.is_none() && receipt_now.is_none() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| forecast_cb.call(()), "Prepare forecast" }
+                }
+            }
+            h3 { class: "fin-h3", "Financial report" }
+            label { class: "fin-label", r#for: "fin-plan-report-name", "Name" }
+            input { id: "fin-plan-report-name", class: "fin-input", value: "{report_name.read()}", disabled: locked, oninput: move |event| report_name.set(event.value()) }
+            label { class: "fin-label", r#for: "fin-plan-report-parent", "Amend approved edition" }
+            select { id: "fin-plan-report-parent", class: "fin-select", value: "{report_parent.read()}", disabled: locked,
+                onchange: move |event| report_parent.set(event.value()),
+                option { value: "", "New plan" }
+                for (id, label) in parent_options("report") {
+                    option { key: "report-parent-{id}", value: "{id}", "{label}" }
+                }
+            }
+            for (index, row) in rows_now.iter().enumerate() {
+                div { key: "report-row-{index}", class: "fin-void",
+                    p { class: "fin-muted", "Row {index + 1}" }
+                    label { class: "fin-label", "Key" }
+                    input { class: "fin-input", value: "{row.key}", disabled: locked,
+                        oninput: move |event| {
+                            let mut rows = report_rows.read().clone();
+                            if let Some(item) = rows.get_mut(index) { item.key = event.value(); }
+                            report_rows.set(rows);
+                        } }
+                    label { class: "fin-label", "Label" }
+                    input { class: "fin-input", value: "{row.label}", disabled: locked,
+                        oninput: move |event| {
+                            let mut rows = report_rows.read().clone();
+                            if let Some(item) = rows.get_mut(index) { item.label = event.value(); }
+                            report_rows.set(rows);
+                        } }
+                    label { class: "fin-label", "Calculation" }
+                    select { class: "fin-select", value: "{row.kind}", disabled: locked,
+                        onchange: move |event| {
+                            let mut rows = report_rows.read().clone();
+                            if let Some(item) = rows.get_mut(index) { item.kind = event.value(); }
+                            report_rows.set(rows);
+                        },
+                        option { value: "accounts", "Account group" }
+                        option { value: "sum", "Sum earlier rows" }
+                        option { value: "difference", "Difference of two rows" }
+                        option { value: "ratio", "Ratio of two rows" }
+                    }
+                    if row.kind == "accounts" {
+                        label { class: "fin-label", "Account codes, separated by commas" }
+                        input { class: "fin-input", value: "{row.accounts}", disabled: locked,
+                            oninput: move |event| {
+                                let mut rows = report_rows.read().clone();
+                                if let Some(item) = rows.get_mut(index) { item.accounts = event.value(); }
+                                report_rows.set(rows);
+                            } }
+                        label { class: "fin-label", "Basis" }
+                        select { class: "fin-select", value: "{row.basis}", disabled: locked,
+                            onchange: move |event| {
+                                let mut rows = report_rows.read().clone();
+                                if let Some(item) = rows.get_mut(index) { item.basis = event.value(); }
+                                report_rows.set(rows);
+                            },
+                            option { value: "period", "Date range" }
+                            option { value: "cumulative", "Through end date" }
+                        }
+                        label { class: "fin-label", "Positive balance" }
+                        select { class: "fin-select", value: "{row.sign}", disabled: locked,
+                            onchange: move |event| {
+                                let mut rows = report_rows.read().clone();
+                                if let Some(item) = rows.get_mut(index) { item.sign = event.value(); }
+                                report_rows.set(rows);
+                            },
+                            option { value: "debit", "Debit" }
+                            option { value: "credit", "Credit" }
+                        }
+                    } else {
+                        label { class: "fin-label", "Earlier row keys, separated by commas" }
+                        input { class: "fin-input", value: "{row.references}", disabled: locked,
+                            oninput: move |event| {
+                                let mut rows = report_rows.read().clone();
+                                if let Some(item) = rows.get_mut(index) { item.references = event.value(); }
+                                report_rows.set(rows);
+                            } }
+                    }
+                    if rows_now.len() > 1 {
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn fin-btn-ghost", disabled: locked,
+                                onclick: move |_| {
+                                    let mut rows = report_rows.read().clone();
+                                    if index < rows.len() { rows.remove(index); }
+                                    report_rows.set(rows);
+                                }, "Remove row" }
+                        }
+                    }
+                }
+            }
+            if prepared_now.is_none() && receipt_now.is_none() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", disabled: locked, onclick: move |_| add_row.call(()), "Add row" }
+                }
+                details {
+                    summary { "Include cash-flow statement" }
+                    label { class: "fin-label", "Bank account codes, separated by commas" }
+                    input { class: "fin-input", value: "{bank_codes.read()}", disabled: locked, oninput: move |event| bank_codes.set(event.value()) }
+                    label { class: "fin-label", "Classify counterpart accounts: account, kind (operating / investing / financing)" }
+                    textarea { class: "fin-input", rows: "4", value: "{flow_csv.read()}", disabled: locked, placeholder: "account,kind\n5000,operating", oninput: move |event| flow_csv.set(event.value()) }
+                }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| report_cb.call(()), "Prepare financial report" }
+                }
+            }
+            if prepared_now.is_some() {
+                p { class: "fin-muted", "Review the prepared edition above, then submit it. The reference is fixed once prepared." }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Submit prepared edition" }
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_cb.call(()), "Change details" }
+                }
+            }
+            if let Some(prepared_item) = &receipt_now {
+                p { class: "fin-balance-ok", role: "status", "{plan_prepare_notice(prepared_item)}" }
+                match (*receipt_got).as_ref() {
+                    None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the plans list…" } },
+                    Some(None) => rsx! {},
+                    Some(Some(Err(error))) => rsx! {
+                        div { class: "fin-void-fail",
+                            p { class: "fin-error", role: "alert", "The edition was prepared, but the plans could not be re-read ({error_line(error)}). Reopen the plans list before doing anything else with it." }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                            }
+                        }
+                    },
+                    Some(Some(Ok(found))) => match confirm_plan_prepare(prepared_item, found) {
+                        Ok(()) => rsx! {
+                            p { class: "fin-balance-ok", role: "status", "Verified — the plans list carries this edition." }
+                        },
+                        Err(message) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "{message} Reopen this edition before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn PlanDecisionView(
+    port: Arc<dyn FinancePort>,
+    edition: PlanEdition,
+    workspace: PlanningWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    if can_decide_plan(&edition, &workspace, "approve") || can_decide_plan(&edition, &workspace, "reject") {
+        PlanDecisionForm(port, edition, workspace, chart_id, done)
+    } else {
+        let note = plan_decide_note(&edition, &workspace, "approve");
+        match note {
+            Some(note) => rsx! {
+                div { class: "fin-void",
+                    p { class: "fin-muted", "{note}" }
+                }
+            },
+            None => rsx! {},
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+fn PlanDecisionForm(
+    port: Arc<dyn FinancePort>,
+    edition: PlanEdition,
+    workspace: PlanningWorkspace,
+    chart_id: String,
+    done: Callback<()>,
+) -> Element {
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<(PlanDecisionDraft, String)>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<(String, PlanDecisionDraft)>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut receipt = use_signal(|| None::<(DecidedPlanEdition, PlanDecisionDraft)>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some((key, draft)) => Some((
+                    key.clone(),
+                    p.decide_plan_edition(
+                        &draft.family,
+                        &draft.edition_id,
+                        &draft.action,
+                        draft.expected_version,
+                        &draft.reason,
+                        &key,
+                    )
+                    .await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some((current_key, current_draft)) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current_key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(decided) => {
+                receipt.set(Some((decided, current_draft)));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                failed.set(Some((current_key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_chart = chart_id.clone();
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        let chart = receipt_chart.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_planning_workspace(&chart).await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let edition_prepare = edition.clone();
+    let workspace_prepare = workspace.clone();
+    let prepare_cb = Callback::new(move |action: String| {
+        if attempt.read().is_some() || prepared.read().is_some() {
+            return;
+        }
+        match build_plan_decision(
+            &edition_prepare,
+            &workspace_prepare,
+            &action,
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+            }
+            Ok(draft) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| {
+                    plan_decision_key(&draft.family, &draft.action, &nonce)
+                }) {
+                    Some(key) => {
+                        prepared.set(Some((draft, key)));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some((draft, key)) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some((key, draft)));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        prepared.set(None);
+        prep_error.set(None);
+        attempt.set(None);
+        done.call(());
+    });
+    let reset_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let failed_now = failed.read().clone();
+        let uncertain = matches!(
+            (&prepared.read().clone(), &failed_now),
+            (Some((_, key)), Some((failed_key, FinanceError::Unavailable(_))))
+                if failed_key == key
+        );
+        if uncertain {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let busy = attempt.read().is_some();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let receipt_got = receipt_res.read();
+    let locked = busy || prepared_now.is_some() || receipt_now.is_some();
+    let approve_ok = can_decide_plan(&edition, &workspace, "approve");
+    let reject_ok = can_decide_plan(&edition, &workspace, "reject");
+    let reason_id = format!("fin-plan-decision-reason-{}", edition.id);
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this plan edition" }
+            p { class: "fin-muted", "Approving or rejecting needs finance.approve by a reviewer other than the preparer. The server re-checks this and refuses an edition that changed since it was loaded." }
+            if receipt_now.is_some() {
+                p { class: "fin-muted", "This edition was decided below. Reopen it to see its current record." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some((_, error)) = &failed_now {
+                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Retry with the same reference" }
+                    button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| refresh_cb.call(()), "Refresh plans" }
+                }
+            }
+            if receipt_now.is_none() {
+                label { class: "fin-label", r#for: "{reason_id}", "Review reason" }
+                input { id: "{reason_id}", class: "fin-input", value: "{reason_in.read()}", disabled: locked,
+                    oninput: move |event| reason_in.set(event.value()) }
+                if prepared_now.is_none() {
+                    div { class: "fin-void-actions",
+                        if approve_ok {
+                            button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call("approve".to_owned()), "Prepare approval" }
+                        }
+                        if reject_ok {
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked, onclick: move |_| prepare_cb.call("reject".to_owned()), "Prepare rejection" }
+                        }
+                    }
+                } else {
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Submit decision" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_cb.call(()), "Change decision" }
+                    }
+                }
+            }
+            if let Some((decided, draft)) = &receipt_now {
+                p { class: "fin-balance-ok", role: "status", "{plan_decision_notice(decided, draft)}" }
+                match (*receipt_got).as_ref() {
+                    None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the plans list…" } },
+                    Some(None) => rsx! {},
+                    Some(Some(Err(error))) => rsx! {
+                        div { class: "fin-void-fail",
+                            p { class: "fin-error", role: "alert", "The decision was recorded, but the plans could not be re-read ({error_line(error)}). Reopen the plans list before doing anything else with it." }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                            }
+                        }
+                    },
+                    Some(Some(Ok(found))) => match confirm_plan_decision(decided, draft, found) {
+                        Ok(()) => rsx! {
+                            p { class: "fin-balance-ok", role: "status", "Verified — the plans list carries this decision." }
+                        },
+                        Err(message) => rsx! {
+                            div { class: "fin-void-fail",
+                                p { class: "fin-error", role: "alert", "{message} Reopen this edition before doing anything else with it." }
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            }
+                        },
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn SnapshotCreateView(
+    port: Arc<dyn FinancePort>,
+    edition: PlanEdition,
+    can_write: bool,
+    done: Callback<()>,
+) -> Element {
+    let mut start_in = use_signal(String::new);
+    let mut end_in = use_signal(String::new);
+    let mut pending = use_signal(|| None::<(String, String, String)>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<(String, String, String, String)>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<FinanceError>);
+    let mut result = use_signal(|| None::<ReportSnapshotResult>);
+    let definition_id = edition.id.clone();
+    let definition_for_resource = definition_id.clone();
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        let definition = definition_for_resource.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some((key, start, end, _)) => {
+                    Some((key.clone(), p.create_report_snapshot(&definition, &start, &end, &key).await))
+                }
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some((current_key, _, _, _)) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, outcome)) = outcome else {
+            return;
+        };
+        if came_key != current_key {
+            return;
+        }
+        attempt.set(None);
+        match outcome {
+            Ok(created) => {
+                result.set(Some(created));
+                pending.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                failed.set(Some(error));
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() || result.read().is_some() {
+            return;
+        }
+        let staged = pending.read().clone().unwrap_or_else(|| {
+            let start = start_in.read().trim().to_owned();
+            let end = end_in.read().trim().to_owned();
+            let key = erpx_client::new_intent_nonce()
+                .and_then(|nonce| report_snapshot_key(&nonce))
+                .unwrap_or_default();
+            (key, start, end)
+        });
+        if staged.0.is_empty() {
+            prep_error.set(Some(
+                "A secure reference is unavailable — reload the page, then try again.".to_owned(),
+            ));
+            return;
+        }
+        if let Err(message) = validate_report_snapshot_range(&staged.1, &staged.2) {
+            prep_error.set(Some(message));
+            return;
+        }
+        pending.set(Some(staged.clone()));
+        attempt.set(Some((staged.0, staged.1, staged.2, definition_id.clone())));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+        prep_error.set(None);
+    });
+    let busy = attempt.read().is_some();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let result_now = result.read().clone();
+    let start_id = format!("fin-snapshot-start-{}", edition.id);
+    let end_id = format!("fin-snapshot-end-{}", edition.id);
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Create report snapshot" }
+            if !can_write {
+                p { class: "fin-muted", "Your role can view this report definition but cannot create a snapshot. Creating one needs the finance.write permission." }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(error) = &failed_now {
+                p { class: "fin-error", role: "alert", "{error_line(error)}" }
+            }
+            if result_now.is_none() && can_write {
+                label { class: "fin-label", r#for: "{start_id}", "From" }
+                input { id: "{start_id}", class: "fin-input", value: "{start_in.read()}", disabled: busy, placeholder: "YYYY-MM-DD", oninput: move |event| start_in.set(event.value()) }
+                label { class: "fin-label", r#for: "{end_id}", "Through" }
+                input { id: "{end_id}", class: "fin-input", value: "{end_in.read()}", disabled: busy, placeholder: "YYYY-MM-DD", oninput: move |event| end_in.set(event.value()) }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Create report" }
+                }
+            }
+            if let Some(created) = &result_now {
+                p { class: "fin-balance-ok", role: "status", "Snapshot created for {created.start_date} to {created.end_date} — server confirms edition {created.edition}." }
+                div { class: "fin-rows",
+                    for row in created.rows.clone() {
+                        div { class: "fin-row", key: "snap-{row.key}",
+                            span {
+                                span { class: "fin-row-title", "{row.label}" }
+                                span { class: "fin-row-sub", "{row.unit}" }
+                            }
+                            span { class: "fin-row-amount", "{snapshot_row_amount(&row)}" }
+                        }
+                    }
+                }
+                if let Some(flow) = &created.cash_flow {
+                    p { class: "fin-muted", "Cash flow opening {flow.opening} · operating {flow.operating} · investing {flow.investing} · financing {flow.financing} · change {flow.change} · closing {flow.closing}" }
+                }
+            }
+        }
+    }
+}
+
+fn BudgetActualsView(
+    port: Arc<dyn FinancePort>,
+    edition: PlanEdition,
+    accounts: Vec<PlanningAccount>,
+) -> Element {
+    let mut want = use_signal(|| false);
+    let load_port = port.clone();
+    let edition_id = edition.id.clone();
+    let actuals_res = use_resource(move || {
+        let p = load_port.clone();
+        let id = edition_id.clone();
+        async move {
+            if want.read().clone() {
+                Some(p.get_budget_actuals(&id).await)
+            } else {
+                None
+            }
+        }
+    });
+    let retry = Callback::new(move |_: ()| {
+        let mut r = actuals_res;
+        r.restart();
+    });
+    let got = actuals_res.read().clone();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Budget vs actual" }
+            if !want.read().clone() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| want.set(true), "Show budget vs actual" }
+                }
+            }
+            if want.read().clone() {
+                match &got {
+                    None | Some(None) => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Loading budget actuals…" } },
+                    Some(Some(Err(error))) => rsx! { {fail_block(error, retry)} },
+                    Some(Some(Ok(actuals))) => {
+                        let rows = actuals.lines.iter().map(|line| {
+                            let name = accounts.iter().find(|a| a.id == line.account_id).map(|a| format!("{} · {}", a.code, a.name)).unwrap_or_else(|| line.account_id.clone());
+                            Row {
+                                id: format!("{}-{}", line.account_id, line.month),
+                                title: format!("{name} · {}", line.month),
+                                sub: format!("Actual {} · variance {}", line.actual, line.variance),
+                                amount: line.budget.clone(),
+                            }
+                        }).collect::<Vec<Row>>();
+                        rsx! {
+                            if rows.is_empty() {
+                                p { class: "fin-muted", "No budget lines were returned for this edition." }
+                            }
+                            div { class: "fin-rows",
+                                for row in rows {
+                                    div { class: "fin-row", key: "{row.id}",
+                                        span {
+                                            span { class: "fin-row-title", "{row.title}" }
+                                            span { class: "fin-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "fin-row-amount", "{row.amount}" }
+                                    }
+                                }
                             }
                         }
                     }
@@ -47182,10 +52351,25 @@ fn GroupEditionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
         let p = first.clone();
         async move { p.get_group_editions().await }
     });
+    let second = port.clone();
+    let tools_res = use_resource(move || {
+        let p = second.clone();
+        async move { p.get_group_reporting_enabled().await }
+    });
     let got = editions_res.read();
+    let got_tools = tools_res.read();
+    let group_enabled = matches!((*got_tools).as_ref(), Some(Ok(true)));
     let retry = Callback::new(move |_: ()| {
         let mut r = editions_res;
         r.restart();
+        let mut t = tools_res;
+        t.restart();
+    });
+    let done = Callback::new(move |_: ()| {
+        let mut r = editions_res;
+        r.restart();
+        let mut t = tools_res;
+        t.restart();
     });
     rsx! {
         div { class: "fin-root",
@@ -47197,16 +52381,162 @@ fn GroupEditionsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elemen
                     View::Fail(error) => fail_block(error, retry),
                     View::Ready(page) => match group_edition_denied_note(&page.access) {
                         Some(note) => rsx! { p { class: "fin-error", role: "alert", "{note}" } },
-                        None => rsx! {
-                            if page.items.is_empty() {
-                                p { class: "fin-muted", "No group reporting editions yet." }
-                            }
-                            for edition in &page.items {
-                                p { class: "fin-muted", key: "{edition.id}",
-                                    "Edition {edition.edition} · {edition.start_date} to {edition.end_date} · {edition.currency} · {edition.status} · version {edition.version}"
+                        None => {
+                            let can_prepare = page.access.can_write() && group_enabled;
+                            let edition_prepare_key = "edition-prepare".to_owned();
+                            rsx! {
+                                p { class: "fin-muted", "Retained group reporting: reviewed Company books, aligned closed periods, translated balances and source-bound group adjustments." }
+                                if !group_enabled {
+                                    p { class: "fin-muted", "This Company's group tool is off. Enable it after acceptance checks in Finance setup before preparing new group work." }
+                                }
+                                if can_prepare {
+                                    GroupEditionEditorForm {
+                                        key: "{edition_prepare_key}",
+                                        port: GroupPort(port.clone()),
+                                        page: page.clone(),
+                                        parent: None,
+                                        done: done,
+                                    }
+                                    GroupOwnershipEditorForm {
+                                                                                port: GroupPort(port.clone()),
+                                        page: page.clone(),
+                                        initial: None,
+                                        done: done,
+                                    }
+                                    GroupAcquisitionEditorForm {
+                                                                                port: GroupPort(port.clone()),
+                                        page: page.clone(),
+                                        initial: None,
+                                        done: done,
+                                    }
+                                    GroupPairPrepareForm {
+                                                                                port: GroupPort(port.clone()),
+                                        documents: page.documents.clone(),
+                                        done: done,
+                                    }
+                                }
+                                if page.items.is_empty() {
+                                    p { class: "fin-muted", "No group reporting editions yet." }
+                                }
+                                for edition in &page.items {
+                                    p { class: "fin-muted", key: "{edition.id}",
+                                        "Edition {edition.edition} · {edition.start_date} to {edition.end_date} · {edition.currency} · {edition.status} · version {edition.version}"
+                                    }
+                                    if group_edition_can_decide(
+                                        edition,
+                                        &page.access,
+                                        page.current_user_id.as_deref(),
+                                    ) {
+                                        GroupEditionDecideForm {
+                                            key: "decide-{edition.id}",
+                                            port: GroupPort(port.clone()),
+                                            edition: edition.clone(),
+                                            done: done,
+                                        }
+                                    }
+                                    if group_edition_can_export(&edition.status) {
+                                        GroupEditionExportView {
+                                            key: "export-{edition.id}",
+                                            port: GroupPort(port.clone()),
+                                            edition: edition.clone(),
+                                        }
+                                    }
+                                    if can_prepare && edition.status == "approved" && crate::port::group_seed_for(page, &edition.id).is_some() {
+                                        GroupEditionEditorForm {
+                                            key: "edition-revise-{edition.id}",
+                                            port: GroupPort(port.clone()),
+                                            page: page.clone(),
+                                            parent: Some(edition.clone()),
+                                            done: done,
+                                        }
+                                    }
+                                }
+                                h2 { class: "fin-h2", "Ownership and control" }
+                                if page.ownership.is_empty() {
+                                    p { class: "fin-muted", "No ownership evidence yet." }
+                                }
+                                for row in &page.ownership {
+                                    {
+                                        let effective_to = row.effective_to.as_deref().unwrap_or("ongoing");
+                                        rsx! {
+                                            p { class: "fin-muted", key: "{row.id}",
+                                                "{row.investor_name} → {row.investee_name} · {group_percent_text(row.ownership_bps)}% ownership · {row.accounting_method} · {row.effective_from} to {effective_to} · {row.status} · version {row.version}"
+                                            }
+                                        }
+                                    }
+                                    p { class: "fin-muted", "{row.control_assessment}" }
+                                    if can_prepare && group_can_revise_evidence(&row.status, row.source_hash.as_deref()) {
+                                        GroupOwnershipEditorForm {
+                                            key: "ownership-revise-{row.id}",
+                                            port: GroupPort(port.clone()),
+                                            page: page.clone(),
+                                            initial: Some(row.clone()),
+                                            done: done,
+                                        }
+                                    }
+                                    if group_evidence_can_decide(&row.status, row.prepared_by.as_deref(), &page.access, page.current_user_id.as_deref()) {
+                                        GroupEvidenceDecideForm {
+                                            key: "ownership-decide-{row.id}",
+                                            port: GroupPort(port.clone()),
+                                            kind: "ownership".to_owned(),
+                                            id: row.id.clone(),
+                                            actions: vec!["approve".to_owned(), "reject".to_owned()],
+                                            expected_version: row.version,
+                                            done: done,
+                                        }
+                                    }
+                                }
+                                h2 { class: "fin-h2", "Acquisition and goodwill" }
+                                if page.acquisitions.is_empty() {
+                                    p { class: "fin-muted", "No acquisition evidence yet." }
+                                }
+                                for row in &page.acquisitions {
+                                    p { class: "fin-muted", key: "{row.id}",
+                                        "{row.investee_name} acquisition · {row.acquisition_date} · Consideration {money(row.consideration_minor, &row.currency)} · Goodwill {money(row.goodwill_minor, &row.currency)} · Bargain purchase {money(row.bargain_purchase_minor, &row.currency)} · {row.status} · version {row.version}"
+                                    }
+                                    if can_prepare && group_can_revise_evidence(&row.status, row.source_hash.as_deref()) {
+                                        GroupAcquisitionEditorForm {
+                                            key: "acquisition-correct-{row.id}",
+                                            port: GroupPort(port.clone()),
+                                            page: page.clone(),
+                                            initial: Some(row.clone()),
+                                            done: done,
+                                        }
+                                    }
+                                    if group_evidence_can_decide(&row.status, row.prepared_by.as_deref(), &page.access, page.current_user_id.as_deref()) {
+                                        GroupEvidenceDecideForm {
+                                            key: "acquisition-decide-{row.id}",
+                                            port: GroupPort(port.clone()),
+                                            kind: "acquisition".to_owned(),
+                                            id: row.id.clone(),
+                                            actions: vec!["approve".to_owned(), "reject".to_owned()],
+                                            expected_version: row.version,
+                                            done: done,
+                                        }
+                                    }
+                                }
+                                h2 { class: "fin-h2", "Paired intercompany documents" }
+                                if page.pairs.is_empty() {
+                                    p { class: "fin-muted", "No document pairs yet." }
+                                }
+                                for pair in &page.pairs {
+                                    p { class: "fin-muted", key: "{pair.id}",
+                                        "{pair.reference} · {money(pair.amount_minor, &pair.currency)} · {pair.status} · version {pair.version}"
+                                    }
+                                    if group_pair_can_decide(pair, &page.access, page.current_user_id.as_deref()) {
+                                        GroupEvidenceDecideForm {
+                                            key: "pair-decide-{pair.id}",
+                                            port: GroupPort(port.clone()),
+                                            kind: "pair".to_owned(),
+                                            id: pair.id.clone(),
+                                            actions: group_pair_actions(&pair.status),
+                                            expected_version: pair.version,
+                                            done: done,
+                                        }
+                                    }
                                 }
                             }
-                        },
+                        }
                     },
                 }
             }
@@ -47241,6 +52571,10 @@ fn GroupFinanceBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
         let mut r = group_res;
         r.restart();
     });
+    let done = Callback::new(move |_: ()| {
+        let mut r = group_res;
+        r.restart();
+    });
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -47253,29 +52587,2504 @@ fn GroupFinanceBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
                         if !workspace.can_read() {
                             rsx! { p { class: "fin-error", role: "alert", "Your role cannot view group finance." } }
                         } else {
+                            let targets = group_target_companies(workspace);
+                            let target_note = group_target_note(workspace);
                             rsx! {
                                 h2 { class: "fin-h2", "Intercompany transactions" }
+                                if workspace.can_write() && !workspace.available_companies.is_empty() {
+                                    GroupEntityCreateForm {
+                                        port: GroupPort(port.clone()),
+                                        companies: workspace.available_companies.clone(),
+                                        done: done,
+                                    }
+                                }
+                                if workspace.can_write() && !targets.is_empty() {
+                                    IntercompanyCreateForm {
+                                        port: GroupPort(port.clone()),
+                                        targets: targets.clone(),
+                                        done: done,
+                                    }
+                                }
+                                if let Some(note) = &target_note {
+                                    p { class: "fin-muted", "{note}" }
+                                }
                                 if workspace.transactions.is_empty() {
                                     p { class: "fin-muted", "No intercompany transactions." }
                                 }
                                 for transaction in &workspace.transactions {
                                     p { class: "fin-muted", key: "{transaction.id}",
-                                        "{transaction.reference} · {money(transaction.amount_minor, &transaction.currency)} · {transaction.status}"
+                                        "{transaction.reference} · {money(transaction.amount_minor, &transaction.currency)} · {transaction.status} · version {transaction.version}"
+                                    }
+                                    match group_intercompany_action(&transaction.status, workspace.can_approve(), workspace.can_pay()) {
+                                        Some(action) => rsx! {
+                                            GroupDecisionForm {
+                                                key: "intercompany-{transaction.id}",
+                                                port: GroupPort(port.clone()),
+                                                kind: "intercompany".to_owned(),
+                                                id: transaction.id.clone(),
+                                                action: action.to_owned(),
+                                                expected_version: transaction.version,
+                                                done: done,
+                                            }
+                                        },
+                                        None => rsx! {
+                                            if transaction.status == "eliminated" {
+                                                p { class: "fin-muted", key: "done-{transaction.id}", "Complete" }
+                                            } else {
+                                                p { class: "fin-muted", key: "wait-{transaction.id}", "Waiting for an authorized independent reviewer" }
+                                            }
+                                        },
                                     }
                                 }
                                 h2 { class: "fin-h2", "Consolidation runs" }
+                                if workspace.can_write() {
+                                    ConsolidationPrepareForm { port: GroupPort(port.clone()), done: done }
+                                }
                                 if workspace.runs.is_empty() {
                                     p { class: "fin-muted", "No consolidation runs yet." }
                                 }
                                 for run in &workspace.runs {
                                     p { class: "fin-muted", key: "{run.id}",
-                                        "{run.presentation_currency} · as of {run.as_of_date} · {run.status}"
+                                        "{run.presentation_currency} · as of {run.as_of_date} · {run.status} · version {run.version}"
+                                    }
+                                    match group_run_action(&run.status, workspace.can_write(), workspace.can_approve()) {
+                                        Some(action) => rsx! {
+                                            GroupDecisionForm {
+                                                key: "run-{run.id}",
+                                                port: GroupPort(port.clone()),
+                                                kind: "run".to_owned(),
+                                                id: run.id.clone(),
+                                                action: action.to_owned(),
+                                                expected_version: run.version,
+                                                done: done,
+                                            }
+                                        },
+                                        None => rsx! {
+                                            if run.status == "published" {
+                                                p { class: "fin-muted", key: "published-{run.id}", "Published" }
+                                            } else {
+                                                p { class: "fin-muted", key: "wait-run-{run.id}", "Waiting for an authorized independent reviewer" }
+                                            }
+                                        },
+                                    }
+                                    for elimination in workspace.eliminations.iter().filter(|elimination| elimination.run_id == run.id) {
+                                        p { class: "fin-muted", key: "{elimination.id}",
+                                            "{elimination.description} · {money(elimination.amount_minor, &run.presentation_currency)} · {elimination.status} · version {elimination.version}"
+                                        }
+                                        match group_elimination_action(&elimination.status, &run.status, workspace.can_approve()) {
+                                            Some(action) => rsx! {
+                                                GroupDecisionForm {
+                                                    key: "elimination-{elimination.id}",
+                                                    port: GroupPort(port.clone()),
+                                                    kind: "elimination".to_owned(),
+                                                    id: elimination.id.clone(),
+                                                    action: action.to_owned(),
+                                                    expected_version: elimination.version,
+                                                    done: done,
+                                                }
+                                            },
+                                            None => rsx! {
+                                                if elimination.status == "posted" {
+                                                    p { class: "fin-muted", key: "posted-{elimination.id}", "Posted · {elimination.consolidation_journal_id}" }
+                                                } else {
+                                                    p { class: "fin-muted", key: "wait-elimination-{elimination.id}", "Waiting for the required run state or independent reviewer" }
+                                                }
+                                            },
+                                        }
+                                    }
+                                    if run.status == "draft" && workspace.can_write() && workspace.accounts.len() >= 2 && !group_elimination_sources(workspace, &run.id).is_empty() {
+                                        ConsolidationEliminationCreateForm {
+                                            key: "elimination-create-{run.id}",
+                                            port: GroupPort(port.clone()),
+                                            run_id: run.id.clone(),
+                                            sources: group_elimination_sources(workspace, &run.id),
+                                            accounts: workspace.accounts.clone(),
+                                            done: done,
+                                        }
                                     }
                                 }
                             }
                         }
                     },
                 }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct GroupPort(Arc<dyn FinancePort>);
+
+impl PartialEq for GroupPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+pub fn group_target_companies(workspace: &GroupFinanceWorkspace) -> Vec<(String, String)> {
+    workspace
+        .entities
+        .iter()
+        .filter(|entity| entity.company_id != workspace.company_id)
+        .map(|entity| (entity.company_id.clone(), entity.reporting_name.clone()))
+        .collect()
+}
+
+pub fn group_target_note(workspace: &GroupFinanceWorkspace) -> Option<String> {
+    if !workspace.can_write() || !group_target_companies(workspace).is_empty() {
+        return None;
+    }
+    if workspace.entities.is_empty() {
+        Some("Register this company and at least one target company above before creating an intercompany item.".to_owned())
+    } else if !workspace.available_companies.is_empty() {
+        Some("Register another active Company above before creating an intercompany item.".to_owned())
+    } else {
+        Some("All active Company nodes are already registered; add another Company organization node to create a new target.".to_owned())
+    }
+}
+
+pub fn group_intercompany_action(
+    status: &str,
+    can_approve: bool,
+    can_pay: bool,
+) -> Option<&'static str> {
+    match status {
+        "unmatched" if can_approve => Some("match"),
+        "matched" if can_pay => Some("settle"),
+        "settled" if can_approve => Some("eliminate"),
+        _ => None,
+    }
+}
+
+pub fn group_run_action(
+    status: &str,
+    can_write: bool,
+    can_approve: bool,
+) -> Option<&'static str> {
+    match status {
+        "draft" if can_write => Some("review"),
+        "review" if can_approve => Some("approve"),
+        "approved" if can_approve => Some("publish"),
+        _ => None,
+    }
+}
+
+pub fn group_elimination_action(
+    status: &str,
+    run_status: &str,
+    can_approve: bool,
+) -> Option<&'static str> {
+    match status {
+        "proposed" if can_approve => Some("approve"),
+        "approved" if run_status == "approved" && can_approve => Some("post"),
+        _ => None,
+    }
+}
+
+pub fn group_translation_rates(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut rates = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((currency, rate)) = line.split_once('=') else {
+            return Err("Write each translation rate as CURRENCY=rate on its own line.".into());
+        };
+        let (currency, rate) = (currency.trim(), rate.trim());
+        if currency.is_empty() || rate.is_empty() {
+            return Err("Write each translation rate as CURRENCY=rate on its own line.".into());
+        }
+        rates.push((currency.to_owned(), rate.to_owned()));
+    }
+    Ok(rates)
+}
+
+pub fn group_elimination_sources(
+    workspace: &GroupFinanceWorkspace,
+    run_id: &str,
+) -> Vec<IntercompanyTransaction> {
+    workspace
+        .transactions
+        .iter()
+        .filter(|transaction| {
+            matches!(transaction.status.as_str(), "settled" | "eliminated")
+                && !workspace
+                    .eliminations
+                    .iter()
+                    .filter(|elimination| elimination.run_id == run_id)
+                    .any(|elimination| elimination.source_transaction_id == transaction.id)
+        })
+        .cloned()
+        .collect()
+}
+
+pub fn group_edition_can_decide(
+    edition: &GroupEdition,
+    access: &Access,
+    current_user_id: Option<&str>,
+) -> bool {
+    edition.status == "draft"
+        && access.can_approve()
+        && edition
+            .prepared_by
+            .as_deref()
+            .is_some_and(|prepared| current_user_id.is_some_and(|user| prepared != user))
+}
+
+pub fn group_edition_can_export(status: &str) -> bool {
+    matches!(status, "approved" | "superseded")
+}
+
+pub fn group_export_href(content: &str) -> String {
+    format!(
+        "data:text/csv;charset=utf-8,{}",
+        erpx_client::wire::escape(content)
+    )
+}
+
+pub fn build_group_entity_create(
+    company_id: &str,
+    reporting_name: &str,
+    functional_currency: &str,
+) -> Result<crate::port::GroupEntityCreateInput, String> {
+    let input = crate::port::GroupEntityCreateInput {
+        company_id: company_id.to_owned(),
+        reporting_name: reporting_name.to_owned(),
+        functional_currency: functional_currency.to_owned(),
+    };
+    crate::port::group_entity_create_body(&input)?;
+    Ok(input)
+}
+
+pub fn build_intercompany_create(
+    target_company_id: &str,
+    reference: &str,
+    currency: &str,
+    amount: &str,
+    source_journal_id: &str,
+    target_journal_id: &str,
+) -> Result<crate::port::IntercompanyCreateInput, String> {
+    let journal = |value: &str| {
+        if value.trim().is_empty() {
+            None
+        } else {
+            Some(value.to_owned())
+        }
+    };
+    let input = crate::port::IntercompanyCreateInput {
+        target_company_id: target_company_id.to_owned(),
+        reference: reference.to_owned(),
+        currency: currency.to_owned(),
+        amount: amount.to_owned(),
+        source_journal_id: journal(source_journal_id),
+        target_journal_id: journal(target_journal_id),
+    };
+    crate::port::intercompany_create_body(&input)?;
+    Ok(input)
+}
+
+pub fn build_consolidation_prepare(
+    as_of_date: &str,
+    presentation_currency: &str,
+    rates_text: &str,
+) -> Result<crate::port::ConsolidationRunPrepareInput, String> {
+    let input = crate::port::ConsolidationRunPrepareInput {
+        as_of_date: as_of_date.to_owned(),
+        presentation_currency: presentation_currency.to_owned(),
+        translation_rates: group_translation_rates(rates_text)?,
+    };
+    crate::port::consolidation_run_prepare_body(&input)?;
+    Ok(input)
+}
+
+pub fn build_consolidation_elimination(
+    source_transaction_id: &str,
+    debit_account_id: &str,
+    credit_account_id: &str,
+    amount: &str,
+    description: &str,
+) -> Result<crate::port::ConsolidationEliminationCreateInput, String> {
+    let input = crate::port::ConsolidationEliminationCreateInput {
+        source_transaction_id: source_transaction_id.to_owned(),
+        debit_account_id: debit_account_id.to_owned(),
+        credit_account_id: credit_account_id.to_owned(),
+        amount: amount.to_owned(),
+        description: description.to_owned(),
+    };
+    crate::port::consolidation_elimination_create_body(&input)?;
+    Ok(input)
+}
+
+#[component]
+fn GroupEntityCreateForm(
+    port: GroupPort,
+    companies: Vec<crate::port::AvailableCompany>,
+    done: Callback<()>,
+) -> Element {
+    let mut company_in = use_signal(String::new);
+    let mut name_in = use_signal(String::new);
+    let mut currency_in = use_signal(|| "THB".to_owned());
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_group_entity_create(
+            &company_in.read(),
+            &name_in.read(),
+            &currency_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::group_entity_create_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.create_group_entity(&input, &key).await {
+                Ok(created) => {
+                    receipt.set(Some(format!(
+                        "Group entity registered for company {} at version {}.",
+                        created.company_id, created.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Register a Group Finance entity" }
+            p { class: "fin-muted", "Add an active Company organization node before using intercompany matching. This is an audited Holding setup change and requires finance.write — the server re-checks it." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-group-entity-company", "Company" }
+            select { id: "fin-group-entity-company", class: "fin-select", value: "{company_in}", disabled: busy_now || locked,
+                onchange: move |event| { company_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose active company" }
+                for company in &companies {
+                    option { key: "{company.company_id}", value: "{company.company_id}", "{company.display_name} · {company.company_id}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-group-entity-name", "Reporting name" }
+            input { id: "fin-group-entity-name", class: "fin-input", value: "{name_in}", disabled: busy_now || locked,
+                oninput: move |event| { name_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-group-entity-currency", "Functional currency" }
+            input { id: "fin-group-entity-currency", class: "fin-input", value: "{currency_in}", disabled: busy_now || locked,
+                oninput: move |event| { currency_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Registering…" } else { "Register Group entity" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn IntercompanyCreateForm(
+    port: GroupPort,
+    targets: Vec<(String, String)>,
+    done: Callback<()>,
+) -> Element {
+    let mut target_in = use_signal(String::new);
+    let mut reference_in = use_signal(String::new);
+    let mut currency_in = use_signal(|| "THB".to_owned());
+    let mut amount_in = use_signal(String::new);
+    let mut source_in = use_signal(String::new);
+    let mut target_journal_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_intercompany_create(
+            &target_in.read(),
+            &reference_in.read(),
+            &currency_in.read(),
+            &amount_in.read(),
+            &source_in.read(),
+            &target_journal_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::intercompany_create_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.create_intercompany(&input, &key).await {
+                Ok(created) => {
+                    receipt.set(Some(format!(
+                        "Intercompany item {} created as unmatched at version {}.",
+                        created.id, created.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Create intercompany item" }
+            p { class: "fin-muted", "Create a source-linked item, then require an independent match, settlement, and elimination decision. This requires finance.write — the server re-checks the target entity and amount." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-intercompany-target", "Target company" }
+            select { id: "fin-intercompany-target", class: "fin-select", value: "{target_in}", disabled: busy_now || locked,
+                onchange: move |event| { target_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose company" }
+                for (company_id, reporting_name) in &targets {
+                    option { key: "{company_id}", value: "{company_id}", "{reporting_name} · {company_id}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-intercompany-reference", "Reference" }
+            input { id: "fin-intercompany-reference", class: "fin-input", value: "{reference_in}", disabled: busy_now || locked,
+                oninput: move |event| { reference_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-intercompany-currency", "Currency" }
+            input { id: "fin-intercompany-currency", class: "fin-input", value: "{currency_in}", disabled: busy_now || locked,
+                oninput: move |event| { currency_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-intercompany-amount", "Amount" }
+            input { id: "fin-intercompany-amount", class: "fin-input", inputmode: "decimal", value: "{amount_in}", disabled: busy_now || locked,
+                oninput: move |event| { amount_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-intercompany-source-journal", "Source posted journal (optional)" }
+            input { id: "fin-intercompany-source-journal", class: "fin-input", value: "{source_in}", disabled: busy_now || locked,
+                oninput: move |event| { source_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-intercompany-target-journal", "Target posted journal (optional)" }
+            input { id: "fin-intercompany-target-journal", class: "fin-input", value: "{target_journal_in}", disabled: busy_now || locked,
+                oninput: move |event| { target_journal_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Saving…" } else { "Create intercompany item" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroupDecisionForm(
+    port: GroupPort,
+    kind: String,
+    id: String,
+    action: String,
+    expected_version: i64,
+    done: Callback<()>,
+) -> Element {
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit_port = port.0.clone();
+    let submit_id = id.clone();
+    let submit_action = action.clone();
+    let submit_kind = kind.clone();
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let reason = reason_in.read().clone();
+        if crate::port::group_decision_body(expected_version, &reason).is_err() {
+            error.set(Some(
+                "Give decision evidence of at least 3 characters (at most 2,000).".to_owned(),
+            ));
+            return;
+        }
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => {
+                let minted = erpx_client::new_intent_nonce().and_then(|nonce| match submit_kind.as_str() {
+                    "intercompany" => crate::port::intercompany_decision_key(&submit_action, &nonce),
+                    "run" => crate::port::consolidation_run_decision_key(&submit_action, &nonce),
+                    "elimination" => {
+                        crate::port::consolidation_elimination_decision_key(&submit_action, &nonce)
+                    }
+                    _ => crate::port::group_edition_decision_key(&submit_action, &nonce),
+                });
+                match minted {
+                    Some(key) => {
+                        key_in.set(Some(key.clone()));
+                        key
+                    }
+                    None => {
+                        error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        return;
+                    }
+                }
+            }
+        };
+        let writer = submit_port.clone();
+        let decide_id = submit_id.clone();
+        let decide_action = submit_action.clone();
+        let decide_kind = submit_kind.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let outcome: Result<(String, i64), FinanceError> = match decide_kind.as_str() {
+                "intercompany" => writer
+                    .decide_intercompany(&decide_id, &decide_action, expected_version, &reason, &key)
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+                "run" => writer
+                    .decide_consolidation_run(
+                        &decide_id,
+                        &decide_action,
+                        expected_version,
+                        &reason,
+                        &key,
+                    )
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+                "elimination" => writer
+                    .decide_consolidation_elimination(
+                        &decide_id,
+                        &decide_action,
+                        expected_version,
+                        &reason,
+                        &key,
+                    )
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+                _ => writer
+                    .decide_group_edition(&decide_id, &decide_action, expected_version, &reason, &key)
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+            };
+            match outcome {
+                Ok((status, version)) => {
+                    receipt.set(Some(format!(
+                        "Decided as {status} at version {version}."
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    let reason_id = format!("fin-group-decision-{kind}-{id}");
+    rsx! {
+        div { class: "fin-void",
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "{reason_id}", "Decision evidence" }
+            input { id: "{reason_id}", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Deciding…" } else { "{action}" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn ConsolidationPrepareForm(port: GroupPort, done: Callback<()>) -> Element {
+    let mut as_of_in = use_signal(String::new);
+    let mut currency_in = use_signal(|| "THB".to_owned());
+    let mut rates_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_consolidation_prepare(
+            &as_of_in.read(),
+            &currency_in.read(),
+            &rates_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::consolidation_run_prepare_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.prepare_consolidation_run(&input, &key).await {
+                Ok(prepared) => {
+                    receipt.set(Some(format!(
+                        "Consolidation snapshot {} prepared as draft at version {} for {} companies.",
+                        prepared.id, prepared.version, prepared.company_count
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare consolidation snapshot" }
+            p { class: "fin-muted", "Snapshot closed company periods, require independent review and publish a controlled group result. This requires finance.write — the server re-checks every active group entity has a closed period on or before the date." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-consolidation-as-of", "As-of date" }
+            input { id: "fin-consolidation-as-of", class: "fin-input", r#type: "date", value: "{as_of_in}", disabled: busy_now || locked,
+                oninput: move |event| { as_of_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-consolidation-currency", "Presentation currency" }
+            input { id: "fin-consolidation-currency", class: "fin-input", value: "{currency_in}", disabled: busy_now || locked,
+                oninput: move |event| { currency_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-consolidation-rates", "Translation rates (presentation currency per source currency, one CURRENCY=rate per line)" }
+            textarea { id: "fin-consolidation-rates", class: "fin-input", value: "{rates_in}", disabled: busy_now || locked,
+                oninput: move |event| { rates_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Preparing…" } else { "Prepare consolidation snapshot" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn ConsolidationEliminationCreateForm(
+    port: GroupPort,
+    run_id: String,
+    sources: Vec<IntercompanyTransaction>,
+    accounts: Vec<crate::port::ConsolidationAccount>,
+    done: Callback<()>,
+) -> Element {
+    let mut source_in = use_signal(String::new);
+    let mut debit_in = use_signal(String::new);
+    let mut credit_in = use_signal(String::new);
+    let mut amount_in = use_signal(String::new);
+    let mut description_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit_port = port.0.clone();
+    let submit_run = run_id.clone();
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_consolidation_elimination(
+            &source_in.read(),
+            &debit_in.read(),
+            &credit_in.read(),
+            &amount_in.read(),
+            &description_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::consolidation_elimination_create_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = submit_port.clone();
+        let run_for_post = submit_run.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer
+                .create_consolidation_elimination(&run_for_post, &input, &key)
+                .await
+            {
+                Ok(created) => {
+                    receipt.set(Some(format!(
+                        "Elimination {} proposed at version {}.",
+                        created.id, created.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Propose elimination" }
+            p { class: "fin-muted", "Add a settled intercompany source while the run is draft, approve it independently, then post it to the controlled Group Finance journal before publishing." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-elimination-source-{run_id}", "Settled source" }
+            select { id: "fin-elimination-source-{run_id}", class: "fin-select", value: "{source_in}", disabled: busy_now || locked,
+                onchange: move |event| { source_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose transaction" }
+                for transaction in &sources {
+                    option { key: "{transaction.id}", value: "{transaction.id}", "{transaction.reference} · {money(transaction.amount_minor, &transaction.currency)}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-elimination-debit-{run_id}", "Debit account" }
+            select { id: "fin-elimination-debit-{run_id}", class: "fin-select", value: "{debit_in}", disabled: busy_now || locked,
+                onchange: move |event| { debit_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose account" }
+                for account in &accounts {
+                    option { key: "debit-{account.id}", value: "{account.id}", "{account.code} · {account.name} ({account.company_id})" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-elimination-credit-{run_id}", "Credit account" }
+            select { id: "fin-elimination-credit-{run_id}", class: "fin-select", value: "{credit_in}", disabled: busy_now || locked,
+                onchange: move |event| { credit_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose account" }
+                for account in &accounts {
+                    option { key: "credit-{account.id}", value: "{account.id}", "{account.code} · {account.name} ({account.company_id})" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-elimination-amount-{run_id}", "Amount" }
+            input { id: "fin-elimination-amount-{run_id}", class: "fin-input", inputmode: "decimal", value: "{amount_in}", disabled: busy_now || locked,
+                oninput: move |event| { amount_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-elimination-description-{run_id}", "Description" }
+            input { id: "fin-elimination-description-{run_id}", class: "fin-input", value: "{description_in}", disabled: busy_now || locked,
+                oninput: move |event| { description_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Saving…" } else { "Propose elimination" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroupEditionDecideForm(
+    port: GroupPort,
+    edition: GroupEdition,
+    done: Callback<()>,
+) -> Element {
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<(String, String)>);
+    let submit_port = port.0.clone();
+    let submit_id = edition.id.clone();
+    let submit_version = edition.version;
+    let decide = Callback::new(move |action: String| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let reason = reason_in.read().clone();
+        if crate::port::group_decision_body(submit_version, &reason).is_err() {
+            error.set(Some(
+                "Give decision evidence of at least 3 characters (at most 2,000).".to_owned(),
+            ));
+            return;
+        }
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some((held_action, key)) if held_action == action => key,
+            _ => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| crate::port::group_edition_decision_key(&action, &nonce))
+                {
+                    Some(key) => {
+                        key_in.set(Some((action.clone(), key.clone())));
+                        key
+                    }
+                    None => {
+                        error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        return;
+                    }
+                }
+            }
+        };
+        let writer = submit_port.clone();
+        let decide_id = submit_id.clone();
+        let decide_action = action.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer
+                .decide_group_edition(&decide_id, &decide_action, submit_version, &reason, &key)
+                .await
+            {
+                Ok(decided) => {
+                    receipt.set(Some(format!(
+                        "Edition decided as {} at version {}.",
+                        decided.status, decided.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Decide this group reporting edition" }
+            p { class: "fin-muted", "Approving or rejecting needs finance.approve by a reviewer other than the preparer within the edition's Holding scope, and the edition still in draft at the loaded version — the server re-checks these and refuses an edition that changed since it was loaded." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-group-edition-reason-{edition.id}", "Decision evidence" }
+            input { id: "fin-group-edition-reason-{edition.id}", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| decide.call("approve".to_owned()),
+                    if busy_now { "Deciding…" } else { "Approve edition" } }
+                button { class: "fin-btn fin-btn-ghost", disabled: busy_now || locked, onclick: move |_| decide.call("reject".to_owned()), "Reject edition" }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroupEditionExportView(port: GroupPort, edition: GroupEdition) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut exported = use_signal(|| None::<crate::port::ExportedGroupEdition>);
+    let submit_port = port.0.clone();
+    let submit_edition = edition.clone();
+    let load = Callback::new(move |_: ()| {
+        if *busy.read() {
+            return;
+        }
+        let writer = submit_port.clone();
+        let held = submit_edition.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.export_group_edition(&held).await {
+                Ok(value) => exported.set(Some(value)),
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let busy_now = *busy.read();
+    let held_export = exported.read().clone();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Retained export" }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(value) = &held_export {
+                a { class: "fin-btn", href: "{group_export_href(&value.content)}", download: "{value.filename}", "Download retained CSV" }
+            } else {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy_now, onclick: move |_| load.call(()),
+                        if busy_now { "Preparing…" } else { "Prepare retained CSV" } }
+                }
+            }
+        }
+    }
+}
+
+pub fn group_percent_text(bps: i64) -> String {
+    let whole = bps / 100;
+    let fraction = bps % 100;
+    if fraction == 0 {
+        format!("{whole}")
+    } else if fraction % 10 == 0 {
+        format!("{whole}.{}", fraction / 10)
+    } else {
+        format!("{whole}.{fraction:02}")
+    }
+}
+
+pub fn group_pair_actions(status: &str) -> Vec<String> {
+    match status {
+        "draft" => vec!["confirm".to_owned(), "reject".to_owned()],
+        "confirmed" => vec!["reverse".to_owned()],
+        _ => Vec::new(),
+    }
+}
+
+pub fn group_pair_can_decide(
+    pair: &crate::port::GroupPair,
+    access: &Access,
+    current_user_id: Option<&str>,
+) -> bool {
+    matches!(pair.status.as_str(), "draft" | "confirmed")
+        && access.can_approve()
+        && pair
+            .prepared_by
+            .as_deref()
+            .is_some_and(|prepared| current_user_id.is_some_and(|user| prepared != user))
+}
+
+pub fn group_evidence_can_decide(
+    status: &str,
+    prepared_by: Option<&str>,
+    access: &Access,
+    current_user_id: Option<&str>,
+) -> bool {
+    status == "draft"
+        && access.can_approve()
+        && prepared_by.is_some_and(|prepared| current_user_id.is_some_and(|user| prepared != user))
+}
+
+pub fn group_can_revise_evidence(status: &str, source_hash: Option<&str>) -> bool {
+    status == "approved" && source_hash.is_some_and(|value| !value.is_empty())
+}
+
+pub fn group_mapping_default(
+    account: &crate::port::GroupAccountOption,
+) -> (String, String, String) {
+    let code: String = account
+        .code
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let fx = if matches!(
+        account.category.as_str(),
+        "revenue" | "expense" | "other_income" | "other_expense"
+    ) {
+        "average"
+    } else if account.category == "equity" {
+        "historical"
+    } else {
+        "current"
+    };
+    (format!("{}_{code}", account.category), account.name.clone(), fx.to_owned())
+}
+
+pub fn group_evidence_input(
+    source_json: Option<&str>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let parsed: serde_json::Value = serde_json::from_str(source_json?).ok()?;
+    parsed.get("input")?.as_object().cloned()
+}
+
+fn group_evidence_text(
+    input: &Option<serde_json::Map<String, serde_json::Value>>,
+    key: &str,
+) -> String {
+    input
+        .as_ref()
+        .and_then(|map| map.get(key))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned()
+}
+
+fn group_evidence_bps_text(
+    input: &Option<serde_json::Map<String, serde_json::Value>>,
+    key: &str,
+) -> Option<String> {
+    let value = input.as_ref()?.get(key)?.as_i64()?;
+    Some(group_percent_text(value))
+}
+
+pub fn build_group_pair_prepare(
+    documents: &[crate::port::GroupDocumentLine],
+    source_index: &str,
+    target_index: &str,
+    reference: &str,
+    reason: &str,
+) -> Result<crate::port::IntercompanyPairPrepareInput, String> {
+    let bad = || "Choose both posted document accounts and review the pair details.".to_owned();
+    let source = source_index
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| documents.get(index))
+        .ok_or_else(bad)?;
+    let target = target_index
+        .trim()
+        .parse::<usize>()
+        .ok()
+        .and_then(|index| documents.get(index))
+        .ok_or_else(bad)?;
+    let side = |document: &crate::port::GroupDocumentLine| crate::port::IntercompanyPairSide {
+        company_id: document.company_id.clone(),
+        journal_id: document.journal_id.clone(),
+        account_id: document.account_id.clone(),
+    };
+    let input = crate::port::IntercompanyPairPrepareInput {
+        reference: reference.to_owned(),
+        reason: reason.to_owned(),
+        currency: source.currency.clone(),
+        amount: crate::port::group_minor_decimal(source.amount_minor),
+        source: side(source),
+        target: side(target),
+    };
+    crate::port::intercompany_pair_prepare_body(&input)?;
+    Ok(input)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_ownership_prepare(
+    investor_company_id: &str,
+    investee_company_id: &str,
+    method: &str,
+    ownership_percent: &str,
+    voting_percent: &str,
+    control_assessment: &str,
+    effective_from: &str,
+    effective_to: &str,
+    parent: Option<(String, i64)>,
+    reason: &str,
+) -> Result<crate::port::OwnershipPrepareInput, String> {
+    let bad = || "Review the ownership evidence details.".to_owned();
+    let input = crate::port::OwnershipPrepareInput {
+        investor_company_id: investor_company_id.to_owned(),
+        investee_company_id: investee_company_id.to_owned(),
+        method: method.to_owned(),
+        ownership_bps: crate::port::group_percent_bps(ownership_percent).ok_or_else(bad)?,
+        voting_bps: crate::port::group_percent_bps(voting_percent).ok_or_else(bad)?,
+        control_assessment: control_assessment.to_owned(),
+        effective_from: effective_from.to_owned(),
+        effective_to: if effective_to.trim().is_empty() {
+            None
+        } else {
+            Some(effective_to.to_owned())
+        },
+        parent_id: parent.as_ref().map(|(id, _)| id.clone()),
+        parent_version: parent.map(|(_, version)| version),
+        reason: reason.to_owned(),
+    };
+    crate::port::ownership_prepare_body(&input)?;
+    Ok(input)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_acquisition_prepare(
+    ownership: &[crate::port::GroupOwnership],
+    ownership_id: &str,
+    acquisition_date: &str,
+    currency: &str,
+    consideration: &str,
+    previous_interest: &str,
+    nci_measurement: &str,
+    nci_fair_value: &str,
+    identifiable_net_assets: &str,
+    deferred_tax: &str,
+    cgu_reference: &str,
+    parent: Option<(String, i64)>,
+    reason: &str,
+) -> Result<crate::port::AcquisitionPrepareInput, String> {
+    let bad = || "Review the acquisition evidence details.".to_owned();
+    let version = ownership
+        .iter()
+        .find(|row| row.id == ownership_id.trim())
+        .map(|row| row.version)
+        .ok_or_else(bad)?;
+    let money_or_zero = |value: &str| {
+        if value.trim().is_empty() {
+            "0.00".to_owned()
+        } else {
+            value.to_owned()
+        }
+    };
+    let input = crate::port::AcquisitionPrepareInput {
+        ownership_id: ownership_id.to_owned(),
+        ownership_version: version,
+        acquisition_date: acquisition_date.to_owned(),
+        currency: currency.to_owned(),
+        consideration: money_or_zero(consideration),
+        previous_interest: money_or_zero(previous_interest),
+        nci_measurement: nci_measurement.to_owned(),
+        nci_fair_value: money_or_zero(nci_fair_value),
+        identifiable_net_assets: money_or_zero(identifiable_net_assets),
+        deferred_tax: money_or_zero(deferred_tax),
+        cgu_reference: cgu_reference.to_owned(),
+        parent_id: parent.as_ref().map(|(id, _)| id.clone()),
+        parent_version: parent.map(|(_, version)| version),
+        reason: reason.to_owned(),
+    };
+    crate::port::acquisition_prepare_body(&input)?;
+    Ok(input)
+}
+
+#[component]
+fn GroupEvidenceDecideForm(
+    port: GroupPort,
+    kind: String,
+    id: String,
+    actions: Vec<String>,
+    expected_version: i64,
+    done: Callback<()>,
+) -> Element {
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<(String, String)>);
+    let submit_port = port.0.clone();
+    let submit_kind = kind.clone();
+    let submit_id = id.clone();
+    let decide = Callback::new(move |action: String| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let reason = reason_in.read().clone();
+        if crate::port::group_decision_body(expected_version, &reason).is_err() {
+            error.set(Some(
+                "Give decision evidence of at least 3 characters (at most 2,000).".to_owned(),
+            ));
+            return;
+        }
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some((held_action, key)) if held_action == action => key,
+            _ => {
+                let minted = erpx_client::new_intent_nonce().and_then(|nonce| {
+                    match submit_kind.as_str() {
+                        "pair" => crate::port::intercompany_pair_decision_key(&action, &nonce),
+                        "ownership" => crate::port::ownership_decision_key(&action, &nonce),
+                        _ => crate::port::acquisition_decision_key(&action, &nonce),
+                    }
+                });
+                match minted {
+                    Some(key) => {
+                        key_in.set(Some((action.clone(), key.clone())));
+                        key
+                    }
+                    None => {
+                        error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        return;
+                    }
+                }
+            }
+        };
+        let writer = submit_port.clone();
+        let decide_id = submit_id.clone();
+        let decide_kind = submit_kind.clone();
+        let decide_action = action.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            let outcome: Result<(String, i64), FinanceError> = match decide_kind.as_str() {
+                "pair" => writer
+                    .decide_intercompany_pair(
+                        &decide_id,
+                        &decide_action,
+                        expected_version,
+                        &reason,
+                        &key,
+                    )
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+                "ownership" => writer
+                    .decide_ownership(&decide_id, &decide_action, expected_version, &reason, &key)
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+                _ => writer
+                    .decide_acquisition(
+                        &decide_id,
+                        &decide_action,
+                        expected_version,
+                        &reason,
+                        &key,
+                    )
+                    .await
+                    .map(|decided| (decided.status, decided.version)),
+            };
+            match outcome {
+                Ok((status, version)) => {
+                    receipt.set(Some(format!("Decided as {status} at version {version}.")));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    let reason_id = format!("fin-group-evidence-reason-{kind}-{id}");
+    rsx! {
+        div { class: "fin-void",
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "{reason_id}", "Review reason" }
+            input { id: "{reason_id}", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                for action in &actions {
+                    {
+                        let action_value = action.clone();
+                        rsx! {
+                            button { class: "fin-btn", key: "{action_value}", disabled: busy_now || locked,
+                                onclick: move |_| decide.call(action_value.clone()),
+                                if busy_now { "Deciding…" } else { "{action_value} evidence" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroupPairPrepareForm(
+    port: GroupPort,
+    documents: Vec<crate::port::GroupDocumentLine>,
+    done: Callback<()>,
+) -> Element {
+    let mut source_in = use_signal(String::new);
+    let mut target_in = use_signal(String::new);
+    let mut reference_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit_docs = documents.clone();
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_group_pair_prepare(
+            &submit_docs,
+            &source_in.read(),
+            &target_in.read(),
+            &reference_in.read(),
+            &reason_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::intercompany_pair_prepare_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.prepare_intercompany_pair(&input, &key).await {
+                Ok(prepared) => {
+                    receipt.set(Some(format!(
+                        "Document pair {} prepared as draft at version {}.",
+                        prepared.id, prepared.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Pair original documents" }
+            p { class: "fin-muted", "Pair two posted document accounts from different Companies. The pair currency and amount come from the first document; an independent reviewer confirms it before an edition can eliminate it." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-group-pair-source", "First posted document account" }
+            select { id: "fin-group-pair-source", class: "fin-select", value: "{source_in}", disabled: busy_now || locked,
+                onchange: move |event| { source_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose posted document account" }
+                for (index, document) in documents.iter().enumerate() {
+                    option { key: "source-{index}", value: "{index}", "{document.reporting_name} · {document.entry_date} · {document.code} · {money(document.amount_minor, &document.currency)} · {document.memo.as_deref().unwrap_or(&document.source_type)}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-group-pair-target", "Opposite Company document account" }
+            select { id: "fin-group-pair-target", class: "fin-select", value: "{target_in}", disabled: busy_now || locked,
+                onchange: move |event| { target_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose posted document account" }
+                for (index, document) in documents.iter().enumerate() {
+                    option { key: "target-{index}", value: "{index}", "{document.reporting_name} · {document.entry_date} · {document.code} · {money(document.amount_minor, &document.currency)} · {document.memo.as_deref().unwrap_or(&document.source_type)}" }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-group-pair-reference", "Pair reference" }
+            input { id: "fin-group-pair-reference", class: "fin-input", value: "{reference_in}", disabled: busy_now || locked,
+                oninput: move |event| { reference_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "fin-group-pair-reason", "Reason" }
+            input { id: "fin-group-pair-reason", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Preparing…" } else { "Prepare document pair" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroupOwnershipEditorForm(
+    port: GroupPort,
+    page: crate::port::GroupEditionPage,
+    initial: Option<crate::port::GroupOwnership>,
+    done: Callback<()>,
+) -> Element {
+    let old = initial
+        .as_ref()
+        .and_then(|row| group_evidence_input(row.source_json.as_deref()));
+    let mut investor_in = use_signal(|| {
+        let value = group_evidence_text(&old, "investorCompanyId");
+        if value.is_empty() {
+            initial.as_ref().map_or_else(String::new, |row| row.investor_company.clone())
+        } else {
+            value
+        }
+    });
+    let mut investee_in = use_signal(|| {
+        let value = group_evidence_text(&old, "investeeCompanyId");
+        if value.is_empty() {
+            initial.as_ref().map_or_else(String::new, |row| row.investee_company.clone())
+        } else {
+            value
+        }
+    });
+    let mut method_in = use_signal(|| {
+        let value = group_evidence_text(&old, "method");
+        if value.is_empty() {
+            initial.as_ref().map_or_else(|| "subsidiary".to_owned(), |row| row.accounting_method.clone())
+        } else {
+            value
+        }
+    });
+    let mut ownership_in = use_signal(|| {
+        group_evidence_bps_text(&old, "ownershipBps")
+            .unwrap_or_else(|| initial.as_ref().map_or_else(String::new, |row| group_percent_text(row.ownership_bps)))
+    });
+    let mut voting_in = use_signal(|| {
+        group_evidence_bps_text(&old, "votingBps")
+            .unwrap_or_else(|| initial.as_ref().map_or_else(String::new, |row| group_percent_text(row.voting_bps)))
+    });
+    let mut from_in = use_signal(String::new);
+    let mut to_in = use_signal(|| {
+        let value = group_evidence_text(&old, "effectiveTo");
+        if value.is_empty() {
+            initial.as_ref().and_then(|row| row.effective_to.clone()).unwrap_or_default()
+        } else {
+            value
+        }
+    });
+    let mut control_in = use_signal(|| {
+        let value = group_evidence_text(&old, "controlAssessment");
+        if value.is_empty() {
+            initial.as_ref().map_or_else(String::new, |row| row.control_assessment.clone())
+        } else {
+            value
+        }
+    });
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let parent = initial.as_ref().map(|row| (row.id.clone(), row.version));
+    let revise_note = initial.is_some();
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_ownership_prepare(
+            &investor_in.read(),
+            &investee_in.read(),
+            &method_in.read(),
+            &ownership_in.read(),
+            &voting_in.read(),
+            &control_in.read(),
+            &from_in.read(),
+            &to_in.read(),
+            parent.clone(),
+            &reason_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::ownership_prepare_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.prepare_ownership(&input, &key).await {
+                Ok(prepared) => {
+                    receipt.set(Some(format!(
+                        "Ownership evidence {} prepared as draft at version {}.",
+                        prepared.id, prepared.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    let tag = if revise_note { "ownership-revise-form" } else { "ownership-prepare-form" };
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", if revise_note { "Prepare dated ownership revision" } else { "Ownership and control" } }
+            if revise_note {
+                p { class: "fin-muted", "The earlier interest remains valid through the day before this revision starts. Choose a later effective date and record the reason for the change." }
+            }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "{tag}-investor", "Investor Company" }
+            select { id: "{tag}-investor", class: "fin-select", value: "{investor_in}", disabled: busy_now || locked,
+                onchange: move |event| { investor_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose Company" }
+                for entity in &page.entities {
+                    option { key: "investor-{entity.id}", value: "{entity.company_id}", "{entity.reporting_name}" }
+                }
+            }
+            label { class: "fin-label", r#for: "{tag}-investee", "Investee Company" }
+            select { id: "{tag}-investee", class: "fin-select", value: "{investee_in}", disabled: busy_now || locked,
+                onchange: move |event| { investee_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose Company" }
+                for entity in &page.entities {
+                    option { key: "investee-{entity.id}", value: "{entity.company_id}", "{entity.reporting_name}" }
+                }
+            }
+            label { class: "fin-label", r#for: "{tag}-method", "Accounting method" }
+            select { id: "{tag}-method", class: "fin-select", value: "{method_in}", disabled: busy_now || locked,
+                onchange: move |event| { method_in.set(event.value()); key_in.set(None); },
+                option { value: "subsidiary", "Subsidiary" }
+                option { value: "equity", "Equity method" }
+                option { value: "cost", "Cost" }
+                option { value: "excluded", "Excluded" }
+            }
+            label { class: "fin-label", r#for: "{tag}-ownership", "Ownership (%)" }
+            input { id: "{tag}-ownership", class: "fin-input", inputmode: "decimal", value: "{ownership_in}", disabled: busy_now || locked,
+                oninput: move |event| { ownership_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-voting", "Voting rights (%)" }
+            input { id: "{tag}-voting", class: "fin-input", inputmode: "decimal", value: "{voting_in}", disabled: busy_now || locked,
+                oninput: move |event| { voting_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-from", "Effective from" }
+            input { id: "{tag}-from", class: "fin-input", r#type: "date", value: "{from_in}", disabled: busy_now || locked,
+                oninput: move |event| { from_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-to", "Effective to, if fixed" }
+            input { id: "{tag}-to", class: "fin-input", r#type: "date", value: "{to_in}", disabled: busy_now || locked,
+                oninput: move |event| { to_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-control", "Control assessment" }
+            textarea { id: "{tag}-control", class: "fin-input", value: "{control_in}", disabled: busy_now || locked,
+                oninput: move |event| { control_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-reason", "Reason" }
+            input { id: "{tag}-reason", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Preparing…" } else if revise_note { "Prepare dated ownership revision" } else { "Prepare ownership draft" } }
+            }
+        }
+    }
+}
+
+#[component]
+fn GroupAcquisitionEditorForm(
+    port: GroupPort,
+    page: crate::port::GroupEditionPage,
+    initial: Option<crate::port::GroupAcquisition>,
+    done: Callback<()>,
+) -> Element {
+    let old = initial
+        .as_ref()
+        .and_then(|row| group_evidence_input(row.source_json.as_deref()));
+    let old_text = |key: &str, fallback: &str| {
+        let value = group_evidence_text(&old, key);
+        if value.is_empty() {
+            fallback.to_owned()
+        } else {
+            value
+        }
+    };
+    let mut ownership_in = use_signal(|| {
+        let value = group_evidence_text(&old, "ownershipId");
+        if value.is_empty() {
+            initial.as_ref().and_then(|row| row.ownership_id.clone()).unwrap_or_default()
+        } else {
+            value
+        }
+    });
+    let mut date_in = use_signal(|| old_text("acquisitionDate", ""));
+    let mut currency_in = use_signal(|| old_text("currency", "THB"));
+    let mut consideration_in = use_signal(|| old_text("consideration", "0.00"));
+    let mut previous_in = use_signal(|| old_text("previousInterest", "0.00"));
+    let mut net_assets_in = use_signal(|| old_text("identifiableNetAssets", "0.00"));
+    let mut deferred_in = use_signal(|| old_text("deferredTax", "0.00"));
+    let mut nci_fair_in = use_signal(|| old_text("nciFairValue", "0.00"));
+    let mut cgu_in = use_signal(|| old_text("cguReference", ""));
+    let mut nci_in = use_signal(|| old_text("nciMeasurement", "proportionate"));
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit_ownership = page.ownership.clone();
+    let parent = initial.as_ref().map(|row| (row.id.clone(), row.version));
+    let correct_note = initial.is_some();
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let input = match build_acquisition_prepare(
+            &submit_ownership,
+            &ownership_in.read(),
+            &date_in.read(),
+            &currency_in.read(),
+            &consideration_in.read(),
+            &previous_in.read(),
+            &nci_in.read(),
+            &nci_fair_in.read(),
+            &net_assets_in.read(),
+            &deferred_in.read(),
+            &cgu_in.read(),
+            parent.clone(),
+            &reason_in.read(),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::acquisition_prepare_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.prepare_acquisition(&input, &key).await {
+                Ok(prepared) => {
+                    receipt.set(Some(format!(
+                        "Acquisition {} prepared as draft at version {} (goodwill {}, bargain purchase {}).",
+                        prepared.id, prepared.version, prepared.goodwill, prepared.bargain_purchase
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    let tag = if correct_note { "acquisition-correct-form" } else { "acquisition-prepare-form" };
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", if correct_note { "Correct acquisition measurement" } else { "Acquisition and goodwill" } }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "{tag}-ownership", "Approved subsidiary ownership" }
+            select { id: "{tag}-ownership", class: "fin-select", value: "{ownership_in}", disabled: busy_now || locked,
+                onchange: move |event| { ownership_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose ownership" }
+                for row in page.ownership.iter().filter(|row| matches!(row.status.as_str(), "approved" | "retired") && row.accounting_method == "subsidiary") {
+                    option { key: "{row.id}", value: "{row.id}", "{row.investee_name} · {group_percent_text(row.ownership_bps)}%" }
+                }
+            }
+            label { class: "fin-label", r#for: "{tag}-date", "Acquisition date" }
+            input { id: "{tag}-date", class: "fin-input", r#type: "date", value: "{date_in}", disabled: busy_now || locked,
+                oninput: move |event| { date_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-currency", "Presentation currency" }
+            input { id: "{tag}-currency", class: "fin-input", value: "{currency_in}", disabled: busy_now || locked,
+                oninput: move |event| { currency_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-consideration", "Consideration" }
+            input { id: "{tag}-consideration", class: "fin-input", inputmode: "decimal", value: "{consideration_in}", disabled: busy_now || locked,
+                oninput: move |event| { consideration_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-previous", "Previous interest fair value" }
+            input { id: "{tag}-previous", class: "fin-input", inputmode: "decimal", value: "{previous_in}", disabled: busy_now || locked,
+                oninput: move |event| { previous_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-net-assets", "Identifiable net assets before deferred tax" }
+            input { id: "{tag}-net-assets", class: "fin-input", inputmode: "decimal", value: "{net_assets_in}", disabled: busy_now || locked,
+                oninput: move |event| { net_assets_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-deferred", "Deferred tax" }
+            input { id: "{tag}-deferred", class: "fin-input", inputmode: "decimal", value: "{deferred_in}", disabled: busy_now || locked,
+                oninput: move |event| { deferred_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-nci-fair", "NCI fair value, if selected" }
+            input { id: "{tag}-nci-fair", class: "fin-input", inputmode: "decimal", value: "{nci_fair_in}", disabled: busy_now || locked,
+                oninput: move |event| { nci_fair_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-cgu", "Cash-generating unit reference" }
+            input { id: "{tag}-cgu", class: "fin-input", value: "{cgu_in}", disabled: busy_now || locked,
+                oninput: move |event| { cgu_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-nci", "NCI measurement" }
+            select { id: "{tag}-nci", class: "fin-select", value: "{nci_in}", disabled: busy_now || locked,
+                onchange: move |event| { nci_in.set(event.value()); key_in.set(None); },
+                option { value: "proportionate", "Proportionate net assets" }
+                option { value: "fair_value", "Reviewed fair value" }
+            }
+            label { class: "fin-label", r#for: "{tag}-reason", "Reason" }
+            input { id: "{tag}-reason", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked, onclick: move |_| submit.call(()),
+                    if busy_now { "Preparing…" } else if correct_note { "Prepare corrected acquisition draft" } else { "Prepare acquisition draft" } }
+            }
+        }
+    }
+}
+
+pub fn group_effective_periods(
+    company_periods: &[crate::port::GroupPeriodOption],
+    chosen: Option<&Vec<String>>,
+    start: &str,
+    end: &str,
+) -> Vec<String> {
+    match chosen {
+        Some(periods) => periods.clone(),
+        None => crate::port::group_report_periods(company_periods, start, end),
+    }
+}
+
+pub fn group_selected_accounts<'a>(
+    page: &'a crate::port::GroupEditionPage,
+    books: &std::collections::HashMap<String, String>,
+) -> Vec<&'a crate::port::GroupAccountOption> {
+    page.accounts
+        .iter()
+        .filter(|account| books.get(&account.company_id) == Some(&account.chart_id))
+        .collect()
+}
+
+pub fn group_rate_currencies(
+    page: &crate::port::GroupEditionPage,
+    books: &std::collections::HashMap<String, String>,
+    presentation: &str,
+) -> Vec<String> {
+    let presentation = presentation.trim().to_uppercase();
+    let mut currencies: Vec<String> = Vec::new();
+    for chart in &page.charts {
+        if books.get(&chart.company_id) == Some(&chart.id)
+            && chart.base_currency != presentation
+            && !currencies.contains(&chart.base_currency)
+        {
+            currencies.push(chart.base_currency.clone());
+        }
+    }
+    currencies
+}
+
+pub fn build_group_edition_prepare(
+    input: crate::port::GroupEditionPrepareInput,
+) -> Result<crate::port::GroupEditionPrepareInput, String> {
+    crate::port::group_edition_prepare_body(&input)?;
+    Ok(input)
+}
+
+#[allow(non_snake_case)]
+#[component]
+fn GroupEditionEditorForm(
+    port: GroupPort,
+    page: crate::port::GroupEditionPage,
+    parent: Option<GroupEdition>,
+    done: Callback<()>,
+) -> Element {
+    type Map = std::collections::HashMap<String, String>;
+    let seed = parent
+        .as_ref()
+        .and_then(|edition| crate::port::group_seed_for(&page, &edition.id))
+        .map(|seed| seed.prepared.clone());
+    let mut start_in = use_signal(|| {
+        seed.as_ref().map_or_else(
+            || parent.as_ref().map_or_else(String::new, |edition| edition.start_date.clone()),
+            |prepared| prepared.start_date.clone(),
+        )
+    });
+    let mut end_in = use_signal(|| {
+        seed.as_ref().map_or_else(
+            || parent.as_ref().map_or_else(String::new, |edition| edition.end_date.clone()),
+            |prepared| prepared.end_date.clone(),
+        )
+    });
+    let mut currency_in = use_signal(|| {
+        seed.as_ref().map_or_else(
+            || parent.as_ref().map_or_else(|| "THB".to_owned(), |edition| edition.currency.clone()),
+            |prepared| prepared.currency.clone(),
+        )
+    });
+    let mut books = use_signal(|| {
+        seed.as_ref().map_or_else(Map::new, |prepared| {
+            prepared
+                .entities
+                .iter()
+                .map(|entity| (entity.company_id.clone(), entity.chart_id.clone()))
+                .collect()
+        })
+    });
+    let mut methods = use_signal(|| {
+        seed.as_ref().map_or_else(Map::new, |prepared| {
+            prepared
+                .entities
+                .iter()
+                .map(|entity| (entity.company_id.clone(), entity.method.clone()))
+                .collect()
+        })
+    });
+    let mut chosen = use_signal(|| {
+        seed.as_ref().map_or_else(std::collections::HashMap::new, |prepared| {
+            prepared
+                .entities
+                .iter()
+                .map(|entity| (entity.company_id.clone(), entity.period_ids.clone()))
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+    });
+    let mut map_code = use_signal(Map::new);
+    let mut map_name = use_signal(Map::new);
+    let mut map_fx = use_signal(Map::new);
+    let mut map_hist = use_signal(Map::new);
+    let mut rates_in = use_signal(std::collections::HashMap::<String, (String, String)>::new);
+    let mut pairs_in = use_signal(|| {
+        seed.as_ref().map_or_else(Vec::new, |prepared| prepared.intercompany_pair_ids.clone())
+    });
+    let seed_elimination = seed
+        .as_ref()
+        .and_then(|prepared| prepared.acquisition_eliminations.first().cloned());
+    let mut acquisition_in =
+        use_signal(|| seed_elimination.as_ref().map_or_else(String::new, |row| row.acquisition_id.clone()));
+    let mut investment_in = use_signal(|| {
+        seed_elimination.as_ref().map_or_else(String::new, |row| row.investment_account_id.clone())
+    });
+    let seed_adjustment = seed
+        .as_ref()
+        .and_then(|prepared| prepared.adjustments.first().cloned());
+    let mut calc_in = use_signal(|| {
+        seed_adjustment.as_ref().map_or_else(String::new, |row| row.calculation_run_id.clone())
+    });
+    let mut bridge_owner_in =
+        use_signal(|| seed_adjustment.as_ref().map_or_else(String::new, |row| row.ownership_id.clone()));
+    let mut bridge_in = use_signal(|| {
+        if seed_adjustment.as_ref().is_some_and(|row| row.output == "equityMethodClosing") {
+            "equity".to_owned()
+        } else {
+            "nci".to_owned()
+        }
+    });
+    let mut carrying_in = use_signal(|| {
+        seed_adjustment.as_ref().map_or_else(|| "0.00".to_owned(), |row| row.existing_debit_balance.clone())
+    });
+    let mut debit_code_in = use_signal(|| {
+        seed_adjustment.as_ref().map_or_else(|| "parent_retained".to_owned(), |row| row.debit.code.clone())
+    });
+    let mut debit_name_in = use_signal(|| {
+        seed_adjustment.as_ref().map_or_else(
+            || "Parent retained equity allocation".to_owned(),
+            |row| row.debit.name.clone(),
+        )
+    });
+    let mut credit_code_in = use_signal(|| {
+        seed_adjustment.as_ref().map_or_else(|| "nci".to_owned(), |row| row.credit.code.clone())
+    });
+    let mut credit_name_in = use_signal(|| {
+        seed_adjustment.as_ref().map_or_else(
+            || "Noncontrolling interests".to_owned(),
+            |row| row.credit.name.clone(),
+        )
+    });
+    let mut reason_in = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut receipt = use_signal(|| None::<String>);
+    let mut key_in = use_signal(|| None::<String>);
+    let submit_page = page.clone();
+    let submit_parent = parent.clone();
+    let submit_seed = seed.clone();
+    let submit = Callback::new(move |_: ()| {
+        if *busy.read() || receipt.read().is_some() {
+            return;
+        }
+        let start = start_in.read().clone();
+        let end = end_in.read().clone();
+        let currency = currency_in.read().clone();
+        let books_now = books.read().clone();
+        let methods_now = methods.read().clone();
+        let chosen_now = chosen.read().clone();
+        let mut entities = Vec::new();
+        for entity in &submit_page.entities {
+            let Some(chart_id) = books_now.get(&entity.company_id).filter(|value| !value.is_empty()) else {
+                continue;
+            };
+            let company_periods: Vec<crate::port::GroupPeriodOption> = submit_page
+                .periods
+                .iter()
+                .filter(|period| period.company_id == entity.company_id)
+                .cloned()
+                .collect();
+            entities.push(crate::port::GroupEntityDef {
+                company_id: entity.company_id.clone(),
+                chart_id: chart_id.clone(),
+                method: methods_now
+                    .get(&entity.company_id)
+                    .cloned()
+                    .unwrap_or_else(|| "full".to_owned()),
+                period_ids: group_effective_periods(
+                    &company_periods,
+                    chosen_now.get(&entity.company_id),
+                    &start,
+                    &end,
+                ),
+            });
+        }
+        let selected = group_selected_accounts(&submit_page, &books_now);
+        let code_map = map_code.read().clone();
+        let name_map = map_name.read().clone();
+        let fx_map = map_fx.read().clone();
+        let hist_map = map_hist.read().clone();
+        let seed_mappings = submit_seed.as_ref().map_or_else(Vec::new, |prepared| prepared.mappings.clone());
+        let mut mappings = Vec::with_capacity(selected.len());
+        for account in &selected {
+            let (default_code, default_name, default_fx) = group_mapping_default(account);
+            let seeded = seed_mappings.iter().find(|mapping| mapping.account_id == account.id);
+            mappings.push(crate::port::GroupMappingDef {
+                account_id: account.id.clone(),
+                group: crate::port::GroupAccountDef {
+                    code: code_map
+                        .get(&account.id)
+                        .cloned()
+                        .unwrap_or_else(|| seeded.as_ref().map_or(default_code.clone(), |mapping| mapping.group.code.clone())),
+                    name: name_map
+                        .get(&account.id)
+                        .cloned()
+                        .unwrap_or_else(|| seeded.as_ref().map_or(default_name.clone(), |mapping| mapping.group.name.clone())),
+                    category: seeded.as_ref().map_or_else(|| account.category.clone(), |mapping| mapping.group.category.clone()),
+                },
+                fx_type: fx_map
+                    .get(&account.id)
+                    .cloned()
+                    .unwrap_or_else(|| seeded.as_ref().map_or(default_fx.clone(), |mapping| mapping.fx_type.clone())),
+                historical_rate: hist_map.get(&account.id).cloned().or_else(|| {
+                    seeded.and_then(|mapping| mapping.historical_rate.clone())
+                }),
+            });
+        }
+        let rates_map = rates_in.read().clone();
+        let seed_rates = submit_seed.as_ref().map_or_else(Vec::new, |prepared| prepared.rates.clone());
+        let rates = group_rate_currencies(&submit_page, &books_now, &currency)
+            .iter()
+            .map(|code| {
+                let seeded = seed_rates.iter().find(|rate| rate.currency == *code);
+                let entered = rates_map.get(code);
+                crate::port::GroupRateDef {
+                    currency: code.clone(),
+                    current: entered.map_or_else(
+                        || seeded.map_or_else(String::new, |rate| rate.current.clone()),
+                        |values| values.0.clone(),
+                    ),
+                    average: entered.map_or_else(
+                        || seeded.map_or_else(String::new, |rate| rate.average.clone()),
+                        |values| values.1.clone(),
+                    ),
+                }
+            })
+            .collect();
+        let acquisition_id = acquisition_in.read().clone();
+        let account_def = |code: &str, name: &str, category: &str| crate::port::GroupAccountDef {
+            code: code.to_owned(),
+            name: name.to_owned(),
+            category: category.to_owned(),
+        };
+        let acquisition_eliminations =
+            if acquisition_id.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![crate::port::GroupAcquisitionEliminationDef {
+                    acquisition_id: acquisition_id.clone(),
+                    investment_account_id: investment_in.read().clone(),
+                    goodwill: account_def("goodwill", "Goodwill", "asset"),
+                    nci: account_def("nci", "Noncontrolling interests", "equity"),
+                    bargain_purchase: account_def("bargain_purchase", "Bargain purchase", "other_income"),
+                }]
+            };
+        let calculation_id = calc_in.read().clone();
+        let bridge = bridge_in.read().clone();
+        let adjustments = if calculation_id.trim().is_empty() {
+            Vec::new()
+        } else {
+            let debit = account_def(
+                &debit_code_in.read(),
+                &debit_name_in.read(),
+                if bridge == "equity" { "asset" } else { "equity" },
+            );
+            let credit = account_def(
+                &credit_code_in.read(),
+                &credit_name_in.read(),
+                if bridge == "equity" { "other_income" } else { "equity" },
+            );
+            let base = crate::port::GroupAdjustmentDef {
+                calculation_run_id: calculation_id.clone(),
+                ownership_id: bridge_owner_in.read().clone(),
+                acquisition_id: None,
+                output: if bridge == "equity" { "equityMethodClosing".to_owned() } else { "nciClosing".to_owned() },
+                debit: debit.clone(),
+                credit: credit.clone(),
+                existing_debit_balance: carrying_in.read().clone(),
+            };
+            let mut rows = vec![base];
+            if bridge != "equity" {
+                rows.push(crate::port::GroupAdjustmentDef {
+                    calculation_run_id: calculation_id,
+                    ownership_id: bridge_owner_in.read().clone(),
+                    acquisition_id: None,
+                    output: "nciProfitShare".to_owned(),
+                    debit,
+                    credit,
+                    existing_debit_balance: "0".to_owned(),
+                });
+            }
+            rows
+        };
+        let input = crate::port::GroupEditionPrepareInput {
+            start_date: start,
+            end_date: end,
+            currency,
+            parent_id: submit_parent.as_ref().map(|edition| edition.id.clone()),
+            parent_version: submit_parent.as_ref().map(|edition| edition.version),
+            entities,
+            mappings,
+            rates,
+            intercompany_pair_ids: pairs_in.read().clone(),
+            acquisition_eliminations,
+            adjustments,
+            reason: reason_in.read().clone(),
+        };
+        let input = match build_group_edition_prepare(input) {
+            Ok(value) => value,
+            Err(message) => {
+                error.set(Some(message));
+                return;
+            }
+        };
+        let held_key = key_in.read().clone();
+        let key = match held_key {
+            Some(key) => key,
+            None => match erpx_client::new_intent_nonce()
+                .and_then(|nonce| crate::port::group_edition_prepare_key(&nonce))
+            {
+                Some(key) => {
+                    key_in.set(Some(key.clone()));
+                    key
+                }
+                None => {
+                    error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    ));
+                    return;
+                }
+            },
+        };
+        let writer = port.0.clone();
+        busy.set(true);
+        error.set(None);
+        spawn(async move {
+            match writer.prepare_group_edition(&input, &key).await {
+                Ok(prepared) => {
+                    receipt.set(Some(format!(
+                        "Group edition {} prepared as draft at version {}.",
+                        prepared.id, prepared.version
+                    )));
+                    key_in.set(None);
+                    done.call(());
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let locked = receipt.read().is_some();
+    let busy_now = *busy.read();
+    let revise = parent.is_some();
+    let tag = if revise { "edition-revise-form" } else { "edition-prepare-form" };
+    let books_now = books.read().clone();
+    let chosen_books = books_now.values().filter(|value| !value.is_empty()).count();
+    let start_now = start_in.read().clone();
+    let end_now = end_in.read().clone();
+    let currency_now = currency_in.read().clone();
+    let selected_now = group_selected_accounts(&page, &books_now);
+    let rate_currencies = group_rate_currencies(&page, &books_now, &currency_now);
+    let seed_mappings_now = seed.as_ref().map_or_else(Vec::new, |prepared| prepared.mappings.clone());
+    let seed_rates_now = seed.as_ref().map_or_else(Vec::new, |prepared| prepared.rates.clone());
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", if revise { "Prepare revised edition" } else { "Prepare group edition" } }
+            p { class: "fin-muted", "Each Company's closed periods must cover the exact selected interval. Balance-sheet accounts include all prior postings in the selected book." }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &*receipt.read() {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            label { class: "fin-label", r#for: "{tag}-start", "Reporting start" }
+            input { id: "{tag}-start", class: "fin-input", r#type: "date", value: "{start_in}", disabled: busy_now || locked,
+                oninput: move |event| { start_in.set(event.value()); chosen.set(std::collections::HashMap::new()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-end", "Reporting end" }
+            input { id: "{tag}-end", class: "fin-input", r#type: "date", value: "{end_in}", disabled: busy_now || locked,
+                oninput: move |event| { end_in.set(event.value()); chosen.set(std::collections::HashMap::new()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-currency", "Presentation currency" }
+            input { id: "{tag}-currency", class: "fin-input", value: "{currency_in}", disabled: busy_now || locked,
+                oninput: move |event| { currency_in.set(event.value().to_uppercase()); key_in.set(None); } }
+            for entity in &page.entities {
+                {
+                    let book_company = entity.company_id.clone();
+                    let method_company = entity.company_id.clone();
+                    let company_periods: Vec<crate::port::GroupPeriodOption> = page.periods.iter().filter(|row| row.company_id == entity.company_id).cloned().collect();
+                    let effective_now = group_effective_periods(&company_periods, chosen.read().get(&entity.company_id), &start_now, &end_now);
+                    rsx! {
+                        p { class: "fin-muted", key: "entity-{entity.id}", "{entity.reporting_name}" }
+                        label { class: "fin-label", r#for: "{tag}-book-{entity.company_id}", "Book" }
+                        select { id: "{tag}-book-{entity.company_id}", class: "fin-select",
+                            value: "{books_now.get(&entity.company_id).cloned().unwrap_or_default()}",
+                            disabled: busy_now || locked,
+                            onchange: move |event| {
+                                let value = event.value();
+                                let mut map = books.write();
+                                map.insert(book_company.clone(), value);
+                                drop(map);
+                                key_in.set(None);
+                            },
+                            option { value: "", "Exclude Company" }
+                            for chart in page.charts.iter().filter(|chart| chart.company_id == entity.company_id) {
+                                option { key: "chart-{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                            }
+                        }
+                        if books_now.get(&entity.company_id).is_some_and(|value| !value.is_empty()) {
+                            label { class: "fin-label", r#for: "{tag}-method-{entity.company_id}", "Accounting method" }
+                            select { id: "{tag}-method-{entity.company_id}", class: "fin-select",
+                                value: "{methods.read().get(&entity.company_id).cloned().unwrap_or_default()}",
+                                disabled: busy_now || locked,
+                                onchange: move |event| {
+                                    let value = event.value();
+                                    let mut map = methods.write();
+                                    map.insert(method_company.clone(), value);
+                                    drop(map);
+                                    key_in.set(None);
+                                },
+                                option { value: "full", "Full consolidation" }
+                                option { value: "equity", "Equity method" }
+                            }
+                            p { class: "fin-muted", "Reviewed closed periods · {entity.reporting_name}: one continuous set without gaps or overlapping dates." }
+                            for period in page.periods.iter().filter(|period| period.company_id == entity.company_id && period.start_date.as_str() >= start_now.as_str() && period.end_date.as_str() <= end_now.as_str()) {
+                                {
+                                    let checked = effective_now.contains(&period.id);
+                                    let period_id = period.id.clone();
+                                    let toggle_company = entity.company_id.clone();
+                                    let toggle_periods = company_periods.clone();
+                                    let toggle_start = start_now.clone();
+                                    let toggle_end = end_now.clone();
+                                    rsx! {
+                                        label { key: "period-{period.id}", class: "fin-label",
+                                            input { r#type: "checkbox", checked: checked, disabled: busy_now || locked,
+                                                onchange: move |event| {
+                                                    let current = chosen.read().get(&toggle_company).cloned();
+                                                    let mut next = group_effective_periods(&toggle_periods, current.as_ref(), &toggle_start, &toggle_end);
+                                                    if event.value() == "true" {
+                                                        if !next.contains(&period_id) { next.push(period_id.clone()); }
+                                                    } else {
+                                                        next.retain(|id| id != &period_id);
+                                                    }
+                                                    let mut map = chosen.write();
+                                                    map.insert(toggle_company.clone(), next);
+                                                    drop(map);
+                                                    key_in.set(None);
+                                                } }
+                                            " {period.name} · {period.start_date}–{period.end_date}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            p { class: "fin-void-title", "Group account mapping and translation" }
+            p { class: "fin-muted", "Current rates apply to carrying balances; Average rates apply to income and expense; Historical rates retain approved acquisition or equity values." }
+            for code in &rate_currencies {
+                {
+                    let current_code = code.clone();
+                    let average_code = code.clone();
+                    let rate_title = code.clone();
+                    let entered = rates_in.read().get(code).cloned();
+                    let seeded_rate = seed_rates_now.iter().find(|rate| rate.currency == *code);
+                    let current_now = entered.as_ref().map_or_else(
+                        || seeded_rate.map_or_else(String::new, |rate| rate.current.clone()),
+                        |values| values.0.clone(),
+                    );
+                    let average_now = entered.map_or_else(
+                        || seeded_rate.map_or_else(String::new, |rate| rate.average.clone()),
+                        |values| values.1.clone(),
+                    );
+                    rsx! {
+                        p { class: "fin-muted", key: "rate-title-{rate_title}", "{rate_title} → {currency_now}" }
+                        label { class: "fin-label", r#for: "{tag}-current-{rate_title}", "Current rate" }
+                        input { id: "{tag}-current-{rate_title}", class: "fin-input", inputmode: "decimal",
+                            value: "{current_now}",
+                            disabled: busy_now || locked,
+                            oninput: move |event| {
+                                let value = event.value();
+                                let mut map = rates_in.write();
+                                map.entry(current_code.clone()).or_default().0 = value;
+                                drop(map);
+                                key_in.set(None);
+                            } }
+                        label { class: "fin-label", r#for: "{tag}-average-{rate_title}", "Average rate" }
+                        input { id: "{tag}-average-{rate_title}", class: "fin-input", inputmode: "decimal",
+                            value: "{average_now}",
+                            disabled: busy_now || locked,
+                            oninput: move |event| {
+                                let value = event.value();
+                                let mut map = rates_in.write();
+                                map.entry(average_code.clone()).or_default().1 = value;
+                                drop(map);
+                                key_in.set(None);
+                            } }
+                    }
+                }
+            }
+            for account in &selected_now {
+                {
+                    let (default_code, default_name, default_fx) = group_mapping_default(account);
+                    let seeded = seed_mappings_now.iter().find(|mapping| mapping.account_id == account.id);
+                    let code_now = map_code.read().get(&account.id).cloned().unwrap_or_else(|| seeded.map_or(default_code.clone(), |mapping| mapping.group.code.clone()));
+                    let name_now = map_name.read().get(&account.id).cloned().unwrap_or_else(|| seeded.map_or(default_name.clone(), |mapping| mapping.group.name.clone()));
+                    let fx_now = map_fx.read().get(&account.id).cloned().unwrap_or_else(|| seeded.map_or(default_fx.clone(), |mapping| mapping.fx_type.clone()));
+                    let hist_now = map_hist.read().get(&account.id).cloned().unwrap_or_else(|| seeded.and_then(|mapping| mapping.historical_rate.clone()).unwrap_or_default());
+                    let code_id = account.id.clone();
+                    let name_id = account.id.clone();
+                    let fx_id = account.id.clone();
+                    let hist_id = account.id.clone();
+                    rsx! {
+                        p { class: "fin-muted", key: "account-{account.id}", "{account.reporting_name} · {account.code} · {account.name}" }
+                        label { class: "fin-label", r#for: "{tag}-code-{account.id}", "Group account code" }
+                        input { id: "{tag}-code-{account.id}", class: "fin-input", value: "{code_now}", disabled: busy_now || locked,
+                            oninput: move |event| {
+                                let value = event.value();
+                                let mut map = map_code.write();
+                                map.insert(code_id.clone(), value);
+                                drop(map);
+                                key_in.set(None);
+                            } }
+                        label { class: "fin-label", r#for: "{tag}-name-{account.id}", "Group account name" }
+                        input { id: "{tag}-name-{account.id}", class: "fin-input", value: "{name_now}", disabled: busy_now || locked,
+                            oninput: move |event| {
+                                let value = event.value();
+                                let mut map = map_name.write();
+                                map.insert(name_id.clone(), value);
+                                drop(map);
+                                key_in.set(None);
+                            } }
+                        label { class: "fin-label", r#for: "{tag}-fx-{account.id}", "Translation rule" }
+                        select { id: "{tag}-fx-{account.id}", class: "fin-select", value: "{fx_now}", disabled: busy_now || locked,
+                            onchange: move |event| {
+                                let value = event.value();
+                                let mut map = map_fx.write();
+                                map.insert(fx_id.clone(), value);
+                                drop(map);
+                                key_in.set(None);
+                            },
+                            option { value: "current", "Current" }
+                            option { value: "average", "Average" }
+                            option { value: "historical", "Historical" }
+                        }
+                        label { class: "fin-label", r#for: "{tag}-hist-{account.id}", "Historical rate, when required" }
+                        input { id: "{tag}-hist-{account.id}", class: "fin-input", inputmode: "decimal", value: "{hist_now}", disabled: busy_now || locked,
+                            oninput: move |event| {
+                                let value = event.value();
+                                let mut map = map_hist.write();
+                                map.insert(hist_id.clone(), value);
+                                drop(map);
+                                key_in.set(None);
+                            } }
+                    }
+                }
+            }
+            p { class: "fin-void-title", "Confirmed intercompany eliminations" }
+            for pair in page.pairs.iter().filter(|pair| pair.status == "confirmed") {
+                {
+                    let checked = pairs_in.read().contains(&pair.id);
+                    let pair_id = pair.id.clone();
+                    rsx! {
+                        label { key: "pair-{pair.id}", class: "fin-label",
+                            input { r#type: "checkbox", checked: checked, disabled: busy_now || locked,
+                                onchange: move |event| {
+                                    let mut ids = pairs_in.write();
+                                    if event.value() == "true" {
+                                        if !ids.contains(&pair_id) { ids.push(pair_id.clone()); }
+                                    } else {
+                                        ids.retain(|id| id != &pair_id);
+                                    }
+                                    drop(ids);
+                                    key_in.set(None);
+                                } }
+                            " {pair.reference} · {money(pair.amount_minor, &pair.currency)}"
+                        }
+                    }
+                }
+            }
+            p { class: "fin-void-title", "Acquisition elimination" }
+            label { class: "fin-label", r#for: "{tag}-acquisition", "Approved acquisition" }
+            select { id: "{tag}-acquisition", class: "fin-select", value: "{acquisition_in}", disabled: busy_now || locked,
+                onchange: move |event| { acquisition_in.set(event.value()); key_in.set(None); },
+                option { value: "", "No acquisition elimination" }
+                for row in page.acquisitions.iter().filter(|row| row.status == "approved") {
+                    option { key: "acq-{row.id}", value: "{row.id}", "{row.investee_name} · {row.acquisition_date} · {money(row.consideration_minor, &row.currency)}" }
+                }
+            }
+            label { class: "fin-label", r#for: "{tag}-investment", "Investor investment account" }
+            select { id: "{tag}-investment", class: "fin-select", value: "{investment_in}", disabled: busy_now || locked,
+                onchange: move |event| { investment_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose investment asset" }
+                for account in selected_now.iter().filter(|account| account.category == "asset") {
+                    option { key: "invest-{account.id}", value: "{account.id}", "{account.reporting_name} · {account.code} {account.name}" }
+                }
+            }
+            p { class: "fin-void-title", "NCI or equity-method bridge" }
+            label { class: "fin-label", r#for: "{tag}-calculation", "Approved consolidation calculation" }
+            select { id: "{tag}-calculation", class: "fin-select", value: "{calc_in}", disabled: busy_now || locked,
+                onchange: move |event| { calc_in.set(event.value()); key_in.set(None); },
+                option { value: "", "No calculation bridge" }
+                for calculation in page.calculations.iter().filter(|calculation| crate::port::group_calc_is_bridge(calculation)) {
+                    option { key: "calc-{calculation.id}", value: "{calculation.id}", "{calculation.created_at} · Profit {crate::port::group_calc_profit(calculation)} · {calculation.currency}" }
+                }
+            }
+            label { class: "fin-label", r#for: "{tag}-bridge-ownership", "Approved ownership interest" }
+            select { id: "{tag}-bridge-ownership", class: "fin-select", value: "{bridge_owner_in}", disabled: busy_now || locked,
+                onchange: move |event| { bridge_owner_in.set(event.value()); key_in.set(None); },
+                option { value: "", "Choose effective ownership" }
+                for row in page.ownership.iter().filter(|row| matches!(row.status.as_str(), "approved" | "retired")) {
+                    option { key: "bridge-{row.id}", value: "{row.id}", "{row.investee_name} · {group_percent_text(row.ownership_bps)}% · {row.effective_from}" }
+                }
+            }
+            label { class: "fin-label", r#for: "{tag}-bridge", "Bridge type" }
+            select { id: "{tag}-bridge", class: "fin-select", value: "{bridge_in}", disabled: busy_now || locked,
+                onchange: move |event| { bridge_in.set(event.value()); key_in.set(None); },
+                option { value: "nci", "NCI closing and profit attribution" }
+                option { value: "equity", "Equity-method carrying value" }
+            }
+            label { class: "fin-label", r#for: "{tag}-carrying", "Existing NCI credit or investment debit balance" }
+            input { id: "{tag}-carrying", class: "fin-input", inputmode: "decimal", value: "{carrying_in}", disabled: busy_now || locked,
+                oninput: move |event| { carrying_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-debit-code", "Debit group code" }
+            input { id: "{tag}-debit-code", class: "fin-input", value: "{debit_code_in}", disabled: busy_now || locked,
+                oninput: move |event| { debit_code_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-debit-name", "Debit group name" }
+            input { id: "{tag}-debit-name", class: "fin-input", value: "{debit_name_in}", disabled: busy_now || locked,
+                oninput: move |event| { debit_name_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-credit-code", "Credit group code" }
+            input { id: "{tag}-credit-code", class: "fin-input", value: "{credit_code_in}", disabled: busy_now || locked,
+                oninput: move |event| { credit_code_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-credit-name", "Credit group name" }
+            input { id: "{tag}-credit-name", class: "fin-input", value: "{credit_name_in}", disabled: busy_now || locked,
+                oninput: move |event| { credit_name_in.set(event.value()); key_in.set(None); } }
+            label { class: "fin-label", r#for: "{tag}-reason", "Preparation reason" }
+            textarea { id: "{tag}-reason", class: "fin-input", value: "{reason_in}", disabled: busy_now || locked,
+                oninput: move |event| { reason_in.set(event.value()); key_in.set(None); } }
+            div { class: "fin-void-actions",
+                button { class: "fin-btn", disabled: busy_now || locked || chosen_books < 2, onclick: move |_| submit.call(()),
+                    if busy_now { "Preparing…" } else { "Prepare retained group edition" } }
             }
         }
     }
@@ -47391,6 +55200,82 @@ fn ExpenseSetupBodyView(port: AppPort, holding_slug: String) -> Element {
     ExpenseSetupBody(port.0, holding_slug)
 }
 
+fn expense_setup_allowed(workspace: &crate::port::ExpenseSetupWorkspace, kind: &str) -> bool {
+    let access = &workspace.access;
+    if !access.read
+        || !workspace.available
+        || !workspace.mapping_available
+        || workspace.configured != workspace.mapping_configured
+    {
+        return false;
+    }
+    match kind {
+        "charts" => access.write && workspace.can_create_chart,
+        "accounts" => access.write && workspace.can_create_account,
+        "periods" => access.write && workspace.can_create_period,
+        "rates" => access.approve && workspace.can_confirm_rate,
+        "mapping" => access.write && workspace.can_configure,
+        _ => false,
+    }
+}
+
+fn expense_setup_field(fields: &std::collections::HashMap<String, String>, name: &str) -> String {
+    fields.get(name).cloned().unwrap_or_default()
+}
+
+fn expense_setup_account_label(
+    accounts: &[crate::port::ExpenseSetupAccount],
+    id: &str,
+) -> String {
+    accounts
+        .iter()
+        .find(|account| account.id == id)
+        .map(|account| format!("{} · {} · {}", account.code, account.name, account.currency))
+        .unwrap_or_else(|| "Retained account is not in current eligible choices".to_owned())
+}
+
+fn expense_setup_purpose(value: &str) -> Option<(&'static str, &'static str)> {
+    match value {
+        "receivable" => Some(("asset", "receivable")),
+        "payable" => Some(("liability", "payable")),
+        "revenue" => Some(("revenue", "none")),
+        "asset" => Some(("asset", "none")),
+        "liability" => Some(("liability", "none")),
+        "expense" => Some(("expense", "none")),
+        "bank" => Some(("asset", "bank")),
+        _ => None,
+    }
+}
+
+fn expense_setup_config_account(
+    config: &crate::port::ExpenseSetupConfiguration,
+    field: &str,
+) -> String {
+    match field {
+        "receivableAccountId" => config.receivable_account_id.clone(),
+        "payableAccountId" => config.payable_account_id.clone(),
+        "revenueAccountId" => config.revenue_account_id.clone(),
+        "inventoryAccountId" => config.inventory_account_id.clone(),
+        "clearingAccountId" => config.clearing_account_id.clone(),
+        "cogsAccountId" => config.cogs_account_id.clone(),
+        "inputTaxAccountId" => config.input_tax_account_id.clone(),
+        "outputTaxAccountId" => config.output_tax_account_id.clone(),
+        _ => config.cash_account_id.clone(),
+    }
+}
+
+const EXPENSE_SETUP_ROLES: [(&str, &str, &str, &str); 9] = [
+    ("receivableAccountId", "asset", "receivable", "Receivable"),
+    ("payableAccountId", "liability", "payable", "Payable"),
+    ("revenueAccountId", "revenue", "none", "Revenue"),
+    ("inventoryAccountId", "asset", "none", "Inventory"),
+    ("clearingAccountId", "liability", "none", "Clearing"),
+    ("cogsAccountId", "expense", "none", "Cost of goods"),
+    ("inputTaxAccountId", "asset", "none", "Input tax"),
+    ("outputTaxAccountId", "liability", "none", "Output tax"),
+    ("cashAccountId", "asset", "bank", "Cash and bank"),
+];
+
 #[allow(non_snake_case)]
 fn ExpenseSetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let first = port.clone();
@@ -47403,6 +55288,13 @@ fn ExpenseSetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
         let mut r = setup_res;
         r.restart();
     });
+    let mut kind = use_signal(|| None::<&'static str>);
+    let mut fields = use_signal(|| std::collections::HashMap::<String, String>::new());
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut notice = use_signal(|| None::<String>);
+    let mut pending =
+        use_signal(|| None::<(String, String, std::collections::HashMap<String, String>)>);
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -47415,52 +55307,618 @@ fn ExpenseSetupBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element
                         if !workspace.access.read {
                             rsx! { p { class: "fin-error", role: "alert", "Your role cannot view expense posting setup." } }
                         } else {
-                            let configured = match workspace.configured {
+                            let ws = (*workspace).clone();
+                            let configured = match ws.configured {
                                 Some(true) => "yes",
                                 Some(false) => "no",
                                 None => "not reported",
                             };
                             let default_currency =
-                                workspace.default_currency.as_deref().unwrap_or("-");
+                                ws.default_currency.as_deref().unwrap_or("-");
+                            let fmap = fields.read().clone();
+                            let f = |name: &str| expense_setup_field(&fmap, name);
+                            let kind_now = *kind.read();
+                            let busy_now = *busy.read();
+                            let pending_now = pending.read().clone();
+                            let error_now = error.read().clone();
+                            let notice_now = notice.read().clone();
+                            let locked = busy_now || pending_now.is_some();
+                            let approved = ws.approved_sales_defaults.clone();
+                            let map_chart_id = approved
+                                .as_ref()
+                                .map(|d| d.chart_id.clone())
+                                .unwrap_or_else(|| f("chartId"));
+                            let map_currency = approved
+                                .as_ref()
+                                .map(|d| d.currency.clone())
+                                .unwrap_or_else(|| f("currency").trim().to_uppercase());
+                            let map_chart_base = ws
+                                .mapping_charts
+                                .iter()
+                                .find(|c| c.id == map_chart_id)
+                                .map(|c| c.base_currency.clone())
+                                .unwrap_or_default();
+                            let mut role_rows: Vec<(
+                                &'static str,
+                                &'static str,
+                                Option<String>,
+                                Vec<crate::port::ExpenseSetupAccount>,
+                            )> = Vec::new();
+                            for (field_name, category, control, label) in EXPENSE_SETUP_ROLES {
+                                let locked_value = match field_name {
+                                    "receivableAccountId" => approved
+                                        .as_ref()
+                                        .map(|d| d.receivable_account_id.clone()),
+                                    "revenueAccountId" => approved
+                                        .as_ref()
+                                        .map(|d| d.revenue_account_id.clone()),
+                                    "outputTaxAccountId" => approved
+                                        .as_ref()
+                                        .and_then(|d| d.tax_account_id.clone()),
+                                    _ => None,
+                                };
+                                let options = ws
+                                    .mapping_accounts
+                                    .iter()
+                                    .filter(|a| {
+                                        a.chart_id == map_chart_id
+                                            && a.category == category
+                                            && a.control_kind == control
+                                            && (a.currency == map_currency
+                                                || a.currency == map_chart_base)
+                                    })
+                                    .cloned()
+                                    .collect();
+                                role_rows.push((field_name, label, locked_value, options));
+                            }
+                            let current_rows: Vec<(&'static str, String)> = ws
+                                .mapping_configuration
+                                .as_ref()
+                                .map(|c| {
+                                    EXPENSE_SETUP_ROLES
+                                        .iter()
+                                        .map(|(field_name, _, _, label)| {
+                                            (
+                                                *label,
+                                                expense_setup_account_label(
+                                                    &ws.mapping_accounts,
+                                                    &expense_setup_config_account(c, field_name),
+                                                ),
+                                            )
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let acct_parents: Vec<crate::port::ExpenseSetupAccount> = ws
+                                .accounts
+                                .iter()
+                                .filter(|a| a.chart_id == f("chartId"))
+                                .cloned()
+                                .collect();
+                            let acct_currency_options: Vec<String> = match (
+                                &ws.mapping_configuration,
+                                ws.mapping_configured,
+                            ) {
+                                (Some(config), Some(true)) => {
+                                    let mut options = vec![config.currency.clone()];
+                                    if let Some(chart) =
+                                        ws.charts.iter().find(|c| c.id == f("chartId"))
+                                    {
+                                        if chart.base_currency != config.currency {
+                                            options.push(chart.base_currency.clone());
+                                        }
+                                    }
+                                    options
+                                }
+                                _ => Vec::new(),
+                            };
+                            let rate_currencies: Vec<String> = ws
+                                .currencies
+                                .iter()
+                                .filter(|c| c.as_str() != "USD")
+                                .cloned()
+                                .collect();
+                            let name_now = f("name");
+                            let base_currency_now = f("baseCurrency");
+                            let basis_now = f("accountingBasis");
+                            let acct_chart_now = f("chartId");
+                            let acct_code_now = f("code");
+                            let acct_purpose_now = f("purpose");
+                            let acct_currency_now = f("currency");
+                            let acct_parent_now = f("parentId");
+                            let start_now = f("startDate");
+                            let end_now = f("endDate");
+                            let rate_currency_now = f("currency");
+                            let effective_now = f("effectiveDate");
+                            let per_usd_now = f("currencyPerUsd");
+                            let note_now = f("note");
+                            let reason_now = f("reason");
+                            let res_submit = setup_res;
+                            let res_review = setup_res;
+                            let submit_port = port.clone();
+                            let submit_ws = ws.clone();
+                            let submit_cb = Callback::new(move |_: ()| {
+                                if *busy.read() {
+                                    return;
+                                }
+                                let (kind_str, key, snapshot) =
+                                    if let Some((k, key, snap)) = pending.read().clone() {
+                                        (k, key, snap)
+                                    } else {
+                                        let Some(current) = *kind.read() else {
+                                            return;
+                                        };
+                                        if !expense_setup_allowed(&submit_ws, current) {
+                                            error.set(Some(
+                                                "Review the current Expense source and Company Finance authority first."
+                                                    .to_owned(),
+                                            ));
+                                            return;
+                                        }
+                                        let snap = fields.read().clone();
+                                        let key = erpx_client::new_intent_nonce().and_then(
+                                            |nonce| match current {
+                                                "charts" => {
+                                                    crate::port::expense_setup_chart_key(&nonce)
+                                                }
+                                                "accounts" => {
+                                                    crate::port::expense_setup_account_key(&nonce)
+                                                }
+                                                "periods" => {
+                                                    crate::port::expense_setup_period_key(&nonce)
+                                                }
+                                                "rates" => {
+                                                    crate::port::expense_setup_rate_key(&nonce)
+                                                }
+                                                _ => crate::port::expense_setup_mapping_key(
+                                                    &nonce,
+                                                ),
+                                            },
+                                        );
+                                        let Some(key) = key else {
+                                            error.set(Some(
+                                                "A secure reference is unavailable — reload the page, then try again."
+                                                    .to_owned(),
+                                            ));
+                                            return;
+                                        };
+                                        let owned = (current.to_owned(), key, snap);
+                                        pending.set(Some(owned.clone()));
+                                        owned
+                                    };
+                                busy.set(true);
+                                error.set(None);
+                                notice.set(None);
+                                let writer = submit_port.clone();
+                                let ws = submit_ws.clone();
+                                let f = move |name: &str| {
+                                    expense_setup_field(&snapshot, name)
+                                };
+                                let prereq_ctx =
+                                    ws.context_key.clone().unwrap_or_default();
+                                let mapping_ctx =
+                                    ws.mapping_context_key.clone().unwrap_or_default();
+                                spawn(async move {
+                                    let result: Result<String, FinanceError> =
+                                        match kind_str.as_str() {
+                                            "charts" => {
+                                                let input =
+                                                    crate::port::ExpenseSetupChartInput {
+                                                        name: f("name"),
+                                                        base_currency: f("baseCurrency"),
+                                                        accounting_basis: f("accountingBasis"),
+                                                    };
+                                                writer
+                                                    .create_expense_setup_chart(
+                                                        &input, &prereq_ctx, &key,
+                                                    )
+                                                    .await
+                                                    .map(|c| {
+                                                        format!(
+                                                            "Chart {} confirmed ({}).",
+                                                            c.receipt.id, c.confirmation.status
+                                                        )
+                                                    })
+                                            }
+                                            "accounts" => {
+                                                let (category, control) =
+                                                    expense_setup_purpose(&f("purpose"))
+                                                        .unwrap_or(("", ""));
+                                                let parent = f("parentId");
+                                                let input =
+                                                    crate::port::ExpenseSetupAccountInput {
+                                                        chart_id: f("chartId"),
+                                                        code: f("code"),
+                                                        name: f("name"),
+                                                        category: category.to_owned(),
+                                                        parent_id: if parent.is_empty() {
+                                                            None
+                                                        } else {
+                                                            Some(parent)
+                                                        },
+                                                        currency: f("currency"),
+                                                        is_control: control != "none",
+                                                        control_kind: control.to_owned(),
+                                                    };
+                                                writer
+                                                    .create_expense_setup_account(
+                                                        &input, &prereq_ctx, &key,
+                                                    )
+                                                    .await
+                                                    .map(|c| {
+                                                        format!(
+                                                            "Account {} confirmed ({}).",
+                                                            c.receipt.id, c.confirmation.status
+                                                        )
+                                                    })
+                                            }
+                                            "periods" => {
+                                                let input =
+                                                    crate::port::ExpenseSetupPeriodInput {
+                                                        name: f("name"),
+                                                        start_date: f("startDate"),
+                                                        end_date: f("endDate"),
+                                                    };
+                                                writer
+                                                    .create_expense_setup_period(
+                                                        &input, &prereq_ctx, &key,
+                                                    )
+                                                    .await
+                                                    .map(|c| {
+                                                        format!(
+                                                            "Period {} confirmed ({}).",
+                                                            c.receipt.id, c.confirmation.status
+                                                        )
+                                                    })
+                                            }
+                                            "rates" => {
+                                                let input =
+                                                    crate::port::ExpenseSetupRateInput {
+                                                        currency: f("currency"),
+                                                        effective_date: f("effectiveDate"),
+                                                        currency_per_usd: f("currencyPerUsd"),
+                                                        note: f("note"),
+                                                    };
+                                                writer
+                                                    .confirm_expense_setup_rate(
+                                                        &input, &prereq_ctx, &key,
+                                                    )
+                                                    .await
+                                                    .map(|c| {
+                                                        format!(
+                                                            "Exchange rate {} confirmed ({}).",
+                                                            c.receipt.id, c.confirmation.status
+                                                        )
+                                                    })
+                                            }
+                                            _ => {
+                                                let approved =
+                                                    ws.approved_sales_defaults.clone();
+                                                let role = |field_name: &str| match field_name {
+                                                    "receivableAccountId" => approved
+                                                        .as_ref()
+                                                        .map(|d| d.receivable_account_id.clone())
+                                                        .unwrap_or_else(|| f(field_name)),
+                                                    "revenueAccountId" => approved
+                                                        .as_ref()
+                                                        .map(|d| d.revenue_account_id.clone())
+                                                        .unwrap_or_else(|| f(field_name)),
+                                                    "outputTaxAccountId" => approved
+                                                        .as_ref()
+                                                        .and_then(|d| d.tax_account_id.clone())
+                                                        .unwrap_or_else(|| f(field_name)),
+                                                    _ => f(field_name),
+                                                };
+                                                let input =
+                                                    crate::port::ExpenseSetupMappingInput {
+                                                        chart_id: approved
+                                                            .as_ref()
+                                                            .map(|d| d.chart_id.clone())
+                                                            .unwrap_or_else(|| f("chartId")),
+                                                        currency: approved
+                                                            .as_ref()
+                                                            .map(|d| d.currency.clone())
+                                                            .unwrap_or_else(|| f("currency")),
+                                                        reason: f("reason"),
+                                                        receivable_account_id: role(
+                                                            "receivableAccountId",
+                                                        ),
+                                                        payable_account_id: role(
+                                                            "payableAccountId",
+                                                        ),
+                                                        revenue_account_id: role(
+                                                            "revenueAccountId",
+                                                        ),
+                                                        inventory_account_id: role(
+                                                            "inventoryAccountId",
+                                                        ),
+                                                        clearing_account_id: role(
+                                                            "clearingAccountId",
+                                                        ),
+                                                        cogs_account_id: role("cogsAccountId"),
+                                                        input_tax_account_id: role(
+                                                            "inputTaxAccountId",
+                                                        ),
+                                                        output_tax_account_id: role(
+                                                            "outputTaxAccountId",
+                                                        ),
+                                                        cash_account_id: role("cashAccountId"),
+                                                        expected_sales_defaults: ws
+                                                            .expected_sales_defaults
+                                                            .clone(),
+                                                    };
+                                                writer
+                                                    .initialize_expense_setup_mapping(
+                                                        &input, &mapping_ctx, &key,
+                                                    )
+                                                    .await
+                                                    .map(|c| {
+                                                        format!(
+                                                            "Expense posting roles configured ({}).",
+                                                            c.status
+                                                        )
+                                                    })
+                                            }
+                                        };
+                                    busy.set(false);
+                                    match result {
+                                        Ok(message) => {
+                                            pending.set(None);
+                                            kind.set(None);
+                                            fields.set(std::collections::HashMap::new());
+                                            notice.set(Some(message));
+                                            let mut r = res_submit;
+                                            r.restart();
+                                        }
+                                        Err(failure) => {
+                                            if !matches!(
+                                                failure,
+                                                FinanceError::Unavailable(_) | FinanceError::Unauthorized
+                                            ) {
+                                                pending.set(None);
+                                            }
+                                            error.set(Some(failure.to_string()));
+                                        }
+                                    }
+                                });
+                            });
                             rsx! {
-                                if let Some(reason) = &workspace.unavailable_reason {
+                                if let Some(reason) = &ws.unavailable_reason {
                                     p { class: "fin-muted", role: "status", "{reason}" }
                                 }
                                 p { class: "fin-muted",
-                                    "Available {workspace.available} · Configured {configured} · Default currency {default_currency}"
+                                    "Available {ws.available} · Configured {configured} · Default currency {default_currency}"
                                 }
-                                if workspace.mapping_present {
+                                if ws.mapping_present {
                                     p { class: "fin-muted", "Expense posting mapping is available." }
                                 } else {
                                     p { class: "fin-muted", "No expense posting mapping returned." }
                                 }
+                                for (label, value) in current_rows.clone() {
+                                    p { class: "fin-muted", key: "{label}", "{label}: {value}" }
+                                }
+                                if approved.is_some() {
+                                    p { class: "fin-muted", "Chart, currency, receivable, revenue and output tax are retained from independently approved Sales defaults where present." }
+                                }
                                 h2 { class: "fin-h2", "Charts" }
-                                if workspace.charts.is_empty() {
+                                if ws.charts.is_empty() {
                                     p { class: "fin-muted", "No charts returned." }
                                 }
-                                for chart in &workspace.charts {
+                                for chart in &ws.charts {
                                     p { class: "fin-muted", key: "{chart.id}", "{chart.name} · {chart.base_currency}" }
                                 }
                                 h2 { class: "fin-h2", "Accounts" }
-                                if workspace.accounts.is_empty() {
+                                if ws.accounts.is_empty() {
                                     p { class: "fin-muted", "No accounts returned." }
                                 }
-                                for account in &workspace.accounts {
+                                for account in &ws.accounts {
                                     p { class: "fin-muted", key: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
                                 }
                                 h2 { class: "fin-h2", "Periods" }
-                                if workspace.periods.is_empty() {
+                                if ws.periods.is_empty() {
                                     p { class: "fin-muted", "No periods returned." }
                                 }
-                                for period in &workspace.periods {
+                                for period in &ws.periods {
                                     p { class: "fin-muted", key: "{period.id}", "{period.name} · {period.start_date} to {period.end_date} · {period.state}" }
                                 }
                                 h2 { class: "fin-h2", "Rates" }
-                                if workspace.rates.is_empty() {
+                                if ws.rates.is_empty() {
                                     p { class: "fin-muted", "No rates returned." }
                                 }
-                                for rate in &workspace.rates {
+                                for rate in &ws.rates {
                                     p { class: "fin-muted", key: "{rate.id}", "{rate.currency} · {rate.effective_date} · {rate.currency_per_usd} per USD" }
+                                }
+                                if let Some(message) = &error_now {
+                                    p { class: "fin-error", role: "alert", "{message}" }
+                                }
+                                if let Some(message) = &notice_now {
+                                    p { class: "fin-muted", role: "status", aria_live: "polite", "{message}" }
+                                }
+                                div { class: "fin-void-actions",
+                                    if expense_setup_allowed(&ws, "charts") {
+                                        button { class: "fin-btn", disabled: busy_now || pending_now.is_some() || kind_now.is_some(),
+                                            onclick: move |_| { kind.set(Some("charts")); fields.set(std::collections::HashMap::new()); error.set(None); notice.set(None); },
+                                            "Create chart" }
+                                    }
+                                    if expense_setup_allowed(&ws, "accounts") {
+                                        button { class: "fin-btn", disabled: busy_now || pending_now.is_some() || kind_now.is_some(),
+                                            onclick: move |_| { kind.set(Some("accounts")); fields.set(std::collections::HashMap::new()); error.set(None); notice.set(None); },
+                                            "Create account" }
+                                    }
+                                    if expense_setup_allowed(&ws, "periods") {
+                                        button { class: "fin-btn", disabled: busy_now || pending_now.is_some() || kind_now.is_some(),
+                                            onclick: move |_| { kind.set(Some("periods")); fields.set(std::collections::HashMap::new()); error.set(None); notice.set(None); },
+                                            "Open accounting period" }
+                                    }
+                                    if expense_setup_allowed(&ws, "rates") {
+                                        button { class: "fin-btn", disabled: busy_now || pending_now.is_some() || kind_now.is_some(),
+                                            onclick: move |_| { kind.set(Some("rates")); fields.set(std::collections::HashMap::new()); error.set(None); notice.set(None); },
+                                            "Confirm exchange rate" }
+                                    }
+                                    if expense_setup_allowed(&ws, "mapping") {
+                                        button { class: "fin-btn", disabled: busy_now || pending_now.is_some() || kind_now.is_some(),
+                                            onclick: move |_| { kind.set(Some("mapping")); fields.set(std::collections::HashMap::new()); error.set(None); notice.set(None); },
+                                            "Configure Expense posting roles" }
+                                    }
+                                    button { class: "fin-btn", disabled: busy_now || pending_now.is_some(),
+                                        onclick: move |_| { let mut r = res_review; r.restart(); },
+                                        "Review current setup" }
+                                }
+                                if kind_now == Some("charts") {
+                                    div { class: "fin-void",
+                                        label { class: "fin-label", r#for: "fin-expense-chart-name", "Name" }
+                                        input { id: "fin-expense-chart-name", class: "fin-input", value: "{name_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("name".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-chart-currency", "Actual functional currency" }
+                                        input { id: "fin-expense-chart-currency", class: "fin-input", value: "{base_currency_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("baseCurrency".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-chart-basis", "Accounting basis" }
+                                        input { id: "fin-expense-chart-basis", class: "fin-input", value: "{basis_now}", placeholder: "IFRS", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("accountingBasis".to_owned(), e.value()); } }
+                                    }
+                                }
+                                if kind_now == Some("accounts") {
+                                    div { class: "fin-void",
+                                        label { class: "fin-label", r#for: "fin-expense-account-chart", "Actual chart" }
+                                        select { id: "fin-expense-account-chart", class: "fin-select", value: "{acct_chart_now}", disabled: locked,
+                                            onchange: move |e| { let v = e.value(); fields.write().insert("chartId".to_owned(), v); fields.write().insert("parentId".to_owned(), String::new()); },
+                                            option { value: "", "Choose a chart" }
+                                            for chart in ws.charts.clone() {
+                                                option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                                            }
+                                        }
+                                        label { class: "fin-label", r#for: "fin-expense-account-name", "Name" }
+                                        input { id: "fin-expense-account-name", class: "fin-input", value: "{name_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("name".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-account-code", "Account code" }
+                                        input { id: "fin-expense-account-code", class: "fin-input", value: "{acct_code_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("code".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-account-purpose", "Account purpose" }
+                                        select { id: "fin-expense-account-purpose", class: "fin-select", value: "{acct_purpose_now}", disabled: locked,
+                                            onchange: move |e| { fields.write().insert("purpose".to_owned(), e.value()); },
+                                            option { value: "", "Choose a purpose" }
+                                            option { value: "receivable", "Receivable" }
+                                            option { value: "payable", "Payable" }
+                                            option { value: "revenue", "Revenue" }
+                                            option { value: "asset", "Ordinary asset" }
+                                            option { value: "liability", "Ordinary liability" }
+                                            option { value: "expense", "Expense" }
+                                            option { value: "bank", "Bank account" }
+                                        }
+                                        if acct_currency_options.is_empty() {
+                                            label { class: "fin-label", r#for: "fin-expense-account-currency", "Actual account currency" }
+                                            input { id: "fin-expense-account-currency", class: "fin-input", value: "{acct_currency_now}", disabled: locked,
+                                                oninput: move |e| { fields.write().insert("currency".to_owned(), e.value()); } }
+                                        }
+                                        if !acct_currency_options.is_empty() {
+                                            label { class: "fin-label", r#for: "fin-expense-account-currency-select", "Actual currency" }
+                                            select { id: "fin-expense-account-currency-select", class: "fin-select", value: "{acct_currency_now}", disabled: locked,
+                                                onchange: move |e| { fields.write().insert("currency".to_owned(), e.value()); },
+                                                option { value: "", "Choose a currency" }
+                                                for currency in acct_currency_options.clone() {
+                                                    option { key: "{currency}", value: "{currency}", "{currency}" }
+                                                }
+                                            }
+                                        }
+                                        label { class: "fin-label", r#for: "fin-expense-account-parent", "Parent account (optional)" }
+                                        select { id: "fin-expense-account-parent", class: "fin-select", value: "{acct_parent_now}", disabled: locked,
+                                            onchange: move |e| { fields.write().insert("parentId".to_owned(), e.value()); },
+                                            option { value: "", "No parent" }
+                                            for parent in acct_parents.clone() {
+                                                option { key: "{parent.id}", value: "{parent.id}", "{parent.code} · {parent.name}" }
+                                            }
+                                        }
+                                    }
+                                }
+                                if kind_now == Some("periods") {
+                                    div { class: "fin-void",
+                                        label { class: "fin-label", r#for: "fin-expense-period-name", "Name" }
+                                        input { id: "fin-expense-period-name", class: "fin-input", value: "{name_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("name".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-period-start", "Period start" }
+                                        input { id: "fin-expense-period-start", class: "fin-input", value: "{start_now}", placeholder: "YYYY-MM-DD", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("startDate".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-period-end", "Period end" }
+                                        input { id: "fin-expense-period-end", class: "fin-input", value: "{end_now}", placeholder: "YYYY-MM-DD", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("endDate".to_owned(), e.value()); } }
+                                    }
+                                }
+                                if kind_now == Some("rates") {
+                                    div { class: "fin-void",
+                                        label { class: "fin-label", r#for: "fin-expense-rate-currency", "Actual currency other than USD" }
+                                        select { id: "fin-expense-rate-currency", class: "fin-select", value: "{rate_currency_now}", disabled: locked,
+                                            onchange: move |e| { fields.write().insert("currency".to_owned(), e.value()); },
+                                            option { value: "", "Choose a currency" }
+                                            for currency in rate_currencies.clone() {
+                                                option { key: "{currency}", value: "{currency}", "{currency}" }
+                                            }
+                                        }
+                                        label { class: "fin-label", r#for: "fin-expense-rate-date", "Effective date" }
+                                        input { id: "fin-expense-rate-date", class: "fin-input", value: "{effective_now}", placeholder: "YYYY-MM-DD", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("effectiveDate".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-rate-amount", "Currency units per 1 USD" }
+                                        input { id: "fin-expense-rate-amount", class: "fin-input", value: "{per_usd_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("currencyPerUsd".to_owned(), e.value()); } }
+                                        label { class: "fin-label", r#for: "fin-expense-rate-note", "Confirmation note" }
+                                        input { id: "fin-expense-rate-note", class: "fin-input", value: "{note_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("note".to_owned(), e.value()); } }
+                                    }
+                                }
+                                if kind_now == Some("mapping") {
+                                    div { class: "fin-void",
+                                        if approved.is_none() {
+                                            label { class: "fin-label", r#for: "fin-expense-mapping-chart", "Actual chart" }
+                                            select { id: "fin-expense-mapping-chart", class: "fin-select", value: "{map_chart_id}", disabled: locked,
+                                                onchange: move |e| { fields.write().insert("chartId".to_owned(), e.value()); },
+                                                option { value: "", "Choose a chart" }
+                                                for chart in ws.mapping_charts.clone() {
+                                                    option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                                                }
+                                            }
+                                            label { class: "fin-label", r#for: "fin-expense-mapping-currency", "Actual document currency" }
+                                            input { id: "fin-expense-mapping-currency", class: "fin-input", value: "{map_currency}", disabled: locked,
+                                                oninput: move |e| { fields.write().insert("currency".to_owned(), e.value()); } }
+                                        }
+                                        if approved.is_some() {
+                                            p { class: "fin-muted", "Chart and currency from approved defaults: {map_chart_id} · {map_currency}" }
+                                        }
+                                        for (field_name, label, locked_value, options) in role_rows.clone() {
+                                            label { class: "fin-label", key: "label-{field_name}", r#for: "fin-expense-role-{field_name}", "{label}" }
+                                            if let Some(locked_id) = &locked_value {
+                                                p { class: "fin-muted", key: "locked-{field_name}", "{expense_setup_account_label(&ws.mapping_accounts, locked_id)}" }
+                                            }
+                                            if locked_value.is_none() {
+                                                select { id: "fin-expense-role-{field_name}", class: "fin-select", key: "select-{field_name}", value: expense_setup_field(&fmap, field_name), disabled: locked,
+                                                    onchange: move |e| { fields.write().insert(field_name.to_owned(), e.value()); },
+                                                    option { value: "", "Choose an actual account" }
+                                                    for account in options.clone() {
+                                                        option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name} · {account.currency}" }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        label { class: "fin-label", r#for: "fin-expense-mapping-reason", "Mapping reason" }
+                                        input { id: "fin-expense-mapping-reason", class: "fin-input", value: "{reason_now}", disabled: locked,
+                                            oninput: move |e| { fields.write().insert("reason".to_owned(), e.value()); } }
+                                    }
+                                }
+                                if kind_now.is_some() {
+                                    div { class: "fin-void-actions",
+                                        if pending_now.is_none() {
+                                            button { class: "fin-btn", disabled: busy_now || !kind_now.is_some_and(|k| expense_setup_allowed(&ws, k)),
+                                                onclick: move |_| { submit_cb.call(()); },
+                                                "Save reviewed setup" }
+                                        }
+                                        if pending_now.is_some() {
+                                            p { class: "fin-muted", role: "status", "The result is uncertain. Retry the original request with the same body and key." }
+                                            button { class: "fin-btn", disabled: busy_now,
+                                                onclick: move |_| { submit_cb.call(()); },
+                                                "Retry original request" }
+                                        }
+                                        button { class: "fin-btn", disabled: locked,
+                                            onclick: move |_| { kind.set(None); fields.set(std::collections::HashMap::new()); error.set(None); },
+                                            "Discard draft" }
+                                    }
                                 }
                             }
                         }
@@ -49246,6 +57704,42 @@ mod review_tests {
         let notice = reconcile_notice(&reconciled);
         assert!(notice.contains("matched"), "{notice}");
         assert!(notice.contains("pay1"), "{notice}");
+    }
+
+    #[test]
+    fn bank_reconciliation_body_lists_filters_statements_and_automation() {
+        let source = include_str!("screens.rs");
+        let start = source
+            .find("fn BankReconciliationBody(")
+            .expect("bank reconciliation body");
+        let end = source[start..]
+            .find("pub fn RefundList(")
+            .map(|at| start + at)
+            .expect("refund list after bank body");
+        let body = &source[start..end];
+        assert!(body.contains("list_bank_workspace(&filters, None, None)"), "{body}");
+        assert!(body.contains("list_bank_workspace(&filters, Some(&cursor), None)"), "{body}");
+        assert!(body.contains("list_bank_workspace(&filters, None, Some(&cursor))"), "{body}");
+        assert!(body.contains("list_charts()"), "{body}");
+        assert!(body.contains("BankListFilters"), "{body}");
+        assert!(body.contains("Apply filters"), "{body}");
+        assert!(body.contains("Search movements"), "{body}");
+        assert!(body.contains("All movements"), "{body}");
+        assert!(body.contains("Needs reconciliation"), "{body}");
+        assert!(body.contains("Bank movements"), "{body}");
+        assert!(body.contains("No bank movements match these filters."), "{body}");
+        assert!(body.contains("Statements"), "{body}");
+        assert!(body.contains("Statement balances & source files"), "{body}");
+        assert!(body.contains("No imported statements yet."), "{body}");
+        assert!(body.contains("Opening"), "{body}");
+        assert!(body.contains("Closing"), "{body}");
+        assert!(body.contains("Functional currency"), "{body}");
+        assert!(!body.contains("BankReconcileView"), "{body}");
+        assert!(body.contains("BankAutomationView"), "{body}");
+        assert!(!body.contains("BankImport"), "{body}");
+        assert!(!body.contains("BankMatch"), "{body}");
+        assert!(!body.contains("RecordDocumentDrawer"), "{body}");
+        assert!(!body.contains("reconcile_bank"), "{body}");
     }
 
     #[test]
@@ -52214,6 +60708,117 @@ mod review_tests {
         let mut wrong = found;
         wrong.run.kind = "cash_flow".to_owned();
         assert!(confirm_calc_decision(&decided, &draft, &wrong).is_err());
+    }
+
+    #[test]
+    fn calc_create_build_payloads_match_ts() {
+        use std::collections::BTreeMap;
+        let write = full_access();
+        let empty = BTreeMap::new();
+        let draft = build_calc_create(&write, "cash_flow", " THB ", 2, "", &empty).expect("draft");
+        assert_eq!(draft.input.kind, "cash_flow");
+        assert_eq!(draft.input.currency, "THB");
+        assert_eq!(draft.input.period_id, None);
+        assert_eq!(draft.input.policy_version, 1);
+        let payload: serde_json::Value =
+            serde_json::from_str(&draft.input.input_json).expect("payload");
+        assert_eq!(payload["openingCash"], "0");
+        assert_eq!(payload["fxEffect"], "0");
+        let mut values = BTreeMap::new();
+        values.insert("weightA".to_owned(), "3".to_owned());
+        let draft = build_calc_create(&write, " allocation ", "THB", 0, " period-1 ", &values)
+            .expect("draft");
+        assert_eq!(draft.input.period_id.as_deref(), Some("period-1"));
+        assert_eq!(draft.input.currency_scale, 0);
+        let payload: serde_json::Value =
+            serde_json::from_str(&draft.input.input_json).expect("payload");
+        assert_eq!(payload["total"], "100.00");
+        assert_eq!(payload["weights"][0]["key"], "A");
+        assert_eq!(payload["weights"][0]["weight"], "3");
+        assert_eq!(payload["weights"][1]["weight"], "1");
+        let draft = build_calc_create(&write, "consolidation", "THB", 2, "", &empty).expect("draft");
+        let payload: serde_json::Value =
+            serde_json::from_str(&draft.input.input_json).expect("payload");
+        assert_eq!(payload["parentBps"], 8000);
+        assert_eq!(payload["associateBps"], 3000);
+        assert_eq!(payload["previousInterest"], "0");
+        assert_eq!(payload["associateImpairment"], "0");
+        let draft =
+            build_calc_create(&write, "manufacturing_cost", "THB", 2, "", &empty).expect("draft");
+        let payload: serde_json::Value =
+            serde_json::from_str(&draft.input.input_json).expect("payload");
+        assert!(payload["receipts"].as_array().expect("receipts").is_empty());
+        assert!(payload["issues"].as_array().expect("issues").is_empty());
+        assert_eq!(payload["openingQuantityMilli"], "1000");
+        let mut values = BTreeMap::new();
+        values.insert("receiptQuantityMilli".to_owned(), "250".to_owned());
+        values.insert("receiptValue".to_owned(), "12.50".to_owned());
+        values.insert("issueQuantityMilli".to_owned(), "100".to_owned());
+        let draft =
+            build_calc_create(&write, "manufacturing_cost", "THB", 2, "", &values).expect("draft");
+        let payload: serde_json::Value =
+            serde_json::from_str(&draft.input.input_json).expect("payload");
+        assert_eq!(payload["receipts"][0]["quantityMilli"], "250");
+        assert_eq!(payload["receipts"][0]["value"], "12.50");
+        assert_eq!(payload["issues"][0]["quantityMilli"], "100");
+        let draft =
+            build_calc_create(&write, "reconciliation", "THB", 3, "", &empty).expect("draft");
+        let payload: serde_json::Value =
+            serde_json::from_str(&draft.input.input_json).expect("payload");
+        assert_eq!(payload["allocations"][0]["reference"], "A");
+        assert_eq!(payload["allocations"][1]["amount"], "0");
+        let fields = calc_create_fields("cash_flow").expect("fields");
+        assert_eq!(fields.len(), 8);
+        assert_eq!(fields[0], ("openingCash", "Opening cash", "0"));
+        assert_eq!(calc_create_fields("bogus"), None);
+        assert_eq!(CALC_CREATE_KINDS.len(), 6);
+        assert_eq!(CALC_CREATE_SCALES, [0, 2, 3]);
+    }
+
+    #[test]
+    fn calc_create_gating_validation_notice_and_confirm() {
+        use std::collections::BTreeMap;
+        let viewer = viewer_access();
+        assert!(!can_create_calc(&viewer));
+        assert!(can_create_calc(&full_access()));
+        let note = calc_create_write_note(&viewer).expect("note");
+        assert!(note.contains("finance.write"), "{note}");
+        assert_eq!(calc_create_write_note(&full_access()), None);
+        let empty = BTreeMap::new();
+        assert!(build_calc_create(&viewer, "cash_flow", "THB", 2, "", &empty).is_err());
+        assert!(build_calc_create(&full_access(), "cash_flow", "TH", 2, "", &empty).is_err());
+        assert!(build_calc_create(&full_access(), "cash_flow", "THB", 9, "", &empty).is_ok());
+        let mut bad = BTreeMap::new();
+        bad.insert("openingCash".to_owned(), "x".to_owned());
+        assert!(build_calc_create(&full_access(), "cash_flow", "THB", 2, "", &bad).is_err());
+        let draft =
+            build_calc_create(&full_access(), "cash_flow", "THB", 2, "period-1", &empty).expect("draft");
+        let created = CreatedCalc {
+            id: "run-9".to_owned(),
+            kind: "cash_flow".to_owned(),
+            status: "prepared".to_owned(),
+            version: 1,
+            source_hash: "hash-9".to_owned(),
+            result_json: "{}".to_owned(),
+        };
+        let labels = calc_labels();
+        let notice = calc_create_notice(&created, &draft, &labels);
+        assert!(notice.contains("Cash flow"), "{notice}");
+        assert!(notice.contains("run-9"), "{notice}");
+        let mut found = calc_detail("prepared", full_access(), Some("preparer-1"), None);
+        found.run.id = "run-9".to_owned();
+        found.run.kind = "cash_flow".to_owned();
+        found.run.version = 1;
+        found.run.source_hash = "hash-9".to_owned();
+        found.run.currency = "THB".to_owned();
+        found.run.currency_scale = 2;
+        found.run.period_id = Some("period-1".to_owned());
+        assert!(confirm_calc_create(&created, &draft, &found).is_ok());
+        found.run.source_hash = "other".to_owned();
+        assert!(confirm_calc_create(&created, &draft, &found).is_err());
+        found.run.source_hash = "hash-9".to_owned();
+        found.run.period_id = None;
+        assert!(confirm_calc_create(&created, &draft, &found).is_err());
     }
 
     #[test]
@@ -56194,6 +64799,84 @@ pub fn build_bank_csv_import(
     Ok(input)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementRowDraft {
+    pub external_id: String,
+    pub transaction_date: String,
+    pub description: String,
+    pub amount: String,
+}
+
+pub fn can_import_bank_statement(access: &Access) -> bool {
+    access.can_write()
+}
+
+pub fn build_bank_statement_import(
+    access: &Access,
+    accounts: &[AccountRef],
+    bank_account: &str,
+    statement_number: &str,
+    statement_date: &str,
+    opening: &str,
+    closing: &str,
+    rows: &[BankStatementRowDraft],
+) -> Result<BankStatementImportInput, String> {
+    if !can_import_bank_statement(access) {
+        return Err(
+            "Your role can view bank data but cannot import statements. Importing needs finance write access."
+                .to_string(),
+        );
+    }
+    let account = accounts
+        .iter()
+        .find(|account| account.id == bank_account.trim())
+        .ok_or_else(|| "Choose a bank ledger account.".to_string())?;
+    let currency = account
+        .currency
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "The chosen bank account has no currency.".to_string())?
+        .to_owned();
+    let input = BankStatementImportInput {
+        bank_account: bank_account.to_string(),
+        statement_number: statement_number.to_string(),
+        statement_date: statement_date.to_string(),
+        opening: opening.to_string(),
+        closing: closing.to_string(),
+        rows: rows
+            .iter()
+            .map(|row| BankStatementRowInput {
+                external_id: row.external_id.clone(),
+                transaction_date: row.transaction_date.clone(),
+                description: {
+                    let text = row.description.trim();
+                    if text.is_empty() {
+                        None
+                    } else {
+                        Some(text.to_owned())
+                    }
+                },
+                amount: row.amount.clone(),
+                currency: currency.clone(),
+            })
+            .collect(),
+    };
+    validate_bank_statement_import(&input)?;
+    Ok(input)
+}
+
+pub fn confirm_bank_statement_import(imported: &ImportedBankStatement) -> bool {
+    !imported.id.trim().is_empty() && imported.status == "imported" && imported.imported >= 1
+}
+
+pub fn bank_statement_import_notice(imported: &ImportedBankStatement) -> String {
+    format!(
+        "Statement imported — {} movements.",
+        imported.imported
+    )
+}
+
 pub fn build_bank_match_propose(
     access: &Access,
     bank_transaction_ids: Vec<String>,
@@ -56866,6 +65549,447 @@ fn BankCsvImportForm(
                             p { class: "fin-error", role: "alert", "{error_line(error)}" }
                             div { class: "fin-void-actions",
                                 button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(non_snake_case)]
+pub fn BankImport(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+    rsx! {
+        div { key: "{scope}",
+            BankImportBodyView { port: AppPort(port), holding_slug: holding_slug }
+        }
+    }
+}
+
+#[component]
+fn BankImportBodyView(port: AppPort, holding_slug: String) -> Element {
+    BankImportBody(port.0, holding_slug)
+}
+
+#[derive(Clone)]
+pub struct PreparedBankStatementImportForm {
+    pub input: BankStatementImportInput,
+    pub key: String,
+}
+
+#[derive(Clone)]
+struct BankStatementImportReceipt {
+    written: ImportedBankStatement,
+}
+
+fn held_bank_statement_import_uncertain(
+    held: Option<&PreparedBankStatementImportForm>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+#[allow(non_snake_case)]
+fn BankImportBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+    let mut chart_in = use_signal(String::new);
+    let mut account_in = use_signal(String::new);
+    let mut statement_in = use_signal(String::new);
+    let mut date_in = use_signal(String::new);
+    let mut opening_in = use_signal(String::new);
+    let mut closing_in = use_signal(String::new);
+    let mut rows_in = use_signal(|| {
+        vec![BankStatementRowDraft {
+            external_id: String::new(),
+            transaction_date: String::new(),
+            description: String::new(),
+            amount: "0.00".to_owned(),
+        }]
+    });
+    let mut prepared = use_signal(|| None::<PreparedBankStatementImportForm>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PreparedBankStatementImportForm>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<BankStatementImportReceipt>);
+    let charts_port = port.clone();
+    let charts_res = use_resource(move || {
+        let p = charts_port.clone();
+        async move { p.list_charts().await }
+    });
+    let chart_sig = chart_in;
+    let accounts_port = port.clone();
+    let accounts_res = use_resource(move || {
+        let p = accounts_port.clone();
+        async move {
+            let chart = chart_sig.read().clone();
+            if chart.trim().is_empty() {
+                Ok(Vec::<AccountRef>::new())
+            } else {
+                p.list_accounts(&chart).await
+            }
+        }
+    });
+    let access_port = port.clone();
+    let access_res = use_resource(move || {
+        let p = access_port.clone();
+        async move {
+            p.list_bank_workspace(
+                &crate::port::BankListFilters {
+                    view: "all".to_owned(),
+                    q: String::new(),
+                    chart_id: None,
+                },
+                None,
+                None,
+            )
+            .await
+        }
+    });
+    use_effect(move || {
+        if !chart_in.read().is_empty() {
+            return;
+        }
+        if let Some(Ok(charts)) = &*charts_res.read() {
+            if let Some(first_chart) = charts.first() {
+                let id = first_chart.id.clone();
+                chart_in.set(id);
+            }
+        }
+    });
+    use_effect(move || {
+        if !account_in.read().is_empty() {
+            return;
+        }
+        if let Some(Ok(accounts)) = &*accounts_res.read() {
+            if let Some(first_account) = accounts.first() {
+                let id = first_account.id.clone();
+                account_in.set(id);
+            }
+        }
+    });
+    let write_port = port.clone();
+    let write_res = use_resource(move || {
+        let p = write_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.import_bank_statement(&a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*write_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(written) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(BankStatementImportReceipt { written }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(
+                    p.list_bank_workspace(
+                        &crate::port::BankListFilters {
+                            view: "all".to_owned(),
+                            q: String::new(),
+                            chart_id: None,
+                        },
+                        None,
+                        None,
+                    )
+                    .await,
+                ),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let retry_access = Callback::new(move |_: ()| {
+        let mut r = access_res;
+        r.restart();
+    });
+    let accounts_now: Vec<AccountRef> = match view((*accounts_res.read()).as_ref()) {
+        View::Ready(list) => list.clone(),
+        _ => Vec::new(),
+    };
+    let charts_now: Vec<ChartRef> = match view((*charts_res.read()).as_ref()) {
+        View::Ready(list) => list.clone(),
+        _ => Vec::new(),
+    };
+    let charts_failed = matches!(view((*charts_res.read()).as_ref()), View::Fail(_));
+    let access_got = access_res.read();
+    let (access_now, access_error, access_waiting): (Option<Access>, Option<FinanceError>, bool) =
+        match view((*access_got).as_ref()) {
+            View::Ready(page) => (Some(page.transactions.access.clone()), None, false),
+            View::Fail(error) => (None, Some(error.clone()), false),
+            View::Wait => (None, None, true),
+        };
+    let can_import_now = access_now
+        .as_ref()
+        .is_some_and(|access| can_import_bank_statement(access));
+    let accounts_for_prepare = accounts_now.clone();
+    let access_for_prepare = access_now.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_bank_statement_import_uncertain(held.as_ref(), failed_now.as_ref())
+            || *latched_uncertain.read()
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_bank_automation_line(&held_item.key)));
+            }
+            return;
+        }
+        let Some(access) = access_for_prepare.clone() else {
+            prep_error.set(Some("Refresh the bank workspace, then try again.".to_owned()));
+            prepared.set(None);
+            return;
+        };
+        match build_bank_statement_import(
+            &access,
+            &accounts_for_prepare,
+            &account_in.read().clone(),
+            &statement_in.read().clone(),
+            &date_in.read().clone(),
+            &opening_in.read().clone(),
+            &closing_in.read().clone(),
+            &rows_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| bank_statement_import_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedBankStatementImportForm { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        receipt.set(None);
+        let mut r = access_res;
+        r.restart();
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let add_row = Callback::new(move |_: ()| {
+        let mut rows = rows_in.read().clone();
+        if rows.len() < 500 {
+            rows.push(BankStatementRowDraft {
+                external_id: String::new(),
+                transaction_date: String::new(),
+                description: String::new(),
+                amount: "0.00".to_owned(),
+            });
+            rows_in.set(rows);
+        }
+    });
+    let chart_now = chart_in.read().clone();
+    let account_now = account_in.read().clone();
+    let statement_now = statement_in.read().clone();
+    let date_now = date_in.read().clone();
+    let opening_now = opening_in.read().clone();
+    let closing_now = closing_in.read().clone();
+    let rows_now = rows_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_bank_statement_import_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    rsx! {
+        div { class: "fin-root",
+            style { "{CSS}" }
+            { head("Import bank statement", &holding_slug) }
+            section { class: "fin-card", aria_label: "Import bank statement",
+                h2 { class: "fin-h2", "Import statement" }
+                p { class: "fin-muted", "Receipts are positive; withdrawals are negative. Opening plus movements must equal closing." }
+                if access_waiting {
+                    p { class: "fin-muted", "Loading…" }
+                }
+                if let Some(error) = &access_error {
+                    { fail_block(error, retry_access) }
+                }
+                if access_now.is_some() && !can_import_now {
+                    p { class: "fin-error", role: "alert", "Your role can view bank data but cannot import statements. Importing needs finance write access." }
+                }
+                if can_import_now {
+                    if let Some(current_receipt) = &receipt_now {
+                        match (*receipt_res.read()).as_ref() {
+                            None => rsx! { p { class: "fin-muted", role: "status", "Confirming…" } },
+                            Some(None) => rsx! {},
+                            Some(Some(Err(error))) => rsx! {
+                                div {
+                                    p { class: "fin-error", role: "alert", "The statement was imported, but the bank workspace could not be re-read ({error_line(error)}). Refresh before doing anything else with it." }
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                }
+                            },
+                            Some(Some(Ok(_page))) => {
+                                if confirm_bank_statement_import(&current_receipt.written) {
+                                    rsx! { p { class: "fin-muted", "{bank_statement_import_notice(&current_receipt.written)}" } }
+                                } else {
+                                    rsx! { p { class: "fin-error", role: "alert", "The server confirmation did not match the prepared import. Refresh the bank workspace before doing anything else with it." } }
+                                }
+                            }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+                        }
+                    } else {
+                        label { class: "fin-label", r#for: "fin-bank-import-chart", "Chart" }
+                        select { id: "fin-bank-import-chart", class: "fin-select", value: "{chart_now}", disabled: busy || locked || charts_failed,
+                            onchange: move |event| { chart_in.set(event.value()); account_in.set(String::new()); },
+                            option { value: "", "Choose a chart" }
+                            for chart in charts_now.clone() {
+                                option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                            }
+                        }
+                        if charts_failed {
+                            p { class: "fin-muted", "Chart list unavailable. Import is disabled until charts load." }
+                        }
+                        label { class: "fin-label", r#for: "fin-bank-import-account2", "Bank ledger account" }
+                        select { id: "fin-bank-import-account2", class: "fin-select", value: "{account_now}", disabled: busy || locked,
+                            onchange: move |event| account_in.set(event.value()),
+                            option { value: "", "Select account" }
+                            for account in accounts_now.clone() {
+                                option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                            }
+                        }
+                        label { class: "fin-label", r#for: "fin-bank-import-number", "Statement number" }
+                        input { id: "fin-bank-import-number", class: "fin-input", value: "{statement_now}", disabled: busy || locked,
+                            oninput: move |event| statement_in.set(event.value()) }
+                        label { class: "fin-label", r#for: "fin-bank-import-sdate", "Statement date (YYYY-MM-DD)" }
+                        input { id: "fin-bank-import-sdate", class: "fin-input", value: "{date_now}", disabled: busy || locked,
+                            oninput: move |event| date_in.set(event.value()) }
+                        label { class: "fin-label", r#for: "fin-bank-import-opening2", "Opening balance" }
+                        input { id: "fin-bank-import-opening2", class: "fin-input", value: "{opening_now}", disabled: busy || locked,
+                            oninput: move |event| opening_in.set(event.value()) }
+                        label { class: "fin-label", r#for: "fin-bank-import-closing2", "Closing balance" }
+                        input { id: "fin-bank-import-closing2", class: "fin-input", value: "{closing_now}", disabled: busy || locked,
+                            oninput: move |event| closing_in.set(event.value()) }
+                        for (index, row) in rows_now.iter().enumerate() {
+                            div { key: "{index}",
+                                label { class: "fin-label", r#for: "fin-bank-import-ext-{index}", "Bank reference {index + 1}" }
+                                input { id: "fin-bank-import-ext-{index}", class: "fin-input", value: "{row.external_id}", disabled: busy || locked,
+                                    oninput: move |event| { let mut rows = rows_in.read().clone(); if let Some(item) = rows.get_mut(index) { item.external_id = event.value(); } rows_in.set(rows); } }
+                                label { class: "fin-label", r#for: "fin-bank-import-tdate-{index}", "Transaction date {index + 1} (YYYY-MM-DD)" }
+                                input { id: "fin-bank-import-tdate-{index}", class: "fin-input", value: "{row.transaction_date}", disabled: busy || locked,
+                                    oninput: move |event| { let mut rows = rows_in.read().clone(); if let Some(item) = rows.get_mut(index) { item.transaction_date = event.value(); } rows_in.set(rows); } }
+                                label { class: "fin-label", r#for: "fin-bank-import-desc-{index}", "Description {index + 1}" }
+                                input { id: "fin-bank-import-desc-{index}", class: "fin-input", value: "{row.description}", disabled: busy || locked,
+                                    oninput: move |event| { let mut rows = rows_in.read().clone(); if let Some(item) = rows.get_mut(index) { item.description = event.value(); } rows_in.set(rows); } }
+                                label { class: "fin-label", r#for: "fin-bank-import-amount-{index}", "Signed amount {index + 1}" }
+                                input { id: "fin-bank-import-amount-{index}", class: "fin-input", value: "{row.amount}", disabled: busy || locked,
+                                    oninput: move |event| { let mut rows = rows_in.read().clone(); if let Some(item) = rows.get_mut(index) { item.amount = event.value(); } rows_in.set(rows); } }
+                                if rows_now.len() > 1 {
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy || locked,
+                                            onclick: move |_| { let mut rows = rows_in.read().clone(); if index < rows.len() { rows.remove(index); } rows_in.set(rows); },
+                                            "Remove row {index + 1}" }
+                                    }
+                                }
+                            }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn fin-btn-ghost", disabled: busy || locked || rows_now.len() >= 500, onclick: move |_| add_row.call(()), "Add statement row" }
+                        }
+                        if let Some(message) = &prep_error_now {
+                            p { class: "fin-error", role: "alert", "{message}" }
+                        }
+                        div { class: "fin-void-actions",
+                            button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare import" }
+                        }
+                        if let Some(current) = &prepared_now {
+                            p { class: "fin-muted", "Prepared import of statement {current.input.statement_number} under reference {current.key}." }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Confirm and import" }
+                                button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_prepared.call(()), "Change" }
+                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+                            }
+                            if let Some((failed_key, error)) = &failed_now {
+                                if failed_key == &current.key {
+                                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                                    }
+                                }
                             }
                         }
                     }
@@ -59865,6 +68989,1012 @@ pub fn contract_recognition_row(
     )
 }
 
+pub fn recognition_items_for_bill<'a>(
+    bill: &'a BusinessBill,
+    workspace: &'a BusinessContractWorkspace,
+) -> Vec<&'a BusinessRecognitionItem> {
+    bill.recognition_items
+        .iter()
+        .filter(|item| can_prepare_recognition(bill, item, workspace))
+        .collect()
+}
+
+pub fn can_prepare_recognition(
+    bill: &BusinessBill,
+    item: &BusinessRecognitionItem,
+    workspace: &BusinessContractWorkspace,
+) -> bool {
+    workspace.access.write
+        && matches!(
+            bill.invoice_status.as_deref(),
+            Some("posted" | "partially_paid" | "paid")
+        )
+        && instrument_money_minor(&item.amount).is_some_and(|minor| minor > 0)
+        && !workspace.recognitions.iter().any(|recognition| {
+            recognition.billing_run_id == bill.id
+                && recognition.item_key == item.key
+                && matches!(recognition.status.as_str(), "draft" | "posted")
+        })
+}
+
+pub fn build_recognition_prepare(
+    bill: &BusinessBill,
+    item: &BusinessRecognitionItem,
+    workspace: &BusinessContractWorkspace,
+    period_id: &str,
+    entry_date: &str,
+    reason: &str,
+) -> Result<RecognitionPrepareInput, String> {
+    if !can_prepare_recognition(bill, item, workspace) {
+        return Err(
+            "only a posted invoice item without a current recognition can be prepared on a writable account"
+                .to_string(),
+        );
+    }
+    if !workspace.periods.iter().any(|period| period.id == period_id.trim()) {
+        return Err("Choose an open period from the workspace.".to_string());
+    }
+    if entry_date.trim() < item.date.as_str() {
+        return Err("Accounting date must not be before the recognition due date.".to_string());
+    }
+    let input = RecognitionPrepareInput {
+        billing_run_id: bill.id.clone(),
+        item_key: item.key.clone(),
+        period_id: period_id.trim().to_owned(),
+        entry_date: entry_date.trim().to_owned(),
+        reason: reason.to_string(),
+    };
+    validate_recognition_prepare(&input)?;
+    Ok(input)
+}
+
+pub fn confirm_recognition_prepare(
+    prepared: &PreparedRecognitionPlan,
+    bill: &BusinessBill,
+    item_key: &str,
+    workspace: &BusinessContractWorkspace,
+) -> bool {
+    workspace.recognitions.iter().any(|recognition| {
+        recognition.id == prepared.id
+            && recognition.billing_run_id == bill.id
+            && recognition.item_key == item_key
+            && recognition.status == "draft"
+    })
+}
+
+pub fn can_decide_recognition(
+    recognition: &BusinessRecognition,
+    access: &Access,
+    viewer_id: Option<&str>,
+    action: &str,
+) -> bool {
+    access.approve
+        && recognition.status == "draft"
+        && !fixed_same_user(viewer_id, &recognition.prepared_by)
+        && matches!(action, "post" | "reject")
+}
+
+pub fn build_recognition_decide(
+    recognition: &BusinessRecognition,
+    access: &Access,
+    viewer_id: Option<&str>,
+    action: &str,
+    reason: &str,
+) -> Result<(String, BusinessRecognition), String> {
+    if !can_decide_recognition(recognition, access, viewer_id, action) {
+        return Err("this recognition decision is not available for the current recognition".to_string());
+    }
+    recognition_decision_body(recognition.version, reason)?;
+    Ok((action.to_string(), recognition.clone()))
+}
+
+pub fn confirm_recognition_decide(
+    decided: &DecidedRecognitionPlan,
+    recognition: &BusinessRecognition,
+    workspace: &BusinessContractWorkspace,
+) -> bool {
+    decided.id == recognition.id
+        && workspace.recognitions.iter().any(|item| {
+            item.id == decided.id && item.version == decided.version && item.status == decided.status
+        })
+}
+
+pub fn recognition_decide_notice(
+    decided: &DecidedRecognitionPlan,
+    recognition: &BusinessRecognition,
+    workspace: &BusinessContractWorkspace,
+) -> Result<String, String> {
+    if confirm_recognition_decide(decided, recognition, workspace) {
+        Ok(format!(
+            "Recognition {} is now {} (version {}). Refresh the workspace to see it.",
+            decided.id, decided.status, decided.version
+        ))
+    } else {
+        Err("The decision was saved, but the workspace could not confirm it. Refresh before doing anything else with it.".to_owned())
+    }
+}
+
+pub fn can_reverse_recognition(
+    recognition: &BusinessRecognition,
+    access: &Access,
+    viewer_id: Option<&str>,
+) -> bool {
+    access.approve
+        && recognition.status == "posted"
+        && !fixed_same_user(viewer_id, &recognition.prepared_by)
+}
+
+pub fn build_recognition_reverse(
+    recognition: &BusinessRecognition,
+    access: &Access,
+    viewer_id: Option<&str>,
+    workspace: &BusinessContractWorkspace,
+    period_id: &str,
+    entry_date: &str,
+    reason: &str,
+) -> Result<RecognitionReverseInput, String> {
+    if !can_reverse_recognition(recognition, access, viewer_id) {
+        return Err("this recognition reversal is not available for the current recognition".to_string());
+    }
+    if !workspace.periods.iter().any(|period| period.id == period_id.trim()) {
+        return Err("Choose an open period from the workspace.".to_string());
+    }
+    if entry_date.trim() < recognition.entry_date.as_str() {
+        return Err("Reversal date must not be before the accounting date.".to_string());
+    }
+    let input = RecognitionReverseInput {
+        expected_version: recognition.version,
+        period_id: period_id.trim().to_owned(),
+        entry_date: entry_date.trim().to_owned(),
+        reason: reason.to_string(),
+    };
+    validate_recognition_reverse(&input)?;
+    Ok(input)
+}
+
+pub fn confirm_recognition_reverse(
+    reversed: &ReversedRecognitionPlan,
+    recognition: &BusinessRecognition,
+    workspace: &BusinessContractWorkspace,
+) -> bool {
+    reversed.id == recognition.id
+        && workspace.recognitions.iter().any(|item| {
+            item.id == reversed.id && item.version == reversed.version && item.status == "reversed"
+        })
+}
+
+pub fn recognition_reverse_notice(
+    reversed: &ReversedRecognitionPlan,
+    recognition: &BusinessRecognition,
+    workspace: &BusinessContractWorkspace,
+) -> Result<String, String> {
+    if confirm_recognition_reverse(reversed, recognition, workspace) {
+        Ok(format!(
+            "Recognition {} is now reversed (version {}). Refresh the workspace to see it.",
+            reversed.id, reversed.version
+        ))
+    } else {
+        Err("The reversal was saved, but the workspace could not confirm it. Refresh before doing anything else with it.".to_owned())
+    }
+}
+
+#[derive(Clone)]
+pub struct PreparedRecognitionPrepareForm {
+    pub input: RecognitionPrepareInput,
+    pub key: String,
+}
+
+#[derive(Clone)]
+struct RecognitionPrepareReceipt {
+    written: PreparedRecognitionPlan,
+    item_key: String,
+}
+
+fn held_recognition_prepare_uncertain(
+    held: Option<&PreparedRecognitionPrepareForm>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+#[allow(non_snake_case)]
+fn RecognitionPrepareForm(
+    port: Arc<dyn FinancePort>,
+    bill: BusinessBill,
+    workspace: BusinessContractWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let available = recognition_items_for_bill(&bill, &workspace);
+    let first_item = available.first().map(|item| (*item).clone());
+    let mut item_key_in = use_signal(|| first_item.as_ref().map(|item| item.key.clone()).unwrap_or_default());
+    let mut entry_date_in = use_signal(|| first_item.as_ref().map(|item| item.date.clone()).unwrap_or_default());
+    let first_period = workspace.periods.first().map(|item| item.id.clone()).unwrap_or_default();
+    let mut period_in = use_signal(|| first_period.clone());
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedRecognitionPrepareForm>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PreparedRecognitionPrepareForm>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<RecognitionPrepareReceipt>);
+    let prepare_port = port.clone();
+    let prepare_res = use_resource(move || {
+        let p = prepare_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((a.key.clone(), p.prepare_recognition_plan(&a.input, &a.key).await)),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*prepare_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(written) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(RecognitionPrepareReceipt {
+                    written,
+                    item_key: current.input.item_key.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_business_contract_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let bill_prepare = bill.clone();
+    let workspace_prepare = workspace.clone();
+    let available_prepare = recognition_items_for_bill(&bill, &workspace)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_recognition_prepare_uncertain(held.as_ref(), failed_now.as_ref())
+            || *latched_uncertain.read()
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_contract_line(&held_item.key)));
+            }
+            return;
+        }
+        let item_now = item_key_in.read().clone();
+        let Some(item) = available_prepare.iter().find(|item| item.key == item_now) else {
+            prep_error.set(Some("Choose a recognition item from the billing plan.".to_owned()));
+            prepared.set(None);
+            return;
+        };
+        match build_recognition_prepare(
+            &bill_prepare,
+            item,
+            &workspace_prepare,
+            &period_in.read().clone(),
+            &entry_date_in.read().clone(),
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| recognition_prepare_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedRecognitionPrepareForm { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable \u{2014} reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let item_key_now = item_key_in.read().clone();
+    let entry_date_now = entry_date_in.read().clone();
+    let period_now = period_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_recognition_prepare_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let eligible = !available.is_empty();
+    let receipt_line = match (*receipt_res.read()).as_ref() {
+        Some(Some(Ok(ws))) => {
+            match &receipt_now {
+                Some(current_receipt) if confirm_recognition_prepare(&current_receipt.written, &bill, &current_receipt.item_key, ws) => {
+                    format!("Saved as {}. Refresh the workspace to see it.", current_receipt.written.id)
+                }
+                Some(_) => "The recognition was saved, but the workspace could not confirm it. Refresh before doing anything else with it.".to_owned(),
+                None => String::new(),
+            }
+        }
+        _ => String::new(),
+    };
+    let receipt_failed = matches!((*receipt_res.read()).as_ref(), Some(Some(Err(_))));
+    let receipt_ready = matches!((*receipt_res.read()).as_ref(), Some(Some(Ok(_))));
+    let available_rows = recognition_items_for_bill(&bill, &workspace);
+    rsx! {
+        section { class: "fin-card", aria_label: "Prepare recognition",
+            h3 { class: "fin-h2", "Prepare recognition" }
+            p { class: "fin-muted", "Recognize a delivered item from the retained allocation for bill {bill.id}." }
+            if !eligible {
+                p { class: "fin-muted", "No recognition item can be prepared for this billing plan from your account." }
+            } else if receipt_now.is_some() {
+                if receipt_failed {
+                    p { class: "fin-error", role: "alert", "The recognition was saved, but the workspace could not be re-read. Refresh before doing anything else with it." }
+                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                } else if receipt_ready {
+                    p { class: "fin-muted", "{receipt_line}" }
+                } else {
+                    p { class: "fin-muted", role: "status", "Confirming\u{2026}" }
+                }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+            } else {
+                label { class: "fin-label", r#for: "fin-recognition-item", "Obligation item" }
+                select { id: "fin-recognition-item", class: "fin-select", value: "{item_key_now}", disabled: busy || locked,
+                    onchange: move |event| {
+                        let value = event.value();
+                        if let Some(item) = recognition_items_for_bill(&bill, &workspace).into_iter().find(|item| item.key == value) {
+                            entry_date_in.set(item.date.clone());
+                        }
+                        item_key_in.set(value);
+                    },
+                    for item in available_rows {
+                        option { key: "{item.key}", value: "{item.key}", "{item.name} \u{b7} due {item.date} \u{b7} {item.amount}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-recognition-period", "Open period" }
+                select { id: "fin-recognition-period", class: "fin-select", value: "{period_now}", disabled: busy || locked,
+                    onchange: move |event| period_in.set(event.value()),
+                    for period in workspace.periods.clone() {
+                        option { key: "{period.id}", value: "{period.id}", "{period.name} \u{b7} {period.start_date} to {period.end_date}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-recognition-date", "Accounting date" }
+                input { id: "fin-recognition-date", class: "fin-input", value: "{entry_date_now}", disabled: busy || locked,
+                    oninput: move |event| entry_date_in.set(event.value()) }
+                label { class: "fin-label", r#for: "fin-recognition-reason", "Delivery evidence" }
+                textarea { id: "fin-recognition-reason", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| reason_in.set(event.value()) }
+                if let Some(message) = &prep_error_now {
+                    p { class: "fin-error", role: "alert", "{message}" }
+                }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare recognition" }
+                }
+                if let Some(current) = &prepared_now {
+                    p { class: "fin-muted", "Prepared under reference {current.key} for bill {bill.id} item {current.input.item_key}. Submitting saves exactly this recognition." }
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Confirm and save" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_prepared.call(()), "Change" }
+                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+                    }
+                    if let Some((failed_key, error)) = &failed_now {
+                        if failed_key == &current.key {
+                            p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PreparedRecognitionDecideForm {
+    pub id: String,
+    pub action: String,
+    pub expected_version: i64,
+    pub reason: String,
+    pub key: String,
+}
+
+#[derive(Clone)]
+struct RecognitionDecideReceipt {
+    written: DecidedRecognitionPlan,
+    recognition: BusinessRecognition,
+}
+
+fn held_recognition_decide_uncertain(
+    held: Option<&PreparedRecognitionDecideForm>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+#[allow(non_snake_case)]
+fn RecognitionDecideForm(
+    port: Arc<dyn FinancePort>,
+    recognition: BusinessRecognition,
+    access: Access,
+    viewer_id: Option<String>,
+    done: Callback<()>,
+) -> Element {
+    let mut action_in = use_signal(|| "post".to_owned());
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedRecognitionDecideForm>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PreparedRecognitionDecideForm>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<RecognitionDecideReceipt>);
+    let decide_port = port.clone();
+    let decide_res = use_resource(move || {
+        let p = decide_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.decide_recognition_plan(&a.id, &a.action, a.expected_version, &a.reason, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    let recognition_for_effect = recognition.clone();
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*decide_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(written) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(RecognitionDecideReceipt {
+                    written,
+                    recognition: recognition_for_effect.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_business_contract_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let recognition_now = recognition.clone();
+    let access_decide = access.clone();
+    let viewer_now = viewer_id.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_recognition_decide_uncertain(held.as_ref(), failed_now.as_ref())
+            || *latched_uncertain.read()
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_contract_line(&held_item.key)));
+            }
+            return;
+        }
+        let action_now = action_in.read().clone();
+        match build_recognition_decide(
+            &recognition_now,
+            &access_decide,
+            viewer_now.as_deref(),
+            &action_now,
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok((_action, decided_case)) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| recognition_decision_key(&action_now, &nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedRecognitionDecideForm {
+                            id: decided_case.id.clone(),
+                            action: action_now.clone(),
+                            expected_version: decided_case.version,
+                            reason: reason_in.read().clone(),
+                            key,
+                        }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable \u{2014} reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let action_now = action_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_recognition_decide_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let prepared_line = prepared_now
+        .as_ref()
+        .map(|item| format!("Prepared {} for recognition {} at version {} under reference {}.", item.action, item.id, item.expected_version, item.key))
+        .unwrap_or_default();
+    let any_action = ["post", "reject"]
+        .iter()
+        .any(|action| can_decide_recognition(&recognition, &access, viewer_id.as_deref(), action));
+    let action_id = format!("fin-recognition-decide-action-{}", recognition.id);
+    let reason_id = format!("fin-recognition-decide-reason-{}", recognition.id);
+    rsx! {
+        section { class: "fin-card", aria_label: "Decide recognition",
+            h3 { class: "fin-h2", "Decide recognition" }
+            if !any_action {
+                p { class: "fin-muted", "No recognition decision is available for your role on this recognition." }
+            } else if let Some(current_receipt) = &receipt_now {
+                match (*receipt_res.read()).as_ref() {
+                    None => rsx! { p { class: "fin-muted", role: "status", "Confirming\u{2026}" } },
+                    Some(None) => rsx! {},
+                    Some(Some(Err(error))) => rsx! {
+                        div {
+                            p { class: "fin-error", role: "alert", "The decision was saved, but the workspace could not be re-read ({error_line(error)}). Refresh before doing anything else with it." }
+                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                        }
+                    },
+                    Some(Some(Ok(ws))) => match recognition_decide_notice(&current_receipt.written, &current_receipt.recognition, ws) {
+                        Ok(line) => rsx! { p { class: "fin-muted", "{line}" } },
+                        Err(line) => rsx! { p { class: "fin-error", role: "alert", "{line}" } },
+                    },
+                }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+            } else {
+                label { class: "fin-label", r#for: "{action_id}", "Decision" }
+                select { id: "{action_id}", class: "fin-select", value: "{action_now}", disabled: busy || locked,
+                    onchange: move |event| action_in.set(event.value()),
+                    if can_decide_recognition(&recognition, &access, viewer_id.as_deref(), "post") {
+                        option { value: "post", "Post recognition" }
+                    }
+                    if can_decide_recognition(&recognition, &access, viewer_id.as_deref(), "reject") {
+                        option { value: "reject", "Reject" }
+                    }
+                }
+                label { class: "fin-label", r#for: "{reason_id}", "Review reason" }
+                textarea { id: "{reason_id}", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| reason_in.set(event.value()) }
+                if let Some(message) = &prep_error_now {
+                    p { class: "fin-error", role: "alert", "{message}" }
+                }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare decision" }
+                }
+                if let Some(current) = &prepared_now {
+                    p { class: "fin-muted", "{prepared_line}" }
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Confirm decision" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_prepared.call(()), "Change" }
+                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+                    }
+                    if let Some((failed_key, error)) = &failed_now {
+                        if failed_key == &current.key {
+                            p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct PreparedRecognitionReverseForm {
+    pub id: String,
+    pub input: RecognitionReverseInput,
+    pub key: String,
+}
+
+#[derive(Clone)]
+struct RecognitionReverseReceipt {
+    written: ReversedRecognitionPlan,
+    recognition: BusinessRecognition,
+}
+
+fn held_recognition_reverse_uncertain(
+    held: Option<&PreparedRecognitionReverseForm>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+#[allow(non_snake_case)]
+fn RecognitionReverseForm(
+    port: Arc<dyn FinancePort>,
+    recognition: BusinessRecognition,
+    access: Access,
+    viewer_id: Option<String>,
+    workspace: BusinessContractWorkspace,
+    done: Callback<()>,
+) -> Element {
+    let first_period = workspace.periods.first().map(|item| item.id.clone()).unwrap_or_default();
+    let mut period_in = use_signal(|| first_period.clone());
+    let mut entry_date_in = use_signal(String::new);
+    let mut reason_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedRecognitionReverseForm>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PreparedRecognitionReverseForm>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<RecognitionReverseReceipt>);
+    let reverse_port = port.clone();
+    let reverse_res = use_resource(move || {
+        let p = reverse_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.reverse_recognition_plan(&a.id, &a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    let recognition_for_effect = recognition.clone();
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*reverse_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(written) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(RecognitionReverseReceipt {
+                    written,
+                    recognition: recognition_for_effect.clone(),
+                }));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
+                }
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(_) => Some(p.get_business_contract_workspace().await),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    let recognition_now = recognition.clone();
+    let access_now = access.clone();
+    let viewer_now = viewer_id.clone();
+    let workspace_now = workspace.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_recognition_reverse_uncertain(held.as_ref(), failed_now.as_ref())
+            || *latched_uncertain.read()
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(uncertain_contract_line(&held_item.key)));
+            }
+            return;
+        }
+        match build_recognition_reverse(
+            &recognition_now,
+            &access_now,
+            viewer_now.as_deref(),
+            &workspace_now,
+            &period_in.read().clone(),
+            &entry_date_in.read().clone(),
+            &reason_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| recognition_reverse_key(&nonce)) {
+                    Some(key) => {
+                        prepared.set(Some(PreparedRecognitionReverseForm {
+                            id: recognition_now.id.clone(),
+                            input,
+                            key,
+                        }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable \u{2014} reload the page, then try again.".to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let period_now = period_in.read().clone();
+    let entry_date_now = entry_date_in.read().clone();
+    let reason_now = reason_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_recognition_reverse_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let prepared_line = prepared_now
+        .as_ref()
+        .map(|item| format!("Prepared reversal for recognition {} at version {} under reference {}.", item.id, item.input.expected_version, item.key))
+        .unwrap_or_default();
+    let eligible = can_reverse_recognition(&recognition, &access, viewer_id.as_deref());
+    let period_id_el = format!("fin-recognition-reverse-period-{}", recognition.id);
+    let date_id = format!("fin-recognition-reverse-date-{}", recognition.id);
+    let reason_id = format!("fin-recognition-reverse-reason-{}", recognition.id);
+    rsx! {
+        section { class: "fin-card", aria_label: "Reverse recognition",
+            h3 { class: "fin-h2", "Reverse recognition" }
+            p { class: "fin-muted", "Reverse with retained evidence. The reversal posts in the selected open period." }
+            if !eligible {
+                p { class: "fin-muted", "No recognition reversal is available for your role on this recognition." }
+            } else if let Some(current_receipt) = &receipt_now {
+                match (*receipt_res.read()).as_ref() {
+                    None => rsx! { p { class: "fin-muted", role: "status", "Confirming\u{2026}" } },
+                    Some(None) => rsx! {},
+                    Some(Some(Err(error))) => rsx! {
+                        div {
+                            p { class: "fin-error", role: "alert", "The reversal was saved, but the workspace could not be re-read ({error_line(error)}). Refresh before doing anything else with it." }
+                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                        }
+                    },
+                    Some(Some(Ok(ws))) => match recognition_reverse_notice(&current_receipt.written, &current_receipt.recognition, ws) {
+                        Ok(line) => rsx! { p { class: "fin-muted", "{line} Reversal journal {current_receipt.written.reversal_journal_id}." } },
+                        Err(line) => rsx! { p { class: "fin-error", role: "alert", "{line}" } },
+                    },
+                }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+            } else {
+                label { class: "fin-label", r#for: "{period_id_el}", "Open period" }
+                select { id: "{period_id_el}", class: "fin-select", value: "{period_now}", disabled: busy || locked,
+                    onchange: move |event| period_in.set(event.value()),
+                    for period in workspace.periods.clone() {
+                        option { key: "{period.id}", value: "{period.id}", "{period.name} \u{b7} {period.start_date} to {period.end_date}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "{date_id}", "Reversal date" }
+                input { id: "{date_id}", class: "fin-input", value: "{entry_date_now}", disabled: busy || locked,
+                    oninput: move |event| entry_date_in.set(event.value()) }
+                p { class: "fin-muted", "Reversal date must not be before {recognition.entry_date}." }
+                label { class: "fin-label", r#for: "{reason_id}", "Correction reason" }
+                textarea { id: "{reason_id}", class: "fin-input", value: "{reason_now}", disabled: busy || locked,
+                    oninput: move |event| reason_in.set(event.value()) }
+                if let Some(message) = &prep_error_now {
+                    p { class: "fin-error", role: "alert", "{message}" }
+                }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy || locked, onclick: move |_| prepare_cb.call(()), "Prepare reversal" }
+                }
+                if let Some(current) = &prepared_now {
+                    p { class: "fin-muted", "{prepared_line}" }
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Confirm reversal" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_prepared.call(()), "Change" }
+                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh workspace" }
+                    }
+                    if let Some((failed_key, error)) = &failed_now {
+                        if failed_key == &current.key {
+                            p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 pub fn held_contract_line(workspace: &BusinessContractWorkspace) -> String {
     let drafts = workspace.contracts.iter().filter(|contract| contract.status == "draft").count();
     let active = workspace.contracts.iter().filter(|contract| contract.status == "active").count();
@@ -61036,6 +71166,9 @@ fn ContractsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut picked = use_signal(|| None::<String>);
     let mut picked_bill = use_signal(|| None::<String>);
     let mut picked_correction = use_signal(|| None::<String>);
+    let mut picked_recognition = use_signal(|| None::<String>);
+    let mut picked_recognition_decide = use_signal(|| None::<String>);
+    let mut picked_recognition_reverse = use_signal(|| None::<String>);
     let retry = Callback::new(move |_: ()| {
         let mut r = workspace_res;
         r.restart();
@@ -61054,6 +71187,9 @@ fn ContractsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let picked_now = picked.read().clone();
     let picked_bill_now = picked_bill.read().clone();
     let picked_correction_now = picked_correction.read().clone();
+    let picked_recognition_now = picked_recognition.read().clone();
+    let picked_recognition_decide_now = picked_recognition_decide.read().clone();
+    let picked_recognition_reverse_now = picked_recognition_reverse.read().clone();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -61109,8 +71245,32 @@ fn ContractsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                             if let Some(reason) = &bill.revision_reason {
                                 p { class: "fin-muted", "Revision reason: {reason}" }
                             }
-                            for recognition in ws.recognitions.iter().filter(|item| item.billing_run_id == bill.id) {
+                            for recognition in ws.recognitions.iter().filter(|item| item.billing_run_id == bill.id).cloned().collect::<Vec<_>>() {
                                 p { class: "fin-muted", key: "{recognition.id}", "{contract_recognition_row(&recognition, ws)}" }
+                                if let Some(journal) = &recognition.journal_id {
+                                    p { class: "fin-muted", key: "{recognition.id}-journal", "Posted journal {journal}" }
+                                }
+                                if let Some(journal) = &recognition.reversal_journal_id {
+                                    p { class: "fin-muted", key: "{recognition.id}-reversal-journal", "Reversal journal {journal}" }
+                                }
+                                if can_decide_recognition(&recognition, &ws.access, ws.viewer_id.as_deref(), "post") {
+                                    button { class: "fin-btn fin-btn-ghost",
+                                        aria_pressed: if picked_recognition_decide_now.as_deref() == Some(recognition.id.as_str()) { "true" } else { "false" },
+                                        onclick: { let id = recognition.id.clone(); move |_| picked_recognition_decide.set(Some(id.clone())) },
+                                        "Decide recognition" }
+                                }
+                                if can_reverse_recognition(&recognition, &ws.access, ws.viewer_id.as_deref()) {
+                                    button { class: "fin-btn fin-btn-ghost",
+                                        aria_pressed: if picked_recognition_reverse_now.as_deref() == Some(recognition.id.as_str()) { "true" } else { "false" },
+                                        onclick: { let id = recognition.id.clone(); move |_| picked_recognition_reverse.set(Some(id.clone())) },
+                                        "Reverse recognition" }
+                                }
+                            }
+                            if !recognition_items_for_bill(&bill, ws).is_empty() {
+                                button { class: "fin-btn fin-btn-ghost",
+                                    aria_pressed: if picked_recognition_now.as_deref() == Some(bill.id.as_str()) { "true" } else { "false" },
+                                    onclick: { let id = bill.id.clone(); move |_| picked_recognition.set(Some(id.clone())) },
+                                    "Prepare recognition" }
                             }
                             for correction in corrections_for_bill(ws, &bill.id) {
                                 p { class: "fin-muted", key: "{correction.id}", "{billing_correction_line(&correction)}" }
@@ -61145,6 +71305,21 @@ fn ContractsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     if let Some(want_correction) = &picked_correction_now {
                         if let Some(correction) = ws.corrections.iter().find(|correction| &correction.id == want_correction) {
                             { BillingCorrectionDecideForm(port.clone(), correction.clone(), ws.access.clone(), ws.viewer_id.clone(), done) }
+                        }
+                    }
+                    if let Some(want_recognition) = &picked_recognition_now {
+                        if let Some(bill) = ws.bills.iter().find(|bill| &bill.id == want_recognition) {
+                            { RecognitionPrepareForm(port.clone(), bill.clone(), ws.clone(), done) }
+                        }
+                    }
+                    if let Some(want_decide) = &picked_recognition_decide_now {
+                        if let Some(recognition) = ws.recognitions.iter().find(|recognition| &recognition.id == want_decide) {
+                            { RecognitionDecideForm(port.clone(), recognition.clone(), ws.access.clone(), ws.viewer_id.clone(), done) }
+                        }
+                    }
+                    if let Some(want_reverse) = &picked_recognition_reverse_now {
+                        if let Some(recognition) = ws.recognitions.iter().find(|recognition| &recognition.id == want_reverse) {
+                            { RecognitionReverseForm(port.clone(), recognition.clone(), ws.access.clone(), ws.viewer_id.clone(), ws.clone(), done) }
                         }
                     }
                 }
@@ -61378,8 +71553,23 @@ fn BusinessBillRecordBody(
                             p { class: "fin-muted", "Invoice {invoice_id}" }
                         }
                         h3 { class: "fin-h2", "Recognitions" }
-                        for recognition in ws.recognitions.iter().filter(|item| item.billing_run_id == bill.id) {
+                        if !recognition_items_for_bill(bill, ws).is_empty() {
+                            { RecognitionPrepareForm(port.clone(), bill.clone(), ws.clone(), done) }
+                        }
+                        for recognition in ws.recognitions.iter().filter(|item| item.billing_run_id == bill.id).cloned().collect::<Vec<_>>() {
                             p { class: "fin-muted", key: "{recognition.id}", "{contract_recognition_row(&recognition, ws)}" }
+                            if let Some(journal) = &recognition.journal_id {
+                                p { class: "fin-muted", key: "{recognition.id}-journal", "Posted journal {journal}" }
+                            }
+                            if let Some(journal) = &recognition.reversal_journal_id {
+                                p { class: "fin-muted", key: "{recognition.id}-reversal-journal", "Reversal journal {journal}" }
+                            }
+                            if recognition.status == "draft" {
+                                { RecognitionDecideForm(port.clone(), recognition.clone(), ws.access.clone(), ws.viewer_id.clone(), done) }
+                            }
+                            if recognition.status == "posted" {
+                                { RecognitionReverseForm(port.clone(), recognition.clone(), ws.access.clone(), ws.viewer_id.clone(), ws.clone(), done) }
+                            }
                         }
                         h3 { class: "fin-h2", "Corrections" }
                         for correction in ws.corrections.iter().filter(|item| item.billing_run_id.as_deref() == Some(bill.id.as_str())) {
@@ -61580,6 +71770,7 @@ mod intercompany_tests {
 
     fn workspace(read: bool) -> GroupFinanceWorkspace {
         GroupFinanceWorkspace {
+            company_id: "co-1".to_owned(),
             runs: Vec::new(),
             eliminations: Vec::new(),
             accounts: Vec::new(),
@@ -61623,6 +71814,148 @@ mod intercompany_tests {
         assert_eq!(record_section(None), Some("overview"));
         assert_eq!(record_section(Some("overview")), Some("overview"));
         assert_eq!(record_section(Some("history")), None);
+    }
+
+    #[test]
+    fn group_write_gates_targets_and_builders_match_flows() {
+        let mut ws = workspace(true);
+        ws.access.write = true;
+        ws.entities = vec![crate::port::GroupEntity {
+            company_id: "co-1".into(),
+            reporting_name: "Own Company".into(),
+            functional_currency: "THB".into(),
+            status: "active".into(),
+            version: 1,
+            created_by: "user-1".into(),
+            updated_at: 1,
+        }];
+        ws.available_companies = vec![crate::port::AvailableCompany {
+            company_id: "co-2".into(),
+            display_name: "Sister Company".into(),
+        }];
+        assert!(group_target_companies(&ws).is_empty());
+        assert_eq!(
+            group_target_note(&ws).as_deref(),
+            Some("Register another active Company above before creating an intercompany item.")
+        );
+        ws.entities.push(crate::port::GroupEntity {
+            company_id: "co-2".into(),
+            reporting_name: "Sister Company".into(),
+            functional_currency: "THB".into(),
+            status: "active".into(),
+            version: 1,
+            created_by: "user-1".into(),
+            updated_at: 1,
+        });
+        assert_eq!(
+            group_target_companies(&ws),
+            vec![("co-2".to_owned(), "Sister Company".to_owned())]
+        );
+        assert_eq!(group_target_note(&ws), None);
+        let read_only = workspace(false);
+        assert_eq!(group_target_note(&read_only), None);
+        assert_eq!(group_intercompany_action("unmatched", true, false), Some("match"));
+        assert_eq!(group_intercompany_action("unmatched", false, true), None);
+        assert_eq!(group_intercompany_action("matched", false, true), Some("settle"));
+        assert_eq!(group_intercompany_action("matched", true, false), None);
+        assert_eq!(group_intercompany_action("settled", true, false), Some("eliminate"));
+        assert_eq!(group_intercompany_action("eliminated", true, true), None);
+        assert_eq!(group_run_action("draft", true, false), Some("review"));
+        assert_eq!(group_run_action("draft", false, true), None);
+        assert_eq!(group_run_action("review", false, true), Some("approve"));
+        assert_eq!(group_run_action("approved", false, true), Some("publish"));
+        assert_eq!(group_run_action("published", true, true), None);
+        assert_eq!(group_elimination_action("proposed", "draft", true), Some("approve"));
+        assert_eq!(group_elimination_action("approved", "draft", true), None);
+        assert_eq!(group_elimination_action("approved", "approved", true), Some("post"));
+        assert_eq!(group_elimination_action("posted", "approved", true), None);
+        assert_eq!(
+            group_translation_rates("USD=35.50\n\nEUR = 38.20\n").expect("rates"),
+            vec![
+                ("USD".to_owned(), "35.50".to_owned()),
+                ("EUR".to_owned(), "38.20".to_owned())
+            ]
+        );
+        assert!(group_translation_rates("USD 35.50").is_err());
+        assert!(group_translation_rates("USD=").is_err());
+        assert!(build_group_entity_create("co-2", "Sister Company", "thb").is_ok());
+        assert!(build_group_entity_create("co-2", "A", "THB").is_err());
+        assert!(build_intercompany_create("co-2", "IC-001", "THB", "10.00", "", "").is_ok());
+        assert!(build_intercompany_create("co-2", "IC-001", "THB", "10,00", "", "").is_err());
+        let built = build_intercompany_create("co-2", "IC-001", "THB", "10.00", "j-1", "").expect("built");
+        assert_eq!(built.source_journal_id.as_deref(), Some("j-1"));
+        assert_eq!(built.target_journal_id, None);
+        assert!(build_consolidation_prepare("2026-01-31", "THB", "USD=35.50").is_ok());
+        assert!(build_consolidation_prepare("2026-02-30", "THB", "").is_err());
+        assert!(build_consolidation_elimination("ic-1", "acct-a", "acct-b", "10.00", "Offset pair").is_ok());
+        assert!(build_consolidation_elimination("ic-1", "acct-a", "acct-a", "10.00", "Offset pair").is_err());
+        let settled = IntercompanyTransaction {
+            id: "ic-9".into(),
+            status: "settled".into(),
+            ..ws.transactions[0].clone()
+        };
+        ws.transactions.push(settled);
+        assert_eq!(group_elimination_sources(&ws, "run-1").len(), 1);
+        ws.eliminations.push(crate::port::ConsolidationElimination {
+            id: "elim-1".into(),
+            run_id: "run-1".into(),
+            source_transaction_id: "ic-9".into(),
+            debit_account_id: "acct-a".into(),
+            credit_account_id: "acct-b".into(),
+            description: "Offset pair".into(),
+            amount_minor: 1000,
+            status: "proposed".into(),
+            version: 1,
+            approved_by: String::new(),
+            posted_by: String::new(),
+            consolidation_journal_id: String::new(),
+        });
+        assert!(group_elimination_sources(&ws, "run-1").is_empty());
+        assert!(group_elimination_sources(&ws, "run-2").iter().any(|row| row.id == "ic-9"));
+    }
+
+    #[test]
+    fn group_edition_decide_export_gates_and_href() {
+        let edition = GroupEdition {
+            id: "edition-1".into(),
+            holding_id: "holding-1".into(),
+            company_id: "co-1".into(),
+            edition: 1,
+            start_date: "2026-01-01".into(),
+            end_date: "2026-01-31".into(),
+            currency: "THB".into(),
+            version: 2,
+            status: "draft".into(),
+            prepared_by: Some("user-1".into()),
+        };
+        let approve = Access {
+            read: true,
+            write: false,
+            approve: true,
+            pay: false,
+            role: None,
+        };
+        assert!(group_edition_can_decide(&edition, &approve, Some("user-2")));
+        assert!(!group_edition_can_decide(&edition, &approve, Some("user-1")));
+        assert!(!group_edition_can_decide(&edition, &approve, None));
+        assert!(!group_edition_can_decide(&edition, &Access::none(), Some("user-2")));
+        let approved = GroupEdition {
+            status: "approved".into(),
+            ..edition.clone()
+        };
+        assert!(!group_edition_can_decide(&approved, &approve, Some("user-2")));
+        let anonymous = GroupEdition {
+            prepared_by: None,
+            ..edition.clone()
+        };
+        assert!(!group_edition_can_decide(&anonymous, &approve, Some("user-2")));
+        assert!(group_edition_can_export("approved"));
+        assert!(group_edition_can_export("superseded"));
+        assert!(!group_edition_can_export("draft"));
+        assert!(!group_edition_can_export("rejected"));
+        let href = group_export_href("\"Cash\",\"100\"\n");
+        assert!(href.starts_with("data:text/csv;charset=utf-8,"));
+        assert!(href.contains("Cash"));
     }
 }
 
@@ -61707,6 +72040,7 @@ mod contract_tests {
                 prior_due_date: "2026-09-30".to_owned(),
                 prior_usage_units: 0,
                 prior_usage_evidence: String::new(),
+                recognition_items: Vec::new(),
             }],
             recognitions: Vec::new(),
             accounts: vec![
@@ -61993,6 +72327,60 @@ pub fn sales_permission_note(list: &SalesInvoiceListData) -> Option<String> {
             "A Commerce read assignment is required to view quotations and sales orders."
                 .to_owned()
         })
+}
+
+pub fn sales_document_row_line(row: &SalesDocumentRow) -> String {
+    format!(
+        "{} | {} | {} | {} | total {}",
+        row.number,
+        row.party_name,
+        row.date,
+        row.status,
+        money(row.total_minor, &row.currency)
+    )
+}
+
+pub fn sales_workspace_permission_note(data: &SalesWorkspaceData) -> Option<String> {
+    data.permission_required
+        .as_ref()
+        .filter(|value| !value.trim().is_empty())
+        .map(|_| {
+            "A Commerce read assignment is required to view quotations and sales orders."
+                .to_owned()
+        })
+}
+
+pub fn sales_tab_label(tab: &str) -> &'static str {
+    match tab {
+        "quotations" => "Quotations",
+        "orders" => "Sales orders",
+        "receipts" => "Receipts",
+        _ => "Invoices",
+    }
+}
+
+pub fn sales_tab_statuses(tab: &str) -> &'static [&'static str] {
+    match tab {
+        "invoices" => &[
+            "draft",
+            "posted",
+            "partially_paid",
+            "paid",
+            "voided",
+            "no_charge_confirmed",
+        ],
+        "receipts" => &["issued", "ready", "cancelled"],
+        "quotations" | "orders" => &[
+            "draft",
+            "submitted",
+            "confirmed",
+            "partially_fulfilled",
+            "fulfilled",
+            "converted",
+            "cancelled",
+        ],
+        _ => &[],
+    }
 }
 
 pub fn held_sales_line(list: &SalesInvoiceListData) -> String {
@@ -64160,6 +74548,11 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut end_in = use_signal(String::new);
     let mut cursor_in = use_signal(|| None::<String>);
     let mut picked_edition = use_signal(|| None::<String>);
+    let mut tab_in = use_signal(|| "invoices".to_owned());
+    let mut issue_attempt = use_signal(|| None::<(String, String)>);
+    let mut issue_tick = use_signal(|| 0u64);
+    let mut issue_error = use_signal(|| None::<String>);
+    let mut issue_done = use_signal(|| None::<String>);
     let q_sig = q_in;
     let status_sig = status_in;
     let queue_sig = queue_in;
@@ -64167,6 +74560,7 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let start_sig = start_in;
     let end_sig = end_in;
     let cursor_sig = cursor_in;
+    let tab_sig = tab_in;
     let first = port.clone();
     let list_res = use_resource(move || {
         let p = first.clone();
@@ -64187,6 +74581,65 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let defaults_res = use_resource(move || {
         let p = second.clone();
         async move { p.get_sales_defaults_workspace().await }
+    });
+    let fourth = port.clone();
+    let ws_res = use_resource(move || {
+        let p = fourth.clone();
+        async move {
+            let tab = tab_sig.read().clone();
+            if tab == "invoices" {
+                return None;
+            }
+            let filters = SalesListFilters {
+                q: { let value = q_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
+                status: { let value = status_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
+                start_date: { let value = start_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
+                end_date: { let value = end_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
+                currency: { let value = currency_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
+                queue: { let value = queue_sig.read().clone(); if value.trim().is_empty() { None } else { Some(value) } },
+                cursor: cursor_sig.read().clone(),
+            };
+            Some(p.get_sales_workspace(&tab, &filters).await)
+        }
+    });
+    let issue_port = port.clone();
+    let issue_res = use_resource(move || {
+        let p = issue_port.clone();
+        async move {
+            let _run = issue_tick.read();
+            match issue_attempt.read().clone() {
+                Some((payment_id, key)) => Some((
+                    payment_id.clone(),
+                    p.issue_sales_receipt(&payment_id, &key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some((payment_id, _key)) = issue_attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*issue_res.read()).clone().flatten();
+        let Some((came_id, result)) = outcome else {
+            return;
+        };
+        if came_id != payment_id {
+            return;
+        }
+        issue_attempt.set(None);
+        match result {
+            Ok(_) => {
+                issue_error.set(None);
+                issue_done.set(Some(payment_id));
+                let mut r = ws_res;
+                r.restart();
+            }
+            Err(error) => {
+                issue_done.set(None);
+                issue_error.set(Some(error_line(&error)));
+            }
+        }
     });
     let mut picked = use_signal(|| None::<String>);
     let third = port.clone();
@@ -64212,10 +74665,18 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         r.restart();
         let mut d = defaults_res;
         d.restart();
+        let mut w = ws_res;
+        w.restart();
     });
     let load_cb = Callback::new(move |_: ()| {
         cursor_in.set(None);
         let mut r = list_res;
+        r.restart();
+        let mut w = ws_res;
+        w.restart();
+    });
+    let retry_ws = Callback::new(move |_: ()| {
+        let mut r = ws_res;
         r.restart();
     });
     let retry_record = Callback::new(move |_: ()| {
@@ -64236,6 +74697,17 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         View::Fail(err) => (None, Some(err.clone())),
         View::Wait => (None, None),
     };
+    let ws_got = ws_res.read();
+    let (ws_data, ws_error) = match (*ws_got).clone() {
+        Some(Some(Ok(data))) => (Some(data), None),
+        Some(Some(Err(error))) => (None, Some(error)),
+        _ => (None, None),
+    };
+    let tab_now = tab_in.read().clone();
+    let ws_permission_note = ws_data.as_ref().and_then(sales_workspace_permission_note);
+    let issue_done_now = issue_done.read().clone();
+    let issue_error_now = issue_error.read().clone();
+    let issue_busy = issue_attempt.read().is_some();
     let q_now = q_in.read().clone();
     let status_now = status_in.read().clone();
     let queue_now = queue_in.read().clone();
@@ -64251,9 +74723,28 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             { head("Sales & collections", &holding_slug) }
             section { class: "fin-card", aria_label: "Sales scope",
                 h2 { class: "fin-h2", "Sales & collections" }
-                p { class: "fin-muted", "Invoice completed services and collect customer payments. Quotations and sales orders stay in Commerce." }
+                p { class: "fin-muted", "Quote, deliver, invoice and collect customer payments." }
+                div { class: "fin-void-actions",
+                    for tab in ["invoices", "quotations", "orders", "receipts"] {
+                        button {
+                            key: "{tab}",
+                            class: if tab_now == tab { "fin-btn" } else { "fin-btn fin-btn-ghost" },
+                            aria_pressed: if tab_now == tab { "true" } else { "false" },
+                            onclick: move |_| {
+                                tab_in.set(tab.to_owned());
+                                status_in.set(String::new());
+                                cursor_in.set(None);
+                                issue_done.set(None);
+                                issue_error.set(None);
+                                let mut r = ws_res;
+                                r.restart();
+                            },
+                            "{sales_tab_label(tab)}"
+                        }
+                    }
+                }
                 if let Some(list) = &list_data {
-                    if permission_note.is_none() {
+                    if permission_note.is_none() && tab_now == "invoices" {
                         p { class: "fin-muted", "{held_sales_line(list)}" }
                     }
                 }
@@ -64267,12 +74758,9 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                         select { id: "fin-sales-status", class: "fin-select", value: "{status_now}",
                             onchange: move |event| status_in.set(event.value()),
                             option { value: "", "All statuses" }
-                            option { value: "draft", "Draft" }
-                            option { value: "posted", "Posted" }
-                            option { value: "partially_paid", "Partially paid" }
-                            option { value: "paid", "Paid" }
-                            option { value: "voided", "Voided" }
-                            option { value: "no_charge_confirmed", "No-charge confirmed" }
+                            for status in sales_tab_statuses(&tab_now) {
+                                option { key: "{status}", value: "{status}", "{status.replace('_', \" \")}" }
+                            }
                         }
                     }
                     div {
@@ -64304,11 +74792,13 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                     button { class: "fin-btn fin-btn-ghost", onclick: move |_| load_cb.call(()), "Search" }
                 }
             }
-            if list_waiting {
+            if list_waiting && tab_now == "invoices" {
                 p { class: "fin-muted", "Loading…" }
             }
             if let Some(error) = &list_error {
-                { fail_block(error, retry_list) }
+                if tab_now == "invoices" {
+                    { fail_block(error, retry_list) }
+                }
             }
             if let Some(error) = &defaults_error {
                 { fail_block(error, retry_defaults) }
@@ -64319,7 +74809,7 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 }
             }
             if let Some(list) = &list_data {
-                if permission_note.is_none() {
+                if permission_note.is_none() && tab_now == "invoices" {
                 section { class: "fin-card", aria_label: "Sales amounts",
                     h2 { class: "fin-h2", "Awaiting payment & overdue" }
                     if list.summary.is_empty() {
@@ -64394,6 +74884,91 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 }
                 }
             }
+            if tab_now != "invoices" {
+                section { class: "fin-card", aria_label: "Sales documents",
+                    h2 { class: "fin-h2", "{sales_tab_label(&tab_now)}" }
+                    if (*ws_got).is_none() {
+                        p { class: "fin-muted", "Loading…" }
+                    }
+                    if let Some(error) = &ws_error {
+                        { fail_block(error, retry_ws) }
+                    }
+                    if let Some(note) = &ws_permission_note {
+                        p { class: "fin-error", role: "alert", "{note}" }
+                    }
+                    if let Some(done_id) = &issue_done_now {
+                        p { class: "fin-muted", role: "status", "Receipt issued for payment {done_id}. The list refreshed below." }
+                    }
+                    if let Some(message) = &issue_error_now {
+                        p { class: "fin-error", role: "alert", "{message}" }
+                    }
+                    if let Some(ws) = &ws_data {
+                        if ws_permission_note.is_none() {
+                            if !ws.summary.is_empty() || !ws.received.is_empty() {
+                                for row in ws.summary.clone() {
+                                    p { class: "fin-muted", key: "summary-{row.currency}", "{sales_summary_line(&row)}" }
+                                }
+                                for row in ws.received.clone() {
+                                    p { class: "fin-muted", key: "received-{row.currency}", "{sales_received_line(&row)}" }
+                                }
+                            }
+                            if ws.items.is_empty() {
+                                p { class: "fin-muted", "No documents match these filters." }
+                            }
+                            div { class: "fin-rows",
+                                for row in ws.items.clone() {
+                                    div { key: "{row.id}", class: "fin-row",
+                                        span { class: "fin-row-title", "{sales_document_row_line(&row)}" }
+                                        if tab_now == "receipts" && row.receipt_id.is_none() && row.status == "ready" && ws.access.write {
+                                            button {
+                                                class: "fin-btn fin-btn-ghost",
+                                                disabled: issue_busy,
+                                                onclick: {
+                                                    let payment_id = row.id.clone();
+                                                    move |_| {
+                                                        if issue_attempt.read().is_some() {
+                                                            return;
+                                                        }
+                                                        match erpx_client::new_intent_nonce().and_then(|nonce| sales_receipt_issue_key(&nonce)) {
+                                                            Some(key) => {
+                                                                issue_attempt.set(Some((payment_id.clone(), key)));
+                                                                let next_tick = issue_tick.read().saturating_add(1);
+                                                                issue_tick.set(next_tick);
+                                                                issue_error.set(None);
+                                                                issue_done.set(None);
+                                                            }
+                                                            None => {
+                                                                issue_error.set(Some("A secure reference is unavailable — reload the page, then try again.".to_owned()));
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                "Issue receipt"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            div { class: "fin-void-actions",
+                                if let Some(previous) = &ws.previous_cursor {
+                                    button { class: "fin-btn fin-btn-ghost", onclick: {
+                                        let previous = previous.clone();
+                                        move |_| { cursor_in.set(Some(previous.clone())); let mut r = ws_res; r.restart(); }
+                                    }, "Earlier documents" }
+                                }
+                                if ws.has_more {
+                                    if let Some(next) = &ws.next_cursor {
+                                        button { class: "fin-btn fin-btn-ghost", onclick: {
+                                            let next = next.clone();
+                                            move |_| { cursor_in.set(Some(next.clone())); let mut r = ws_res; r.restart(); }
+                                        }, "More documents" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(ws) = &defaults_data {
                 if !ws.access.write {
                     p { class: "fin-muted", "Your role cannot create sales invoices or prepare sales defaults." }
@@ -64401,7 +74976,9 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 for issue in ws.issues.clone() {
                     p { class: "fin-error", role: "alert", key: "{issue.currency}", "{issue.currency}: {issue.message}" }
                 }
-                { SalesInvoiceCreateForm(port.clone(), ws.clone(), done) }
+                if tab_now == "invoices" {
+                    { SalesInvoiceCreateForm(port.clone(), ws.clone(), done) }
+                }
                 section { class: "fin-card", aria_label: "Sales settings",
                     h2 { class: "fin-h2", "Sales settings" }
                     p { class: "fin-muted", "Finance approves the accounts used by customer documents." }
@@ -65346,6 +75923,74 @@ fn SalesReceiptRecordBody(
 mod sales_billing_tests {
     use super::*;
 
+    #[test]
+    fn sales_document_row_line_and_tab_labels() {
+        let row = SalesDocumentRow {
+            id: "pay-1".to_owned(),
+            number: "PAY-1".to_owned(),
+            party_name: "Acme Co".to_owned(),
+            date: "2026-09-20".to_owned(),
+            status: "ready".to_owned(),
+            currency: "THB".to_owned(),
+            total_minor: 10701,
+            outstanding_minor: None,
+            receipt_id: None,
+        };
+        assert_eq!(
+            sales_document_row_line(&row),
+            "PAY-1 | Acme Co | 2026-09-20 | ready | total 107.01 THB"
+        );
+        assert_eq!(sales_tab_label("quotations"), "Quotations");
+        assert_eq!(sales_tab_label("orders"), "Sales orders");
+        assert_eq!(sales_tab_label("receipts"), "Receipts");
+        assert_eq!(sales_tab_label("invoices"), "Invoices");
+        assert_eq!(sales_tab_label("bogus"), "Invoices");
+    }
+
+    #[test]
+    fn sales_tab_statuses_match_ts_tabs() {
+        assert_eq!(
+            sales_tab_statuses("receipts"),
+            &["issued", "ready", "cancelled"]
+        );
+        assert_eq!(
+            sales_tab_statuses("orders"),
+            &[
+                "draft",
+                "submitted",
+                "confirmed",
+                "partially_fulfilled",
+                "fulfilled",
+                "converted",
+                "cancelled"
+            ]
+        );
+        assert_eq!(sales_tab_statuses("quotations"), sales_tab_statuses("orders"));
+        assert!(sales_tab_statuses("invoices").contains(&"no_charge_confirmed"));
+        assert!(sales_tab_statuses("bogus").is_empty());
+    }
+
+    #[test]
+    fn sales_workspace_permission_note_only_for_commerce_read() {
+        let mut data = SalesWorkspaceData {
+            tab: "orders".to_owned(),
+            items: Vec::new(),
+            summary: Vec::new(),
+            received: Vec::new(),
+            next_cursor: None,
+            previous_cursor: None,
+            has_more: false,
+            permission_required: Some("commerce.read".to_owned()),
+            access: Access::default(),
+        };
+        assert_eq!(
+            sales_workspace_permission_note(&data).as_deref(),
+            Some("A Commerce read assignment is required to view quotations and sales orders.")
+        );
+        data.permission_required = None;
+        assert_eq!(sales_workspace_permission_note(&data), None);
+    }
+
     fn access(write: bool, approve: bool) -> Access {
         Access {
             read: true,
@@ -65447,6 +76092,7 @@ mod sales_billing_tests {
             prior_due_date: "2026-09-30".to_owned(),
             prior_usage_units: 0,
             prior_usage_evidence: String::new(),
+            recognition_items: Vec::new(),
         }
     }
 
@@ -66002,8 +76648,66 @@ pub fn supplier_batch_prepare_note(access: &Access) -> Option<String> {
     }
 }
 
-pub fn supplier_batch_create_blocked_line() -> String {
-    "Batch preparation is not available on this connection yet.".to_owned()
+pub fn supplier_batch_candidate(invoice: &Invoice) -> bool {
+    invoice.outstanding_minor.is_some_and(|outstanding| outstanding > 0)
+}
+
+pub fn build_supplier_batch_create(
+    bank_account_id: &str,
+    planned_date: &str,
+    candidates: &[Invoice],
+    selected: &[String],
+    versions: &std::collections::HashMap<String, i64>,
+    amounts: &std::collections::HashMap<String, String>,
+    names: &std::collections::HashMap<String, String>,
+    accounts: &std::collections::HashMap<String, String>,
+) -> Result<SupplierBatchCreateInput, String> {
+    if bank_account_id.trim().is_empty() {
+        return Err("Select a bank ledger.".to_owned());
+    }
+    if !valid_date(planned_date) {
+        return Err("Choose a planned payment date.".to_owned());
+    }
+    if selected.is_empty() || selected.len() > 50 {
+        return Err("Select between one and fifty supplier invoices.".to_owned());
+    }
+    let mut currency: Option<&str> = None;
+    let mut items = Vec::with_capacity(selected.len());
+    for id in selected {
+        let Some(invoice) = candidates.iter().find(|invoice| &invoice.id == id) else {
+            return Err("Refresh the invoice list before preparing this batch.".to_owned());
+        };
+        match currency {
+            None => currency = Some(invoice.currency.as_str()),
+            Some(wanted) if wanted != invoice.currency => {
+                return Err("Select invoices in one currency for a single batch.".to_owned());
+            }
+            _ => {}
+        }
+        let Some(version) = versions.get(id).copied() else {
+            return Err("Invoice versions are still loading. Try again in a moment.".to_owned());
+        };
+        let amount = amounts.get(id).cloned().unwrap_or_default();
+        if parse_minor(amount.trim()).is_none_or(|value| value <= 0) {
+            return Err("Review each amount.".to_owned());
+        }
+        items.push(SupplierBatchItemDraft {
+            invoice_id: id.clone(),
+            expected_version: version,
+            amount,
+            beneficiary_name: names.get(id).cloned().unwrap_or_default(),
+            beneficiary_account: accounts.get(id).cloned().unwrap_or_default(),
+        });
+    }
+    Ok(SupplierBatchCreateInput {
+        bank_account_id: bank_account_id.to_owned(),
+        planned_date: planned_date.to_owned(),
+        items,
+    })
+}
+
+pub fn supplier_batch_create_uncertain_line() -> String {
+    "Result unknown: this attempt may already have reached the server. Retry resends exactly this batch under the same reference, so it cannot create a duplicate. Terms are locked until this resolves — check the batch list, or reload, to see whether it landed before changing anything.".to_owned()
 }
 
 fn local_supplier_batches(page: &SupplierBatchPage) -> Vec<SupplierBatch> {
@@ -66028,6 +76732,520 @@ fn supplier_batch_detail(batch: &SupplierBatch) -> Element {
             div { class: "fin-field", dt { "Currency" } dd { "{batch.currency}" } }
             div { class: "fin-field", dt { "State" } dd { "{batch.status}" } }
             div { class: "fin-field", dt { "Instructions" } dd { "{supplier_batch_pending_line(batch)}" } }
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SupplierBatchCreateAttempt {
+    key: String,
+    input: SupplierBatchCreateInput,
+    tick: u64,
+}
+
+#[component]
+fn SupplierBatchCreateView(port: AppPort, done: Callback<String>) -> Element {
+    SupplierBatchCreateForm(port.0, done)
+}
+
+#[allow(non_snake_case)]
+fn SupplierBatchCreateForm(port: Arc<dyn FinancePort>, done: Callback<String>) -> Element {
+    let charts_port = port.clone();
+    let charts_res = use_resource(move || {
+        let p = charts_port.clone();
+        async move { p.list_charts().await }
+    });
+    let mut chart_sel = use_signal(String::new);
+    let chart_sig = chart_sel;
+    let accounts_port = port.clone();
+    let accounts_res = use_resource(move || {
+        let p = accounts_port.clone();
+        async move {
+            let want = chart_sig.read().clone();
+            if want.is_empty() {
+                Ok(Vec::new())
+            } else {
+                p.list_accounts(&want).await
+            }
+        }
+    });
+    use_effect(move || {
+        let current = chart_sel.read().clone();
+        if !current.is_empty() {
+            return;
+        }
+        if let Some(Ok(charts)) = &*charts_res.read() {
+            let id = initial_chart_sel(&current, charts);
+            if !id.is_empty() {
+                chart_sel.set(id);
+            }
+        }
+    });
+    let invoices_port = port.clone();
+    let invoices_res = use_resource(move || {
+        let p = invoices_port.clone();
+        async move {
+            p.list_invoices_filtered(
+                &InvoiceListFilters {
+                    kind: "payable".to_owned(),
+                    queue: "open".to_owned(),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+        }
+    });
+    let mut bank_sel = use_signal(String::new);
+    let mut date_in = use_signal(String::new);
+    let mut query_in = use_signal(String::new);
+    let mut selected = use_signal(Vec::<String>::new);
+    let mut amounts = use_signal(std::collections::HashMap::<String, String>::new);
+    let mut names = use_signal(std::collections::HashMap::<String, String>::new);
+    let mut beneficiary_accounts = use_signal(std::collections::HashMap::<String, String>::new);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut attempt = use_signal(|| None::<SupplierBatchCreateAttempt>);
+    let mut tick = use_signal(|| 0u64);
+    let selected_sig = selected;
+    let details_port = port.clone();
+    let details_res = use_resource(move || {
+        let p = details_port.clone();
+        async move {
+            let mut versions = std::collections::HashMap::new();
+            for id in selected_sig.read().clone() {
+                let version = p
+                    .get_invoice_detail(&id)
+                    .await?
+                    .filter(|detail| detail.invoice.id == id)
+                    .map(|detail| detail.version)
+                    .ok_or_else(|| {
+                        FinanceError::Unavailable(
+                            "A selected invoice is no longer available. Refresh and try again."
+                                .into(),
+                        )
+                    })?;
+                versions.insert(id, version);
+            }
+            Ok(versions)
+        }
+    });
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let run = *tick.read();
+            match attempt.read().clone() {
+                Some(current) => Some((
+                    run,
+                    current.key.clone(),
+                    p.create_supplier_batch(&current.input, &current.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let Some(current) = attempt.read().clone() else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_tick, came_key, result)) = outcome else {
+            return;
+        };
+        if current.tick != came_tick || current.key != came_key {
+            return;
+        }
+        match result {
+            Ok(created) => {
+                attempt.set(None);
+                failed.set(None);
+                done.call(created.id.clone());
+            }
+            Err(error) => {
+                let uncertain = matches!(error, FinanceError::Unavailable(_));
+                if !uncertain {
+                    attempt.set(None);
+                }
+                failed.set(Some((current.key.clone(), error)));
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let invoices_now = match &*invoices_res.read() {
+            Some(Ok(page)) => page.items.clone(),
+            Some(Err(error)) => {
+                prep_error.set(Some(error_line(error)));
+                return;
+            }
+            None => {
+                prep_error.set(Some("Loading supplier invoices. Try again in a moment.".to_owned()));
+                return;
+            }
+        };
+        let versions_now = match &*details_res.read() {
+            Some(Ok(versions)) => versions.clone(),
+            Some(Err(error)) => {
+                prep_error.set(Some(error_line(error)));
+                return;
+            }
+            None => {
+                prep_error.set(Some("Loading invoice versions. Try again in a moment.".to_owned()));
+                return;
+            }
+        };
+        match build_supplier_batch_create(
+            &bank_sel.read().clone(),
+            &date_in.read().clone(),
+            &invoices_now,
+            &selected.read().clone(),
+            &versions_now,
+            &amounts.read().clone(),
+            &names.read().clone(),
+            &beneficiary_accounts.read().clone(),
+        ) {
+            Err(message) => prep_error.set(Some(message)),
+            Ok(input) => {
+                match erpx_client::new_intent_nonce().and_then(|nonce| supplier_batch_create_key(&nonce)) {
+                    Some(key) => {
+                        let next_tick = tick.read().saturating_add(1);
+                        tick.set(next_tick);
+                        attempt.set(Some(SupplierBatchCreateAttempt {
+                            key,
+                            input,
+                            tick: next_tick,
+                        }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => prep_error.set(Some(
+                        "A secure reference is unavailable — reload the page, then try again."
+                            .to_owned(),
+                    )),
+                }
+            }
+        }
+    });
+    let retry_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_none() {
+            return;
+        }
+        failed.set(None);
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        let mut current = attempt;
+        if let Some(held) = current.write().as_mut() {
+            held.tick = next_tick;
+        }
+    });
+    let retry_charts = Callback::new(move |_: ()| {
+        let mut r = charts_res;
+        r.restart();
+    });
+    let retry_accounts = Callback::new(move |_: ()| {
+        let mut r = accounts_res;
+        r.restart();
+    });
+    let retry_invoices = Callback::new(move |_: ()| {
+        let mut r = invoices_res;
+        r.restart();
+    });
+    let retry_details = Callback::new(move |_: ()| {
+        let mut r = details_res;
+        r.restart();
+    });
+    let charts_got = charts_res.read();
+    let (charts_now, charts_error, charts_waiting): (Vec<ChartRef>, Option<FinanceError>, bool) =
+        match view((*charts_got).as_ref()) {
+            View::Ready(list) => (list.clone(), None, false),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), None, true),
+        };
+    let accounts_got = accounts_res.read();
+    let (accounts_now, accounts_error, accounts_waiting): (Vec<AccountRef>, Option<FinanceError>, bool) =
+        match view((*accounts_got).as_ref()) {
+            View::Ready(list) => (list.clone(), None, false),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), None, true),
+        };
+    let invoices_got = invoices_res.read();
+    let (invoices_now, invoices_error, invoices_waiting): (Vec<Invoice>, Option<FinanceError>, bool) =
+        match view((*invoices_got).as_ref()) {
+            View::Ready(page) => (page.items.clone(), None, false),
+            View::Fail(error) => (Vec::new(), Some(error.clone()), false),
+            View::Wait => (Vec::new(), None, true),
+        };
+    let details_got = details_res.read();
+    let (versions_now, details_error): (std::collections::HashMap<String, i64>, Option<FinanceError>) =
+        match view((*details_got).as_ref()) {
+            View::Ready(versions) => (versions.clone(), None),
+            View::Fail(error) => (std::collections::HashMap::new(), Some(error.clone())),
+            View::Wait => (std::collections::HashMap::new(), None),
+        };
+    let chart_now = chart_sel.read().clone();
+    let bank_now = bank_sel.read().clone();
+    let date_now = date_in.read().clone();
+    let query_now = query_in.read().clone();
+    let selected_now = selected.read().clone();
+    let amounts_now = amounts.read().clone();
+    let names_now = names.read().clone();
+    let beneficiary_now = beneficiary_accounts.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = failed_now.as_ref().is_some_and(|(_, error)| {
+        matches!(error, FinanceError::Unavailable(_))
+    }) && busy;
+    let locked = busy;
+    let versions_ready = selected_now.iter().all(|id| versions_now.contains_key(id));
+    let candidates: Vec<Invoice> = invoices_now
+        .iter()
+        .filter(|invoice| supplier_batch_candidate(invoice))
+        .filter(|invoice| {
+            selected_now.contains(&invoice.id)
+                || format!("{} {}", invoice.number, invoice.counterparty)
+                    .to_lowercase()
+                    .contains(query_now.trim().to_lowercase().as_str())
+        })
+        .cloned()
+        .collect();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Prepare supplier instructions" }
+            p { class: "fin-muted", "Select up to 50 posted invoices in one currency and chart. Review bank details before approval. Available balances exclude other pending instructions. This prepares a draft batch and needs finance.write — the server re-checks it." }
+            if uncertain {
+                p { class: "fin-muted", "{supplier_batch_create_uncertain_line()}" }
+            }
+            if let Some((_, error)) = &failed_now {
+                div { class: "fin-void-fail",
+                    p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                    if uncertain {
+                        div { class: "fin-void-actions",
+                            button {
+                                class: "fin-btn",
+                                disabled: busy && failed_now.is_none(),
+                                onclick: move |_| retry_cb.call(()),
+                                "Retry submitted batch"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(message) = &prep_error_now {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            label { class: "fin-label", r#for: "fin-sb-chart", "Chart" }
+            if charts_waiting {
+                p { class: "fin-muted", "Loading charts…" }
+            }
+            if let Some(error) = &charts_error {
+                {fail_block(error, retry_charts)}
+            }
+            if !charts_waiting && charts_error.is_none() {
+                if charts_now.is_empty() {
+                    p { class: "fin-muted", "No active chart is available in this workspace." }
+                } else {
+                    select {
+                        id: "fin-sb-chart",
+                        class: "fin-select",
+                        value: "{chart_now}",
+                        disabled: locked,
+                        onchange: move |event| {
+                            chart_sel.set(event.value());
+                            bank_sel.set(String::new());
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                        for chart in charts_now.clone() {
+                            option { key: "{chart.id}", value: "{chart.id}",
+                                if chart.name.is_empty() { "{chart.id} ({chart.base_currency})" } else { "{chart.name} ({chart.base_currency})" }
+                            }
+                        }
+                    }
+                }
+            }
+            label { class: "fin-label", r#for: "fin-sb-bank", "Company bank ledger" }
+            if accounts_waiting {
+                p { class: "fin-muted", "Loading bank ledgers…" }
+            }
+            if let Some(error) = &accounts_error {
+                {fail_block(error, retry_accounts)}
+            }
+            if !accounts_waiting && accounts_error.is_none() && !chart_now.is_empty() {
+                if accounts_now.is_empty() {
+                    p { class: "fin-muted", "No active account is available in this chart." }
+                } else {
+                    select {
+                        id: "fin-sb-bank",
+                        class: "fin-select",
+                        value: "{bank_now}",
+                        disabled: locked,
+                        onchange: move |event| {
+                            bank_sel.set(event.value());
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                        option { value: "", "Select bank ledger" }
+                        for account in accounts_now.clone() {
+                            option { key: "{account.id}", value: "{account.id}",
+                                "{account.code} · {account.name} · {account.currency.as_deref().unwrap_or_default()}"
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "fin-form-row",
+                div {
+                    label { class: "fin-label", r#for: "fin-sb-date", "Planned payment date" }
+                    input {
+                        id: "fin-sb-date",
+                        class: "fin-input",
+                        r#type: "date",
+                        value: "{date_now}",
+                        disabled: locked,
+                        oninput: move |event| {
+                            date_in.set(event.value());
+                            prep_error.set(None);
+                            failed.set(None);
+                        },
+                    }
+                }
+                div {
+                    label { class: "fin-label", r#for: "fin-sb-find", "Find supplier invoices" }
+                    input {
+                        id: "fin-sb-find",
+                        class: "fin-input",
+                        value: "{query_now}",
+                        placeholder: "Invoice number or supplier",
+                        disabled: locked,
+                        oninput: move |event| query_in.set(event.value()),
+                    }
+                }
+            }
+            p { class: "fin-muted", "{selected_now.len()} of 50 selected" }
+            if invoices_waiting {
+                p { class: "fin-muted", "Loading supplier invoices…" }
+            }
+            if let Some(error) = &invoices_error {
+                {fail_block(error, retry_invoices)}
+            }
+            if let Some(error) = &details_error {
+                {fail_block(error, retry_details)}
+            }
+            if !invoices_waiting && invoices_error.is_none() {
+                if candidates.is_empty() && selected_now.is_empty() {
+                    p { class: "fin-muted", "No eligible posted supplier invoices. Create and post the source invoice first." }
+                }
+                div { class: "fin-rows",
+                    for invoice in candidates.clone() {
+                        {
+                            let invoice_id = invoice.id.clone();
+                            let toggle_id = invoice_id.clone();
+                            let amount_id = invoice_id.clone();
+                            let name_id = invoice_id.clone();
+                            let account_id = invoice_id.clone();
+                            let checked = selected_now.contains(&invoice.id);
+                            let amount_now = amounts_now.get(&invoice.id).cloned().unwrap_or_default();
+                            let name_now = names_now.get(&invoice.id).cloned().unwrap_or_default();
+                            let beneficiary_now = beneficiary_now.get(&invoice.id).cloned().unwrap_or_default();
+                            let available = invoice.outstanding_minor.unwrap_or(0);
+                            rsx! {
+                                div { key: "{invoice_id}",
+                                    label { class: "fin-label",
+                                        input {
+                                            class: "fin-check",
+                                            r#type: "checkbox",
+                                            checked,
+                                            disabled: locked || (!checked && selected_now.len() >= 50),
+                                            aria_label: "Select invoice {invoice.number}",
+                                            onclick: move |_| {
+                                                let mut next = selected.read().clone();
+                                                if let Some(at) = next.iter().position(|id| id == &invoice_id) {
+                                                    next.remove(at);
+                                                } else if next.len() < 50 {
+                                                    next.push(toggle_id.clone());
+                                                    {
+                                                        let mut seeded = amounts.write();
+                                                        seeded.entry(toggle_id.clone()).or_insert_with(|| minor_text(available));
+                                                    }
+                                                    {
+                                                        let mut seeded = names.write();
+                                                        seeded.entry(toggle_id.clone()).or_insert_with(|| invoice.counterparty.clone());
+                                                    }
+                                                }
+                                                selected.set(next);
+                                                prep_error.set(None);
+                                                failed.set(None);
+                                            },
+                                        }
+                                        " {invoice.number} · {invoice.counterparty} · Available {money(available, &invoice.currency)}"
+                                    }
+                                    if checked {
+                                        div { class: "fin-form-row",
+                                            div {
+                                                label { class: "fin-label", r#for: "fin-sb-amount-{invoice_id}", "Amount" }
+                                                input {
+                                                    id: "fin-sb-amount-{invoice_id}",
+                                                    class: "fin-input",
+                                                    inputmode: "decimal",
+                                                    value: "{amount_now}",
+                                                    disabled: locked,
+                                                    oninput: move |event| {
+                                                        amounts.write().insert(amount_id.clone(), event.value());
+                                                        prep_error.set(None);
+                                                        failed.set(None);
+                                                    },
+                                                }
+                                            }
+                                            div {
+                                                label { class: "fin-label", r#for: "fin-sb-name-{invoice_id}", "Verified beneficiary name" }
+                                                input {
+                                                    id: "fin-sb-name-{invoice_id}",
+                                                    class: "fin-input",
+                                                    maxlength: "160",
+                                                    value: "{name_now}",
+                                                    disabled: locked,
+                                                    oninput: move |event| {
+                                                        names.write().insert(name_id.clone(), event.value());
+                                                        prep_error.set(None);
+                                                        failed.set(None);
+                                                    },
+                                                }
+                                            }
+                                            div {
+                                                label { class: "fin-label", r#for: "fin-sb-account-{invoice_id}", "Verified beneficiary account" }
+                                                input {
+                                                    id: "fin-sb-account-{invoice_id}",
+                                                    class: "fin-input",
+                                                    maxlength: "160",
+                                                    value: "{beneficiary_now}",
+                                                    disabled: locked,
+                                                    oninput: move |event| {
+                                                        beneficiary_accounts.write().insert(account_id.clone(), event.value());
+                                                        prep_error.set(None);
+                                                        failed.set(None);
+                                                    },
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            div { class: "fin-void-actions",
+                button {
+                    class: "fin-btn",
+                    disabled: busy || selected_now.is_empty() || selected_now.len() > 50 || !versions_ready || details_error.is_some(),
+                    onclick: move |_| submit_cb.call(()),
+                    "Reserve selected amounts"
+                }
+            }
         }
     }
 }
@@ -66068,6 +77286,12 @@ fn SupplierBatchesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elem
     let retry = Callback::new(move |_: ()| {
         let mut r = access_res;
         r.restart();
+        let mut b = batches_res;
+        b.restart();
+    });
+    let created_cb = Callback::new(move |id: String| {
+        picked.set(Some(id));
+        creating.set(false);
         let mut b = batches_res;
         b.restart();
     });
@@ -66117,7 +77341,11 @@ fn SupplierBatchesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elem
                 if !supplier_batches_denied(access) && creating_now {
                     section { class: "fin-card", aria_label: "New supplier batch",
                         h2 { class: "fin-h2", "New supplier batch" }
-                        p { class: "fin-muted", "{supplier_batch_create_blocked_line()}" }
+                        if can_prepare_supplier_batch(access) {
+                            SupplierBatchCreateView { port: AppPort(port.clone()), done: created_cb }
+                        } else if let Some(note) = supplier_batch_prepare_note(access) {
+                            p { class: "fin-muted", "{note}" }
+                        }
                         div { class: "fin-void-actions",
                             button {
                                 class: "fin-btn fin-btn-ghost",
@@ -66250,10 +77478,106 @@ mod supplier_batch_tests {
         assert!(supplier_batch_prepare_note(&access(true, true)).is_none());
         assert!(supplier_batch_denied_note(&access(false, false)).is_some());
         assert!(supplier_batch_denied_note(&access(true, true)).is_none());
-        assert_eq!(
-            supplier_batch_create_blocked_line(),
-            "Batch preparation is not available on this connection yet."
-        );
+    }
+
+    fn payable_invoice(id: &str, currency: &str, outstanding: i64) -> Invoice {
+        Invoice {
+            id: id.to_owned(),
+            number: format!("INV-{id}"),
+            counterparty: "Seeded supplier".to_owned(),
+            total_minor: outstanding,
+            currency: currency.to_owned(),
+            state: "posted".to_owned(),
+            due_date: None,
+            outstanding_minor: Some(outstanding),
+        }
+    }
+
+    #[test]
+    fn supplier_batch_candidate_requires_positive_outstanding() {
+        assert!(supplier_batch_candidate(&payable_invoice("i1", "THB", 100)));
+        assert!(!supplier_batch_candidate(&payable_invoice("i1", "THB", 0)));
+        let mut unknown = payable_invoice("i1", "THB", 100);
+        unknown.outstanding_minor = None;
+        assert!(!supplier_batch_candidate(&unknown));
+    }
+
+    #[test]
+    fn build_supplier_batch_create_mirrors_server_fields() {
+        let candidates = vec![
+            payable_invoice("i1", "THB", 10_000),
+            payable_invoice("i2", "USD", 5_000),
+        ];
+        let versions = std::collections::HashMap::from([("i1".to_owned(), 3)]);
+        let amounts = std::collections::HashMap::from([("i1".to_owned(), "100.00".to_owned())]);
+        let names =
+            std::collections::HashMap::from([("i1".to_owned(), "Seeded supplier".to_owned())]);
+        let accounts =
+            std::collections::HashMap::from([("i1".to_owned(), "1234567890".to_owned())]);
+        let input = build_supplier_batch_create(
+            "bank-1",
+            "2026-09-03",
+            &candidates,
+            &["i1".to_owned()],
+            &versions,
+            &amounts,
+            &names,
+            &accounts,
+        )
+        .expect("input");
+        assert_eq!(input.bank_account_id, "bank-1");
+        assert_eq!(input.planned_date, "2026-09-03");
+        assert_eq!(input.items.len(), 1);
+        assert_eq!(input.items[0].expected_version, 3);
+        assert_eq!(input.items[0].amount, "100.00");
+        assert!(build_supplier_batch_create(
+            "bank-1",
+            "2026-09-03",
+            &candidates,
+            &["i1".to_owned(), "i2".to_owned()],
+            &std::collections::HashMap::from([("i1".to_owned(), 3), ("i2".to_owned(), 1)]),
+            &std::collections::HashMap::from([
+                ("i1".to_owned(), "1.00".to_owned()),
+                ("i2".to_owned(), "1.00".to_owned()),
+            ]),
+            &names,
+            &accounts,
+        )
+        .is_err());
+        assert!(build_supplier_batch_create(
+            "",
+            "2026-09-03",
+            &candidates,
+            &["i1".to_owned()],
+            &versions,
+            &amounts,
+            &names,
+            &accounts,
+        )
+        .is_err());
+        assert!(build_supplier_batch_create(
+            "bank-1",
+            "03/09/2026",
+            &candidates,
+            &["i1".to_owned()],
+            &versions,
+            &amounts,
+            &names,
+            &accounts,
+        )
+        .is_err());
+        assert!(build_supplier_batch_create(
+            "bank-1",
+            "2026-09-03",
+            &candidates,
+            &["i1".to_owned()],
+            &std::collections::HashMap::new(),
+            &amounts,
+            &names,
+            &accounts,
+        )
+        .is_err());
+        assert!(supplier_batch_create_uncertain_line().contains("same reference"));
     }
 
     #[test]
@@ -67221,6 +78545,7 @@ mod expense_new_tests {
             currency: "THB".to_owned(),
             version: 2,
             status: "approved".to_owned(),
+            prepared_by: Some("user-1".to_owned()),
         };
         let editions = std::slice::from_ref(&edition);
         assert_eq!(
@@ -67937,6 +79262,113 @@ mod expense_new_tests {
     }
 
     #[test]
+    fn recognition_plan_gates_match_ts_maker_checker_and_prepare_rules() {
+        let item = BusinessRecognitionItem {
+            key: "support:2026-09-30".to_owned(),
+            obligation_key: "support".to_owned(),
+            name: "Support".to_owned(),
+            date: "2026-09-30".to_owned(),
+            account_id: "acct-rev".to_owned(),
+            amount: "37.51".to_owned(),
+        };
+        let bill = BusinessBill {
+            id: "bill-1".to_owned(),
+            contract_id: "contract-1".to_owned(),
+            root_id: "contract-1".to_owned(),
+            contract_version: 2,
+            billing_key: "2026-09".to_owned(),
+            service_from: "2026-09-16".to_owned(),
+            service_to: "2026-09-30".to_owned(),
+            invoice_id: Some("inv-1".to_owned()),
+            invoice_number: Some("INV-1".to_owned()),
+            invoice_status: Some("posted".to_owned()),
+            current_invoice_version: Some(1),
+            source_hash: "bhash".to_owned(),
+            subtotal: "100.01".to_owned(),
+            tax: "7.00".to_owned(),
+            total: "107.01".to_owned(),
+            is_current: true,
+            parent_run_id: None,
+            bill_edition: 1,
+            revision_reason: None,
+            version: 1,
+            created_by: "user-1".to_owned(),
+            no_charge_status: None,
+            prior_month: None,
+            prior_invoice_date: "2026-09-16".to_owned(),
+            prior_due_date: "2026-09-30".to_owned(),
+            prior_usage_units: 0,
+            prior_usage_evidence: String::new(),
+            recognition_items: vec![item.clone()],
+        };
+        let recognition = BusinessRecognition {
+            id: "recognition-1".to_owned(),
+            billing_run_id: "bill-1".to_owned(),
+            item_key: "support:2026-09-30".to_owned(),
+            due_date: "2026-09-30".to_owned(),
+            entry_date: "2026-09-30".to_owned(),
+            period_id: "period-1".to_owned(),
+            amount_minor: 3751,
+            account_id: "acct-rev".to_owned(),
+            status: "draft".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+            reviewed_by: None,
+            reason: "September service allocation".to_owned(),
+            journal_id: None,
+            reversal_journal_id: None,
+        };
+        let full = Access { read: true, write: true, approve: true, pay: false, role: None };
+        let workspace = BusinessContractWorkspace {
+            contracts: Vec::new(),
+            bills: vec![bill.clone()],
+            recognitions: Vec::new(),
+            accounts: Vec::new(),
+            parties: Vec::new(),
+            charts: Vec::new(),
+            periods: vec![ContractPeriod {
+                id: "period-1".to_owned(),
+                name: "Sep 2026".to_owned(),
+                start_date: "2026-09-01".to_owned(),
+                end_date: "2026-09-30".to_owned(),
+            }],
+            corrections: Vec::new(),
+            access: full.clone(),
+            viewer_id: Some("user-2".to_owned()),
+        };
+        assert!(can_prepare_recognition(&bill, &item, &workspace));
+        assert_eq!(recognition_items_for_bill(&bill, &workspace).len(), 1);
+        let built = build_recognition_prepare(&bill, &item, &workspace, "period-1", "2026-09-30", "September delivery confirmed").expect("built");
+        assert_eq!(built.billing_run_id, "bill-1");
+        assert_eq!(built.item_key, "support:2026-09-30");
+        assert!(build_recognition_prepare(&bill, &item, &workspace, "period-1", "2026-09-29", "September delivery confirmed").is_err());
+        assert!(build_recognition_prepare(&bill, &item, &workspace, "period-9", "2026-09-30", "September delivery confirmed").is_err());
+        let mut draft_bill = bill.clone();
+        draft_bill.invoice_status = Some("draft".to_owned());
+        assert!(!can_prepare_recognition(&draft_bill, &item, &workspace));
+        let mut with_current = workspace.clone();
+        with_current.recognitions = vec![recognition.clone()];
+        assert!(!can_prepare_recognition(&bill, &item, &with_current));
+        let mut reversed = recognition.clone();
+        reversed.status = "reversed".to_owned();
+        with_current.recognitions = vec![reversed];
+        assert!(can_prepare_recognition(&bill, &item, &with_current));
+        assert!(can_decide_recognition(&recognition, &full, Some("user-2"), "post"));
+        assert!(can_decide_recognition(&recognition, &full, Some("user-2"), "reject"));
+        assert!(!can_decide_recognition(&recognition, &full, Some("user-1"), "post"));
+        assert!(!can_decide_recognition(&recognition, &full, Some("user-2"), "approve"));
+        assert!(!can_reverse_recognition(&recognition, &full, Some("user-2")));
+        assert!(build_recognition_decide(&recognition, &full, Some("user-2"), "post", "no").is_err());
+        let mut posted = recognition.clone();
+        posted.status = "posted".to_owned();
+        assert!(can_reverse_recognition(&posted, &full, Some("user-2")));
+        assert!(!can_reverse_recognition(&posted, &full, Some("user-1")));
+        let reversal = build_recognition_reverse(&posted, &full, Some("user-2"), &workspace, "period-1", "2026-10-01", "Posted to the wrong period").expect("reversal");
+        assert_eq!(reversal.expected_version, 1);
+        assert!(build_recognition_reverse(&posted, &full, Some("user-2"), &workspace, "period-1", "2026-09-29", "Posted to the wrong period").is_err());
+        assert!(!confirm_recognition_prepare(&PreparedRecognitionPlan { id: "recognition-1".to_owned(), status: "draft".to_owned(), version: 1, amount: "37.51".to_owned(), source_hash: "rhash".to_owned() }, &bill, "support:2026-09-30", &workspace));
+    }
+
     fn finance_recognition_denial_matches_read_access_lookup_and_section_guard() {
         let mut denied = Access::none();
         assert_eq!(
@@ -67962,6 +79394,8 @@ mod expense_new_tests {
             prepared_by: "user-1".to_owned(),
             reviewed_by: None,
             reason: "September service allocation".to_owned(),
+            journal_id: None,
+            reversal_journal_id: None,
         };
         let workspace = BusinessContractWorkspace {
             contracts: Vec::new(),
@@ -68110,6 +79544,7 @@ mod expense_new_tests {
             prior_due_date: String::new(),
             prior_usage_units: 0,
             prior_usage_evidence: String::new(),
+            recognition_items: Vec::new(),
         };
         let contract = BusinessContract {
             id: "contract-1".to_owned(),

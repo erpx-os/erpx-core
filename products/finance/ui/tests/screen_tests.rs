@@ -20,6 +20,8 @@ use erpx_finance_product_ui::port::{
     InvoiceDetail,
     InvoicePage, Journal, JournalDetail, JournalDraftInput, JournalLine, JournalLineDraft,
     JournalPage, Payment, PaymentCandidate, PaymentDetail, PaymentPage, PeriodRef, PostedJournal,
+    PmsBookingRefund, PmsBookingRefundOutcome, PmsBookingRefundPage, PmsCounterRefund,
+    PmsCounterRefundOutcome, PmsCounterRefundPage, PmsRefundAccess,
     PreparedBookAdjustment, PreparedBookRule, Reconciled, Refund, RefundDetail, RefundPage,
     SalesDefaultsWorkspaceData, SalesInvoiceListData, SalesInvoiceRow, SalesListFilters,
     SalesMoneyRow, StarterCreateInput, StatementPackage,
@@ -52,7 +54,12 @@ use erpx_finance_product_ui::screens::{
     book_write_note, build_adjustment_decision, build_adjustment_prepare, build_adjustment_reverse,
     build_approve, build_book_decision, build_book_prepare, build_due_decision, build_due_schedule, build_expense_new, create_expense_new, expense_new_input, expense_new_key, ExpenseNewDraft,
     build_journal_draft, build_pay_decision, build_post, build_reconcile, build_reverse,
-    can_approve_payment, can_approve_refund, can_correct, can_create_expense, can_decide_adjustment, can_decide_book,
+    build_pms_booking_recovery, build_pms_counter_recovery, can_approve_payment, can_approve_refund, can_correct, can_create_expense, can_decide_adjustment, can_decide_book,
+    confirm_pms_booking_refund, confirm_pms_counter_refund, PmsBookingAction,
+    PmsBookingRecovery, pms_booking_can_approve,
+    pms_booking_recovery, pms_booking_recovery_action, pms_booking_row, pms_booking_rows,
+    pms_counter_amount_minor, pms_counter_can_approve, pms_counter_can_recover, pms_counter_row,
+    pms_refund_status_text, pms_short_id,
     can_decide_due, can_post, can_prepare_sales_defaults, can_reconcile, can_reconcile_txn, can_release_payment, can_reverse,
     can_reverse_adjustment, can_void, candidate_block, candidate_signed_minor,
     confirm_adjustment_decision, confirm_adjustment_prepare, confirm_adjustment_reverse,
@@ -6043,6 +6050,209 @@ fn group_edition_source_journal_allowed_wrong_id_and_wrong_tenant_denied() {
 }
 
 #[test]
+fn group_edition_flow_builders_and_gates() {
+    use erpx_finance_product_ui::port::{
+        Access, GroupDocumentLine, GroupOwnership, GroupPair, GroupPeriodOption,
+    };
+    use erpx_finance_product_ui::screens::{
+        build_acquisition_prepare, build_group_pair_prepare, build_ownership_prepare,
+        group_can_revise_evidence, group_effective_periods, group_evidence_can_decide,
+        group_mapping_default, group_pair_actions, group_pair_can_decide, group_percent_text,
+    };
+    let document = |company: &str, journal: &str, account: &str, amount: i64| GroupDocumentLine {
+        journal_id: journal.into(),
+        company_id: company.into(),
+        chart_id: "chart-1".into(),
+        entry_date: "2026-01-15".into(),
+        currency: "THB".into(),
+        source_type: "manual".into(),
+        source_id: None,
+        memo: Some("Wire".into()),
+        reporting_name: "Co".into(),
+        account_id: account.into(),
+        code: "1000".into(),
+        name: "Cash".into(),
+        category: "asset".into(),
+        amount_minor: amount,
+    };
+    let documents = vec![
+        document("co-1", "journal-1", "acct-1", -5000),
+        document("co-2", "journal-2", "acct-2", 5000),
+    ];
+    let pair = build_group_pair_prepare(
+        &documents,
+        "0",
+        "1",
+        "IC-1",
+        "Matching wires",
+    )
+    .expect("pair input");
+    assert_eq!(pair.currency, "THB");
+    assert_eq!(pair.amount, "50.00");
+    assert_eq!(pair.source.journal_id, "journal-1");
+    assert_eq!(pair.target.company_id, "co-2");
+    assert!(build_group_pair_prepare(&documents, "0", "0", "IC-1", "Matching wires").is_err());
+    assert!(build_group_pair_prepare(&documents, "9", "1", "IC-1", "Matching wires").is_err());
+    let ownership_input = build_ownership_prepare(
+        "co-1",
+        "co-2",
+        "subsidiary",
+        "75",
+        "75.00",
+        "Controls the board",
+        "2026-02-01",
+        "",
+        Some(("own-1".into(), 2)),
+        "Dated revision",
+    )
+    .expect("ownership input");
+    assert_eq!(ownership_input.ownership_bps, 7500);
+    assert_eq!(ownership_input.effective_to, None);
+    assert_eq!(ownership_input.parent_version, Some(2));
+    assert!(build_ownership_prepare(
+        "co-1",
+        "co-2",
+        "equity",
+        "0",
+        "0",
+        "Controls the board",
+        "2026-02-01",
+        "",
+        None,
+        "Equity interest",
+    )
+    .is_err());
+    let ownership_row = GroupOwnership {
+        id: "own-1".into(),
+        investor_company: "co-1".into(),
+        investee_company: "co-2".into(),
+        investor_name: "Acme".into(),
+        investee_name: "Sub".into(),
+        accounting_method: "subsidiary".into(),
+        ownership_bps: 7500,
+        voting_bps: 7500,
+        effective_from: "2026-01-01".into(),
+        effective_to: None,
+        status: "approved".into(),
+        version: 3,
+        control_assessment: "Controls the board".into(),
+        prepared_by: Some("user-1".into()),
+        source_hash: Some("hash".into()),
+        source_json: None,
+    };
+    let acquisition_input = build_acquisition_prepare(
+        std::slice::from_ref(&ownership_row),
+        "own-1",
+        "2026-01-01",
+        "thb",
+        "1000.00",
+        "",
+        "proportionate",
+        "",
+        "800.00",
+        "0.00",
+        "CGU-1",
+        None,
+        "Initial acquisition",
+    )
+    .expect("acquisition input");
+    assert_eq!(acquisition_input.ownership_version, 3);
+    assert_eq!(acquisition_input.previous_interest, "0.00");
+    assert!(build_acquisition_prepare(
+        std::slice::from_ref(&ownership_row),
+        "own-404",
+        "2026-01-01",
+        "THB",
+        "1.00",
+        "0.00",
+        "proportionate",
+        "0.00",
+        "1.00",
+        "0.00",
+        "CGU-1",
+        None,
+        "Initial acquisition",
+    )
+    .is_err());
+    assert_eq!(group_pair_actions("draft"), ["confirm", "reject"]);
+    assert_eq!(group_pair_actions("confirmed"), ["reverse"]);
+    assert!(group_pair_actions("reversed").is_empty());
+    let approve = Access {
+        read: true,
+        write: true,
+        approve: true,
+        pay: false,
+        role: None,
+    };
+    let pair_row = GroupPair {
+        id: "pair-1".into(),
+        reference: "IC-1".into(),
+        status: "draft".into(),
+        version: 1,
+        currency: "THB".into(),
+        amount_minor: 5000,
+        prepared_by: Some("user-1".into()),
+        source_company_id: "co-1".into(),
+        target_company_id: "co-2".into(),
+    };
+    assert!(group_pair_can_decide(&pair_row, &approve, Some("user-2")));
+    assert!(!group_pair_can_decide(&pair_row, &approve, Some("user-1")));
+    assert!(!group_pair_can_decide(&pair_row, &approve, None));
+    assert!(group_evidence_can_decide("draft", Some("user-1"), &approve, Some("user-2")));
+    assert!(!group_evidence_can_decide("approved", Some("user-1"), &approve, Some("user-2")));
+    assert!(group_can_revise_evidence("approved", Some("hash")));
+    assert!(!group_can_revise_evidence("approved", None));
+    assert!(!group_can_revise_evidence("draft", Some("hash")));
+    assert_eq!(group_percent_text(7500), "75");
+    assert_eq!(group_percent_text(6000), "60");
+    assert_eq!(group_percent_text(6025), "60.25");
+    assert_eq!(group_percent_text(6050), "60.5");
+    let account = erpx_finance_product_ui::port::GroupAccountOption {
+        id: "acct-1".into(),
+        company_id: "co-1".into(),
+        chart_id: "chart-1".into(),
+        code: "4000/1".into(),
+        name: "Sales".into(),
+        category: "revenue".into(),
+        reporting_name: "Acme".into(),
+        status: "active".into(),
+    };
+    let (code, name, fx) = group_mapping_default(&account);
+    assert_eq!(code, "revenue_4000_1");
+    assert_eq!(name, "Sales");
+    assert_eq!(fx, "average");
+    let periods = vec![
+        GroupPeriodOption {
+            id: "p1".into(),
+            company_id: "co-1".into(),
+            name: "Jan".into(),
+            start_date: "2026-01-01".into(),
+            end_date: "2026-01-31".into(),
+        },
+        GroupPeriodOption {
+            id: "p2".into(),
+            company_id: "co-1".into(),
+            name: "Feb".into(),
+            start_date: "2026-02-01".into(),
+            end_date: "2026-02-28".into(),
+        },
+    ];
+    assert_eq!(
+        group_effective_periods(&periods, None, "2026-01-01", "2026-02-28"),
+        ["p1", "p2"]
+    );
+    assert_eq!(
+        group_effective_periods(
+            &periods,
+            Some(&vec!["p2".to_owned()]),
+            "2026-01-01",
+            "2026-02-28",
+        ),
+        ["p2"]
+    );
+}
+
+#[test]
 fn sales_settings_allowed_edition_foreign_context_unknown_usable_denied() {
     let value = serde_json::json!({
         "data": {
@@ -6363,6 +6573,58 @@ fn business_bill_record_allowed_and_rejects_wrong_id_and_tenant() {
         calls[0].1,
         "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/business-contracts"
     );
+}
+
+#[test]
+fn business_bill_recognition_actions_gate_by_role_and_maker_checker() {
+    let recognition_body = |prepared_by: &str, permissions: serde_json::Value, user_id: &str| {
+        serde_json::json!({
+            "data": {
+                "contracts": [],
+                "bills": [{
+                    "id": "bill-1", "contract_id": "contract-1", "root_id": "contract-1",
+                    "contract_version": 2, "billing_key": "2026-09",
+                    "service_from": "2026-09-16", "service_to": "2026-09-30",
+                    "invoice_id": "inv-1", "invoice_number": "INV-1", "invoice_status": "posted",
+                    "current_invoice_version": 1, "source_hash": "bhash", "is_current": 1,
+                    "result_json": serde_json::json!({
+                        "subtotal": "100.01", "tax": "7.00", "total": "107.01",
+                        "items": [
+                            {"key": "support:2026-09-30", "obligationKey": "support", "name": "Support", "date": "2026-09-30", "accountId": "acct-rev", "amount": "37.51"},
+                            {"key": "setup:2026-09-16", "obligationKey": "setup", "name": "Setup", "date": "2026-09-16", "accountId": "acct-rev", "amount": "62.50"},
+                            {"key": "hosting:2026-09-30", "obligationKey": "hosting", "name": "Hosting", "date": "2026-09-30", "accountId": "acct-rev", "amount": "10.00"}
+                        ]
+                    }).to_string(),
+                    "input_json": "{\"invoiceDate\":\"2026-09-16\",\"dueDate\":\"2026-09-30\",\"usageUnits\":0,\"usageEvidence\":\"\"}",
+                    "version": 1, "created_by": "user-2"
+                }],
+                "recognitions": [
+                    {"id": "recognition-1", "billing_run_id": "bill-1", "item_key": "support:2026-09-30", "due_date": "2026-09-30", "entry_date": "2026-09-30", "period_id": "period-1", "amount_minor": 3751, "account_id": "acct-rev", "status": "draft", "version": 1, "prepared_by": prepared_by, "reviewed_by": null, "reason": "September service allocation", "journal_id": null, "reversal_journal_id": null},
+                    {"id": "recognition-2", "billing_run_id": "bill-1", "item_key": "setup:2026-09-16", "due_date": "2026-09-16", "entry_date": "2026-09-16", "period_id": "period-1", "amount_minor": 6250, "account_id": "acct-rev", "status": "posted", "version": 2, "prepared_by": prepared_by, "reviewed_by": "user-9", "reason": "Setup delivered", "journal_id": "journal-1", "reversal_journal_id": null}
+                ],
+                "accounts": [], "parties": [], "charts": [],
+                "periods": [{"id": "period-1", "name": "Sep 2026", "start_date": "2026-09-01", "end_date": "2026-09-30"}],
+                "corrections": []
+            },
+            "context": {"permissions": permissions, "userId": user_id}
+        })
+        .to_string()
+    };
+    let full = render_bill(http(Rec::new(200, &recognition_body("user-2", serde_json::json!(["finance.read", "finance.write", "finance.approve"]), "user-9"))), "bill-1");
+    assert!(case_has(&full, "Decide recognition"), "{:?}", full);
+    assert!(case_has(&full, "Post recognition"));
+    assert!(case_has(&full, "Reverse recognition"));
+    assert!(case_has(&full, "Prepare reversal"));
+    assert!(case_has(&full, "Posted journal journal-1"));
+    assert!(case_has(&full, "Prepare recognition"));
+    assert!(case_has(&full, "hosting:2026-09-30"));
+    let maker = render_bill(http(Rec::new(200, &recognition_body("user-9", serde_json::json!(["finance.read", "finance.write", "finance.approve"]), "user-9"))), "bill-1");
+    assert!(case_has(&maker, "No recognition decision is available for your role on this recognition."));
+    assert!(case_has(&maker, "No recognition reversal is available for your role on this recognition."));
+    assert!(!case_has(&maker, "Post recognition"));
+    let reader = render_bill(http(Rec::new(200, &recognition_body("user-2", serde_json::json!(["finance.read"]), "user-9"))), "bill-1");
+    assert!(!case_has(&reader, "Prepare recognition"));
+    assert!(case_has(&reader, "No recognition decision is available for your role on this recognition."));
 }
 
 #[derive(Clone, PartialEq, Props)]
@@ -11416,4 +11678,665 @@ fn exit_next_map_expense_create_retry_after_failure_replays_same_key() {
     assert_eq!(sent["amount"], "250.00");
     assert_eq!(sent["tax"], "12.50");
     assert_eq!(sent_json(&calls[1]), sent);
+}
+
+fn pms_booking(state: &str, needs_receipt: bool) -> PmsBookingRefund {
+    PmsBookingRefund {
+        id: "req-1234abcd".to_owned(),
+        payment_id: "pay-1".to_owned(),
+        property_id: "prop-1".to_owned(),
+        amount_minor: 25000,
+        status: "refund_review".to_owned(),
+        refund_state: state.to_owned(),
+        last_error: Some("Provider timeout".to_owned()),
+        reason: "Guest cancelled".to_owned(),
+        created_at: 1700000000,
+        needs_receipt_recovery: needs_receipt,
+    }
+}
+
+fn pms_access(read: bool, approve: bool, finance_approve: bool) -> PmsRefundAccess {
+    PmsRefundAccess {
+        read,
+        approve,
+        finance_approve,
+    }
+}
+
+#[test]
+fn pms_booking_row_and_status_text_mirror_presenter() {
+    let row = pms_booking("failed", false);
+    let rendered = pms_booking_row(&row);
+    assert_eq!(rendered.title, "req-1234");
+    assert_eq!(rendered.sub, "failed · Provider timeout");
+    assert_eq!(rendered.amount, "250.00 THB");
+    assert_eq!(pms_short_id("req-1234abcd"), "req-1234");
+    let page = PmsBookingRefundPage {
+        items: vec![row],
+        access: pms_access(true, false, false),
+    };
+    assert_eq!(pms_booking_rows(&page).len(), 1);
+    assert_eq!(pms_refund_status_text("requires_action"), "Waiting for guest bank details");
+    assert_eq!(pms_refund_status_text("processing"), "Waiting for Stripe");
+    assert_eq!(pms_refund_status_text("succeeded"), "Confirmed by Stripe");
+    assert_eq!(pms_refund_status_text("requested"), "Finance review");
+    assert_eq!(pms_refund_status_text("failed"), "Finance review");
+}
+
+#[test]
+fn pms_booking_gates_mirror_component_permissions() {
+    let requested = pms_booking("requested", false);
+    assert!(pms_booking_can_approve(&requested, &pms_access(true, true, false)));
+    assert!(!pms_booking_can_approve(&requested, &pms_access(true, false, true)));
+    assert!(!pms_booking_can_approve(
+        &pms_booking("failed", false),
+        &pms_access(true, true, false)
+    ));
+    let failed = pms_booking("failed", false);
+    assert_eq!(
+        pms_booking_recovery(&failed, &pms_access(true, true, false)),
+        Some(PmsBookingRecovery::Retry)
+    );
+    assert_eq!(pms_booking_recovery(&failed, &pms_access(true, false, true)), None);
+    let receipt = pms_booking("requested", true);
+    assert_eq!(
+        pms_booking_recovery(&receipt, &pms_access(true, false, true)),
+        Some(PmsBookingRecovery::RecoverReceipt)
+    );
+    assert_eq!(pms_booking_recovery(&receipt, &pms_access(true, true, false)), None);
+    assert_eq!(
+        pms_booking_recovery_action(PmsBookingRecovery::Retry),
+        "Approve retry"
+    );
+    assert_eq!(
+        pms_booking_recovery_action(PmsBookingRecovery::RecoverReceipt),
+        "Recover original receipt"
+    );
+}
+
+#[test]
+fn pms_booking_recovery_draft_validates_gate_and_reason() {
+    let failed = pms_booking("failed", false);
+    let draft = build_pms_booking_recovery(&failed, &pms_access(true, true, false), "  Guest chased  ")
+        .expect("draft");
+    assert_eq!(draft.kind, PmsBookingRecovery::Retry);
+    assert_eq!(draft.reason, "Guest chased");
+    assert_eq!(draft.amount_minor, 25000);
+    assert!(build_pms_booking_recovery(&failed, &pms_access(true, true, false), "no").is_err());
+    let denied = build_pms_booking_recovery(&failed, &pms_access(true, false, false), "Guest chased")
+        .expect_err("denied");
+    assert!(denied.contains("pms.approve"), "{denied}");
+    let receipt = pms_booking("requested", true);
+    let denied = build_pms_booking_recovery(&receipt, &pms_access(true, true, false), "Receipt posted")
+        .expect_err("denied");
+    assert!(denied.contains("finance.approve"), "{denied}");
+}
+
+#[test]
+fn pms_booking_confirm_matches_refreshed_list_per_action() {
+    let outcome = PmsBookingRefundOutcome {
+        id: "req-1234abcd".to_owned(),
+        state: "approved".to_owned(),
+    };
+    let approved_page = PmsBookingRefundPage {
+        items: vec![pms_booking("approved", false)],
+        access: pms_access(true, true, false),
+    };
+    assert!(confirm_pms_booking_refund(&approved_page, &outcome, PmsBookingAction::Approve).is_ok());
+    assert!(confirm_pms_booking_refund(&approved_page, &outcome, PmsBookingAction::Retry).is_ok());
+    let requested_page = PmsBookingRefundPage {
+        items: vec![pms_booking("requested", false)],
+        access: pms_access(true, true, false),
+    };
+    assert!(confirm_pms_booking_refund(&requested_page, &outcome, PmsBookingAction::Approve).is_err());
+    let receipt_outcome = PmsBookingRefundOutcome {
+        id: "req-1234abcd".to_owned(),
+        state: "receipt_recovered".to_owned(),
+    };
+    let recovered_page = PmsBookingRefundPage {
+        items: vec![pms_booking("requested", false)],
+        access: pms_access(true, false, true),
+    };
+    assert!(
+        confirm_pms_booking_refund(&recovered_page, &receipt_outcome, PmsBookingAction::RecoverReceipt)
+            .is_ok()
+    );
+    let still_needs = PmsBookingRefundPage {
+        items: vec![pms_booking("requested", true)],
+        access: pms_access(true, false, true),
+    };
+    assert!(
+        confirm_pms_booking_refund(&still_needs, &receipt_outcome, PmsBookingAction::RecoverReceipt)
+            .is_err()
+    );
+}
+
+fn pms_counter(state: &str) -> PmsCounterRefund {
+    PmsCounterRefund {
+        id: "pay-9876dcba".to_owned(),
+        property_id: "prop-1".to_owned(),
+        guest_account_id: "guest-1".to_owned(),
+        amount_minor: 30000,
+        refund_amount_minor: None,
+        refund_state: state.to_owned(),
+        last_error: None,
+        refund_reason: None,
+        payer_email: Some("guest@example.test".to_owned()),
+    }
+}
+
+#[test]
+fn pms_counter_gates_amount_and_recovery_mirror_presenter() {
+    let mut row = pms_counter("requested");
+    assert_eq!(pms_counter_amount_minor(&row), 30000);
+    row.refund_amount_minor = Some(12000);
+    assert_eq!(pms_counter_amount_minor(&row), 12000);
+    let rendered = pms_counter_row(&row);
+    assert_eq!(rendered.title, "pay-9876");
+    assert_eq!(rendered.sub, "Late payment review · requested");
+    assert_eq!(rendered.amount, "120.00 THB");
+    assert!(pms_counter_can_approve(&row, &pms_access(true, true, false)));
+    assert!(!pms_counter_can_approve(&row, &pms_access(true, false, false)));
+    for state in ["approved", "processing", "requires_action", "failed"] {
+        assert!(
+            pms_counter_can_recover(&pms_counter(state), &pms_access(true, true, false)),
+            "{state}"
+        );
+    }
+    assert!(!pms_counter_can_recover(&pms_counter("succeeded"), &pms_access(true, true, false)));
+    assert!(!pms_counter_can_recover(&pms_counter("failed"), &pms_access(true, false, true)));
+    let draft = build_pms_counter_recovery(
+        &pms_counter("failed"),
+        &pms_access(true, true, false),
+        "Guest bank details received",
+        " guest@example.test ",
+    )
+    .expect("draft");
+    assert_eq!(draft.payer_email.as_deref(), Some("guest@example.test"));
+    assert_eq!(draft.amount_minor, 30000);
+    let no_email = build_pms_counter_recovery(
+        &pms_counter("failed"),
+        &pms_access(true, true, false),
+        "Guest bank details received",
+        "",
+    )
+    .expect("draft without email");
+    assert_eq!(no_email.payer_email, None);
+    assert!(build_pms_counter_recovery(
+        &pms_counter("failed"),
+        &pms_access(true, true, false),
+        "Guest bank details received",
+        "not an email",
+    )
+    .is_err());
+    assert!(build_pms_counter_recovery(
+        &pms_counter("failed"),
+        &pms_access(true, true, false),
+        "no",
+        "",
+    )
+    .is_err());
+    assert!(pms_counter_row(&row).amount.contains("120.00"));
+}
+
+#[test]
+fn pms_counter_confirm_matches_refreshed_list_per_action() {
+    let approved = PmsCounterRefundOutcome {
+        id: "pay-9876dcba".to_owned(),
+        state: "approved".to_owned(),
+    };
+    let approved_page = PmsCounterRefundPage {
+        items: vec![pms_counter("approved")],
+        access: pms_access(true, true, false),
+    };
+    assert!(confirm_pms_counter_refund(&approved_page, &approved, false).is_ok());
+    let requested_page = PmsCounterRefundPage {
+        items: vec![pms_counter("requested")],
+        access: pms_access(true, true, false),
+    };
+    assert!(confirm_pms_counter_refund(&requested_page, &approved, false).is_err());
+    let recovered = PmsCounterRefundOutcome {
+        id: "pay-9876dcba".to_owned(),
+        state: "recovery_approved".to_owned(),
+    };
+    let failed_page = PmsCounterRefundPage {
+        items: vec![pms_counter("approved")],
+        access: pms_access(true, true, false),
+    };
+    assert!(confirm_pms_counter_refund(&failed_page, &recovered, true).is_ok());
+    assert!(confirm_pms_counter_refund(&failed_page, &approved, true).is_err());
+    let missing_page = PmsCounterRefundPage {
+        items: Vec::new(),
+        access: pms_access(true, true, false),
+    };
+    assert!(confirm_pms_counter_refund(&missing_page, &recovered, true).is_err());
+}
+
+use erpx_finance_product_ui::port::{
+    PlanEdition, PlanningAccount, PlanningWorkspace, StatementEditionNotes,
+    StatementEditionWorkspace, YearClosingAccount,
+};
+use erpx_finance_product_ui::screens::{
+    ReportRowDraft, build_budget_csv, build_forecast, build_plan_decision,
+    build_report_definition, build_statement_decision, build_statement_prepare, can_decide_plan,
+    can_decide_statement, confirm_plan_decision, confirm_plan_prepare, confirm_statement_decision,
+    confirm_statement_prepare, csv_table, forecast_lines_from_csv, plan_amendment_parents,
+    plan_decide_note, plan_edition_rows, plan_prepare_notice, plan_write_note,
+    reports_write_section_visible, snapshot_row_amount, statement_decide_note,
+};
+
+fn reports_access(read: bool, write: bool, approve: bool) -> Access {
+    Access {
+        read,
+        write,
+        approve,
+        pay: false,
+        role: Some("accountant".to_owned()),
+    }
+}
+
+fn reports_package(status: &str, prepared_by: &str, version: i64) -> StatementPackage {
+    StatementPackage {
+        id: "pkg-1".to_owned(),
+        start_date: "2026-01-01".to_owned(),
+        end_date: "2026-12-31".to_owned(),
+        comparative_start_date: "2025-01-01".to_owned(),
+        comparative_end_date: "2025-12-31".to_owned(),
+        edition: 2,
+        previous_package_id: None,
+        status: status.to_owned(),
+        version,
+        prepared_by: prepared_by.to_owned(),
+    }
+}
+
+fn reports_stmt_workspace(access: Access, user: Option<&str>) -> StatementEditionWorkspace {
+    StatementEditionWorkspace {
+        packages: vec![
+            reports_package("draft", "user-1", 1),
+            StatementPackage {
+                id: "pkg-0".to_owned(),
+                status: "issued".to_owned(),
+                edition: 1,
+                ..reports_package("issued", "user-1", 2)
+            },
+        ],
+        accounts: vec![
+            YearClosingAccount {
+                id: "account-1".to_owned(),
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+                category: "asset".to_owned(),
+                status: "active".to_owned(),
+            },
+            YearClosingAccount {
+                id: "account-2".to_owned(),
+                code: "3200".to_owned(),
+                name: "Retained earnings".to_owned(),
+                category: "equity".to_owned(),
+                status: "active".to_owned(),
+            },
+        ],
+        access,
+        current_user_id: user.map(str::to_owned),
+    }
+}
+
+fn reports_notes() -> StatementEditionNotes {
+    StatementEditionNotes {
+        basis: "Basis of preparation text".to_owned(),
+        policies: "Significant policies text here".to_owned(),
+        going_concern: "Going concern text here".to_owned(),
+        judgments: "Material judgments text".to_owned(),
+        disclosures: "Disclosures and commitments".to_owned(),
+    }
+}
+
+#[test]
+fn statement_decide_gates_mirror_server_rules() {
+    let pkg = reports_package("draft", "user-1", 1);
+    let reviewer = reports_stmt_workspace(reports_access(true, true, true), Some("user-2"));
+    assert!(can_decide_statement(&pkg, &reviewer, "issue"));
+    assert!(can_decide_statement(&pkg, &reviewer, "reject"));
+    assert!(can_decide_statement(&pkg, &reviewer, "cancel"));
+    let preparer = reports_stmt_workspace(reports_access(true, true, true), Some("user-1"));
+    assert!(!can_decide_statement(&pkg, &preparer, "issue"));
+    assert!(!can_decide_statement(&pkg, &preparer, "reject"));
+    assert!(can_decide_statement(&pkg, &preparer, "cancel"));
+    assert!(statement_decide_note(&pkg, &preparer, "issue")
+        .expect("note")
+        .contains("other than the preparer"));
+    let outsider = reports_stmt_workspace(reports_access(true, true, false), Some("user-2"));
+    assert!(!can_decide_statement(&pkg, &outsider, "issue"));
+    assert!(!can_decide_statement(&pkg, &outsider, "cancel"));
+    assert!(can_decide_statement(&pkg, &preparer, "cancel"));
+    let anonymous = reports_stmt_workspace(reports_access(true, true, true), None);
+    assert!(!can_decide_statement(&pkg, &anonymous, "issue"));
+    assert!(!can_decide_statement(&pkg, &anonymous, "cancel"));
+    let issued = reports_package("issued", "user-1", 2);
+    assert!(!can_decide_statement(&issued, &reviewer, "issue"));
+    assert!(statement_decide_note(&issued, &reviewer, "issue")
+        .expect("note")
+        .contains("already issued"));
+    let draft = build_statement_decision(
+        &pkg,
+        &reviewer,
+        "issue",
+        "Independent review complete",
+    )
+    .expect("draft");
+    assert_eq!(draft.expected_version, 1);
+    assert!(build_statement_decision(&pkg, &preparer, "issue", "Independent review complete")
+        .is_err());
+    assert!(build_statement_decision(&pkg, &reviewer, "issue", "short").is_err());
+    assert!(build_statement_decision(&pkg, &reviewer, "bogus", "Independent review complete")
+        .is_err());
+}
+
+#[test]
+fn statement_prepare_builds_only_with_write_and_valid_presentation() {
+    let writer = reports_stmt_workspace(reports_access(true, true, false), Some("user-2"));
+    let presentation = vec![
+        ("account-1".to_owned(), "cash_equivalents".to_owned()),
+        ("account-2".to_owned(), String::new()),
+    ];
+    let draft = build_statement_prepare(
+        &writer,
+        "chart-1",
+        "2026-01-01",
+        "2026-12-31",
+        "2025-01-01",
+        "2025-12-31",
+        Some("pkg-0"),
+        &presentation,
+        &reports_notes(),
+        "Prepare the annual statement edition",
+    )
+    .expect("draft");
+    assert_eq!(draft.input.presentation.len(), 1);
+    assert_eq!(draft.input.previous_package_id.as_deref(), Some("pkg-0"));
+    let reader = reports_stmt_workspace(reports_access(true, false, false), Some("user-2"));
+    assert!(build_statement_prepare(
+        &reader,
+        "chart-1",
+        "2026-01-01",
+        "2026-12-31",
+        "2025-01-01",
+        "2025-12-31",
+        None,
+        &presentation,
+        &reports_notes(),
+        "Prepare the annual statement edition",
+    )
+    .expect_err("read only")
+    .contains("finance.write"));
+    let wrong_line = vec![("account-1".to_owned(), "trade_payables".to_owned())];
+    assert!(build_statement_prepare(
+        &writer,
+        "chart-1",
+        "2026-01-01",
+        "2026-12-31",
+        "2025-01-01",
+        "2025-12-31",
+        None,
+        &wrong_line,
+        &reports_notes(),
+        "Prepare the annual statement edition",
+    )
+    .is_err());
+    assert!(build_statement_prepare(
+        &writer,
+        "chart-1",
+        "2026-01-01",
+        "2026-12-31",
+        "2025-01-01",
+        "2025-12-31",
+        Some("pkg-1"),
+        &presentation,
+        &reports_notes(),
+        "Prepare the annual statement edition",
+    )
+    .is_err());
+    let prepared = erpx_finance_product_ui::port::PreparedStatementEdition {
+        id: "pkg-9".to_owned(),
+        status: "draft".to_owned(),
+        version: 1,
+        edition: 3,
+        source_fingerprint: "b".repeat(64),
+    };
+    let mut found = writer.clone();
+    found.packages = vec![StatementPackage {
+        id: "pkg-9".to_owned(),
+        previous_package_id: Some("pkg-0".to_owned()),
+        edition: 3,
+        ..reports_package("draft", "user-2", 1)
+    }];
+    assert!(confirm_statement_prepare(&prepared, &draft, &found).is_ok());
+    found.packages[0].edition = 4;
+    assert!(confirm_statement_prepare(&prepared, &draft, &found).is_err());
+    let decided = erpx_finance_product_ui::port::DecidedStatementEdition {
+        id: "pkg-1".to_owned(),
+        status: "issued".to_owned(),
+        version: 2,
+        edition: 2,
+        sha256: Some("c".repeat(64)),
+    };
+    let decision = build_statement_decision(
+        &reports_package("draft", "user-1", 1),
+        &reports_stmt_workspace(reports_access(true, true, true), Some("user-2")),
+        "issue",
+        "Independent review complete",
+    )
+    .expect("decision");
+    let mut after = reports_stmt_workspace(reports_access(true, true, true), Some("user-2"));
+    after.packages[0].status = "issued".to_owned();
+    after.packages[0].version = 2;
+    assert!(confirm_statement_decision(&decided, &decision, &after).is_ok());
+}
+
+fn reports_plan(kind: &str, status: &str, prepared_by: &str) -> PlanEdition {
+    PlanEdition {
+        id: format!("plan-{kind}"),
+        kind: kind.to_owned(),
+        name: format!("{kind} plan"),
+        parent_id: None,
+        edition: 1,
+        status: status.to_owned(),
+        version: 1,
+        content_json: "{}".to_owned(),
+        prepared_by: prepared_by.to_owned(),
+    }
+}
+
+fn reports_plan_workspace(access: Access, user: Option<&str>) -> PlanningWorkspace {
+    PlanningWorkspace {
+        accounts: vec![
+            PlanningAccount {
+                id: "account-1".to_owned(),
+                code: "4000".to_owned(),
+                name: "Sales".to_owned(),
+                category: "revenue".to_owned(),
+            },
+            PlanningAccount {
+                id: "account-2".to_owned(),
+                code: "1000".to_owned(),
+                name: "Cash".to_owned(),
+                category: "asset".to_owned(),
+            },
+        ],
+        editions: vec![
+            reports_plan("budget", "draft", "user-1"),
+            PlanEdition {
+                id: "plan-old".to_owned(),
+                status: "approved".to_owned(),
+                ..reports_plan("budget", "approved", "user-1")
+            },
+            PlanEdition {
+                id: "plan-child".to_owned(),
+                parent_id: Some("plan-old".to_owned()),
+                status: "rejected".to_owned(),
+                ..reports_plan("budget", "rejected", "user-1")
+            },
+        ],
+        snapshots: Vec::new(),
+        access,
+        current_user_id: user.map(str::to_owned),
+    }
+}
+
+#[test]
+fn planning_gates_parents_and_csv_builders() {
+    let writer = reports_plan_workspace(reports_access(true, true, false), Some("user-2"));
+    assert!(plan_write_note(&writer, false).expect("note").contains("not enabled"));
+    assert!(plan_write_note(&writer, true).is_none());
+    let reader = reports_plan_workspace(reports_access(true, false, false), Some("user-2"));
+    assert!(plan_write_note(&reader, true)
+        .expect("note")
+        .contains("finance.write"));
+    let parents = plan_amendment_parents(&writer, "budget");
+    assert_eq!(parents.len(), 1);
+    assert_eq!(parents[0].id, "plan-old");
+    let budget = build_budget_csv(
+        &writer,
+        "chart-1",
+        "Budget 2027",
+        Some("plan-old"),
+        2027,
+        "account,month,amount\n4000,2027-01,5000.00",
+    )
+    .expect("budget");
+    assert_eq!(budget.expected_version, Some(1));
+    assert!(build_budget_csv(&writer, "chart-1", "Budget", Some("plan-budget"), 2027, "x").is_err());
+    let lines = forecast_lines_from_csv(
+        &writer.accounts,
+        "account,amount,growth_bps\n4000,10000.00,50",
+    )
+    .expect("lines");
+    assert_eq!(lines[0].account_id, "account-1");
+    assert_eq!(lines[0].good_bps, 1000);
+    assert_eq!(lines[0].monthly_growth_bps, 50);
+    assert!(forecast_lines_from_csv(&writer.accounts, "account,amount\n9999,1.00").is_err());
+    assert!(forecast_lines_from_csv(&writer.accounts, "amount\n1.00").is_err());
+    assert!(csv_table("").is_err());
+    assert!(csv_table("account,amount\n4000").is_err());
+    let forecast = build_forecast(
+        &writer,
+        "chart-1",
+        "Forecast 2027",
+        None,
+        "2027-01",
+        "Steady growth assumed",
+        "account,amount\n4000,10000.00",
+    )
+    .expect("forecast");
+    assert_eq!(forecast.lines.len(), 1);
+    let report = build_report_definition(
+        &writer,
+        "chart-1",
+        "Report 2026",
+        None,
+        &[
+            ReportRowDraft {
+                key: "sales".to_owned(),
+                label: "Sales".to_owned(),
+                kind: "accounts".to_owned(),
+                accounts: "4000".to_owned(),
+                references: String::new(),
+                basis: "period".to_owned(),
+                sign: "credit".to_owned(),
+            },
+            ReportRowDraft {
+                key: "double".to_owned(),
+                label: "Double sales".to_owned(),
+                kind: "sum".to_owned(),
+                accounts: String::new(),
+                references: "sales,sales".to_owned(),
+                basis: String::new(),
+                sign: String::new(),
+            },
+        ],
+        "1000",
+        "account,kind\n4000,operating",
+    )
+    .expect("report");
+    assert_eq!(report.rows[0].account_ids, vec!["account-1".to_owned()]);
+    assert!(report.cash_flow.is_some());
+    assert!(build_report_definition(
+        &writer,
+        "chart-1",
+        "Report",
+        None,
+        &[ReportRowDraft {
+            key: "x".to_owned(),
+            label: "X".to_owned(),
+            kind: "accounts".to_owned(),
+            accounts: "9999".to_owned(),
+            ..ReportRowDraft::default()
+        }],
+        "",
+        "",
+    )
+    .is_err());
+}
+
+#[test]
+fn plan_decision_gates_and_confirmations() {
+    let edition = reports_plan("forecast", "draft", "user-1");
+    let reviewer = reports_plan_workspace(reports_access(true, true, true), Some("user-2"));
+    assert!(can_decide_plan(&edition, &reviewer, "approve"));
+    let preparer = reports_plan_workspace(reports_access(true, true, true), Some("user-1"));
+    assert!(!can_decide_plan(&edition, &preparer, "approve"));
+    assert!(plan_decide_note(&edition, &preparer, "approve")
+        .expect("note")
+        .contains("other than the preparer"));
+    let draft = build_plan_decision(&edition, &reviewer, "approve", "Reviewed and approved")
+        .expect("draft");
+    assert_eq!(draft.family, "forecasts");
+    let decided = erpx_finance_product_ui::port::DecidedPlanEdition {
+        id: edition.id.clone(),
+        status: "approved".to_owned(),
+        version: 2,
+    };
+    let mut found = reviewer.clone();
+    found.editions = vec![PlanEdition {
+        status: "approved".to_owned(),
+        version: 2,
+        ..edition.clone()
+    }];
+    assert!(confirm_plan_decision(&decided, &draft, &found).is_ok());
+    let prepared = erpx_finance_product_ui::port::PreparedPlanEdition {
+        id: edition.id.clone(),
+        version: 1,
+        status: "draft".to_owned(),
+        edition: 1,
+        content_hash: "f".repeat(64),
+    };
+    let mut found_draft = reviewer.clone();
+    found_draft.editions = vec![edition.clone()];
+    assert!(confirm_plan_prepare(&prepared, &found_draft).is_ok());
+    assert!(plan_prepare_notice(&prepared).contains("edition 1"));
+    assert_eq!(plan_edition_rows(&found_draft.editions).len(), 1);
+    assert!(reports_write_section_visible(Some(&FinanceError::Unavailable(
+        "down".to_owned()
+    ))));
+    assert!(!reports_write_section_visible(Some(&FinanceError::Forbidden(
+        "denied".to_owned()
+    ))));
+    assert!(!reports_write_section_visible(Some(&FinanceError::Unauthorized)));
+    assert!(reports_write_section_visible(None));
+    let row = erpx_finance_product_ui::port::SnapshotValueRow {
+        key: "sales".to_owned(),
+        label: "Sales".to_owned(),
+        value: Some("100.00".to_owned()),
+        minor: Some(10000),
+        unit: "money".to_owned(),
+        journal_ids: Vec::new(),
+    };
+    assert_eq!(snapshot_row_amount(&row), "100.00");
+    let bare = erpx_finance_product_ui::port::SnapshotValueRow {
+        value: None,
+        minor: None,
+        ..row
+    };
+    assert_eq!(snapshot_row_amount(&bare), "-");
 }

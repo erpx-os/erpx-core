@@ -12,10 +12,11 @@ use erpx_finance_product_ui::port::{
     BankAutomationTxn, BankAutomationWorkspace, BankCashLine, BankCsvMapping, BankMatch,
     BankMatchGroup, BankMatchGroupBank, BankMatchGroupLine, BankMatchGroupRecordData, BankPage,
     BankTransaction,
-    BookAdjustmentPage, BookWorkspace, CollectionPage,
+    BookAdjustmentPage, BookWorkspace, CalcLabel, CalcRun, CollectionPage,
     BusinessContract, BusinessContractWorkspace, BusinessRecognition, ChartRef, ContractAccount,
     ContractPeriod,
-    CreatedJournal, DueDraftPage, ExpensePage, ExpenseRow, FinanceError, FinancePort,
+    CreatedJournal, DueDraftPage, EngineWorkspace, ExpensePage, ExpenseRow, FinanceError,
+    FinancePort,
     FinancialReport, FixedAsset,
     FixedAssetPage, Fut,
     GroupEdition, GroupEditionPage, GroupFinanceWorkspace, InstrumentContent, InstrumentEdition,
@@ -23,17 +24,19 @@ use erpx_finance_product_ui::port::{
     Journal, JournalDetail,
     JournalDraftInput, JournalLine, JournalPage, Payment,
     PaymentAllocation, PaymentCandidate, PaymentDetail, PaymentPage, PeriodPage, PeriodRef,
+    PmsBookingRefund, PmsBookingRefundPage, PmsRefundAccess,
     Refund, RefundDetail, RefundInstruction, RefundPage, ReportBalanceSheet, ReportProfitAndLoss,
     SalesAccountRef, SalesChartRef, SalesDefaultsEdition, SalesDefaultsWorkspaceData,
     SalesInvoiceListData, SalesInvoiceRow, SalesListFilters, SalesMoneyRow, TaxCorrection,
     TaxCorrectionDetail, TaxCorrectionEntry, TaxEntry, TaxEvidence, TaxWorkspace,
-    StatementPackage, Today, TodayAmount, TodayAttention, TrialBalanceRow, YearClosingWorkspace,
+    PlanEdition, PlanningAccount, PlanningWorkspace, StatementEditionWorkspace, StatementPackage,
+    Today, TodayAmount, TodayAttention, TrialBalanceRow, YearClosingAccount, YearClosingWorkspace,
     bank_match_group_record_of,
 };
 use erpx_finance_product_ui::screens::{
     AccrualRunRecord, AccrualRunRecordSection, AccrualScheduleRecord, AccrualScheduleRecordSection,
     Accruals, AccountingProfiles, AssetPolicies, BankReconciliation, BookAdjustments, BookMappings,
-    DueDrafts, ExpenseRecordSection, FinanceApp, FinanceHome, FinanceTab, FixedAssets,
+    DueDrafts, Engines, ExpenseRecordSection, FinanceApp, FinanceHome, FinanceTab, FixedAssets,
     InstrumentRecord, Instruments, InvoiceList,
     InvoiceRecord, InvoiceRecordPane, InvoiceRecordPaneSection, InvoiceRecordSection, JournalCreate,
     JournalList, JournalRecord, JournalRecordPaneSection, JournalRecordSection, PaymentList,
@@ -217,6 +220,10 @@ fn adjustments_root(props: RootProps) -> Element {
 
 fn accruals_root(props: RootProps) -> Element {
     Accruals(props.port.0, props.holding_slug)
+}
+
+fn engines_root(props: RootProps) -> Element {
+    Engines(props.port.0, props.holding_slug)
 }
 
 fn accrual_schedule_record_root(props: RootProps) -> Element {
@@ -1662,6 +1669,7 @@ struct Fake {
     due_page: Option<DueDraftPage>,
     adjustment_page: Option<BookAdjustmentPage>,
     accruals: Option<AccrualWorkspace>,
+    engines: Option<EngineWorkspace>,
     asset_policies: Option<AssetPolicyWorkspace>,
     fixed_page: Option<FixedAssetPage>,
     instruments: Option<InstrumentWorkspace>,
@@ -1669,6 +1677,9 @@ struct Fake {
     tax_correction_detail: Option<TaxCorrectionDetail>,
     years: Option<YearClosingWorkspace>,
     statement_packages: Vec<StatementPackage>,
+    stmt_workspace: Option<StatementEditionWorkspace>,
+    plan_workspace: Option<PlanningWorkspace>,
+    planning_enabled: bool,
     expenses: Vec<ExpenseRow>,
     expense_calls: Arc<std::sync::Mutex<usize>>,
     group_editions: Vec<GroupEdition>,
@@ -1798,6 +1809,42 @@ impl Fake {
                 access: full_access(),
                 current_user_id: Some("user-1".to_owned()),
             }),
+            engines: Some(EngineWorkspace {
+                runs: vec![CalcRun {
+                    id: "run-1".to_owned(),
+                    kind: "cash_flow".to_owned(),
+                    status: "prepared".to_owned(),
+                    version: 1,
+                    currency: "THB".to_owned(),
+                    currency_scale: 2,
+                    policy_id: None,
+                    policy_version: 1,
+                    period_id: None,
+                    source_hash: "hash-1".to_owned(),
+                    prepared_by: "user-1".to_owned(),
+                    reviewed_by: None,
+                    approved_by: None,
+                    journal_id: None,
+                }],
+                counts: Vec::new(),
+                periods: vec![PeriodRef {
+                    id: "period1".to_owned(),
+                    name: "Jan 2026".to_owned(),
+                    start_date: "2026-01-01".to_owned(),
+                    end_date: "2026-01-31".to_owned(),
+                    state: "open".to_owned(),
+                }],
+                labels: vec![
+                    CalcLabel { kind: "allocation".to_owned(), label: "Allocation".to_owned() },
+                    CalcLabel { kind: "cash_flow".to_owned(), label: "Cash flow".to_owned() },
+                    CalcLabel { kind: "consolidation".to_owned(), label: "Group reporting / NCI / Goodwill".to_owned() },
+                    CalcLabel { kind: "thai_statutory".to_owned(), label: "Thai statutory".to_owned() },
+                    CalcLabel { kind: "manufacturing_cost".to_owned(), label: "Manufacturing cost".to_owned() },
+                    CalcLabel { kind: "reconciliation".to_owned(), label: "Reconciliation".to_owned() },
+                ],
+                access: full_access(),
+                current_user_id: Some("user-2".to_owned()),
+            }),
             asset_policies: Some(AssetPolicyWorkspace {
                 policies: Vec::new(),
                 runs: Vec::new(),
@@ -1839,6 +1886,9 @@ impl Fake {
                 access: full_access(),
                 current_user_id: Some("user-1".to_owned()),
             }),
+            stmt_workspace: None,
+            plan_workspace: None,
+            planning_enabled: false,
             statement_packages: vec![StatementPackage {
                 id: "pkg-1".to_owned(),
                 start_date: "2026-01-01".to_owned(),
@@ -1879,6 +1929,7 @@ impl Fake {
                 currency: "THB".to_owned(),
                 version: 2,
                 status: "approved".to_owned(),
+                prepared_by: Some("user-1".to_owned()),
             }],
             contract_workspace: None,
             today: Some(sample_today()),
@@ -2149,6 +2200,54 @@ impl FinancePort for Fake {
         })
     }
 
+    fn get_statement_edition_workspace<'a>(
+        &'a self,
+        _chart_id: &'a str,
+    ) -> Fut<'a, StatementEditionWorkspace> {
+        let workspace = self.stmt_workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => workspace.ok_or_else(|| {
+                    FinanceError::Unavailable(
+                        "statement edition workspace is not available on this connection"
+                            .to_owned(),
+                    )
+                }),
+            }
+        })
+    }
+
+    fn get_planning_workspace<'a>(
+        &'a self,
+        _chart_id: &'a str,
+    ) -> Fut<'a, PlanningWorkspace> {
+        let workspace = self.plan_workspace.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => workspace.ok_or_else(|| {
+                    FinanceError::Unavailable(
+                        "planning workspace is not available on this connection".to_owned(),
+                    )
+                }),
+            }
+        })
+    }
+
+    fn get_planning_enabled<'a>(&'a self) -> Fut<'a, bool> {
+        let enabled = self.planning_enabled;
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(enabled),
+            }
+        })
+    }
+
     fn list_expenses<'a>(&'a self) -> Fut<'a, ExpensePage> {
         *self.expense_calls.lock().expect("expense calls") += 1;
         let page = ExpensePage {
@@ -2167,7 +2266,18 @@ impl FinancePort for Fake {
     fn get_group_editions<'a>(&'a self) -> Fut<'a, GroupEditionPage> {
         let page = GroupEditionPage {
             items: self.group_editions.clone(),
+            entities: Vec::new(),
+            charts: Vec::new(),
+            periods: Vec::new(),
+            accounts: Vec::new(),
+            documents: Vec::new(),
+            pairs: Vec::new(),
+            ownership: Vec::new(),
+            acquisitions: Vec::new(),
+            calculations: Vec::new(),
+            seeds: Vec::new(),
             access: self.access.clone(),
+            current_user_id: Some("user-9".to_owned()),
         };
         let fail = self.fail.clone();
         Box::pin(async move {
@@ -2438,6 +2548,21 @@ impl FinancePort for Fake {
                 None => workspace.ok_or_else(|| {
                     FinanceError::Unavailable(
                         "accrual workspace is not available on this connection".to_owned(),
+                    )
+                }),
+            }
+        })
+    }
+
+    fn get_engine_workspace<'a>(&'a self) -> Fut<'a, EngineWorkspace> {
+        let workspace = self.engines.clone();
+        let fail = self.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => workspace.ok_or_else(|| {
+                    FinanceError::Unavailable(
+                        "calculation engine workspace is not available on this connection".to_owned(),
                     )
                 }),
             }
@@ -2795,6 +2920,121 @@ fn bank_match_group_record_fake_denied_duplicate_and_unavailable() {
         run_ready(missing.get_bank_match_group_record("grp-901")).expect_err("unavailable"),
         FinanceError::Unavailable(_)
     ));
+}
+
+struct PmsFake {
+    inner: Fake,
+    pms: PmsBookingRefundPage,
+}
+
+impl FinancePort for PmsFake {
+    fn list_invoices<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, InvoicePage> {
+        self.inner.list_invoices(cursor)
+    }
+
+    fn get_invoice<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Invoice>> {
+        self.inner.get_invoice(id)
+    }
+
+    fn list_journals<'a>(&'a self, cursor: Option<&'a str>) -> Fut<'a, JournalPage> {
+        self.inner.list_journals(cursor)
+    }
+
+    fn get_journal<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Journal>> {
+        self.inner.get_journal(id)
+    }
+
+    fn list_refunds<'a>(&'a self) -> Fut<'a, RefundPage> {
+        self.inner.list_refunds()
+    }
+
+    fn list_pms_booking_refunds<'a>(&'a self) -> Fut<'a, PmsBookingRefundPage> {
+        let page = self.pms.clone();
+        let fail = self.inner.fail.clone();
+        Box::pin(async move {
+            match fail {
+                Some(error) => Err(error),
+                None => Ok(page),
+            }
+        })
+    }
+}
+
+fn pms_props(inner: Fake, pms: PmsBookingRefundPage) -> RootProps {
+    RootProps {
+        port: Port(Arc::new(PmsFake { inner, pms })),
+        holding_slug: "acme".to_owned(),
+        id: String::new(),
+    }
+}
+
+fn sample_pms_booking(state: &str) -> PmsBookingRefund {
+    PmsBookingRefund {
+        id: "req-1234abcd".to_owned(),
+        payment_id: "pay-1".to_owned(),
+        property_id: "prop-1".to_owned(),
+        amount_minor: 25000,
+        status: "refund_review".to_owned(),
+        refund_state: state.to_owned(),
+        last_error: None,
+        reason: "Guest cancelled".to_owned(),
+        created_at: 1700000000,
+        needs_receipt_recovery: false,
+    }
+}
+
+#[test]
+fn refund_list_renders_pms_booking_section_with_approve() {
+    let rendered = render(
+        refund_list_root,
+        pms_props(
+            Fake::sample(),
+            PmsBookingRefundPage {
+                items: vec![sample_pms_booking("requested")],
+                access: PmsRefundAccess {
+                    read: true,
+                    approve: true,
+                    finance_approve: false,
+                },
+            },
+        ),
+    );
+    assert_has(&rendered, "Online booking refunds");
+    assert_has(&rendered, "req-1234");
+    assert_has(&rendered, "250.00 THB");
+    assert_has(&rendered, "Approve Stripe refund");
+    assert_has(&rendered, "RF-901");
+}
+
+#[test]
+fn refund_list_pms_booking_empty_and_denied_states() {
+    let rendered = render(
+        refund_list_root,
+        pms_props(
+            Fake::empty(),
+            PmsBookingRefundPage {
+                items: Vec::new(),
+                access: PmsRefundAccess {
+                    read: true,
+                    approve: false,
+                    finance_approve: false,
+                },
+            },
+        ),
+    );
+    assert_has(&rendered, "No online booking refunds require review.");
+    let rendered = render(
+        refund_list_root,
+        pms_props(
+            Fake::empty(),
+            PmsBookingRefundPage {
+                items: vec![sample_pms_booking("requested")],
+                access: PmsRefundAccess::default(),
+            },
+        ),
+    );
+    assert_has(&rendered, "Your role cannot view online booking refunds.");
+    assert_lacks(&rendered, "Approve Stripe refund");
 }
 
 #[test]
@@ -4198,6 +4438,120 @@ fn reports_empty_statement_editions_shows_empty_state() {
     assert_lacks(&rendered, "edition 2");
 }
 
+fn reports_stmt_fake(access: Access) -> Fake {
+    let mut fake = Fake::sample();
+    fake.stmt_workspace = Some(StatementEditionWorkspace {
+        packages: fake.statement_packages.clone(),
+        accounts: vec![YearClosingAccount {
+            id: "acct-cash".to_owned(),
+            code: "1000".to_owned(),
+            name: "Cash".to_owned(),
+            category: "asset".to_owned(),
+            status: "active".to_owned(),
+        }],
+        access,
+        current_user_id: Some("user-2".to_owned()),
+    });
+    fake
+}
+
+#[test]
+fn reports_writer_sees_statement_prepare_form() {
+    let rendered = render(reports_root, props(reports_stmt_fake(full_access()), ""));
+    assert_has(&rendered, "Current start date");
+    assert_has(&rendered, "Account presentation");
+    assert_has(&rendered, "Basis of preparation");
+    assert_has(&rendered, "Prepare statement edition");
+}
+
+#[test]
+fn reports_reader_sees_no_statement_prepare_form() {
+    let read_only = Access {
+        read: true,
+        write: false,
+        approve: false,
+        pay: false,
+        role: Some("viewer".to_owned()),
+    };
+    let rendered = render(reports_root, props(reports_stmt_fake(read_only), ""));
+    assert_has(&rendered, "cannot prepare one");
+    assert_lacks(&rendered, "Current start date");
+    assert_lacks(&rendered, "Submit prepared edition");
+}
+
+#[test]
+fn reports_writer_sees_planning_prepare_forms() {
+    let mut fake = Fake::sample();
+    fake.planning_enabled = true;
+    fake.plan_workspace = Some(PlanningWorkspace {
+        accounts: vec![PlanningAccount {
+            id: "acct-sales".to_owned(),
+            code: "4000".to_owned(),
+            name: "Sales".to_owned(),
+            category: "revenue".to_owned(),
+        }],
+        editions: vec![PlanEdition {
+            id: "plan-1".to_owned(),
+            kind: "budget".to_owned(),
+            name: "Budget 2026".to_owned(),
+            parent_id: None,
+            edition: 1,
+            status: "draft".to_owned(),
+            version: 1,
+            content_json: "{}".to_owned(),
+            prepared_by: "user-1".to_owned(),
+        }],
+        snapshots: Vec::new(),
+        access: full_access(),
+        current_user_id: Some("user-2".to_owned()),
+    });
+    let rendered = render(reports_root, props(fake, ""));
+    assert_has(&rendered, "Budgets, forecasts and saved reports");
+    assert_has(&rendered, "Budget 2026");
+    assert_has(&rendered, "Prepare a plan edition");
+    assert_has(&rendered, "CSV: account, month");
+}
+
+#[test]
+fn reports_planning_disabled_hides_prepare_forms() {
+    let mut fake = Fake::sample();
+    fake.planning_enabled = false;
+    fake.plan_workspace = Some(PlanningWorkspace {
+        accounts: Vec::new(),
+        editions: vec![PlanEdition {
+            id: "plan-1".to_owned(),
+            kind: "budget".to_owned(),
+            name: "Budget 2026".to_owned(),
+            parent_id: None,
+            edition: 1,
+            status: "approved".to_owned(),
+            version: 2,
+            content_json: "{}".to_owned(),
+            prepared_by: "user-1".to_owned(),
+        }],
+        snapshots: Vec::new(),
+        access: full_access(),
+        current_user_id: Some("user-2".to_owned()),
+    });
+    let rendered = render(reports_root, props(fake, ""));
+    assert_has(&rendered, "Budget 2026");
+    assert_has(&rendered, "not enabled for this Company");
+    assert_lacks(&rendered, "CSV: account, month");
+}
+
+#[test]
+fn reports_forbidden_hides_all_write_sections() {
+    let mut fake = reports_stmt_fake(full_access());
+    fake.fail = Some(FinanceError::Forbidden(
+        "Company Finance assignment required".to_owned(),
+    ));
+    let rendered = render(reports_root, props(fake, ""));
+    assert_lacks(&rendered, "Current start date");
+    assert_lacks(&rendered, "Prepare a plan edition");
+    assert_lacks(&rendered, "New fiscal closing");
+    assert_lacks(&rendered, "Submit prepared edition");
+}
+
 #[test]
 fn statement_package_record_renders_matching_package_with_unavailable_snapshot() {
     let rendered = render(statement_package_root, props(Fake::sample(), "pkg-1"));
@@ -4311,6 +4665,8 @@ fn recognition_fake(access: Access) -> Fake {
             prepared_by: "user-1".to_owned(),
             reviewed_by: None,
             reason: "September service allocation".to_owned(),
+            journal_id: None,
+            reversal_journal_id: None,
         }],
         accounts: vec![ContractAccount {
             id: "account-1".to_owned(),
@@ -5378,6 +5734,9 @@ fn viewer_fake() -> Fake {
     if let Some(workspace) = &mut fake.accruals {
         workspace.access = viewer.clone();
     }
+    if let Some(workspace) = &mut fake.engines {
+        workspace.access = viewer.clone();
+    }
     if let Some(workspace) = &mut fake.asset_policies {
         workspace.access = viewer.clone();
     }
@@ -5729,6 +6088,23 @@ fn viewer_accruals_hides_create() {
     assert_lacks(&rendered, "Prepare schedule");
     let rendered = render(accruals_root, props(Fake::sample(), ""));
     assert_has(&rendered, "Prepare schedule");
+}
+
+#[test]
+fn viewer_engines_hides_calc_prepare_but_embeds_accruals() {
+    let rendered = render(engines_root, props(viewer_fake(), ""));
+    assert_has(&rendered, "view calculation runs but cannot prepare one");
+    assert_lacks(&rendered, "Prepare calculation");
+    assert_has(&rendered, "Recurring accrual schedules");
+    assert_has(&rendered, "view accrual schedules but cannot prepare");
+    let rendered = render(engines_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Prepare a calculation run");
+    assert_has(&rendered, "Prepare calculation");
+    assert_has(&rendered, "Opening cash");
+    assert_has(&rendered, "Recurring accrual schedules");
+    assert_has(&rendered, "No recurring accrual schedules.");
+    assert_has(&rendered, "Prepare schedule");
+    assert_has(&rendered, "Calculation runs");
 }
 
 #[test]
@@ -6173,6 +6549,7 @@ fn intercompany_section_gate_and_workspace_accessors_match_row_identity() {
         assert_eq!(record_section(section), None, "{section:?}");
     }
     let workspace = GroupFinanceWorkspace {
+        company_id: "co-1".to_owned(),
         runs: Vec::new(),
         eliminations: Vec::new(),
         accounts: Vec::new(),

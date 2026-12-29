@@ -26,7 +26,8 @@ use erpx_finance_product_ui::{
     TaxEntryRecord, TaxPackageRecord, TodayScreen, finance_tab, record_section,
 };
 use erpx_finance_product_ui::screens::{
-    AgingBucketRecordSection, AssetPolicyRunRecordSection, BankProfileRecordSection,
+    AgingBucketRecordSection, AssetPolicyRunRecordSection, BankImport, BankMatchReview,
+    BankProfileRecordSection,
     BankStatementRecordSection, ConsolidationEliminationRecordSection, EmptyRecordPane,
     ExpenseRecordSection, FinanceObligationRecordSection, FinanceRecognitionRecordSection,
     FinanceReportRowRecordSection, GroupAcquisitionRecordSection, GroupEditionRecordSection,
@@ -84,6 +85,7 @@ enum Screen {
     Expense,
     Journal,
     Bank,
+    BankImport,
     Payments,
     Payment,
     Refunds,
@@ -108,6 +110,7 @@ enum Screen {
     StatementPackage,
     ThaiDocument,
     BankTransaction,
+    BankMatchReview,
     BankStatement,
     Sales,
     SalesReceipt,
@@ -149,7 +152,7 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 72] {
+    fn all() -> [Screen; 74] {
         [
             Screen::Home,
             Screen::Today,
@@ -161,6 +164,7 @@ impl Screen {
             Screen::NewExpense,
             Screen::Journal,
             Screen::Bank,
+            Screen::BankImport,
             Screen::Payments,
             Screen::Payment,
             Screen::Refunds,
@@ -184,6 +188,7 @@ impl Screen {
             Screen::StatementPackage,
             Screen::ThaiDocument,
             Screen::BankTransaction,
+            Screen::BankMatchReview,
             Screen::Sales,
             Screen::SalesReceipt,
             Screen::SalesSettings,
@@ -239,6 +244,7 @@ impl Screen {
             Screen::Expense => "fin-expense",
             Screen::Journal => "fin-journal",
             Screen::Bank => "fin-bank",
+            Screen::BankImport => "fin-bank-import",
             Screen::Payments => "fin-payments",
             Screen::Payment => "fin-payment",
             Screen::Refunds => "fin-refunds",
@@ -263,6 +269,7 @@ impl Screen {
             Screen::StatementPackage => "fin-statement-package",
             Screen::ThaiDocument => "fin-thai-document",
             Screen::BankTransaction => "fin-bank-transaction",
+            Screen::BankMatchReview => "fin-bank-match-review",
             Screen::BankStatement => "fin-bank-statement",
             Screen::Sales => "fin-sales",
             Screen::SalesReceipt => "fin-sales-receipt",
@@ -318,6 +325,7 @@ impl Screen {
             Screen::Expense => "Expense",
             Screen::Journal => "Journal",
             Screen::Bank => "Bank reconciliation",
+            Screen::BankImport => "Import bank statement",
             Screen::Payments => "Payments",
             Screen::Payment => "Payment",
             Screen::Refunds => "Refunds",
@@ -342,6 +350,7 @@ impl Screen {
             Screen::StatementPackage => "Statement package",
             Screen::ThaiDocument => "Thai document",
             Screen::BankTransaction => "Bank transaction",
+            Screen::BankMatchReview => "Review bank match",
             Screen::BankStatement => "Bank statement",
             Screen::Sales => "Sales & collections",
             Screen::SalesReceipt => "Sales receipt",
@@ -442,6 +451,7 @@ enum Link {
     StatementPackage(String, String),
     ThaiDocument(String, String),
     BankTransaction(String, String),
+    BankMatch(String),
     BankStatement(String, String),
     FixedAsset(String),
     PeriodClose(String, String),
@@ -584,6 +594,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             .or_else(|| entry_for_cash_payment_refund(path, slug))
             .or_else(|| entry_for_business_record(path, slug))
             .or_else(|| entry_for_cash_record(path, slug))
+            .or_else(|| entry_for_cash_bank(path, slug, query))
             .or_else(|| entry_for_statement_package(path, slug))
             .or_else(|| entry_for_finance_group_acquisition(path, slug))
             .or_else(|| entry_for_budget_sources(path, slug))
@@ -653,6 +664,14 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
                 InvoicesNew::No => {}
             }
         }
+        if parts[3] == "bank" {
+            match bank_query(query) {
+                BankQuery::Import => return Entry::Section(Screen::BankImport),
+                BankQuery::Match(id) => return Entry::Link(Link::BankMatch(id)),
+                BankQuery::Bad => return Entry::Unavailable,
+                BankQuery::List => {}
+            }
+        }
         return section_screen(parts[3]).map_or(Entry::Unavailable, Entry::Section);
     }
     if parts.get(3) == Some(&"reports") && parts.get(4) == Some(&"group-editions") {
@@ -692,6 +711,14 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         && parts.get(4) == Some(&"sales")
         && parts.get(5) == Some(&"receipts")
     {
+        if parts.len() == 6
+            && parts[0] == ""
+            && parts[1] == "finance"
+            && parts[2] == slug
+            && seg_ok(slug)
+        {
+            return Entry::Section(Screen::Sales);
+        }
         if parts.len() != 7
             || parts[0] != ""
             || parts[1] != "finance"
@@ -820,6 +847,8 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
                 Entry::Section(Screen::NewExpense)
             }
             ("sales", 6, Some("sales")) if !slug.is_empty() => Entry::Section(Screen::Sales),
+            ("sales", 6, Some("invoices")) if !slug.is_empty() => Entry::Section(Screen::Sales),
+            ("sales", 6, Some("quote")) if !slug.is_empty() => Entry::Section(Screen::Sales),
             ("sales", 6, Some("settings")) if !slug.is_empty() => {
                 Entry::Section(Screen::SalesSettings)
             }
@@ -1896,9 +1925,15 @@ fn entry_for_sales(path: &str, slug: &str) -> Option<Entry> {
         return Some(Entry::Unavailable);
     }
     let tail: Vec<&str> = parts[finance_at + 1..].to_vec();
-    Some(if tail == ["sales"] || tail == ["documents", "sales", "sales"] {
-        Entry::Section(Screen::Sales)
-    } else if tail == ["sales", "settings"] || tail == ["documents", "sales", "settings"] {
+    Some(
+        if tail == ["sales"]
+            || tail == ["documents", "sales", "sales"]
+            || tail == ["documents", "sales", "invoices"]
+            || tail == ["documents", "sales", "quote"]
+            || tail == ["documents", "sales", "receipts"]
+        {
+            Entry::Section(Screen::Sales)
+        } else if tail == ["sales", "settings"] || tail == ["documents", "sales", "settings"] {
         Entry::Section(Screen::SalesSettings)
     } else if tail.len() == 4
         && tail[0] == "documents"
@@ -2584,6 +2619,68 @@ enum InvoicesNew {
     Bad,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum BankQuery {
+    List,
+    Import,
+    Match(String),
+    Bad,
+}
+
+fn bank_query(query: &str) -> BankQuery {
+    let mut new_value: Option<&str> = None;
+    let mut match_value: Option<&str> = None;
+    let mut bad = false;
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let Some((key, value)) = part.split_once('=') else {
+            bad = true;
+            continue;
+        };
+        if value.is_empty() || value.len() > 200 {
+            bad = true;
+        }
+        match key {
+            "new" => {
+                if new_value.is_some() {
+                    bad = true;
+                }
+                new_value = Some(value);
+            }
+            "match" => {
+                if match_value.is_some() {
+                    bad = true;
+                }
+                match_value = Some(value);
+            }
+            "chart"
+            | "view"
+            | "q"
+            | "transactionCursor"
+            | "statementCursor"
+            | "bankCursor"
+            | "cashCursor"
+            | "groupCursor"
+            | "cashQuery"
+            | "print"
+            | "brand" => {}
+            _ => {
+                bad = true;
+            }
+        }
+    }
+    match (new_value, match_value) {
+        (None, None) => BankQuery::List,
+        (Some("1"), None) if !bad => BankQuery::Import,
+        (None, Some(id)) if !bad && id.trim() == id && id_ok(id) => {
+            BankQuery::Match(id.to_owned())
+        }
+        _ => BankQuery::Bad,
+    }
+}
+
 fn invoices_new_query(query: &str) -> InvoicesNew {
     let mut new_value: Option<&str> = None;
     let mut kind_value: Option<&str> = None;
@@ -2827,6 +2924,32 @@ fn entry_for_cash_record(path: &str, slug: &str) -> Option<Entry> {
         "bank_profile" => Link::BankProfile(id, section),
         _ => Link::CollectionCase(id, section),
     }))
+}
+
+fn entry_for_cash_bank(path: &str, slug: &str, query: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts.windows(2).any(|w| w[0] == "cash" && w[1] == "bank");
+    if !candidate {
+        return None;
+    }
+    let Some(finance_at) = holdings_finance_at(&parts, true) else {
+        return Some(Entry::Unavailable);
+    };
+    if parts.get(finance_at + 1) != Some(&"cash") || parts.get(finance_at + 2) != Some(&"bank") {
+        return Some(Entry::Unavailable);
+    }
+    if parts.get(2) != Some(&slug) || !seg_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    if parts.len() != finance_at + 3 {
+        return Some(Entry::Unavailable);
+    }
+    Some(match bank_query(query) {
+        BankQuery::Import => Entry::Section(Screen::BankImport),
+        BankQuery::Match(id) => Entry::Link(Link::BankMatch(id)),
+        BankQuery::Bad => Entry::Unavailable,
+        BankQuery::List => Entry::Section(Screen::Bank),
+    })
 }
 
 fn entry_for_statement_package(path: &str, slug: &str) -> Option<Entry> {
@@ -3142,6 +3265,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::StatementPackage(..) => Screen::StatementPackage,
                 Link::ThaiDocument(..) => Screen::ThaiDocument,
                 Link::BankTransaction(..) => Screen::BankTransaction,
+                Link::BankMatch(..) => Screen::BankMatchReview,
                 Link::BankStatement(..) => Screen::BankStatement,
                 Link::FixedAsset(..) => Screen::FixedAsset,
                 Link::PeriodClose(..) => Screen::PeriodClose,
@@ -3445,6 +3569,16 @@ fn PeriodCloseView(port: Port, slug: String, id: String, section: String) -> Ele
 #[component]
 fn BankView(port: Port, slug: String) -> Element {
     BankReconciliation(port.0, slug)
+}
+
+#[component]
+fn BankImportView(port: Port, slug: String) -> Element {
+    BankImport(port.0, slug)
+}
+
+#[component]
+fn BankMatchReviewView(port: Port, slug: String, id: String) -> Element {
+    BankMatchReview(port.0, slug, id)
 }
 
 #[component]
@@ -4427,6 +4561,7 @@ pub fn FinanceStandalone() -> Element {
         Entry::Link(Link::StatementPackage(..)) => Screen::StatementPackage,
         Entry::Link(Link::ThaiDocument(..)) => Screen::ThaiDocument,
         Entry::Link(Link::BankTransaction(..)) => Screen::BankTransaction,
+        Entry::Link(Link::BankMatch(..)) => Screen::BankMatchReview,
         Entry::Link(Link::BankStatement(..)) => Screen::BankStatement,
         Entry::Link(Link::FixedAsset(_)) => Screen::FixedAsset,
         Entry::Link(Link::PeriodClose(..)) => Screen::PeriodClose,
@@ -4589,6 +4724,10 @@ pub fn FinanceStandalone() -> Element {
     };
     let linked_supplier_batch = match &entry {
         Entry::Link(Link::SupplierBatch(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let linked_bank_match = match &entry {
+        Entry::Link(Link::BankMatch(id)) => Some(id.clone()),
         _ => None,
     };
     let linked_aging_bucket = match &entry {
@@ -4866,6 +5005,8 @@ pub fn FinanceStandalone() -> Element {
     let mut supplier_batch_text =
         use_signal(|| linked_supplier_batch.clone().unwrap_or_default());
     let mut supplier_batch_id = use_signal(|| linked_supplier_batch.clone());
+    let mut bank_match_text = use_signal(|| linked_bank_match.clone().unwrap_or_default());
+    let mut bank_match_id = use_signal(|| linked_bank_match.clone());
     let mut aging_bucket_text =
         use_signal(|| linked_aging_bucket.clone().map(|(id, _)| id).unwrap_or_default());
     let mut aging_bucket_id =
@@ -5089,6 +5230,10 @@ pub fn FinanceStandalone() -> Element {
                         supplier_batch_text.set(id.clone());
                         supplier_batch_id.set(Some(id));
                     }
+                    Some(Link::BankMatch(id)) => {
+                        bank_match_text.set(id.clone());
+                        bank_match_id.set(Some(id));
+                    }
                     Some(Link::AgingBucket(id, section)) => {
                         aging_bucket_text.set(id.clone());
                         aging_bucket_id.set(Some(id));
@@ -5281,6 +5426,7 @@ pub fn FinanceStandalone() -> Element {
         .clone()
         .unwrap_or_else(|| "overview".to_owned());
     let open_supplier_batch = supplier_batch_id.read().clone();
+    let open_bank_match = bank_match_id.read().clone();
     let open_aging_bucket = aging_bucket_id.read().clone();
     let open_aging_bucket_section = aging_bucket_section
         .read()
@@ -5496,6 +5642,11 @@ pub fn FinanceStandalone() -> Element {
         open_supplier_batch.as_deref().unwrap_or_default(),
         &stamp,
     );
+    let bank_match_key = detail_key(
+        "bank_match",
+        open_bank_match.as_deref().unwrap_or_default(),
+        &stamp,
+    );
     let aging_bucket_key = detail_key(
         "aging_bucket",
         open_aging_bucket.as_deref().unwrap_or_default(),
@@ -5625,6 +5776,11 @@ pub fn FinanceStandalone() -> Element {
         Screen::Bank => rsx! {
             div { key: "{Screen::Bank.key()}-{stamp}",
                 BankView { port: view.clone(), slug: slug.clone() }
+            }
+        },
+        Screen::BankImport => rsx! {
+            div { key: "{Screen::BankImport.key()}-{stamp}",
+                BankImportView { port: view.clone(), slug: slug.clone() }
             }
         },
         Screen::Payments => rsx! {
@@ -5914,6 +6070,14 @@ pub fn FinanceStandalone() -> Element {
             if let Some(id) = &open_supplier_batch {
                 div { key: "{supplier_batch_key}",
                     SupplierBatchView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
+        Screen::BankMatchReview => rsx! {
+            { lookup("Bank match review", "Open bank match review", bank_match_text, bank_match_id) }
+            if let Some(id) = &open_bank_match {
+                div { key: "{bank_match_key}",
+                    BankMatchReviewView { port: view.clone(), slug: slug.clone(), id: id.clone() }
                 }
             }
         },
@@ -8660,6 +8824,16 @@ mod screen_tests {
         for raw in [
             "/holdings/acme/finance/documents/sales/sales",
             "/holdings/acme/finance/documents/sales/sales?tab=orders&q=acme",
+            "/holdings/acme/finance/documents/sales/invoices",
+            "/holdings/acme/finance/documents/sales/invoices?tab=invoices&q=acme&status=posted",
+            "/holdings/acme/finance/documents/sales/quote",
+            "/holdings/acme/finance/documents/sales/receipts",
+            "/holdings/acme/branches/bangkok/finance/documents/sales/invoices",
+            "/holdings/acme/departments/ops/finance/documents/sales/quote?tab=quotations",
+            "/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts",
+            "/finance/acme/documents/sales/invoices",
+            "/finance/acme/documents/sales/quote",
+            "/finance/acme/documents/sales/receipts",
             "/holdings/acme/finance/sales",
             "/holdings/acme/finance/sales?tab=invoices",
             "/holdings/acme/branches/bangkok/finance/documents/sales/sales",
@@ -8717,6 +8891,18 @@ mod screen_tests {
             "/holdings/acme/finance/documents/sales",
             "/holdings/acme/finance/documents/sales/bogus",
             "/holdings/acme/finance/documents/sales/sales/extra",
+            "/holdings/other/finance/documents/sales/invoices",
+            "/holdings/other/finance/documents/sales/quote",
+            "/holdings/other/finance/documents/sales/receipts",
+            "/holdings/acme/finance/documents/sales/invoices/extra",
+            "/holdings/acme/finance/documents/sales/quote/extra",
+            "/holdings/acme/finance/documents/sales/orders",
+            "/holdings/acme/finance/documents/sales/new",
+            "/finance/other/documents/sales/invoices",
+            "/finance/acme/documents/sales/invoices/extra",
+            "/finance/acme/documents/sales/quote/extra",
+            "/finance/acme/documents/sales/orders",
+            "/finance/acme/documents/sales/new",
             "/holdings/acme/finance/documents/sales/settings/extra",
             "/holdings/acme/finance/sales/bogus",
             "/holdings/acme/finance/sales/",
@@ -9912,6 +10098,51 @@ mod screen_tests {
     }
 
     #[test]
+    fn bank_query_opens_import_and_match_only_for_valid_links() {
+        let import = Entry::Section(Screen::BankImport);
+        let list = Entry::Section(Screen::Bank);
+        let review = Entry::Link(Link::BankMatch("txn-1".to_owned()));
+        for raw in [
+            "/holdings/acme/finance/cash/bank?new=1",
+            "/holdings/acme/finance/cash/bank?chart=chart-1&new=1",
+            "/finance/acme/bank?new=1",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), import, "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/finance/cash/bank?match=txn-1",
+            "/finance/acme/bank?match=txn-1",
+            "/finance/acme/bank?view=unmatched&match=txn-1#bank-match-title",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), review, "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/finance/cash/bank",
+            "/holdings/acme/finance/cash/bank?view=unmatched&q=fee",
+            "/finance/acme/bank",
+            "/finance/acme/bank?transactionCursor=abc",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), list, "{raw}");
+        }
+        for raw in [
+            "/holdings/acme/finance/cash/bank?new=2",
+            "/holdings/acme/finance/cash/bank?new=1&new=1",
+            "/holdings/acme/finance/cash/bank?new=1&bogus=x",
+            "/holdings/acme/finance/cash/bank?new=1&match=txn-1",
+            "/finance/acme/bank?match=",
+            "/finance/acme/bank?match=txn-1&match=txn-2",
+            "/finance/acme/bank?match=txn-1&bogus=x",
+            "/finance/acme/bank?match=txn 1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn canonical_short_documents_invoice_links_open_typed_invoice_in_matching_workspace() {
         let invoice = Entry::Link(Link::Invoice("inv-1".to_owned(), "overview".to_owned()));
         let section = Entry::Section(Screen::Invoices);
@@ -10061,6 +10292,49 @@ mod screen_tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn canonical_cash_bank_list_opens_bank_in_valid_scopes() {
+        let bank = Entry::Section(Screen::Bank);
+        for raw in [
+            "/holdings/acme/finance/cash/bank",
+            "/holdings/acme/finance/cash/bank?view=unmatched&q=rent",
+            "/holdings/acme/@record/finance/cash/bank",
+            "/holdings/acme/branches/bangkok/finance/cash/bank",
+            "/holdings/acme/departments/sales/finance/cash/bank",
+            "/holdings/acme/branches/bangkok/departments/sales/@record/finance/cash/bank",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), bank, "{raw}");
+        }
+        assert_eq!(follow(&Entry::Nav, &bank), Some((Screen::Bank, None)));
+        assert_eq!(follow(&bank, &bank), None);
+        for raw in [
+            "/holdings/other/finance/cash/bank",
+            "/holdings/other/@record/finance/cash/bank",
+            "/holdings/acme/branches//finance/cash/bank",
+            "/holdings/acme/finance/cash/bank/",
+            "/holdings/acme/finance/cash/bank/extra",
+            "/holdings/acme/finance/other/cash/bank",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/holdings//finance/cash/bank".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/holdings/acme/finance/cash/bankx".to_owned())),
+            Entry::Nav
+        );
+        let source = include_str!("finance.rs");
+        assert!(source.contains("fn entry_for_cash_bank(path: &str, slug: &str) -> Option<Entry>"));
+        assert!(source.contains("entry_for_cash_bank(path, slug)"));
+        assert!(source.contains("Some(Entry::Section(Screen::Bank))"));
     }
 
     #[test]

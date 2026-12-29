@@ -988,6 +988,42 @@ pub struct BankPage {
     pub access: Access,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BankListFilters {
+    pub view: String,
+    pub q: String,
+    pub chart_id: Option<String>,
+}
+
+pub fn bank_list_filters_ok(filters: &BankListFilters) -> bool {
+    let bounded = |value: &str| value.chars().count() <= 200 && !value.chars().any(char::is_control);
+    matches!(filters.view.as_str(), "all" | "unmatched")
+        && bounded(&filters.q)
+        && filters
+            .chart_id
+            .as_deref()
+            .is_none_or(|value| !value.is_empty() && bounded(value))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementSummary {
+    pub id: String,
+    pub statement_number: String,
+    pub statement_date: String,
+    pub currency: String,
+    pub base_currency: String,
+    pub opening_minor: i64,
+    pub closing_minor: i64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankReadPage {
+    pub transactions: BankPage,
+    pub statements: Vec<BankStatementSummary>,
+    pub statement_next_cursor: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaymentCandidate {
     pub id: String,
@@ -1158,6 +1194,64 @@ pub struct RefundConfirmContext {
     pub access: Access,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PmsRefundAccess {
+    pub read: bool,
+    pub approve: bool,
+    pub finance_approve: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsBookingRefund {
+    pub id: String,
+    pub payment_id: String,
+    pub property_id: String,
+    pub amount_minor: i64,
+    pub status: String,
+    pub refund_state: String,
+    pub last_error: Option<String>,
+    pub reason: String,
+    pub created_at: i64,
+    pub needs_receipt_recovery: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsBookingRefundPage {
+    pub items: Vec<PmsBookingRefund>,
+    pub access: PmsRefundAccess,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsBookingRefundOutcome {
+    pub id: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsCounterRefund {
+    pub id: String,
+    pub property_id: String,
+    pub guest_account_id: String,
+    pub amount_minor: i64,
+    pub refund_amount_minor: Option<i64>,
+    pub refund_state: String,
+    pub last_error: Option<String>,
+    pub refund_reason: Option<String>,
+    pub payer_email: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsCounterRefundOutcome {
+    pub id: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PmsCounterRefundPage {
+    pub items: Vec<PmsCounterRefund>,
+    pub access: PmsRefundAccess,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
     pub id: String,
@@ -1175,6 +1269,222 @@ pub struct Payment {
 pub struct PaymentPage {
     pub items: Vec<Payment>,
     pub access: Access,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaymentListFilters {
+    pub q: String,
+    pub status: String,
+}
+
+impl PaymentListFilters {
+    pub fn is_empty(&self) -> bool {
+        self.q.is_empty() && self.status.is_empty()
+    }
+}
+
+pub fn payment_list_filters_ok(filters: &PaymentListFilters) -> bool {
+    matches!(
+        filters.status.as_str(),
+        "" | "draft" | "approved" | "released" | "settled" | "voided"
+    ) && filters.q.chars().count() <= 180
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRecordsPage {
+    pub items: Vec<Payment>,
+    pub next_cursor: Option<String>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentObligation {
+    pub id: String,
+    pub source_type: String,
+    pub source_label: String,
+    pub source_id: String,
+    pub due_date: Option<String>,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub status: String,
+    pub next_action: String,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentObligationPage {
+    pub items: Vec<PaymentObligation>,
+    pub access: Access,
+}
+
+pub const PAYMENT_RECORDS_PAGE_SIZE: usize = 30;
+
+pub fn payment_record_key(payment: &Payment) -> String {
+    format!("{}:{}", payment.payment_date, payment.number)
+}
+
+pub fn payment_records_page(
+    rows: &[Payment],
+    filters: &PaymentListFilters,
+    cursor: Option<&str>,
+    access: Access,
+) -> Result<PaymentRecordsPage, FinanceError> {
+    if !payment_list_filters_ok(filters) {
+        return Err(FinanceError::Invalid("use the payment list filters".into()));
+    }
+    let needle = filters.q.trim().to_lowercase();
+    let mut filtered: Vec<&Payment> = rows
+        .iter()
+        .filter(|payment| {
+            (needle.is_empty()
+                || payment.number.to_lowercase().contains(&needle)
+                || payment.counterparty.to_lowercase().contains(&needle))
+                && (filters.status.is_empty() || payment.status == filters.status)
+        })
+        .collect();
+    filtered.sort_by(|left, right| payment_record_key(right).cmp(&payment_record_key(left)));
+    let start = match cursor.filter(|value| !value.is_empty()) {
+        None => 0,
+        Some(wanted) => filtered
+            .iter()
+            .position(|payment| payment_record_key(payment) == wanted)
+            .map(|index| index + 1)
+            .ok_or_else(|| FinanceError::Invalid("payment page cursor is stale".into()))?,
+    };
+    let end = (start + PAYMENT_RECORDS_PAGE_SIZE).min(filtered.len());
+    let items = filtered[start..end].iter().map(|payment| (*payment).clone()).collect::<Vec<Payment>>();
+    let next_cursor = (end < filtered.len()).then(|| payment_record_key(filtered[end - 1]));
+    Ok(PaymentRecordsPage {
+        items,
+        next_cursor,
+        access,
+    })
+}
+
+pub fn payment_next_action(status: &str, source_type: &str) -> String {
+    match source_type {
+        "generic_payment" => {
+            if matches!(status, "draft" | "in_review") {
+                "Submit for independent approval"
+            } else if status == "approved" {
+                "Release through Treasury"
+            } else {
+                "Match bank evidence"
+            }
+        }
+        "supplier_batch" => {
+            if status == "draft" {
+                "Review beneficiaries and approve"
+            } else if status == "approved" {
+                "Export through Treasury"
+            } else {
+                "Confirm each bank result"
+            }
+        }
+        "refund" => {
+            if status == "pending" {
+                "Review and approve refund"
+            } else {
+                "Prepare or confirm refund instruction"
+            }
+        }
+        _ => {
+            if status == "draft" {
+                "Approve payroll or expense payment"
+            } else if status == "approved" {
+                "Export payment instruction"
+            } else {
+                "Confirm each bank result"
+            }
+        }
+    }
+    .to_owned()
+}
+
+pub fn payment_obligations(
+    payments: &[Payment],
+    refunds: &[Refund],
+    supplier: &[(SupplierBatch, Vec<SupplierBatchInstruction>)],
+) -> Result<Vec<PaymentObligation>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed payment obligation".into());
+    let mut rows: Vec<PaymentObligation> = Vec::new();
+    for payment in payments {
+        if payment.outstanding_minor <= 0 || matches!(payment.status.as_str(), "settled" | "voided") {
+            continue;
+        }
+        rows.push(PaymentObligation {
+            id: payment.id.clone(),
+            source_type: "generic_payment".to_owned(),
+            source_label: if payment.kind == "receipt" {
+                "Customer receipt payment".to_owned()
+            } else {
+                "Supplier payment".to_owned()
+            },
+            source_id: payment.number.clone(),
+            due_date: Some(payment.payment_date.clone()),
+            currency: payment.currency.clone(),
+            amount_minor: payment.outstanding_minor,
+            status: payment.status.clone(),
+            next_action: payment_next_action(&payment.status, "generic_payment"),
+            href: format!("finance/payments/{}", payment.id),
+        });
+    }
+    for (batch, instructions) in supplier {
+        let pending = instructions
+            .iter()
+            .any(|item| matches!(item.status.as_str(), "exported" | "unknown" | "failed"));
+        if batch.status == "exported" && !pending {
+            continue;
+        }
+        let mut amount_minor: i64 = 0;
+        for item in instructions {
+            if matches!(item.status.as_str(), "reserved" | "exported" | "unknown" | "failed") {
+                amount_minor = amount_minor.checked_add(item.amount_minor).ok_or_else(malformed)?;
+            }
+        }
+        rows.push(PaymentObligation {
+            id: batch.id.clone(),
+            source_type: "supplier_batch".to_owned(),
+            source_label: "Supplier payment batch".to_owned(),
+            source_id: batch.id.clone(),
+            due_date: Some(batch.planned_date.clone()),
+            currency: batch.currency.clone(),
+            amount_minor,
+            status: batch.status.clone(),
+            next_action: payment_next_action(&batch.status, "supplier_batch"),
+            href: format!("finance/supplier-batches/{}", batch.id),
+        });
+    }
+    for refund in refunds {
+        if refund.outstanding_minor <= 0 || !matches!(refund.status.as_str(), "pending" | "approved") {
+            continue;
+        }
+        rows.push(PaymentObligation {
+            id: refund.id.clone(),
+            source_type: "refund".to_owned(),
+            source_label: if refund.direction == "outgoing" {
+                "Customer refund".to_owned()
+            } else {
+                "Supplier refund".to_owned()
+            },
+            source_id: if refund.number.is_empty() {
+                refund.id.clone()
+            } else {
+                refund.number.clone()
+            },
+            due_date: None,
+            currency: refund.currency.clone(),
+            amount_minor: refund.outstanding_minor,
+            status: refund.status.clone(),
+            next_action: payment_next_action(&refund.status, "refund"),
+            href: format!("finance/refunds/{}", refund.id),
+        });
+    }
+    rows.sort_by(|left, right| {
+        format!("{}:{}", left.due_date.as_deref().unwrap_or("9999-99-99"), left.id)
+            .cmp(&format!("{}:{}", right.due_date.as_deref().unwrap_or("9999-99-99"), right.id))
+    });
+    Ok(rows)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1214,6 +1524,29 @@ pub struct SupplierBatchDetail {
     pub batch: SupplierBatch,
     pub items: Vec<SupplierBatchInstruction>,
     pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatchItemDraft {
+    pub invoice_id: String,
+    pub expected_version: i64,
+    pub amount: String,
+    pub beneficiary_name: String,
+    pub beneficiary_account: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBatchCreateInput {
+    pub bank_account_id: String,
+    pub planned_date: String,
+    pub items: Vec<SupplierBatchItemDraft>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedSupplierBatch {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2146,6 +2479,7 @@ pub struct AvailableCompany {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupFinanceWorkspace {
+    pub company_id: String,
     pub runs: Vec<ConsolidationRun>,
     pub eliminations: Vec<ConsolidationElimination>,
     pub accounts: Vec<ConsolidationAccount>,
@@ -2345,12 +2679,418 @@ pub struct GroupEdition {
     pub currency: String,
     pub version: i64,
     pub status: String,
+    pub prepared_by: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupEditionPage {
     pub items: Vec<GroupEdition>,
+    pub entities: Vec<GroupEntityOption>,
+    pub charts: Vec<GroupChartOption>,
+    pub periods: Vec<GroupPeriodOption>,
+    pub accounts: Vec<GroupAccountOption>,
+    pub documents: Vec<GroupDocumentLine>,
+    pub pairs: Vec<GroupPair>,
+    pub ownership: Vec<GroupOwnership>,
+    pub acquisitions: Vec<GroupAcquisition>,
+    pub calculations: Vec<GroupCalculation>,
+    pub seeds: Vec<GroupEditionSeed>,
     pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEntityOption {
+    pub id: String,
+    pub company_id: String,
+    pub reporting_name: String,
+    pub functional_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupChartOption {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub base_currency: String,
+    pub reporting_name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupPeriodOption {
+    pub id: String,
+    pub company_id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAccountOption {
+    pub id: String,
+    pub company_id: String,
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub reporting_name: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupDocumentLine {
+    pub journal_id: String,
+    pub company_id: String,
+    pub chart_id: String,
+    pub entry_date: String,
+    pub currency: String,
+    pub source_type: String,
+    pub source_id: Option<String>,
+    pub memo: Option<String>,
+    pub reporting_name: String,
+    pub account_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub amount_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupPair {
+    pub id: String,
+    pub reference: String,
+    pub status: String,
+    pub version: i64,
+    pub currency: String,
+    pub amount_minor: i64,
+    pub prepared_by: Option<String>,
+    pub source_company_id: String,
+    pub target_company_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupOwnership {
+    pub id: String,
+    pub investor_company: String,
+    pub investee_company: String,
+    pub investor_name: String,
+    pub investee_name: String,
+    pub accounting_method: String,
+    pub ownership_bps: i64,
+    pub voting_bps: i64,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub status: String,
+    pub version: i64,
+    pub control_assessment: String,
+    pub prepared_by: Option<String>,
+    pub source_hash: Option<String>,
+    pub source_json: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAcquisition {
+    pub id: String,
+    pub investee_name: String,
+    pub acquisition_date: String,
+    pub currency: String,
+    pub consideration_minor: i64,
+    pub goodwill_minor: i64,
+    pub bargain_purchase_minor: i64,
+    pub status: String,
+    pub version: i64,
+    pub ownership_id: Option<String>,
+    pub parent_id: Option<String>,
+    pub reason: Option<String>,
+    pub prepared_by: Option<String>,
+    pub source_hash: Option<String>,
+    pub source_json: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupCalculation {
+    pub id: String,
+    pub currency: String,
+    pub created_at: i64,
+    pub input_json: String,
+    pub explanation_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAccountDef {
+    pub code: String,
+    pub name: String,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEntityDef {
+    pub company_id: String,
+    pub chart_id: String,
+    pub method: String,
+    pub period_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupMappingDef {
+    pub account_id: String,
+    pub group: GroupAccountDef,
+    pub fx_type: String,
+    pub historical_rate: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupRateDef {
+    pub currency: String,
+    pub current: String,
+    pub average: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAcquisitionEliminationDef {
+    pub acquisition_id: String,
+    pub investment_account_id: String,
+    pub goodwill: GroupAccountDef,
+    pub nci: GroupAccountDef,
+    pub bargain_purchase: GroupAccountDef,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupAdjustmentDef {
+    pub calculation_run_id: String,
+    pub ownership_id: String,
+    pub acquisition_id: Option<String>,
+    pub output: String,
+    pub debit: GroupAccountDef,
+    pub credit: GroupAccountDef,
+    pub existing_debit_balance: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEditionPrepareInput {
+    pub start_date: String,
+    pub end_date: String,
+    pub currency: String,
+    pub parent_id: Option<String>,
+    pub parent_version: Option<i64>,
+    pub entities: Vec<GroupEntityDef>,
+    pub mappings: Vec<GroupMappingDef>,
+    pub rates: Vec<GroupRateDef>,
+    pub intercompany_pair_ids: Vec<String>,
+    pub acquisition_eliminations: Vec<GroupAcquisitionEliminationDef>,
+    pub adjustments: Vec<GroupAdjustmentDef>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEditionSeed {
+    pub edition_id: String,
+    pub prepared: GroupEditionPrepareInput,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedGroupEdition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub source_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntercompanyPairSide {
+    pub company_id: String,
+    pub journal_id: String,
+    pub account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntercompanyPairPrepareInput {
+    pub reference: String,
+    pub reason: String,
+    pub currency: String,
+    pub amount: String,
+    pub source: IntercompanyPairSide,
+    pub target: IntercompanyPairSide,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedIntercompanyPair {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedIntercompanyPair {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnershipPrepareInput {
+    pub investor_company_id: String,
+    pub investee_company_id: String,
+    pub method: String,
+    pub ownership_bps: i64,
+    pub voting_bps: i64,
+    pub control_assessment: String,
+    pub effective_from: String,
+    pub effective_to: Option<String>,
+    pub parent_id: Option<String>,
+    pub parent_version: Option<i64>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedOwnership {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedOwnership {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcquisitionPrepareInput {
+    pub ownership_id: String,
+    pub ownership_version: i64,
+    pub acquisition_date: String,
+    pub currency: String,
+    pub consideration: String,
+    pub previous_interest: String,
+    pub nci_measurement: String,
+    pub nci_fair_value: String,
+    pub identifiable_net_assets: String,
+    pub deferred_tax: String,
+    pub cgu_reference: String,
+    pub parent_id: Option<String>,
+    pub parent_version: Option<i64>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedAcquisition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedAcquisition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub calculation_run_id: String,
+    pub goodwill: String,
+    pub bargain_purchase: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupEntityCreateInput {
+    pub company_id: String,
+    pub reporting_name: String,
+    pub functional_currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedGroupEntity {
+    pub id: String,
+    pub company_id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IntercompanyCreateInput {
+    pub target_company_id: String,
+    pub reference: String,
+    pub currency: String,
+    pub amount: String,
+    pub source_journal_id: Option<String>,
+    pub target_journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedIntercompany {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub amount_minor: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedIntercompany {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationRunPrepareInput {
+    pub as_of_date: String,
+    pub presentation_currency: String,
+    pub translation_rates: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedConsolidationRun {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub source_hash: String,
+    pub company_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedConsolidationRun {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsolidationEliminationCreateInput {
+    pub source_transaction_id: String,
+    pub debit_account_id: String,
+    pub credit_account_id: String,
+    pub amount: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedConsolidationElimination {
+    pub id: String,
+    pub run_id: String,
+    pub status: String,
+    pub version: i64,
+    pub amount_minor: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedConsolidationElimination {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedGroupEdition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedGroupEdition {
+    pub filename: String,
+    pub content: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2599,6 +3339,26 @@ pub struct DecidedCalc {
     pub id: String,
     pub status: String,
     pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CalculationCreateInput {
+    pub kind: String,
+    pub currency: String,
+    pub currency_scale: i64,
+    pub period_id: Option<String>,
+    pub policy_version: i64,
+    pub input_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedCalc {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub version: i64,
+    pub source_hash: String,
+    pub result_json: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3499,6 +4259,278 @@ pub struct StatementPackage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementPresentationInput {
+    pub account_id: String,
+    pub line: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StatementEditionNotes {
+    pub basis: String,
+    pub policies: String,
+    pub going_concern: String,
+    pub judgments: String,
+    pub disclosures: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementEditionPrepareInput {
+    pub chart_id: String,
+    pub start_date: String,
+    pub end_date: String,
+    pub comparative_start_date: String,
+    pub comparative_end_date: String,
+    pub previous_package_id: Option<String>,
+    pub presentation: Vec<StatementPresentationInput>,
+    pub notes: StatementEditionNotes,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedStatementEdition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub edition: i64,
+    pub source_fingerprint: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedStatementEdition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub edition: i64,
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementEditionWorkspace {
+    pub packages: Vec<StatementPackage>,
+    pub accounts: Vec<YearClosingAccount>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanningAccount {
+    pub id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanEdition {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub edition: i64,
+    pub status: String,
+    pub version: i64,
+    pub content_json: String,
+    pub prepared_by: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportSnapshotInfo {
+    pub id: String,
+    pub definition_id: String,
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanningWorkspace {
+    pub accounts: Vec<PlanningAccount>,
+    pub editions: Vec<PlanEdition>,
+    pub snapshots: Vec<ReportSnapshotInfo>,
+    pub access: Access,
+    pub current_user_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetCsvImportInput {
+    pub chart_id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub expected_version: Option<i64>,
+    pub year: i64,
+    pub csv: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForecastLineInput {
+    pub account_id: String,
+    pub monthly_amount: String,
+    pub monthly_growth_bps: i64,
+    pub good_bps: i64,
+    pub bad_bps: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ForecastEditionInput {
+    pub chart_id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub expected_version: Option<i64>,
+    pub start_month: String,
+    pub assumptions: String,
+    pub lines: Vec<ForecastLineInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportDefinitionRowInput {
+    pub key: String,
+    pub label: String,
+    pub kind: String,
+    pub account_ids: Vec<String>,
+    pub references: Vec<String>,
+    pub sign: String,
+    pub basis: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportCashFlowClassInput {
+    pub account_id: String,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportCashFlowInput {
+    pub bank_account_ids: Vec<String>,
+    pub classifications: Vec<ReportCashFlowClassInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialReportDefinitionInput {
+    pub chart_id: String,
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub expected_version: Option<i64>,
+    pub rows: Vec<ReportDefinitionRowInput>,
+    pub cash_flow: Option<ReportCashFlowInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedPlanEdition {
+    pub id: String,
+    pub version: i64,
+    pub status: String,
+    pub edition: i64,
+    pub content_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedPlanEdition {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotValueRow {
+    pub key: String,
+    pub label: String,
+    pub value: Option<String>,
+    pub minor: Option<i64>,
+    pub unit: String,
+    pub journal_ids: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SnapshotCashFlow {
+    pub opening: String,
+    pub operating: String,
+    pub investing: String,
+    pub financing: String,
+    pub change: String,
+    pub closing: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportSnapshotResult {
+    pub id: String,
+    pub definition_id: String,
+    pub edition: i64,
+    pub start_date: String,
+    pub end_date: String,
+    pub rows: Vec<SnapshotValueRow>,
+    pub cash_flow: Option<SnapshotCashFlow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetActualLine {
+    pub account_id: String,
+    pub month: String,
+    pub budget: String,
+    pub actual: String,
+    pub variance: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BudgetActuals {
+    pub id: String,
+    pub edition: i64,
+    pub chart_id: String,
+    pub year: i64,
+    pub lines: Vec<BudgetActualLine>,
+}
+
+pub const STATEMENT_PRESENTATIONS: &[(&str, &str, &str)] = &[
+    ("cash_equivalents", "Cash and cash equivalents", "asset"),
+    ("trade_receivables", "Trade and other receivables", "asset"),
+    ("current_investments", "Current investments", "asset"),
+    ("inventory", "Inventories", "asset"),
+    ("other_current_assets", "Other current assets", "asset"),
+    ("non_current_investments", "Non-current investments", "asset"),
+    ("property_plant_equipment", "Property, plant and equipment", "asset"),
+    ("intangible_assets", "Intangible assets", "asset"),
+    ("investment_property", "Investment property", "asset"),
+    ("other_non_current_assets", "Other non-current assets", "asset"),
+    ("trade_payables", "Trade and other payables", "liability"),
+    ("current_borrowings", "Current borrowings", "liability"),
+    ("current_tax_payable", "Current income tax payable", "liability"),
+    ("other_current_liabilities", "Other current liabilities", "liability"),
+    ("non_current_borrowings", "Non-current borrowings", "liability"),
+    ("other_non_current_liabilities", "Other non-current liabilities", "liability"),
+    ("paid_in_capital", "Paid-in capital", "equity"),
+    ("share_premium", "Share premium", "equity"),
+    ("reserves", "Other reserves", "equity"),
+    ("retained_earnings", "Retained earnings and current result", "equity"),
+    ("sales_revenue", "Sales and service revenue", "revenue"),
+    ("other_income", "Other income", "other_income"),
+    ("cost_of_sales", "Cost of sales and services", "expense"),
+    ("selling_expenses", "Selling expenses", "expense"),
+    ("administrative_expenses", "Administrative expenses", "expense"),
+    ("finance_costs", "Finance costs", "expense"),
+    ("current_tax_expense", "Current income tax expense", "expense"),
+    ("other_operating_expenses", "Other operating expenses", "expense"),
+    ("other_expenses", "Other expenses", "other_expense"),
+];
+
+pub const STATEMENT_NOTE_TITLES: &[(&str, &str)] = &[
+    ("basis", "Basis of preparation"),
+    ("policies", "Significant accounting policies"),
+    ("going_concern", "Going concern"),
+    ("judgments", "Material judgments and estimates"),
+    (
+        "disclosures",
+        "Account disclosures, commitments and events after reporting date",
+    ),
+];
+
+pub fn statement_presentation_lines(category: &str) -> Vec<(&'static str, &'static str)> {
+    STATEMENT_PRESENTATIONS
+        .iter()
+        .filter(|(_, _, class)| *class == category)
+        .map(|(code, label, _)| (*code, *label))
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementSourceRecord {
     pub package: StatementPackage,
     pub chart_id: String,
@@ -3837,6 +4869,131 @@ pub struct ExpenseSetupWorkspace {
     pub unavailable_reason: Option<String>,
     pub mapping_present: bool,
     pub access: Access,
+    pub context_key: Option<String>,
+    pub can_create_chart: bool,
+    pub can_create_account: bool,
+    pub can_create_period: bool,
+    pub can_confirm_rate: bool,
+    pub mapping_available: bool,
+    pub mapping_configured: Option<bool>,
+    pub mapping_context_key: Option<String>,
+    pub can_configure: bool,
+    pub mapping_version: Option<i64>,
+    pub mapping_charts: Vec<ExpenseSetupChart>,
+    pub mapping_accounts: Vec<ExpenseSetupAccount>,
+    pub mapping_configuration: Option<ExpenseSetupConfiguration>,
+    pub expected_sales_defaults: Option<ExpenseSetupSalesDefaults>,
+    pub approved_sales_defaults: Option<ExpenseSetupApprovedDefaults>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupConfiguration {
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupSalesDefaults {
+    pub id: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupApprovedDefaults {
+    pub id: String,
+    pub version: i64,
+    pub chart_id: String,
+    pub currency: String,
+    pub receivable_account_id: String,
+    pub revenue_account_id: String,
+    pub tax_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupChartInput {
+    pub name: String,
+    pub base_currency: String,
+    pub accounting_basis: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupAccountInput {
+    pub chart_id: String,
+    pub code: String,
+    pub name: String,
+    pub category: String,
+    pub parent_id: Option<String>,
+    pub currency: String,
+    pub is_control: bool,
+    pub control_kind: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupPeriodInput {
+    pub name: String,
+    pub start_date: String,
+    pub end_date: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupRateInput {
+    pub currency: String,
+    pub effective_date: String,
+    pub currency_per_usd: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExpenseSetupMappingInput {
+    pub chart_id: String,
+    pub currency: String,
+    pub reason: String,
+    pub receivable_account_id: String,
+    pub payable_account_id: String,
+    pub revenue_account_id: String,
+    pub inventory_account_id: String,
+    pub clearing_account_id: String,
+    pub cogs_account_id: String,
+    pub input_tax_account_id: String,
+    pub output_tax_account_id: String,
+    pub cash_account_id: String,
+    pub expected_sales_defaults: Option<ExpenseSetupSalesDefaults>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrittenExpenseSetup {
+    pub id: String,
+    pub version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfirmedExpenseSetup {
+    pub kind: String,
+    pub id: String,
+    pub status: String,
+    pub version: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedExpenseSetup {
+    pub receipt: WrittenExpenseSetup,
+    pub confirmation: ConfirmedExpenseSetup,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConfiguredExpenseSetup {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4316,6 +5473,32 @@ pub struct ImportedBankCsv {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementRowInput {
+    pub external_id: String,
+    pub transaction_date: String,
+    pub description: Option<String>,
+    pub amount: String,
+    pub currency: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankStatementImportInput {
+    pub bank_account: String,
+    pub statement_number: String,
+    pub statement_date: String,
+    pub opening: String,
+    pub closing: String,
+    pub rows: Vec<BankStatementRowInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ImportedBankStatement {
+    pub id: String,
+    pub status: String,
+    pub imported: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankMatchGroupInput {
     pub bank_transaction_ids: Vec<String>,
     pub journal_line_ids: Vec<String>,
@@ -4445,6 +5628,16 @@ pub struct BusinessContract {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusinessRecognitionItem {
+    pub key: String,
+    pub obligation_key: String,
+    pub name: String,
+    pub date: String,
+    pub account_id: String,
+    pub amount: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BusinessBill {
     pub id: String,
     pub contract_id: String,
@@ -4473,6 +5666,7 @@ pub struct BusinessBill {
     pub prior_due_date: String,
     pub prior_usage_units: i64,
     pub prior_usage_evidence: String,
+    pub recognition_items: Vec<BusinessRecognitionItem>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4490,6 +5684,8 @@ pub struct BusinessRecognition {
     pub prepared_by: String,
     pub reviewed_by: Option<String>,
     pub reason: String,
+    pub journal_id: Option<String>,
+    pub reversal_journal_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4688,6 +5884,32 @@ pub struct SalesListFilters {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SalesInvoiceListData {
     pub items: Vec<SalesInvoiceRow>,
+    pub summary: Vec<SalesMoneyRow>,
+    pub received: Vec<SalesMoneyRow>,
+    pub next_cursor: Option<String>,
+    pub previous_cursor: Option<String>,
+    pub has_more: bool,
+    pub permission_required: Option<String>,
+    pub access: Access,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SalesDocumentRow {
+    pub id: String,
+    pub number: String,
+    pub party_name: String,
+    pub date: String,
+    pub status: String,
+    pub currency: String,
+    pub total_minor: i64,
+    pub outstanding_minor: Option<i64>,
+    pub receipt_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SalesWorkspaceData {
+    pub tab: String,
+    pub items: Vec<SalesDocumentRow>,
     pub summary: Vec<SalesMoneyRow>,
     pub received: Vec<SalesMoneyRow>,
     pub next_cursor: Option<String>,
@@ -4906,6 +6128,48 @@ pub struct DecidedBillingCorrection {
     pub credited_minor: Option<i64>,
     pub refund_minor: Option<i64>,
     pub refund_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecognitionPrepareInput {
+    pub billing_run_id: String,
+    pub item_key: String,
+    pub period_id: String,
+    pub entry_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecognitionReverseInput {
+    pub expected_version: i64,
+    pub period_id: String,
+    pub entry_date: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedRecognitionPlan {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub amount: String,
+    pub source_hash: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DecidedRecognitionPlan {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub journal_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReversedRecognitionPlan {
+    pub id: String,
+    pub status: String,
+    pub version: i64,
+    pub reversal_journal_id: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -5207,6 +6471,22 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn list_bank_workspace<'a>(
+        &'a self,
+        filters: &'a BankListFilters,
+        transaction_cursor: Option<&'a str>,
+        statement_cursor: Option<&'a str>,
+    ) -> Fut<'a, BankReadPage> {
+        let _ = (transaction_cursor, statement_cursor);
+        Box::pin(async move {
+            if !bank_list_filters_ok(filters) {
+                return Err(FinanceError::Invalid("use the bank list filters".into()));
+            }
+            Err(FinanceError::Unavailable(
+                "bank list filters are not available on this connection".into(),
+            ))
+        })
+    }
     fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
         let _ = id;
         Box::pin(async move {
@@ -5265,6 +6545,84 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "refund approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_pms_booking_refunds<'a>(&'a self) -> Fut<'a, PmsBookingRefundPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS booking refunds are not available on this connection".into(),
+            ))
+        })
+    }
+    fn approve_pms_booking_refund<'a>(
+        &'a self,
+        id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsBookingRefundOutcome> {
+        let _ = (id, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS booking refund approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn retry_pms_booking_refund<'a>(
+        &'a self,
+        id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsBookingRefundOutcome> {
+        let _ = (id, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS booking refund retry is not available on this connection".into(),
+            ))
+        })
+    }
+    fn recover_pms_booking_receipt<'a>(
+        &'a self,
+        id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsBookingRefundOutcome> {
+        let _ = (id, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS booking receipt recovery is not available on this connection".into(),
+            ))
+        })
+    }
+    fn approve_pms_counter_refund<'a>(
+        &'a self,
+        id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsCounterRefundOutcome> {
+        let _ = (id, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS counter refund approval is not available on this connection".into(),
+            ))
+        })
+    }
+    fn recover_pms_counter_refund<'a>(
+        &'a self,
+        id: &'a str,
+        reason: &'a str,
+        payer_email: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, PmsCounterRefundOutcome> {
+        let _ = (id, reason, payer_email, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS counter refund recovery is not available on this connection".into(),
+            ))
+        })
+    }
+    fn list_counter_refunds_finance<'a>(&'a self) -> Fut<'a, PmsCounterRefundPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "PMS counter refunds are not available on this connection".into(),
             ))
         })
     }
@@ -5361,6 +6719,35 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn list_payments_filtered<'a>(
+        &'a self,
+        filters: &'a PaymentListFilters,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, PaymentRecordsPage> {
+        Box::pin(async move {
+            if !payment_list_filters_ok(filters) {
+                return Err(FinanceError::Invalid("use the payment list filters".into()));
+            }
+            if filters.is_empty() && cursor.is_none_or(|value| value.is_empty()) {
+                self.list_payments().await.map(|page| PaymentRecordsPage {
+                    items: page.items,
+                    next_cursor: None,
+                    access: page.access,
+                })
+            } else {
+                Err(FinanceError::Unavailable(
+                    "payment filters are not available on this connection".into(),
+                ))
+            }
+        })
+    }
+    fn list_payment_obligations<'a>(&'a self) -> Fut<'a, PaymentObligationPage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "payment obligations are not available on this connection".into(),
+            ))
+        })
+    }
     fn list_supplier_batches<'a>(&'a self) -> Fut<'a, SupplierBatchPage> {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
@@ -5376,6 +6763,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "supplier batch detail is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_supplier_batch<'a>(
+        &'a self,
+        input: &'a SupplierBatchCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedSupplierBatch> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "supplier batch create is not available on this connection".into(),
             ))
         })
     }
@@ -5772,6 +7171,71 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn create_expense_setup_chart<'a>(
+        &'a self,
+        input: &'a ExpenseSetupChartInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        let _ = (input, context_key, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense setup is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_expense_setup_account<'a>(
+        &'a self,
+        input: &'a ExpenseSetupAccountInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        let _ = (input, context_key, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense setup is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_expense_setup_period<'a>(
+        &'a self,
+        input: &'a ExpenseSetupPeriodInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        let _ = (input, context_key, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense setup is not available on this connection".into(),
+            ))
+        })
+    }
+    fn confirm_expense_setup_rate<'a>(
+        &'a self,
+        input: &'a ExpenseSetupRateInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        let _ = (input, context_key, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense setup is not available on this connection".into(),
+            ))
+        })
+    }
+    fn initialize_expense_setup_mapping<'a>(
+        &'a self,
+        input: &'a ExpenseSetupMappingInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ConfiguredExpenseSetup> {
+        let _ = (input, context_key, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "expense setup is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_thai_tax_identity_workspace<'a>(
         &'a self,
     ) -> Fut<'a, ThaiTaxIdentityWorkspace> {
@@ -5844,6 +7308,136 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "statement packages are not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_statement_edition_workspace<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, StatementEditionWorkspace> {
+        let _ = chart_id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "statement edition workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_statement_edition<'a>(
+        &'a self,
+        input: &'a StatementEditionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedStatementEdition> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "statement edition prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_statement_edition<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedStatementEdition> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "statement edition decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_planning_workspace<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, PlanningWorkspace> {
+        let _ = chart_id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "planning workspace is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_planning_enabled<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "company tools are not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_budget_csv<'a>(
+        &'a self,
+        input: &'a BudgetCsvImportInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedPlanEdition> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "budget prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_forecast<'a>(
+        &'a self,
+        input: &'a ForecastEditionInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedPlanEdition> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "forecast prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_financial_report<'a>(
+        &'a self,
+        input: &'a FinancialReportDefinitionInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedPlanEdition> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "financial report prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_plan_edition<'a>(
+        &'a self,
+        family: &'a str,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedPlanEdition> {
+        let _ = (family, id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "plan edition decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_report_snapshot<'a>(
+        &'a self,
+        definition_id: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReportSnapshotResult> {
+        let _ = (definition_id, start_date, end_date, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "report snapshot is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_budget_actuals<'a>(&'a self, id: &'a str) -> Fut<'a, BudgetActuals> {
+        let _ = id;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "budget actuals are not available on this connection".into(),
             ))
         })
     }
@@ -6074,6 +7668,18 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn import_bank_statement<'a>(
+        &'a self,
+        input: &'a BankStatementImportInput,
+        key: &'a str,
+    ) -> Fut<'a, ImportedBankStatement> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "bank statement import is not available on this connection".into(),
+            ))
+        })
+    }
     fn propose_bank_match_group<'a>(
         &'a self,
         input: &'a BankMatchGroupInput,
@@ -6169,6 +7775,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "sales invoice list is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_sales_workspace<'a>(
+        &'a self,
+        tab: &'a str,
+        filters: &'a SalesListFilters,
+    ) -> Fut<'a, SalesWorkspaceData> {
+        let _ = (tab, filters);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "sales workspace is not available on this connection".into(),
             ))
         })
     }
@@ -6287,6 +7905,46 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "billing correction decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_recognition_plan<'a>(
+        &'a self,
+        input: &'a RecognitionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedRecognitionPlan> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "recognition plan prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_recognition_plan<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedRecognitionPlan> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "recognition plan decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn reverse_recognition_plan<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a RecognitionReverseInput,
+        key: &'a str,
+    ) -> Fut<'a, ReversedRecognitionPlan> {
+        let _ = (id, input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "recognition plan reversal is not available on this connection".into(),
             ))
         })
     }
@@ -6654,6 +8312,226 @@ pub trait FinancePort: Send + Sync {
             ))
         })
     }
+    fn create_group_entity<'a>(
+        &'a self,
+        input: &'a GroupEntityCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedGroupEntity> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group entity create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_intercompany<'a>(
+        &'a self,
+        input: &'a IntercompanyCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedIntercompany> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "intercompany create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_intercompany<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedIntercompany> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "intercompany decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_consolidation_run<'a>(
+        &'a self,
+        input: &'a ConsolidationRunPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedConsolidationRun> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "consolidation run prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_consolidation_run<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedConsolidationRun> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "consolidation run decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_consolidation_elimination<'a>(
+        &'a self,
+        run_id: &'a str,
+        input: &'a ConsolidationEliminationCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedConsolidationElimination> {
+        let _ = (run_id, input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "consolidation elimination create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_consolidation_elimination<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedConsolidationElimination> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "consolidation elimination decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_group_edition<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedGroupEdition> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group edition decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn export_group_edition<'a>(
+        &'a self,
+        edition: &'a GroupEdition,
+    ) -> Fut<'a, ExportedGroupEdition> {
+        let _ = edition;
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group edition export is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_group_reporting_enabled<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group reporting tool state is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_group_edition<'a>(
+        &'a self,
+        input: &'a GroupEditionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedGroupEdition> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "group edition prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_intercompany_pair<'a>(
+        &'a self,
+        input: &'a IntercompanyPairPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedIntercompanyPair> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "intercompany pair prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_intercompany_pair<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedIntercompanyPair> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "intercompany pair decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_ownership<'a>(
+        &'a self,
+        input: &'a OwnershipPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedOwnership> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "ownership prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_ownership<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedOwnership> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "ownership decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_acquisition<'a>(
+        &'a self,
+        input: &'a AcquisitionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedAcquisition> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "acquisition prepare is not available on this connection".into(),
+            ))
+        })
+    }
+    fn decide_acquisition<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedAcquisition> {
+        let _ = (id, action, expected_version, reason, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "acquisition decision is not available on this connection".into(),
+            ))
+        })
+    }
     fn get_year_closing_workspace<'a>(
         &'a self,
         chart_id: &'a str,
@@ -6849,6 +8727,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "calculation decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_calc_run<'a>(
+        &'a self,
+        input: &'a CalculationCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedCalc> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "calculation run create is not available on this connection".into(),
             ))
         })
     }
@@ -7116,6 +9006,15 @@ impl<T: Transport> HttpFinancePort<T> {
         )
     }
 
+    fn pms_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/pms{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
     fn work_url(&self, suffix: &str) -> String {
         format!(
             "{}/api/v1/holdings/{}/work{}",
@@ -7312,6 +9211,47 @@ impl<T: Transport> HttpFinancePort<T> {
                 .cloned(),
         );
         let reply = match self.transport.post(&self.expenses_url(suffix), &headers, body) {
+            Ok(reply) => reply,
+            Err(message) => {
+                return Err(if self.stamp_live(&stamp) {
+                    FetchError::Transport(message).into_error()
+                } else {
+                    FinanceError::Unavailable(STALE_SCOPE.into())
+                });
+            }
+        };
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let status = reply.status;
+        Err(FetchError::Http {
+            status,
+            code: error_code(&reply.body),
+            message: error_message(&reply.body).unwrap_or_else(|| format!("http {status}")),
+        }
+        .into_error())
+    }
+
+    fn post_pms(
+        &self,
+        suffix: &str,
+        body: &str,
+        extra: &[(String, String)],
+    ) -> Result<TransportResponse, FinanceError> {
+        if self.slug.is_empty() {
+            return Err(FinanceError::Invalid("holding slug is required".into()));
+        }
+        let (stamp, mut headers) = self.stamp_and_headers();
+        headers.extend(
+            extra
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-context-record"))
+                .cloned(),
+        );
+        let reply = match self.transport.post(&self.pms_url(suffix), &headers, body) {
             Ok(reply) => reply,
             Err(message) => {
                 return Err(if self.stamp_live(&stamp) {
@@ -7743,41 +9683,77 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
         }
         let data = data_of(&reply.body)?;
-        let rows = rows_of(&data, "transactions", "bank transaction")?;
-        for row in rows {
-            match row.get("company_id") {
-                None | Some(Value::Null) => {}
-                Some(Value::String(owner)) if !owner.is_empty() => {
-                    if company.as_deref().is_some_and(|wanted| wanted != owner) {
-                        return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
-                    }
-                }
-                _ => {
-                    return Err(FinanceError::Unavailable(
-                        "malformed bank transaction".into(),
-                    ))
-                }
-            }
-        }
-        let mut items = Vec::with_capacity(rows.len());
-        for row in rows {
-            let txn = bank_txn_of(row)
-                .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction".into()))?;
-            if items.iter().any(|seen: &BankTransaction| seen.id == txn.id) {
-                return Err(FinanceError::Unavailable(
-                    "malformed bank transaction".into(),
-                ));
-            }
-            items.push(txn);
-        }
-        let page = data
-            .get("transactionPage")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction page".into()))?;
+        let (items, next_cursor) = bank_transactions_of(&data, company.as_deref())?;
         Ok(BankPage {
             items,
-            next_cursor: cursor_of(page, "bank transaction")?,
+            next_cursor,
             access: access_of_body(&reply.body).unwrap_or_default(),
+        })
+    }
+
+    fn bank_workspace_read(
+        &self,
+        filters: &BankListFilters,
+        transaction_cursor: Option<&str>,
+        statement_cursor: Option<&str>,
+    ) -> Result<BankReadPage, FinanceError> {
+        if !bank_list_filters_ok(filters) {
+            return Err(FinanceError::Invalid("use the bank list filters".into()));
+        }
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let mut suffix = format!("/bank?view={}", escape(&filters.view));
+        if let Some(chart) = filters.chart_id.as_deref() {
+            suffix.push_str(&format!("&chart={}", escape(chart)));
+        }
+        if !filters.q.is_empty() {
+            suffix.push_str(&format!("&q={}", escape(&filters.q)));
+        }
+        if let Some(value) = transaction_cursor.filter(|value| !value.is_empty()) {
+            suffix.push_str(&format!("&transactionCursor={}", escape(value)));
+        }
+        if let Some(value) = statement_cursor.filter(|value| !value.is_empty()) {
+            suffix.push_str(&format!("&statementCursor={}", escape(value)));
+        }
+        let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let data = data_of(&reply.body)?;
+        let access = access_of_body(&reply.body).unwrap_or_default();
+        let (items, next_cursor) = bank_transactions_of(&data, company.as_deref())?;
+        let rows = rows_of(&data, "statements", "bank statement")?;
+        for row in rows {
+            row_company_scoped(row, company.as_deref(), "bank statement")?;
+        }
+        let mut statements = Vec::with_capacity(rows.len());
+        for row in rows {
+            let statement = bank_statement_of(row).ok_or_else(|| {
+                FinanceError::Unavailable("malformed bank statement".into())
+            })?;
+            if statements
+                .iter()
+                .any(|seen: &BankStatementSummary| seen.id == statement.id)
+            {
+                return Err(FinanceError::Unavailable(
+                    "malformed bank statement".into(),
+                ));
+            }
+            statements.push(statement);
+        }
+        let statement_page = data
+            .get("statementPage")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| FinanceError::Unavailable("malformed bank statement page".into()))?;
+        Ok(BankReadPage {
+            transactions: BankPage {
+                items,
+                next_cursor,
+                access,
+            },
+            statements,
+            statement_next_cursor: cursor_of(statement_page, "bank statement")?,
         })
     }
 
@@ -8058,6 +10034,45 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok(PaymentPage {
             items,
             access: access_of_body(&reply.body).unwrap_or_default(),
+        })
+    }
+
+    fn payment_records_data(
+        &self,
+        filters: &PaymentListFilters,
+        cursor: Option<&str>,
+    ) -> Result<PaymentRecordsPage, FinanceError> {
+        if !payment_list_filters_ok(filters) {
+            return Err(FinanceError::Invalid("use the payment list filters".into()));
+        }
+        let page = self.payment_page()?;
+        payment_records_page(&page.items, filters, cursor, page.access)
+    }
+
+    fn payment_obligations_data(&self) -> Result<PaymentObligationPage, FinanceError> {
+        let payments = self.payment_page()?;
+        if !payments.access.read {
+            return Ok(PaymentObligationPage {
+                items: Vec::new(),
+                access: payments.access,
+            });
+        }
+        let refunds = self.refund_page()?;
+        let batches = self.supplier_batch_page()?;
+        let mut supplier: Vec<(SupplierBatch, Vec<SupplierBatchInstruction>)> = Vec::new();
+        for batch in &batches.items {
+            if !matches!(batch.status.as_str(), "draft" | "approved" | "exported") {
+                continue;
+            }
+            let detail = self
+                .supplier_batch_by_id(&batch.id)?
+                .ok_or_else(|| FinanceError::Unavailable("malformed supplier batch workspace".into()))?;
+            supplier.push((batch.clone(), detail.items));
+        }
+        let items = payment_obligations(&payments.items, &refunds.items, &supplier)?;
+        Ok(PaymentObligationPage {
+            items,
+            access: payments.access,
         })
     }
 
@@ -8812,6 +10827,201 @@ impl<T: Transport> HttpFinancePort<T> {
         Ok((packages, access, reply.body))
     }
 
+    fn statement_edition_workspace(
+        &self,
+        chart_id: &str,
+    ) -> Result<StatementEditionWorkspace, FinanceError> {
+        let chart_id = chart_id.trim();
+        if chart_id.is_empty() {
+            return Err(FinanceError::Invalid("chart is required".into()));
+        }
+        let suffix = format!("/statement-packages?chartId={}", escape(chart_id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        statement_edition_workspace_of(
+            &data,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )
+    }
+
+    fn statement_prepare(
+        &self,
+        input: &StatementEditionPrepareInput,
+        key: &str,
+    ) -> Result<PreparedStatementEdition, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = statement_edition_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/statement-packages", &body, &extra)?;
+        prepared_statement_edition_of(&data_of(&reply.body)?)
+    }
+
+    fn statement_decide(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedStatementEdition, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("statement edition id is required".into()));
+        }
+        let action = statement_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown statement edition action".into()))?;
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body =
+            year_closing_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/statement-packages/{}/{action}", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_statement_edition_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn planning_workspace_load(
+        &self,
+        chart_id: &str,
+    ) -> Result<PlanningWorkspace, FinanceError> {
+        let chart_id = chart_id.trim();
+        if chart_id.is_empty() {
+            return Err(FinanceError::Invalid("chart is required".into()));
+        }
+        let suffix = format!("/planning?chartId={}", escape(chart_id));
+        let reply = self.get(&suffix)?;
+        let data = data_of(&reply.body)?;
+        planning_workspace_of(
+            &data,
+            access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
+        )
+    }
+
+    fn planning_enabled_load(&self) -> Result<bool, FinanceError> {
+        let reply = self.get("/company-tools")?;
+        let data = data_of(&reply.body)?;
+        Ok(planning_enabled_of(&data))
+    }
+
+    fn plan_post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<PreparedPlanEdition, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(suffix, body, &extra)?;
+        prepared_plan_edition_of(&data_of(&reply.body)?)
+    }
+
+    fn plan_budget_csv(
+        &self,
+        input: &BudgetCsvImportInput,
+        key: &str,
+    ) -> Result<PreparedPlanEdition, FinanceError> {
+        let body = budget_csv_import_body(input).map_err(FinanceError::Invalid)?;
+        self.plan_post("/budget-revisions/import", &body, key)
+    }
+
+    fn plan_forecast(
+        &self,
+        input: &ForecastEditionInput,
+        key: &str,
+    ) -> Result<PreparedPlanEdition, FinanceError> {
+        let body = forecast_edition_body(input).map_err(FinanceError::Invalid)?;
+        self.plan_post("/forecasts", &body, key)
+    }
+
+    fn plan_financial_report(
+        &self,
+        input: &FinancialReportDefinitionInput,
+        key: &str,
+    ) -> Result<PreparedPlanEdition, FinanceError> {
+        let body = financial_report_definition_body(input).map_err(FinanceError::Invalid)?;
+        self.plan_post("/report-definitions", &body, key)
+    }
+
+    fn plan_decide(
+        &self,
+        family: &str,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedPlanEdition, FinanceError> {
+        let family = plan_family(family)
+            .ok_or_else(|| FinanceError::Invalid("unknown plan family".into()))?;
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("plan edition id is required".into()));
+        }
+        let action = plan_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown plan edition action".into()))?;
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = plan_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/{family}/{}/{action}", escape(id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        decided_plan_edition_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn plan_snapshot(
+        &self,
+        definition_id: &str,
+        start_date: &str,
+        end_date: &str,
+        key: &str,
+    ) -> Result<ReportSnapshotResult, FinanceError> {
+        let definition_id = definition_id.trim();
+        if definition_id.is_empty() {
+            return Err(FinanceError::Invalid("report definition id is required".into()));
+        }
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = report_snapshot_body(start_date, end_date).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/report-definitions/{}/snapshot", escape(definition_id));
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post(&suffix, &body, &extra)?;
+        report_snapshot_result_of(&data_of(&reply.body)?, definition_id)
+    }
+
+    fn budget_actuals_load(&self, id: &str) -> Result<BudgetActuals, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("budget edition id is required".into()));
+        }
+        let suffix = format!("/budget-revisions/{}/actuals", escape(id));
+        let reply = self.get(&suffix)?;
+        budget_actuals_of(&data_of(&reply.body)?, id)
+    }
+
     fn statement_source_record(&self, id: &str) -> Result<StatementSourceRecord, FinanceError> {
         let id = id.trim();
         if id.is_empty() {
@@ -9087,6 +11297,156 @@ impl<T: Transport> HttpFinancePort<T> {
             company.as_deref(),
             access_of_body(&reply.body).unwrap_or_default(),
         )
+    }
+
+    fn expense_setup_post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        self.post(suffix, body, &extra)
+    }
+
+    fn expense_setup_stamp(&self) -> Result<(String, String), FinanceError> {
+        let held = self.held_context();
+        let stamp = ContextIdentity::stamp_with_user(&held, self.context_user.as_deref());
+        let company = held
+            .as_ref()
+            .map(|context| context.company().to_owned())
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| FinanceError::Unavailable(STALE_SCOPE.into()))?;
+        Ok((stamp, company))
+    }
+
+    fn expense_setup_prerequisite<F: Fn(&Value, &str) -> Result<WrittenExpenseSetup, FinanceError>>(
+        &self,
+        plural: &str,
+        singular: &str,
+        envelope: &Value,
+        key: &str,
+        parse: F,
+    ) -> Result<CreatedExpenseSetup, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let (stamp, company) = self.expense_setup_stamp()?;
+        let unknown = |error: FinanceError| match error {
+            FinanceError::Unavailable(message) => FinanceError::Unavailable(format!(
+                "{message}; expense setup outcome unknown; retry with the same idempotency key"
+            )),
+            other => other,
+        };
+        let suffix = format!("/expense-setup/{plural}");
+        let reply = self.expense_setup_post(&suffix, &envelope.to_string(), key)?;
+        if !self.stamp_live(&stamp) {
+            return Err(unknown(FinanceError::Unavailable(STALE_SCOPE.into())));
+        }
+        let receipt_data = data_of(&reply.body).map_err(unknown)?;
+        let receipt = parse(&receipt_data, &company).map_err(unknown)?;
+        let confirm_body = serde_json::json!({
+            "kind": singular,
+            "request": envelope,
+        })
+        .to_string();
+        let reply = self
+            .expense_setup_post("/expense-setup/confirmations", &confirm_body, key)
+            .map_err(unknown)?;
+        if !self.stamp_live(&stamp) {
+            return Err(unknown(FinanceError::Unavailable(STALE_SCOPE.into())));
+        }
+        let confirmation_data = data_of(&reply.body).map_err(unknown)?;
+        let confirmation = expense_setup_confirmation_of(
+            &confirmation_data,
+            singular,
+            key,
+            &company,
+            &receipt.id,
+        )
+        .map_err(unknown)?;
+        Ok(CreatedExpenseSetup { receipt, confirmation })
+    }
+
+    fn create_expense_setup_chart_record(
+        &self,
+        input: &ExpenseSetupChartInput,
+        context_key: &str,
+        key: &str,
+    ) -> Result<CreatedExpenseSetup, FinanceError> {
+        let envelope = expense_setup_chart_value(input, context_key).map_err(FinanceError::Invalid)?;
+        self.expense_setup_prerequisite("charts", "chart", &envelope, key, |data, company| {
+            expense_setup_chart_receipt_of(data, company, input)
+        })
+    }
+
+    fn create_expense_setup_account_record(
+        &self,
+        input: &ExpenseSetupAccountInput,
+        context_key: &str,
+        key: &str,
+    ) -> Result<CreatedExpenseSetup, FinanceError> {
+        let envelope =
+            expense_setup_account_value(input, context_key).map_err(FinanceError::Invalid)?;
+        self.expense_setup_prerequisite("accounts", "account", &envelope, key, |data, company| {
+            expense_setup_account_receipt_of(data, company, input)
+        })
+    }
+
+    fn create_expense_setup_period_record(
+        &self,
+        input: &ExpenseSetupPeriodInput,
+        context_key: &str,
+        key: &str,
+    ) -> Result<CreatedExpenseSetup, FinanceError> {
+        let envelope =
+            expense_setup_period_value(input, context_key).map_err(FinanceError::Invalid)?;
+        self.expense_setup_prerequisite("periods", "period", &envelope, key, |data, company| {
+            expense_setup_period_receipt_of(data, company, input)
+        })
+    }
+
+    fn confirm_expense_setup_rate_record(
+        &self,
+        input: &ExpenseSetupRateInput,
+        context_key: &str,
+        key: &str,
+    ) -> Result<CreatedExpenseSetup, FinanceError> {
+        let envelope = expense_setup_rate_value(input, context_key).map_err(FinanceError::Invalid)?;
+        self.expense_setup_prerequisite("rates", "rate", &envelope, key, |data, _company| {
+            expense_setup_rate_receipt_of(data, input)
+        })
+    }
+
+    fn initialize_expense_setup_mapping_record(
+        &self,
+        input: &ExpenseSetupMappingInput,
+        context_key: &str,
+        key: &str,
+    ) -> Result<ConfiguredExpenseSetup, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = expense_setup_mapping_value(input, context_key).map_err(FinanceError::Invalid)?;
+        let (stamp, company) = self.expense_setup_stamp()?;
+        let unknown = |error: FinanceError| match error {
+            FinanceError::Unavailable(message) => FinanceError::Unavailable(format!(
+                "{message}; expense setup outcome unknown; retry with the same idempotency key"
+            )),
+            other => other,
+        };
+        let reply = self.expense_setup_post("/expense-setup/mapping", &body.to_string(), key)?;
+        if !self.stamp_live(&stamp) {
+            return Err(unknown(FinanceError::Unavailable(STALE_SCOPE.into())));
+        }
+        let result_data = data_of(&reply.body).map_err(unknown)?;
+        expense_setup_mapping_result_of(&result_data, &company).map_err(unknown)
     }
 
     fn withholding_workspace(
@@ -9498,6 +11858,16 @@ impl<T: Transport> HttpFinancePort<T> {
         imported_bank_csv_of(&data_of(&reply.body)?)
     }
 
+    fn import_bank_statement_record(
+        &self,
+        input: &BankStatementImportInput,
+        key: &str,
+    ) -> Result<ImportedBankStatement, FinanceError> {
+        let body = bank_statement_import_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.tax_post("/bank/statements/generic-import", &body, key)?;
+        imported_bank_statement_of(&data_of(&reply.body)?, key, input.rows.len() as i64)
+    }
+
     fn propose_bank_match_group_record(
         &self,
         input: &BankMatchGroupInput,
@@ -9680,6 +12050,52 @@ impl<T: Transport> HttpFinancePort<T> {
         sales_invoice_list_of(&data, access)
     }
 
+    fn sales_workspace_data(
+        &self,
+        tab: &str,
+        filters: &SalesListFilters,
+    ) -> Result<SalesWorkspaceData, FinanceError> {
+        if !matches!(tab, "quotations" | "orders" | "invoices" | "receipts") {
+            return Err(FinanceError::Invalid(
+                "use a known sales workspace tab".into(),
+            ));
+        }
+        let mut query: Vec<String> = vec![format!("tab={tab}")];
+        let push = |query: &mut Vec<String>, name: &str, value: &Option<String>| {
+            if let Some(value) = value {
+                let value = value.trim();
+                if !value.is_empty() {
+                    query.push(format!("{name}={}", escape(value)));
+                }
+            }
+        };
+        push(&mut query, "q", &filters.q);
+        push(&mut query, "status", &filters.status);
+        push(&mut query, "startDate", &filters.start_date);
+        push(&mut query, "endDate", &filters.end_date);
+        push(&mut query, "currency", &filters.currency);
+        push(&mut query, "queue", &filters.queue);
+        push(&mut query, "cursor", &filters.cursor);
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let suffix = format!("/sales?{}", query.join("&"));
+        let reply = self.get(&suffix)?;
+        let access =
+            scoped_access_of(&reply.body, company.as_deref(), user.as_deref(), "sales workspace")?;
+        let data = data_of(&reply.body)?;
+        if let Some(rows) = data
+            .get("page")
+            .and_then(|page| page.get("items"))
+            .and_then(Value::as_array)
+        {
+            for row in rows {
+                row_company_scoped(row, company.as_deref(), "sales workspace")?;
+            }
+        }
+        sales_workspace_of(&data, access, tab)
+    }
+
     fn create_sales_invoice_record(
         &self,
         input: &SalesInvoiceCreateInput,
@@ -9850,6 +12266,55 @@ impl<T: Transport> HttpFinancePort<T> {
         let suffix = format!("/billing-corrections/{}/{}", escape(id), action);
         let reply = self.tax_post(&suffix, &body, key)?;
         decided_billing_correction_of(&data_of(&reply.body)?, id, expected_version, action)
+    }
+
+    fn prepare_recognition_plan_record(
+        &self,
+        input: &RecognitionPrepareInput,
+        key: &str,
+    ) -> Result<PreparedRecognitionPlan, FinanceError> {
+        let body = recognition_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.tax_post("/recognition-plans", &body, key)?;
+        prepared_recognition_plan_of(&data_of(&reply.body)?)
+    }
+
+    fn decide_recognition_plan_record(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedRecognitionPlan, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("recognition plan id is required".into()));
+        }
+        let action = action.trim();
+        if !matches!(action, "post" | "reject") {
+            return Err(FinanceError::Invalid("unknown recognition plan action".into()));
+        }
+        let body =
+            recognition_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/recognition-plans/{}/{}", escape(id), action);
+        let reply = self.tax_post(&suffix, &body, key)?;
+        decided_recognition_plan_of(&data_of(&reply.body)?, id, expected_version, action)
+    }
+
+    fn reverse_recognition_plan_record(
+        &self,
+        id: &str,
+        input: &RecognitionReverseInput,
+        key: &str,
+    ) -> Result<ReversedRecognitionPlan, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("recognition plan id is required".into()));
+        }
+        let body = recognition_reverse_body(input).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/recognition-plans/{}/reverse", escape(id));
+        let reply = self.tax_post(&suffix, &body, key)?;
+        reversed_recognition_plan_of(&data_of(&reply.body)?, id, input.expected_version)
     }
 
     fn book_workspace(&self) -> Result<BookWorkspace, FinanceError> {
@@ -10349,6 +12814,7 @@ impl<T: Transport> HttpFinancePort<T> {
         access.pay = intercompany.access.pay;
         access.role = access.role.or(intercompany.access.role);
         Ok(GroupFinanceWorkspace {
+            company_id: claimed_company.to_owned(),
             runs: consolidation.runs,
             eliminations: consolidation.eliminations,
             accounts: consolidation.accounts,
@@ -10438,7 +12904,294 @@ impl<T: Transport> HttpFinancePort<T> {
             &data,
             company.as_deref(),
             access_of_body(&reply.body).unwrap_or_default(),
+            context_user_id(&reply.body),
         )
+    }
+
+    fn group_post(
+        &self,
+        suffix: &str,
+        body: &str,
+        key: &str,
+    ) -> Result<TransportResponse, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        self.post(suffix, body, &extra)
+    }
+
+    fn group_entity_create(
+        &self,
+        input: &GroupEntityCreateInput,
+        key: &str,
+    ) -> Result<CreatedGroupEntity, FinanceError> {
+        let body = group_entity_create_body(input).map_err(FinanceError::Invalid)?;
+        let company = input.company_id.trim().to_owned();
+        let reply = self.group_post("/group-entities", &body, key)?;
+        created_group_entity_of(&data_of(&reply.body)?, &company)
+    }
+
+    fn intercompany_create(
+        &self,
+        input: &IntercompanyCreateInput,
+        key: &str,
+    ) -> Result<CreatedIntercompany, FinanceError> {
+        let body = intercompany_create_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.group_post("/intercompany", &body, key)?;
+        created_intercompany_of(&data_of(&reply.body)?)
+    }
+
+    fn intercompany_decide(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedIntercompany, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "intercompany transaction id is required".into(),
+            ));
+        }
+        let action = intercompany_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown intercompany action".into()))?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/intercompany/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_intercompany_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn consolidation_run_prepare(
+        &self,
+        input: &ConsolidationRunPrepareInput,
+        key: &str,
+    ) -> Result<PreparedConsolidationRun, FinanceError> {
+        let body = consolidation_run_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.group_post("/consolidation-runs", &body, key)?;
+        prepared_consolidation_run_of(&data_of(&reply.body)?)
+    }
+
+    fn consolidation_run_decide(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedConsolidationRun, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("consolidation run id is required".into()));
+        }
+        let action = consolidation_run_action(action).ok_or_else(|| {
+            FinanceError::Invalid("unknown consolidation run action".into())
+        })?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/consolidation-runs/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_consolidation_run_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn consolidation_elimination_create(
+        &self,
+        run_id: &str,
+        input: &ConsolidationEliminationCreateInput,
+        key: &str,
+    ) -> Result<CreatedConsolidationElimination, FinanceError> {
+        let run_id = run_id.trim();
+        if run_id.is_empty() {
+            return Err(FinanceError::Invalid("consolidation run id is required".into()));
+        }
+        let body =
+            consolidation_elimination_create_body(input).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/consolidation-runs/{}/eliminations", escape(run_id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        created_consolidation_elimination_of(&data_of(&reply.body)?, run_id)
+    }
+
+    fn consolidation_elimination_decide(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedConsolidationElimination, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "consolidation elimination id is required".into(),
+            ));
+        }
+        let action = consolidation_elimination_action(action).ok_or_else(|| {
+            FinanceError::Invalid("unknown consolidation elimination action".into())
+        })?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/consolidation-eliminations/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_consolidation_elimination_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn group_edition_decide(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedGroupEdition, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("group edition id is required".into()));
+        }
+        let action = group_edition_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown group edition action".into()))?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/group-editions/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_group_edition_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn group_edition_export(&self, edition: &GroupEdition) -> Result<ExportedGroupEdition, FinanceError> {
+        let id = edition.id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("group edition id is required".into()));
+        }
+        if !matches!(edition.status.as_str(), "approved" | "superseded") {
+            return Err(FinanceError::Invalid(
+                "approve this group reporting edition before exporting".into(),
+            ));
+        }
+        let suffix = format!("/group-editions/{}/export", escape(id));
+        let reply = self.get(&suffix)?;
+        if reply.body.trim().is_empty() {
+            return Err(FinanceError::Unavailable(
+                "malformed group edition export".into(),
+            ));
+        }
+        Ok(ExportedGroupEdition {
+            filename: format!(
+                "group-{}-{}-{}.csv",
+                edition.start_date, edition.end_date, edition.edition
+            ),
+            content: reply.body,
+        })
+    }
+
+    fn group_reporting_enabled_load(&self) -> Result<bool, FinanceError> {
+        let reply = self.get("/company-tools")?;
+        let data = data_of(&reply.body)?;
+        Ok(group_reporting_enabled_of(&data))
+    }
+
+    fn group_edition_prepare_post(
+        &self,
+        input: &GroupEditionPrepareInput,
+        key: &str,
+    ) -> Result<PreparedGroupEdition, FinanceError> {
+        let body = group_edition_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.group_post("/group-editions", &body, key)?;
+        prepared_group_edition_of(&data_of(&reply.body)?)
+    }
+
+    fn intercompany_pair_prepare_post(
+        &self,
+        input: &IntercompanyPairPrepareInput,
+        key: &str,
+    ) -> Result<PreparedIntercompanyPair, FinanceError> {
+        let body = intercompany_pair_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.group_post("/intercompany-pairs", &body, key)?;
+        prepared_intercompany_pair_of(&data_of(&reply.body)?)
+    }
+
+    fn intercompany_pair_decide_post(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedIntercompanyPair, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "intercompany pair id is required".into(),
+            ));
+        }
+        let action = intercompany_pair_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown intercompany pair action".into()))?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/intercompany-pairs/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_intercompany_pair_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn ownership_prepare_post(
+        &self,
+        input: &OwnershipPrepareInput,
+        key: &str,
+    ) -> Result<PreparedOwnership, FinanceError> {
+        let body = ownership_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.group_post("/ownership-editions", &body, key)?;
+        prepared_ownership_of(&data_of(&reply.body)?)
+    }
+
+    fn ownership_decide_post(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedOwnership, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid("ownership edition id is required".into()));
+        }
+        let action = group_edition_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown ownership edition action".into()))?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/ownership-editions/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_ownership_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn acquisition_prepare_post(
+        &self,
+        input: &AcquisitionPrepareInput,
+        key: &str,
+    ) -> Result<PreparedAcquisition, FinanceError> {
+        let body = acquisition_prepare_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.group_post("/acquisition-editions", &body, key)?;
+        prepared_acquisition_of(&data_of(&reply.body)?)
+    }
+
+    fn acquisition_decide_post(
+        &self,
+        id: &str,
+        action: &str,
+        expected_version: i64,
+        reason: &str,
+        key: &str,
+    ) -> Result<DecidedAcquisition, FinanceError> {
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(FinanceError::Invalid(
+                "acquisition edition id is required".into(),
+            ));
+        }
+        let action = group_edition_action(action)
+            .ok_or_else(|| FinanceError::Invalid("unknown acquisition edition action".into()))?;
+        let body = group_decision_body(expected_version, reason).map_err(FinanceError::Invalid)?;
+        let suffix = format!("/acquisition-editions/{}/{action}", escape(id));
+        let reply = self.group_post(&suffix, &body, key)?;
+        decided_acquisition_of(&data_of(&reply.body)?, id, action, expected_version)
     }
 
     fn year_workspace(&self, chart_id: &str) -> Result<YearClosingWorkspace, FinanceError> {
@@ -10825,6 +13578,23 @@ impl<T: Transport> HttpFinancePort<T> {
         let suffix = format!("/calculation-runs/{}/{action}", escape(id));
         let reply = self.post(&suffix, &body, &extra)?;
         decided_calc_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn calc_create_call(
+        &self,
+        input: &CalculationCreateInput,
+        key: &str,
+    ) -> Result<CreatedCalc, FinanceError> {
+        if !valid_command_key(key) {
+            return Err(FinanceError::Invalid("idempotency key is required".into()));
+        }
+        let body = calc_create_body(input).map_err(FinanceError::Invalid)?;
+        let extra = [
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("idempotency-key".to_owned(), key.to_owned()),
+        ];
+        let reply = self.post("/calculation-runs", &body, &extra)?;
+        created_calc_of(&data_of(&reply.body)?, input)
     }
 
     fn asset_workspace_load(&self) -> Result<AssetPolicyWorkspace, FinanceError> {
@@ -11820,6 +14590,45 @@ fn bank_txn_of(row: &Value) -> Option<BankTransaction> {
     })
 }
 
+fn bank_transactions_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<(Vec<BankTransaction>, Option<String>), FinanceError> {
+    let rows = rows_of(data, "transactions", "bank transaction")?;
+    for row in rows {
+        row_company_scoped(row, company, "bank transaction")?;
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let txn = bank_txn_of(row)
+            .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction".into()))?;
+        if items.iter().any(|seen: &BankTransaction| seen.id == txn.id) {
+            return Err(FinanceError::Unavailable(
+                "malformed bank transaction".into(),
+            ));
+        }
+        items.push(txn);
+    }
+    let page = data
+        .get("transactionPage")
+        .filter(|value| !value.is_null())
+        .ok_or_else(|| FinanceError::Unavailable("malformed bank transaction page".into()))?;
+    Ok((items, cursor_of(page, "bank transaction")?))
+}
+
+fn bank_statement_of(row: &Value) -> Option<BankStatementSummary> {
+    Some(BankStatementSummary {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        statement_number: req_text(row, "statement_number").filter(|value| !value.is_empty())?,
+        statement_date: req_text(row, "statement_date").filter(|value| !value.is_empty())?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        base_currency: req_text(row, "base_currency").filter(|value| !value.is_empty())?,
+        opening_minor: req_minor(row, "opening_minor")?,
+        closing_minor: req_minor(row, "closing_minor")?,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+    })
+}
+
 fn payment_candidate_of(row: &Value) -> Result<PaymentCandidate, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed payment candidate".into());
     let text = |key: &str| -> Result<String, FinanceError> {
@@ -11973,6 +14782,73 @@ fn payment_of(row: &Value) -> Option<Payment> {
         currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
         status: req_text(row, "status").filter(|value| !value.is_empty())?,
     })
+}
+
+pub fn supplier_batch_create_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-supplier-batch-create", &[nonce]))
+}
+
+pub fn supplier_batch_create_body(input: &SupplierBatchCreateInput) -> Result<String, String> {
+    let bank = input.bank_account_id.trim();
+    if bank.is_empty() || bank.chars().count() > 200 || !valid_date(&input.planned_date) {
+        return Err("Select an active bank ledger and planned date.".to_owned());
+    }
+    if input.items.is_empty() || input.items.len() > 50 {
+        return Err("Select between one and fifty supplier invoices.".to_owned());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut items = Vec::with_capacity(input.items.len());
+    for item in &input.items {
+        let invoice_id = item.invoice_id.trim();
+        let name = item.beneficiary_name.trim();
+        let account = item.beneficiary_account.trim();
+        if invoice_id.is_empty() || !(1..=9_007_199_254_740_990).contains(&item.expected_version) {
+            return Err("Review each invoice at its current version.".to_owned());
+        }
+        if !(2..=160).contains(&name.encode_utf16().count())
+            || !(3..=160).contains(&account.encode_utf16().count())
+        {
+            return Err("Review the beneficiary name and account.".to_owned());
+        }
+        let amount = parse_minor(item.amount.trim())
+            .filter(|value| *value > 0)
+            .ok_or_else(|| "Review each amount.".to_owned())?;
+        if !seen.insert(invoice_id.to_owned()) {
+            return Err("Select each invoice once.".to_owned());
+        }
+        items.push(serde_json::json!({
+            "invoiceId": invoice_id,
+            "expectedVersion": item.expected_version,
+            "amount": minor_text(amount),
+            "beneficiaryName": name,
+            "beneficiaryAccount": account,
+        }));
+    }
+    Ok(serde_json::json!({
+        "bankAccountId": bank,
+        "plannedDate": input.planned_date,
+        "items": items,
+    })
+    .to_string())
+}
+
+fn created_supplier_batch_of(data: &Value, key: &str) -> Result<CreatedSupplierBatch, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created supplier batch".into());
+    let created = CreatedSupplierBatch {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        version: req_minor(data, "version").filter(|value| *value >= 1).ok_or_else(malformed)?,
+    };
+    if created.id != format!("supplier-batch-{key}")
+        || created.status != "draft"
+        || created.version != 1
+    {
+        return Err(malformed());
+    }
+    Ok(created)
 }
 
 fn supplier_batch_of(row: &Value) -> Option<SupplierBatch> {
@@ -12803,6 +15679,209 @@ fn instruction_of(row: &Value) -> Option<RefundInstruction> {
         status: req_text(row, "status").filter(|value| !value.is_empty())?,
         version: req_minor(row, "version").filter(|value| *value >= 1)?,
     })
+}
+
+fn pms_refund_access_of_body(body: &str) -> PmsRefundAccess {
+    let root: Value = match serde_json::from_str(body) {
+        Ok(root) => root,
+        Err(_) => return PmsRefundAccess::default(),
+    };
+    let Some(permissions) = root
+        .get("context")
+        .and_then(|context| context.get("permissions"))
+        .and_then(Value::as_array)
+    else {
+        return PmsRefundAccess::default();
+    };
+    let has = |name: &str| permissions.iter().any(|item| item.as_str() == Some(name));
+    PmsRefundAccess {
+        read: has("finance.read"),
+        approve: has("pms.approve"),
+        finance_approve: has("finance.approve"),
+    }
+}
+
+fn pms_bounded_text(row: &Value, key: &str, max: usize) -> Option<String> {
+    req_text(row, key).filter(|value| !value.is_empty() && value.chars().count() <= max)
+}
+
+fn pms_booking_refund_of(row: &Value) -> Option<PmsBookingRefund> {
+    let last_error = match row.get("lastError") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() && value.chars().count() <= 500 => {
+            Some(value.clone())
+        }
+        _ => return None,
+    };
+    Some(PmsBookingRefund {
+        id: pms_bounded_text(row, "id", 200)
+            .filter(|value| !value.chars().any(|ch| ch.is_control() || "/?#\\".contains(ch)))?,
+        payment_id: pms_bounded_text(row, "paymentId", 200)?,
+        property_id: pms_bounded_text(row, "propertyId", 200)?,
+        amount_minor: req_minor(row, "amountMinor")
+            .filter(|value| (0..=99_999_999_999).contains(value))?,
+        status: pms_bounded_text(row, "status", 100)?,
+        refund_state: pms_bounded_text(row, "refundState", 100)?,
+        last_error,
+        reason: pms_bounded_text(row, "reason", 500)?,
+        created_at: req_minor(row, "createdAt").filter(|value| *value >= 0)?,
+        needs_receipt_recovery: row.get("needsReceiptRecovery")?.as_bool()?,
+    })
+}
+
+pub fn pms_counter_refund_of(row: &Value) -> Option<PmsCounterRefund> {
+    let refund_amount_minor = match row.get("refund_amount_minor") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => {
+            let amount = value.as_i64()?;
+            if !(0..=99_999_999_999).contains(&amount) {
+                return None;
+            }
+            Some(amount)
+        }
+        _ => return None,
+    };
+    let bounded_opt = |key: &str, max: usize, empty_is_none: bool| -> Option<Option<String>> {
+        match row.get(key) {
+            None | Some(Value::Null) => Some(None),
+            Some(Value::String(value)) if value.is_empty() => {
+                empty_is_none.then_some(None)
+            }
+            Some(Value::String(value)) if value.chars().count() <= max => {
+                Some(Some(value.clone()))
+            }
+            _ => None,
+        }
+    };
+    Some(PmsCounterRefund {
+        id: pms_bounded_text(row, "id", 200)
+            .filter(|value| !value.chars().any(|ch| ch.is_control() || "/?#\\".contains(ch)))?,
+        property_id: pms_bounded_text(row, "property_id", 200)?,
+        guest_account_id: pms_bounded_text(row, "guest_account_id", 200)?,
+        amount_minor: req_minor(row, "amount_minor")
+            .filter(|value| (0..=99_999_999_999).contains(value))?,
+        refund_amount_minor,
+        refund_state: pms_bounded_text(row, "refund_state", 100)?,
+        last_error: bounded_opt("last_error", 500, false)?,
+        refund_reason: bounded_opt("refund_reason", 500, true)?,
+        payer_email: bounded_opt("payer_email", 254, true)?,
+    })
+}
+
+fn pms_refund_id(value: &str) -> Result<String, FinanceError> {
+    let id = value.trim();
+    if id.is_empty()
+        || id.chars().count() > 200
+        || id.chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || "/?#\\".contains(ch))
+    {
+        return Err(FinanceError::Invalid("refund id is required".into()));
+    }
+    Ok(id.to_owned())
+}
+
+fn pms_recovery_reason(value: &str) -> Result<String, FinanceError> {
+    let reason = value.trim();
+    if !(3..=500).contains(&reason.chars().count()) {
+        return Err(FinanceError::Invalid(
+            "enter a recovery reason of at least 3 characters".into(),
+        ));
+    }
+    Ok(reason.to_owned())
+}
+
+pub fn pms_booking_finance_body() -> String {
+    serde_json::json!({ "action": "finance" }).to_string()
+}
+
+pub fn pms_counter_finance_body() -> String {
+    serde_json::json!({ "action": "finance" }).to_string()
+}
+
+pub fn pms_booking_command_body(
+    action: &str,
+    id: &str,
+    reason: Option<&str>,
+) -> Result<String, FinanceError> {
+    let id = pms_refund_id(id)?;
+    let mut body = serde_json::json!({ "action": action, "id": id });
+    if let Some(reason) = reason {
+        body["reason"] = Value::String(pms_recovery_reason(reason)?);
+    }
+    Ok(body.to_string())
+}
+
+pub fn pms_counter_command_body(
+    action: &str,
+    id: &str,
+    reason: Option<&str>,
+    payer_email: Option<&str>,
+) -> Result<String, FinanceError> {
+    let id = pms_refund_id(id)?;
+    let mut body = serde_json::json!({ "action": action, "id": id });
+    if action == "recover" {
+        body["reason"] = Value::String(pms_recovery_reason(reason.unwrap_or_default())?);
+        if let Some(email) = payer_email.map(str::trim).filter(|value| !value.is_empty()) {
+            if email.chars().count() > 254
+                || email
+                    .chars()
+                    .any(|ch| ch.is_whitespace() || ch.is_control())
+            {
+                return Err(FinanceError::Invalid("payer email is invalid".into()));
+            }
+            body["payerEmail"] = Value::String(email.to_owned());
+        }
+    }
+    Ok(body.to_string())
+}
+
+pub fn pms_booking_refund_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-pms-booking-refund", &[nonce]))
+}
+
+pub fn pms_counter_refund_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-pms-counter-refund", &[nonce]))
+}
+
+fn pms_booking_outcome_of(
+    data: &Value,
+    id: &str,
+    states: &[&str],
+) -> Result<PmsBookingRefundOutcome, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed PMS booking refund outcome".into());
+    let outcome = PmsBookingRefundOutcome {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    if outcome.id != id || !states.contains(&outcome.state.as_str()) {
+        return Err(malformed());
+    }
+    Ok(outcome)
+}
+
+fn pms_counter_outcome_of(
+    data: &Value,
+    id: &str,
+    states: &[&str],
+) -> Result<PmsCounterRefundOutcome, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed PMS counter refund outcome".into());
+    let outcome = PmsCounterRefundOutcome {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        state: req_text(data, "state")
+            .filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+    };
+    if outcome.id != id || !states.contains(&outcome.state.as_str()) {
+        return Err(malformed());
+    }
+    Ok(outcome)
 }
 
 fn refund_detail_of(data: &Value, id: &str) -> Result<RefundDetail, FinanceError> {
@@ -16407,7 +19486,133 @@ fn expense_setup_workspace_of(
         return Err(malformed());
     }
     let unavailable_reason = opt_text(view, "unavailableReason").ok_or_else(malformed)?;
-    let mapping_present = data.get("mapping").is_some_and(|value| !value.is_null());
+    let context_key = opt_text(view, "contextKey").ok_or_else(malformed)?;
+    let can_create_chart = view
+        .get("canCreateChart")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let can_create_account = view
+        .get("canCreateAccount")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let can_create_period = view
+        .get("canCreatePeriod")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let can_confirm_rate = view
+        .get("canConfirmRate")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    if available {
+        if !context_key.as_deref().is_some_and(expense_setup_context_key_ok) {
+            return Err(malformed());
+        }
+    } else if context_key.is_some()
+        || can_create_chart
+        || can_create_account
+        || can_create_period
+        || can_confirm_rate
+    {
+        return Err(malformed());
+    }
+    let mapping_view = data.get("mapping").filter(|value| !value.is_null());
+    let mapping_present = mapping_view.is_some();
+    let (
+        mapping_available,
+        mapping_configured,
+        mapping_context_key,
+        can_configure,
+        mapping_version,
+        mapping_charts,
+        mapping_accounts,
+        mapping_configuration,
+        expected_sales_defaults,
+        approved_sales_defaults,
+    ) = match mapping_view {
+        None => (false, None, None, false, None, Vec::new(), Vec::new(), None, None, None),
+        Some(mapping) => {
+            if !mapping.is_object() {
+                return Err(malformed());
+            }
+            let claimed_mapping = req_text(mapping, "companyId")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?;
+            if claimed_mapping != claimed {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+            let m_available = mapping
+                .get("available")
+                .and_then(Value::as_bool)
+                .ok_or_else(malformed)?;
+            let m_can_configure = mapping
+                .get("canConfigure")
+                .and_then(Value::as_bool)
+                .ok_or_else(malformed)?;
+            let m_unavailable =
+                opt_text(mapping, "unavailableReason").ok_or_else(malformed)?;
+            let m_context = opt_text(mapping, "contextKey").ok_or_else(malformed)?;
+            let m_configured = match mapping.get("configured") {
+                None | Some(Value::Null) => None,
+                Some(Value::Bool(value)) => Some(*value),
+                Some(_) => return Err(malformed()),
+            };
+            let m_version = match mapping.get("version") {
+                None | Some(Value::Null) => None,
+                Some(value) => Some(value.as_i64().ok_or_else(malformed)?),
+            };
+            let m_charts =
+                expense_setup_rows(mapping, "charts", expense_setup_chart_of).ok_or_else(malformed)?;
+            let m_accounts = expense_setup_rows(mapping, "accounts", expense_setup_account_of)
+                .ok_or_else(malformed)?;
+            let m_configuration = match mapping.get("configuration") {
+                None | Some(Value::Null) => None,
+                Some(row) => Some(expense_setup_configuration_of(row).ok_or_else(malformed)?),
+            };
+            let m_expected = match mapping.get("expectedSalesDefaults") {
+                None | Some(Value::Null) => None,
+                Some(row) => Some(expense_setup_sales_defaults_of(row).ok_or_else(malformed)?),
+            };
+            let m_approved = match mapping.get("approvedSalesDefaults") {
+                None | Some(Value::Null) => None,
+                Some(row) => Some(expense_setup_approved_of(row).ok_or_else(malformed)?),
+            };
+            if !m_available {
+                if m_configured.is_some()
+                    || m_version.is_some()
+                    || m_context.is_some()
+                    || m_configuration.is_some()
+                    || m_can_configure
+                    || !m_charts.is_empty()
+                    || !m_accounts.is_empty()
+                    || m_expected.is_some()
+                    || m_approved.is_some()
+                {
+                    return Err(malformed());
+                }
+            } else {
+                if !m_context.as_deref().is_some_and(expense_setup_context_key_ok)
+                    || m_configured.is_none()
+                    || m_version != Some(if m_configured == Some(true) { 1 } else { 0 })
+                    || (m_configured == Some(true)) != m_configuration.is_some()
+                    || (m_can_configure && (m_configured == Some(true) || m_unavailable.is_some()))
+                {
+                    return Err(malformed());
+                }
+            }
+            (
+                m_available,
+                m_configured,
+                m_context,
+                m_can_configure,
+                m_version,
+                m_charts,
+                m_accounts,
+                m_configuration,
+                m_expected,
+                m_approved,
+            )
+        }
+    };
     Ok(ExpenseSetupWorkspace {
         available,
         configured,
@@ -16420,6 +19625,589 @@ fn expense_setup_workspace_of(
         unavailable_reason,
         mapping_present,
         access,
+        context_key,
+        can_create_chart,
+        can_create_account,
+        can_create_period,
+        can_confirm_rate,
+        mapping_available,
+        mapping_configured,
+        mapping_context_key,
+        can_configure,
+        mapping_version,
+        mapping_charts,
+        mapping_accounts,
+        mapping_configuration,
+        expected_sales_defaults,
+        approved_sales_defaults,
+    })
+}
+
+fn expense_setup_context_key_ok(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+fn expense_setup_configuration_of(row: &Value) -> Option<ExpenseSetupConfiguration> {
+    let text = |key: &str| req_text(row, key).filter(|value| !value.is_empty());
+    Some(ExpenseSetupConfiguration {
+        chart_id: text("chartId")?,
+        currency: text("currency")?,
+        receivable_account_id: text("receivableAccountId")?,
+        payable_account_id: text("payableAccountId")?,
+        revenue_account_id: text("revenueAccountId")?,
+        inventory_account_id: text("inventoryAccountId")?,
+        clearing_account_id: text("clearingAccountId")?,
+        cogs_account_id: text("cogsAccountId")?,
+        input_tax_account_id: text("inputTaxAccountId")?,
+        output_tax_account_id: text("outputTaxAccountId")?,
+        cash_account_id: text("cashAccountId")?,
+    })
+}
+
+fn expense_setup_sales_defaults_of(row: &Value) -> Option<ExpenseSetupSalesDefaults> {
+    Some(ExpenseSetupSalesDefaults {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        version: row.get("version")?.as_i64().filter(|value| *value >= 1)?,
+    })
+}
+
+fn expense_setup_approved_of(row: &Value) -> Option<ExpenseSetupApprovedDefaults> {
+    let tax_account_id = match row.get("taxAccountId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(_) => return None,
+    };
+    Some(ExpenseSetupApprovedDefaults {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        version: row.get("version")?.as_i64().filter(|value| *value >= 1)?,
+        chart_id: req_text(row, "chartId").filter(|value| !value.is_empty())?,
+        currency: req_text(row, "currency").filter(|value| !value.is_empty())?,
+        receivable_account_id: req_text(row, "receivableAccountId")
+            .filter(|value| !value.is_empty())?,
+        revenue_account_id: req_text(row, "revenueAccountId")
+            .filter(|value| !value.is_empty())?,
+        tax_account_id,
+    })
+}
+
+fn expense_setup_utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+fn expense_setup_context_required(context_key: &str) -> Result<(), String> {
+    if expense_setup_context_key_ok(context_key) {
+        Ok(())
+    } else {
+        Err("Review current Expense setup before starting a new request.".into())
+    }
+}
+
+fn expense_setup_currency_code(value: &str) -> Option<String> {
+    let code = value.trim().to_uppercase();
+    (code.len() == 3).then_some(code)
+}
+
+fn expense_setup_rate_text_ok(value: &str) -> bool {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (value, None),
+    };
+    (1..=20).contains(&whole.len())
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.is_none_or(|fraction| {
+            (1..=18).contains(&fraction.len())
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        && value.bytes().any(|byte| (b'1'..=b'9').contains(&byte))
+}
+
+fn expense_setup_rate_equal(left: &str, right: &str) -> bool {
+    fn normal(value: &str) -> Option<String> {
+        if !expense_setup_rate_text_ok_loose(value) {
+            return None;
+        }
+        let (whole, fraction) = match value.split_once('.') {
+            Some((whole, fraction)) => (whole, fraction),
+            None => (value, ""),
+        };
+        let whole = whole.trim_start_matches('0');
+        let whole = if whole.is_empty() { "0" } else { whole };
+        Some(format!("{}.{}", whole, fraction.trim_end_matches('0')))
+    }
+    fn expense_setup_rate_text_ok_loose(value: &str) -> bool {
+        let (whole, fraction) = match value.split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (value, None),
+        };
+        (1..=20).contains(&whole.len())
+            && whole.bytes().all(|byte| byte.is_ascii_digit())
+            && fraction.is_none_or(|fraction| {
+                (1..=18).contains(&fraction.len())
+                    && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    }
+    normal(left).is_some() && normal(left) == normal(right)
+}
+
+pub fn validate_expense_setup_chart(
+    input: &ExpenseSetupChartInput,
+    context_key: &str,
+) -> Result<(), String> {
+    expense_setup_context_required(context_key)?;
+    let name = input.name.trim();
+    if !(1..=160).contains(&expense_setup_utf16_len(name)) {
+        return Err("Enter the chart name (at most 160 characters).".into());
+    }
+    if expense_setup_currency_code(&input.base_currency).is_none() {
+        return Err("Enter the actual functional currency.".into());
+    }
+    if expense_setup_utf16_len(input.accounting_basis.trim()) > 40 {
+        return Err("The accounting basis is too long.".into());
+    }
+    Ok(())
+}
+
+fn expense_setup_chart_value(
+    input: &ExpenseSetupChartInput,
+    context_key: &str,
+) -> Result<Value, String> {
+    validate_expense_setup_chart(input, context_key)?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": {
+            "name": input.name.trim(),
+            "baseCurrency": expense_setup_currency_code(&input.base_currency).expect("valid"),
+            "accountingBasis": input.accounting_basis.trim(),
+        },
+    }))
+}
+
+pub fn expense_setup_chart_body(
+    input: &ExpenseSetupChartInput,
+    context_key: &str,
+) -> Result<String, String> {
+    Ok(expense_setup_chart_value(input, context_key)?.to_string())
+}
+
+pub fn validate_expense_setup_account(
+    input: &ExpenseSetupAccountInput,
+    context_key: &str,
+) -> Result<(), String> {
+    expense_setup_context_required(context_key)?;
+    if input.chart_id.trim().is_empty() {
+        return Err("Choose the actual chart.".into());
+    }
+    if !(1..=40).contains(&expense_setup_utf16_len(input.code.trim())) {
+        return Err("Enter the account code (at most 40 characters).".into());
+    }
+    if !(1..=160).contains(&expense_setup_utf16_len(input.name.trim())) {
+        return Err("Enter the account name (at most 160 characters).".into());
+    }
+    if !["asset", "liability", "revenue", "expense"].contains(&input.category.as_str()) {
+        return Err("Choose the actual account purpose.".into());
+    }
+    if let Some(parent) = &input.parent_id {
+        if parent.trim().is_empty() || expense_setup_utf16_len(parent.trim()) > 128 {
+            return Err("Choose a same-chart parent account or no parent.".into());
+        }
+    }
+    if expense_setup_currency_code(&input.currency).is_none() {
+        return Err("Use an actual permitted document or functional currency.".into());
+    }
+    let permitted = input.control_kind == "none"
+        || (input.control_kind == "payable" && input.category == "liability")
+        || (["receivable", "bank"].contains(&input.control_kind.as_str())
+            && input.category == "asset");
+    if !permitted || (input.control_kind == "none" && input.is_control) {
+        return Err("Choose the actual chart, account purpose and same-chart parent.".into());
+    }
+    Ok(())
+}
+
+fn expense_setup_account_value(
+    input: &ExpenseSetupAccountInput,
+    context_key: &str,
+) -> Result<Value, String> {
+    validate_expense_setup_account(input, context_key)?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": {
+            "chartId": input.chart_id.trim(),
+            "code": input.code.trim(),
+            "name": input.name.trim(),
+            "category": input.category,
+            "parentId": input.parent_id.as_ref().map(|value| value.trim().to_owned()),
+            "currency": expense_setup_currency_code(&input.currency).expect("valid"),
+            "isControl": input.is_control,
+            "controlKind": input.control_kind,
+        },
+    }))
+}
+
+pub fn expense_setup_account_body(
+    input: &ExpenseSetupAccountInput,
+    context_key: &str,
+) -> Result<String, String> {
+    Ok(expense_setup_account_value(input, context_key)?.to_string())
+}
+
+pub fn validate_expense_setup_period(
+    input: &ExpenseSetupPeriodInput,
+    context_key: &str,
+) -> Result<(), String> {
+    expense_setup_context_required(context_key)?;
+    if !(1..=100).contains(&expense_setup_utf16_len(input.name.trim())) {
+        return Err("Enter the period name (at most 100 characters).".into());
+    }
+    let start = input.start_date.trim();
+    let end = input.end_date.trim();
+    if !valid_date(start) || !valid_date(end) || start > end {
+        return Err("Enter a valid period start and end date.".into());
+    }
+    Ok(())
+}
+
+fn expense_setup_period_value(
+    input: &ExpenseSetupPeriodInput,
+    context_key: &str,
+) -> Result<Value, String> {
+    validate_expense_setup_period(input, context_key)?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": {
+            "name": input.name.trim(),
+            "startDate": input.start_date.trim(),
+            "endDate": input.end_date.trim(),
+        },
+    }))
+}
+
+pub fn expense_setup_period_body(
+    input: &ExpenseSetupPeriodInput,
+    context_key: &str,
+) -> Result<String, String> {
+    Ok(expense_setup_period_value(input, context_key)?.to_string())
+}
+
+pub fn validate_expense_setup_rate(
+    input: &ExpenseSetupRateInput,
+    context_key: &str,
+) -> Result<(), String> {
+    expense_setup_context_required(context_key)?;
+    let currency = input.currency.trim().to_uppercase();
+    if currency.len() != 3 || currency == "USD" {
+        return Err("Choose a current non-USD currency and an explicit positive confirmed rate.".into());
+    }
+    if !valid_date(input.effective_date.trim()) {
+        return Err("Choose the rate effective date.".into());
+    }
+    if !expense_setup_rate_text_ok(input.currency_per_usd.trim()) {
+        return Err("Choose a current non-USD currency and an explicit positive confirmed rate.".into());
+    }
+    if expense_setup_utf16_len(input.note.trim()) > 500 {
+        return Err("The confirmation note is too long.".into());
+    }
+    Ok(())
+}
+
+fn expense_setup_rate_value(
+    input: &ExpenseSetupRateInput,
+    context_key: &str,
+) -> Result<Value, String> {
+    validate_expense_setup_rate(input, context_key)?;
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "input": {
+            "currency": input.currency.trim().to_uppercase(),
+            "effectiveDate": input.effective_date.trim(),
+            "currencyPerUsd": input.currency_per_usd.trim(),
+            "note": input.note.trim(),
+        },
+    }))
+}
+
+pub fn expense_setup_rate_body(
+    input: &ExpenseSetupRateInput,
+    context_key: &str,
+) -> Result<String, String> {
+    Ok(expense_setup_rate_value(input, context_key)?.to_string())
+}
+
+pub fn validate_expense_setup_mapping(
+    input: &ExpenseSetupMappingInput,
+    context_key: &str,
+) -> Result<(), String> {
+    expense_setup_context_required(context_key)?;
+    let currency = input.currency.trim().to_uppercase();
+    if !(currency.len() == 3 && currency.bytes().all(|byte| byte.is_ascii_uppercase())) {
+        return Err("Choose the actual Company chart and document currency.".into());
+    }
+    let ids = [
+        &input.chart_id,
+        &input.receivable_account_id,
+        &input.payable_account_id,
+        &input.revenue_account_id,
+        &input.inventory_account_id,
+        &input.clearing_account_id,
+        &input.cogs_account_id,
+        &input.input_tax_account_id,
+        &input.output_tax_account_id,
+        &input.cash_account_id,
+    ];
+    if ids.iter().any(|value| {
+        let trimmed = value.trim();
+        trimmed.is_empty() || expense_setup_utf16_len(trimmed) > 180
+    }) {
+        return Err("Choose every original posting role from eligible Company accounts.".into());
+    }
+    if !(3..=1000).contains(&expense_setup_utf16_len(input.reason.trim())) {
+        return Err("Give a mapping reason of at least 3 characters (at most 1,000).".into());
+    }
+    if let Some(defaults) = &input.expected_sales_defaults {
+        let id = defaults.id.trim();
+        if id.is_empty() || expense_setup_utf16_len(id) > 180 || defaults.version < 1 {
+            return Err("Review current Expense setup before starting a new request.".into());
+        }
+    }
+    Ok(())
+}
+
+fn expense_setup_mapping_value(
+    input: &ExpenseSetupMappingInput,
+    context_key: &str,
+) -> Result<Value, String> {
+    validate_expense_setup_mapping(input, context_key)?;
+    let expected_sales_defaults = match &input.expected_sales_defaults {
+        Some(defaults) => serde_json::json!({
+            "id": defaults.id.trim(),
+            "version": defaults.version,
+        }),
+        None => Value::Null,
+    };
+    Ok(serde_json::json!({
+        "expectedVersion": 0,
+        "contextKey": context_key,
+        "chartId": input.chart_id.trim(),
+        "currency": input.currency.trim().to_uppercase(),
+        "reason": input.reason.trim(),
+        "receivableAccountId": input.receivable_account_id.trim(),
+        "payableAccountId": input.payable_account_id.trim(),
+        "revenueAccountId": input.revenue_account_id.trim(),
+        "inventoryAccountId": input.inventory_account_id.trim(),
+        "clearingAccountId": input.clearing_account_id.trim(),
+        "cogsAccountId": input.cogs_account_id.trim(),
+        "inputTaxAccountId": input.input_tax_account_id.trim(),
+        "outputTaxAccountId": input.output_tax_account_id.trim(),
+        "cashAccountId": input.cash_account_id.trim(),
+        "expectedSalesDefaults": expected_sales_defaults,
+    }))
+}
+
+pub fn expense_setup_mapping_body(
+    input: &ExpenseSetupMappingInput,
+    context_key: &str,
+) -> Result<String, String> {
+    Ok(expense_setup_mapping_value(input, context_key)?.to_string())
+}
+
+fn expense_setup_nonce_key(prefix: &str, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key(prefix, &[nonce]))
+}
+
+pub fn expense_setup_chart_key(nonce: &str) -> Option<String> {
+    expense_setup_nonce_key("finance-expense-setup-chart", nonce)
+}
+
+pub fn expense_setup_account_key(nonce: &str) -> Option<String> {
+    expense_setup_nonce_key("finance-expense-setup-account", nonce)
+}
+
+pub fn expense_setup_period_key(nonce: &str) -> Option<String> {
+    expense_setup_nonce_key("finance-expense-setup-period", nonce)
+}
+
+pub fn expense_setup_rate_key(nonce: &str) -> Option<String> {
+    expense_setup_nonce_key("finance-expense-setup-rate", nonce)
+}
+
+pub fn expense_setup_mapping_key(nonce: &str) -> Option<String> {
+    expense_setup_nonce_key("finance-expense-setup-mapping", nonce)
+}
+
+fn expense_setup_malformed() -> FinanceError {
+    FinanceError::Unavailable("malformed expense setup receipt".into())
+}
+
+fn expense_setup_chart_receipt_of(
+    data: &Value,
+    company: &str,
+    input: &ExpenseSetupChartInput,
+) -> Result<WrittenExpenseSetup, FinanceError> {
+    let id = req_text(data, "id").filter(|value| value.starts_with("chart-")).ok_or_else(expense_setup_malformed)?;
+    if req_text(data, "companyId").as_deref() != Some(company)
+        || data.get("version").and_then(Value::as_i64) != Some(1)
+        || req_text(data, "name").as_deref() != Some(input.name.trim())
+        || req_text(data, "baseCurrency").as_deref()
+            != expense_setup_currency_code(&input.base_currency).as_deref()
+        || req_text(data, "accountingBasis").as_deref() != Some(input.accounting_basis.trim())
+    {
+        return Err(expense_setup_malformed());
+    }
+    Ok(WrittenExpenseSetup { id, version: Some(1) })
+}
+
+fn expense_setup_account_receipt_of(
+    data: &Value,
+    company: &str,
+    input: &ExpenseSetupAccountInput,
+) -> Result<WrittenExpenseSetup, FinanceError> {
+    let id = req_text(data, "id").filter(|value| value.starts_with("acct-")).ok_or_else(expense_setup_malformed)?;
+    let parent = match data.get("parentId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(_) => return Err(expense_setup_malformed()),
+    };
+    let wanted_parent = input
+        .parent_id
+        .as_ref()
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    if req_text(data, "companyId").as_deref() != Some(company)
+        || data.get("version").and_then(Value::as_i64) != Some(1)
+        || req_text(data, "chartId").as_deref() != Some(input.chart_id.trim())
+        || req_text(data, "code").as_deref() != Some(input.code.trim())
+        || req_text(data, "name").as_deref() != Some(input.name.trim())
+        || req_text(data, "category").as_deref() != Some(input.category.as_str())
+        || req_text(data, "currency").as_deref()
+            != expense_setup_currency_code(&input.currency).as_deref()
+        || req_text(data, "controlKind").as_deref() != Some(input.control_kind.as_str())
+        || data.get("isControl").and_then(Value::as_bool) != Some(input.is_control)
+        || parent != wanted_parent
+    {
+        return Err(expense_setup_malformed());
+    }
+    Ok(WrittenExpenseSetup { id, version: Some(1) })
+}
+
+fn expense_setup_period_receipt_of(
+    data: &Value,
+    company: &str,
+    input: &ExpenseSetupPeriodInput,
+) -> Result<WrittenExpenseSetup, FinanceError> {
+    let id = req_text(data, "id").filter(|value| value.starts_with("period-")).ok_or_else(expense_setup_malformed)?;
+    if req_text(data, "companyId").as_deref() != Some(company)
+        || data.get("version").and_then(Value::as_i64) != Some(0)
+        || req_text(data, "state").as_deref() != Some("open")
+        || req_text(data, "name").as_deref() != Some(input.name.trim())
+        || req_text(data, "startDate").as_deref() != Some(input.start_date.trim())
+        || req_text(data, "endDate").as_deref() != Some(input.end_date.trim())
+    {
+        return Err(expense_setup_malformed());
+    }
+    Ok(WrittenExpenseSetup { id, version: Some(0) })
+}
+
+fn expense_setup_rate_receipt_of(
+    data: &Value,
+    input: &ExpenseSetupRateInput,
+) -> Result<WrittenExpenseSetup, FinanceError> {
+    let id = req_text(data, "id").filter(|value| value.starts_with("fx-")).ok_or_else(expense_setup_malformed)?;
+    let currency = input.currency.trim().to_uppercase();
+    if data.as_object().is_none_or(|row| row.contains_key("version"))
+        || req_text(data, "currency").as_deref() != Some(currency.as_str())
+        || req_text(data, "effectiveDate").as_deref() != Some(input.effective_date.trim())
+        || !req_text(data, "currencyPerUsd")
+            .is_some_and(|value| expense_setup_rate_equal(&value, input.currency_per_usd.trim()))
+        || data.get("confirmedAt").and_then(Value::as_i64).is_none()
+    {
+        return Err(expense_setup_malformed());
+    }
+    Ok(WrittenExpenseSetup { id, version: None })
+}
+
+fn expense_setup_confirmation_of(
+    data: &Value,
+    singular: &str,
+    key: &str,
+    company: &str,
+    id: &str,
+) -> Result<ConfirmedExpenseSetup, FinanceError> {
+    let row = data.as_object().ok_or_else(expense_setup_malformed)?;
+    if row.len() != 6
+        || req_text(data, "kind").as_deref() != Some(singular)
+        || req_text(data, "commandId").as_deref() != Some(key)
+        || req_text(data, "companyId").as_deref() != Some(company)
+        || req_text(data, "id").as_deref() != Some(id)
+    {
+        return Err(expense_setup_malformed());
+    }
+    let status = req_text(data, "status").ok_or_else(expense_setup_malformed)?;
+    let version = match singular {
+        "rate" => {
+            if !matches!(data.get("version"), Some(Value::Null)) {
+                return Err(expense_setup_malformed());
+            }
+            None
+        }
+        "period" => {
+            let value = data
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|value| *value >= 0)
+                .ok_or_else(expense_setup_malformed)?;
+            Some(value)
+        }
+        _ => {
+            let value = data
+                .get("version")
+                .and_then(Value::as_i64)
+                .filter(|value| *value > 0)
+                .ok_or_else(expense_setup_malformed)?;
+            Some(value)
+        }
+    };
+    let allowed: &[&str] = match singular {
+        "chart" => &["draft", "active", "archived"],
+        "account" => &["active", "inactive"],
+        "period" => &["open", "closing", "closed"],
+        _ => &["confirmed"],
+    };
+    if !allowed.contains(&status.as_str()) {
+        return Err(expense_setup_malformed());
+    }
+    Ok(ConfirmedExpenseSetup {
+        kind: singular.to_owned(),
+        id: id.to_owned(),
+        status,
+        version,
+    })
+}
+
+fn expense_setup_mapping_result_of(
+    data: &Value,
+    company: &str,
+) -> Result<ConfiguredExpenseSetup, FinanceError> {
+    let id = req_text(data, "id").ok_or_else(expense_setup_malformed)?;
+    if id != company
+        || req_text(data, "status").as_deref() != Some("configured")
+        || data.get("version").and_then(Value::as_i64) != Some(1)
+    {
+        return Err(expense_setup_malformed());
+    }
+    Ok(ConfiguredExpenseSetup {
+        id,
+        status: "configured".to_owned(),
+        version: 1,
     })
 }
 
@@ -17805,6 +21593,28 @@ fn imported_bank_csv_of(data: &Value) -> Result<ImportedBankCsv, FinanceError> {
     Ok(imported)
 }
 
+fn imported_bank_statement_of(
+    data: &Value,
+    key: &str,
+    expected_rows: i64,
+) -> Result<ImportedBankStatement, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed imported bank statement".into());
+    let imported = ImportedBankStatement {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        imported: req_minor(data, "imported").ok_or_else(malformed)?,
+    };
+    if imported.status != "imported"
+        || imported.id != format!("statement-{key}")
+        || imported.imported != expected_rows
+    {
+        return Err(malformed());
+    }
+    Ok(imported)
+}
+
 fn proposed_bank_match_group_of(data: &Value) -> Result<ProposedBankMatchGroup, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed proposed bank match group".into());
     let proposed = ProposedBankMatchGroup {
@@ -17933,6 +21743,79 @@ pub fn bank_csv_import_body(input: &BankCsvImportInput) -> Result<String, String
     .to_string())
 }
 
+pub fn validate_bank_statement_import(input: &BankStatementImportInput) -> Result<(), String> {
+    if input.bank_account.trim().is_empty() || utf16_len(input.bank_account.trim()) > 200 {
+        return Err("Choose a bank ledger account.".into());
+    }
+    if !(1..=100).contains(&utf16_len(input.statement_number.trim())) {
+        return Err("Give the statement a number of at most 100 characters.".into());
+    }
+    if !valid_date(input.statement_date.trim()) {
+        return Err("Choose a valid statement date.".into());
+    }
+    if !signed_money_ok(&input.opening) || !signed_money_ok(&input.closing) {
+        return Err("Opening and closing balances must be amounts.".into());
+    }
+    if !(1..=500).contains(&input.rows.len()) {
+        return Err("Import at least one and at most 500 statement rows.".into());
+    }
+    for row in &input.rows {
+        if row.external_id.trim().is_empty() || utf16_len(row.external_id.trim()) > 300 {
+            return Err("Each row needs a bank reference of at most 300 characters.".into());
+        }
+        if !valid_date(row.transaction_date.trim()) {
+            return Err("Each row needs a valid transaction date.".into());
+        }
+        if !signed_money_ok(&row.amount) {
+            return Err("Each row amount must be a signed amount.".into());
+        }
+        if row.currency.trim().len() != 3 {
+            return Err("Each row needs the account currency.".into());
+        }
+        if let Some(description) = row.description.as_deref() {
+            if utf16_len(description) > 2000 {
+                return Err("Each row description is too long.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn bank_statement_import_body(input: &BankStatementImportInput) -> Result<String, String> {
+    validate_bank_statement_import(input)?;
+    let rows: Vec<Value> = input
+        .rows
+        .iter()
+        .map(|row| {
+            let mut value = serde_json::json!({
+                "externalId": row.external_id.trim(),
+                "transactionDate": row.transaction_date.trim(),
+                "amount": row.amount.trim(),
+                "currency": row.currency.trim(),
+            });
+            if let Some(description) = row
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            {
+                value["description"] = Value::String(description.to_owned());
+            }
+            value
+        })
+        .collect();
+    Ok(serde_json::json!({
+        "bankAccount": input.bank_account.trim(),
+        "statementNumber": input.statement_number.trim(),
+        "statementDate": input.statement_date.trim(),
+        "opening": input.opening.trim(),
+        "closing": input.closing.trim(),
+        "sourceHash": "server-computed",
+        "rows": rows,
+    })
+    .to_string())
+}
+
 fn bank_match_ids_ok(ids: &[String]) -> bool {
     (1..=100).contains(&ids.len())
         && ids.iter().all(|id| !id.trim().is_empty())
@@ -17993,6 +21876,10 @@ pub fn bank_csv_mapping_key(nonce: &str) -> Option<String> {
 
 pub fn bank_csv_import_key(nonce: &str) -> Option<String> {
     fixed_nonce_key("finance-bank-csv-import", nonce)
+}
+
+pub fn bank_statement_import_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-bank-import", nonce)
 }
 
 pub fn bank_match_propose_key(nonce: &str) -> Option<String> {
@@ -18070,6 +21957,17 @@ fn business_bill_of(row: &Value) -> Option<BusinessBill> {
             _ => return None,
         },
     };
+    let recognition_items = match result.get("items") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(rows)) => {
+            let mut items = Vec::with_capacity(rows.len());
+            for item in rows {
+                items.push(business_recognition_item_of(item)?);
+            }
+            items
+        }
+        Some(_) => return None,
+    };
     Some(BusinessBill {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
         contract_id: req_text(row, "contract_id")?,
@@ -18107,6 +22005,19 @@ fn business_bill_of(row: &Value) -> Option<BusinessBill> {
         prior_due_date: req_text(&input, "dueDate").filter(|value| valid_date(value))?,
         prior_usage_units,
         prior_usage_evidence: opt_str(&input, "usageEvidence")?,
+        recognition_items,
+    })
+}
+
+fn business_recognition_item_of(row: &Value) -> Option<BusinessRecognitionItem> {
+    Some(BusinessRecognitionItem {
+        key: req_text(row, "key").filter(|value| !value.is_empty())?,
+        obligation_key: req_text(row, "obligationKey")?,
+        name: req_text(row, "name")?,
+        date: req_text(row, "date").filter(|value| valid_date(value))?,
+        account_id: req_text(row, "accountId")?,
+        amount: req_text(row, "amount")
+            .filter(|value| instrument_money_minor(value).is_some())?,
     })
 }
 
@@ -18129,6 +22040,8 @@ fn business_recognition_of(row: &Value) -> Option<BusinessRecognition> {
         prepared_by: req_text(row, "prepared_by")?,
         reviewed_by: opt_str(row, "reviewed_by").filter(|value| !value.is_empty()),
         reason: req_text(row, "reason")?,
+        journal_id: opt_str(row, "journal_id").filter(|value| !value.is_empty()),
+        reversal_journal_id: opt_str(row, "reversal_journal_id").filter(|value| !value.is_empty()),
     })
 }
 
@@ -18786,6 +22699,109 @@ fn sales_invoice_list_of(
             .and_then(Value::as_bool)
             .ok_or_else(malformed)?,
         permission_required: opt_str(data, "permissionRequired").filter(|value| !value.is_empty()),
+        access,
+    })
+}
+
+fn sales_document_row_of(row: &Value) -> Option<SalesDocumentRow> {
+    let total_minor = match req_minor(row, "total_minor") {
+        Some(value) => value,
+        None => req_minor(row, "subtotal_minor")?.checked_add(req_minor(row, "tax_minor")?)?,
+    };
+    if !(0..=MAX_MINOR).contains(&total_minor) {
+        return None;
+    }
+    let outstanding_minor = match row.get("outstanding_minor") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_i64()
+                .filter(|number| *number >= 0 && *number <= MAX_MINOR)?,
+        ),
+    };
+    let receipt_id = match row.get("receipt_id") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    Some(SalesDocumentRow {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        number: opt_str(row, "number")
+            .filter(|value| !value.is_empty())
+            .or_else(|| req_text(row, "invoice_number"))
+            .filter(|value| !value.is_empty())?,
+        party_name: req_text(row, "party_name").filter(|value| !value.is_empty())?,
+        date: opt_str(row, "date")
+            .filter(|value| valid_date(value))
+            .or_else(|| req_text(row, "order_date").filter(|value| valid_date(value)))
+            .or_else(|| req_text(row, "invoice_date").filter(|value| valid_date(value)))?,
+        status: req_text(row, "status")
+            .or_else(|| req_text(row, "state"))
+            .filter(|value| !value.is_empty() && value.chars().count() <= 40)?,
+        currency: req_text(row, "currency").filter(|value| value.chars().count() == 3)?,
+        total_minor,
+        outstanding_minor,
+        receipt_id,
+    })
+}
+
+fn sales_workspace_of(
+    data: &Value,
+    access: Access,
+    tab: &str,
+) -> Result<SalesWorkspaceData, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed sales workspace".into());
+    if data
+        .get("query")
+        .and_then(|query| query.get("tab"))
+        .and_then(Value::as_str)
+        != Some(tab)
+    {
+        return Err(malformed());
+    }
+    let permission_required = match data.get("permissionRequired") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if value == "commerce.read" => Some(value.clone()),
+        Some(_) => return Err(malformed()),
+    };
+    let page_value = data.get("page");
+    let (items, next_cursor, previous_cursor, has_more) = if permission_required.is_some() {
+        if !matches!(page_value, None | Some(Value::Null)) {
+            return Err(malformed());
+        }
+        (Vec::new(), None, None, false)
+    } else {
+        let page = page_value
+            .filter(|value| value.is_object())
+            .ok_or_else(malformed)?;
+        let items = tax_rows(page, "items", sales_document_row_of).ok_or_else(malformed)?;
+        if items.len() > 30 {
+            return Err(malformed());
+        }
+        (
+            items,
+            opt_str(page, "nextCursor").filter(|value| !value.is_empty()),
+            opt_str(page, "previousCursor").filter(|value| !value.is_empty()),
+            page.get("hasMore")
+                .and_then(Value::as_bool)
+                .ok_or_else(malformed)?,
+        )
+    };
+    Ok(SalesWorkspaceData {
+        tab: tab.to_owned(),
+        items,
+        summary: tax_rows(data, "summary", |row| {
+            sales_money_row_of(row, &["awaiting_minor", "overdue_minor"])
+        })
+        .ok_or_else(malformed)?,
+        received: tax_rows(data, "received", |row| {
+            sales_money_row_of(row, &["received_minor"])
+        })
+        .ok_or_else(malformed)?,
+        next_cursor,
+        previous_cursor,
+        has_more,
+        permission_required,
         access,
     })
 }
@@ -19538,6 +23554,155 @@ pub fn billing_correction_decision_key(action: &str, nonce: &str) -> Option<Stri
         "reject" => fixed_nonce_key("finance-billing-correction-reject", nonce),
         _ => None,
     }
+}
+
+fn prepared_recognition_plan_of(data: &Value) -> Result<PreparedRecognitionPlan, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared recognition plan".into());
+    let prepared = PreparedRecognitionPlan {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        version: req_minor(data, "version").filter(|value| *value >= 1).ok_or_else(malformed)?,
+        amount: req_text(data, "amount")
+            .filter(|value| instrument_money_minor(value).is_some())
+            .ok_or_else(malformed)?,
+        source_hash: req_text(data, "sourceHash")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_recognition_plan_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+    action: &str,
+) -> Result<DecidedRecognitionPlan, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed recognition plan decision".into());
+    let decided = DecidedRecognitionPlan {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        version: req_minor(data, "version").filter(|value| *value >= 1).ok_or_else(malformed)?,
+        journal_id: opt_str(data, "journalId").filter(|value| !value.is_empty()),
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let want_status = if action == "post" { "posted" } else { "rejected" };
+    if decided.id != id || decided.status != want_status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+fn reversed_recognition_plan_of(
+    data: &Value,
+    id: &str,
+    expected_version: i64,
+) -> Result<ReversedRecognitionPlan, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed recognition plan reversal".into());
+    let reversed = ReversedRecognitionPlan {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        version: req_minor(data, "version").filter(|value| *value >= 1).ok_or_else(malformed)?,
+        reversal_journal_id: req_text(data, "reversalJournalId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    if reversed.id != id || reversed.status != "reversed" || reversed.version != wanted {
+        return Err(malformed());
+    }
+    Ok(reversed)
+}
+
+pub fn validate_recognition_prepare(input: &RecognitionPrepareInput) -> Result<(), String> {
+    if input.billing_run_id.trim().is_empty()
+        || input.item_key.trim().is_empty()
+        || input.period_id.trim().is_empty()
+    {
+        return Err("Choose the billing plan, recognition item and open period.".into());
+    }
+    if !valid_date(input.entry_date.trim()) {
+        return Err("Choose a valid accounting date.".into());
+    }
+    if !long_text_ok(&input.reason, 3, 2000) {
+        return Err("Give delivery evidence of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn recognition_prepare_body(input: &RecognitionPrepareInput) -> Result<String, String> {
+    validate_recognition_prepare(input)?;
+    Ok(serde_json::json!({
+        "billingRunId": input.billing_run_id.trim(),
+        "itemKey": input.item_key.trim(),
+        "periodId": input.period_id.trim(),
+        "entryDate": input.entry_date.trim(),
+        "reason": input.reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn validate_recognition_reverse(input: &RecognitionReverseInput) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&input.expected_version) {
+        return Err("Refresh the recognition, then reverse it again.".into());
+    }
+    if input.period_id.trim().is_empty() {
+        return Err("Choose the open reversal period.".into());
+    }
+    if !valid_date(input.entry_date.trim()) {
+        return Err("Choose a valid reversal date.".into());
+    }
+    if !long_text_ok(&input.reason, 3, 2000) {
+        return Err("Give a correction reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn recognition_reverse_body(input: &RecognitionReverseInput) -> Result<String, String> {
+    validate_recognition_reverse(input)?;
+    Ok(serde_json::json!({
+        "expectedVersion": input.expected_version,
+        "reason": input.reason.trim(),
+        "periodId": input.period_id.trim(),
+        "entryDate": input.entry_date.trim(),
+    })
+    .to_string())
+}
+
+pub fn recognition_decision_body(
+    expected_version: i64,
+    reason: &str,
+) -> Result<String, String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the recognition, then decide it again.".into());
+    }
+    if !long_text_ok(reason, 3, 2000) {
+        return Err("Give a decision reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn recognition_prepare_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-recognition-prepare", nonce)
+}
+
+pub fn recognition_decision_key(action: &str, nonce: &str) -> Option<String> {
+    match action {
+        "post" => fixed_nonce_key("finance-recognition-post", nonce),
+        "reject" => fixed_nonce_key("finance-recognition-reject", nonce),
+        _ => None,
+    }
+}
+
+pub fn recognition_reverse_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-recognition-reverse", nonce)
 }
 
 fn book_adjustment_of(row: &Value) -> Option<BookAdjustment> {
@@ -20311,14 +24476,461 @@ fn consolidation_elimination_detail_of(
     }))
 }
 
+fn group_currency_text(value: &str) -> bool {
+    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
+}
+
+fn group_category(value: &str) -> bool {
+    matches!(
+        value,
+        "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income" | "other_expense"
+    )
+}
+
+fn group_json_text(value: &Option<String>) -> bool {
+    value
+        .as_deref()
+        .is_none_or(|text| serde_json::from_str::<Value>(text).is_ok())
+}
+
+fn group_entities_of(data: &Value) -> Result<Vec<GroupEntityOption>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "entities", "group edition")?;
+    let mut items: Vec<GroupEntityOption> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = GroupEntityOption {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            company_id: req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            reporting_name: req_text(row, "reporting_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            functional_currency: req_text(row, "functional_currency")
+                .filter(|value| group_currency_text(value))
+                .ok_or_else(malformed)?,
+        };
+        if req_text(row, "status").as_deref() != Some("active")
+            || req_text(row, "holding_id").is_none_or(|value| value.is_empty())
+            || items.iter().any(|seen| seen.id == item.id || seen.company_id == item.company_id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_charts_of(data: &Value) -> Result<Vec<GroupChartOption>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "charts", "group edition")?;
+    let mut items: Vec<GroupChartOption> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = GroupChartOption {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            company_id: req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            name: req_text(row, "name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            base_currency: req_text(row, "base_currency")
+                .filter(|value| group_currency_text(value))
+                .ok_or_else(malformed)?,
+            reporting_name: req_text(row, "reporting_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+        };
+        if req_text(row, "status").as_deref() != Some("active")
+            || items.iter().any(|seen| seen.id == item.id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_periods_of(data: &Value) -> Result<Vec<GroupPeriodOption>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "periods", "group edition")?;
+    let mut items: Vec<GroupPeriodOption> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let start_date = req_text(row, "start_date")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?;
+        let end_date = req_text(row, "end_date")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?;
+        let item = GroupPeriodOption {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            company_id: req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            name: req_text(row, "name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            start_date,
+            end_date,
+        };
+        if req_text(row, "state").as_deref() != Some("closed")
+            || item.start_date > item.end_date
+            || items.iter().any(|seen| seen.id == item.id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_accounts_of(data: &Value) -> Result<Vec<GroupAccountOption>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "accounts", "group edition")?;
+    let mut items: Vec<GroupAccountOption> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = GroupAccountOption {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            company_id: req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            chart_id: req_text(row, "chart_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            code: req_text(row, "code")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            name: req_text(row, "name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            category: req_text(row, "category")
+                .filter(|value| group_category(value))
+                .ok_or_else(malformed)?,
+            reporting_name: req_text(row, "reporting_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            status: req_text(row, "status")
+                .filter(|value| matches!(value.as_str(), "active" | "inactive"))
+                .ok_or_else(malformed)?,
+        };
+        if items.iter().any(|seen| seen.id == item.id) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_documents_of(data: &Value) -> Result<Vec<GroupDocumentLine>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "documents", "group edition")?;
+    let mut items: Vec<GroupDocumentLine> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let item = GroupDocumentLine {
+            journal_id: req_text(row, "journal_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            company_id: req_text(row, "company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            chart_id: req_text(row, "chart_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            entry_date: req_text(row, "entry_date")
+                .filter(|value| valid_date(value))
+                .ok_or_else(malformed)?,
+            currency: req_text(row, "currency")
+                .filter(|value| group_currency_text(value))
+                .ok_or_else(malformed)?,
+            source_type: req_text(row, "source_type")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            source_id: opt_text(row, "source_id").ok_or_else(malformed)?,
+            memo: opt_text(row, "memo").ok_or_else(malformed)?,
+            reporting_name: req_text(row, "reporting_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            account_id: req_text(row, "account_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            code: req_text(row, "code")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            name: req_text(row, "name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            category: req_text(row, "category")
+                .filter(|value| group_category(value))
+                .ok_or_else(malformed)?,
+            amount_minor: req_minor(row, "amount_minor")
+                .filter(|value| *value != 0)
+                .ok_or_else(malformed)?,
+        };
+        if items
+            .iter()
+            .any(|seen| seen.journal_id == item.journal_id && seen.account_id == item.account_id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_pairs_of(data: &Value, company: Option<&str>) -> Result<Vec<GroupPair>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "pairs", "group edition")?;
+    let mut items: Vec<GroupPair> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if company != req_text(row, "company_id").as_deref() {
+            return Err(malformed());
+        }
+        let item = GroupPair {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            reference: req_text(row, "reference")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            status: req_text(row, "status")
+                .filter(|value| {
+                    matches!(
+                        value.as_str(),
+                        "draft" | "confirmed" | "rejected" | "reversed"
+                    )
+                })
+                .ok_or_else(malformed)?,
+            version: req_minor(row, "version")
+                .filter(|value| *value >= 1)
+                .ok_or_else(malformed)?,
+            currency: req_text(row, "currency")
+                .filter(|value| group_currency_text(value))
+                .ok_or_else(malformed)?,
+            amount_minor: req_minor(row, "amount_minor")
+                .filter(|value| *value > 0)
+                .ok_or_else(malformed)?,
+            prepared_by: opt_text(row, "prepared_by").ok_or_else(malformed)?,
+            source_company_id: req_text(row, "source_company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            target_company_id: req_text(row, "target_company_id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+        };
+        if item.source_company_id == item.target_company_id
+            || items.iter().any(|seen| seen.id == item.id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_ownership_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<Vec<GroupOwnership>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "ownership", "group edition")?;
+    let mut items: Vec<GroupOwnership> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if company != req_text(row, "company_id").as_deref() {
+            return Err(malformed());
+        }
+        let effective_from = req_text(row, "effective_from")
+            .filter(|value| valid_date(value))
+            .ok_or_else(malformed)?;
+        let effective_to = opt_text(row, "effective_to").ok_or_else(malformed)?;
+        if effective_to
+            .as_deref()
+            .is_some_and(|value| !valid_date(value) || value < effective_from.as_str())
+        {
+            return Err(malformed());
+        }
+        let source_json = opt_text(row, "source_json").ok_or_else(malformed)?;
+        let item = GroupOwnership {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            investor_company: req_text(row, "investor_company")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            investee_company: req_text(row, "investee_company")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            investor_name: req_text(row, "investor_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            investee_name: req_text(row, "investee_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            accounting_method: req_text(row, "accounting_method")
+                .filter(|value| {
+                    matches!(
+                        value.as_str(),
+                        "subsidiary" | "equity" | "cost" | "excluded"
+                    )
+                })
+                .ok_or_else(malformed)?,
+            ownership_bps: req_minor(row, "ownership_bps")
+                .filter(|value| (0..=10_000).contains(value))
+                .ok_or_else(malformed)?,
+            voting_bps: req_minor(row, "voting_bps")
+                .filter(|value| (0..=10_000).contains(value))
+                .ok_or_else(malformed)?,
+            effective_from,
+            effective_to,
+            status: req_text(row, "status")
+                .filter(|value| {
+                    matches!(
+                        value.as_str(),
+                        "draft" | "approved" | "retired" | "rejected"
+                    )
+                })
+                .ok_or_else(malformed)?,
+            version: req_minor(row, "version")
+                .filter(|value| *value >= 1)
+                .ok_or_else(malformed)?,
+            control_assessment: req_text(row, "control_assessment")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            prepared_by: opt_text(row, "created_by").ok_or_else(malformed)?,
+            source_hash: opt_text(row, "source_hash").ok_or_else(malformed)?,
+            source_json,
+        };
+        if item.investor_company == item.investee_company
+            || !group_json_text(&item.source_json)
+            || items.iter().any(|seen| seen.id == item.id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_acquisitions_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<Vec<GroupAcquisition>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "acquisitions", "group edition")?;
+    let mut items: Vec<GroupAcquisition> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if company != req_text(row, "company_id").as_deref() {
+            return Err(malformed());
+        }
+        let source_json = opt_text(row, "source_json").ok_or_else(malformed)?;
+        let item = GroupAcquisition {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            investee_name: req_text(row, "investee_name")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            acquisition_date: req_text(row, "acquisition_date")
+                .filter(|value| valid_date(value))
+                .ok_or_else(malformed)?,
+            currency: req_text(row, "currency")
+                .filter(|value| group_currency_text(value))
+                .ok_or_else(malformed)?,
+            consideration_minor: req_minor(row, "consideration_minor")
+                .filter(|value| *value >= 0)
+                .ok_or_else(malformed)?,
+            goodwill_minor: req_minor(row, "goodwill_minor")
+                .filter(|value| *value >= 0)
+                .ok_or_else(malformed)?,
+            bargain_purchase_minor: req_minor(row, "bargain_purchase_minor")
+                .filter(|value| *value >= 0)
+                .ok_or_else(malformed)?,
+            status: req_text(row, "status")
+                .filter(|value| {
+                    matches!(
+                        value.as_str(),
+                        "draft" | "reviewed" | "approved" | "impaired" | "rejected" | "superseded"
+                    )
+                })
+                .ok_or_else(malformed)?,
+            version: req_minor(row, "version")
+                .filter(|value| *value >= 1)
+                .ok_or_else(malformed)?,
+            ownership_id: opt_text(row, "ownership_id").ok_or_else(malformed)?,
+            parent_id: opt_text(row, "parent_id").ok_or_else(malformed)?,
+            reason: opt_text(row, "reason").ok_or_else(malformed)?,
+            prepared_by: opt_text(row, "created_by").ok_or_else(malformed)?,
+            source_hash: opt_text(row, "source_hash").ok_or_else(malformed)?,
+            source_json,
+        };
+        if !group_json_text(&item.source_json)
+            || items.iter().any(|seen| seen.id == item.id)
+        {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
+fn group_calculations_of(
+    data: &Value,
+    company: Option<&str>,
+) -> Result<Vec<GroupCalculation>, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition".into());
+    let rows = rows_of(data, "calculations", "group edition")?;
+    let mut items: Vec<GroupCalculation> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if company != req_text(row, "company_id").as_deref()
+            || req_text(row, "kind").as_deref() != Some("consolidation")
+            || req_text(row, "status").as_deref() != Some("approved")
+        {
+            return Err(malformed());
+        }
+        let item = GroupCalculation {
+            id: req_text(row, "id")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            currency: req_text(row, "currency")
+                .filter(|value| group_currency_text(value))
+                .ok_or_else(malformed)?,
+            created_at: req_minor(row, "created_at").ok_or_else(malformed)?,
+            input_json: req_text(row, "input_json")
+                .filter(|value| {
+                    serde_json::from_str::<Value>(value).is_ok_and(|parsed| parsed.is_object())
+                })
+                .ok_or_else(malformed)?,
+            explanation_json: req_text(row, "explanation_json")
+                .filter(|value| {
+                    serde_json::from_str::<Value>(value).is_ok_and(|parsed| parsed.is_object())
+                })
+                .ok_or_else(malformed)?,
+        };
+        if items.iter().any(|seen| seen.id == item.id) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+
 fn group_edition_page_of(
     data: &Value,
     company: Option<&str>,
     access: Access,
+    current_user_id: Option<String>,
 ) -> Result<GroupEditionPage, FinanceError> {
     let malformed = || FinanceError::Unavailable("malformed group edition".into());
     let rows = rows_of(data, "editions", "group edition")?;
     let mut items: Vec<GroupEdition> = Vec::with_capacity(rows.len());
+    let mut seeds: Vec<GroupEditionSeed> = Vec::with_capacity(rows.len());
     for row in rows {
         let item = GroupEdition {
             id: req_text(row, "id")
@@ -20340,9 +24952,7 @@ fn group_edition_page_of(
                 .filter(|value| valid_date(value))
                 .ok_or_else(malformed)?,
             currency: req_text(row, "currency")
-                .filter(|value| {
-                    value.len() == 3 && value.bytes().all(|byte| byte.is_ascii_alphabetic())
-                })
+                .filter(|value| group_currency_text(value))
                 .ok_or_else(malformed)?,
             version: req_minor(row, "version")
                 .filter(|value| *value >= 1)
@@ -20355,6 +24965,7 @@ fn group_edition_page_of(
                     )
                 })
                 .ok_or_else(malformed)?,
+            prepared_by: opt_text(row, "prepared_by").ok_or_else(malformed)?,
         };
         if company != Some(item.company_id.as_str()) {
             return Err(malformed());
@@ -20362,9 +24973,1360 @@ fn group_edition_page_of(
         if items.iter().any(|seen| seen.id == item.id) {
             return Err(malformed());
         }
+        let content_text = req_text(row, "content_json")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?;
+        let content: Value =
+            serde_json::from_str(&content_text).map_err(|_| malformed())?;
+        let prepared = group_edition_seed_of(&content).ok_or_else(malformed)?;
+        if prepared.start_date != item.start_date
+            || prepared.end_date != item.end_date
+            || prepared.currency != item.currency.to_uppercase()
+        {
+            return Err(malformed());
+        }
+        seeds.push(GroupEditionSeed {
+            edition_id: item.id.clone(),
+            prepared,
+        });
         items.push(item);
     }
-    Ok(GroupEditionPage { items, access })
+    Ok(GroupEditionPage {
+        items,
+        entities: group_entities_of(data)?,
+        charts: group_charts_of(data)?,
+        periods: group_periods_of(data)?,
+        accounts: group_accounts_of(data)?,
+        documents: group_documents_of(data)?,
+        pairs: group_pairs_of(data, company)?,
+        ownership: group_ownership_of(data, company)?,
+        acquisitions: group_acquisitions_of(data, company)?,
+        calculations: group_calculations_of(data, company)?,
+        seeds,
+        access,
+        current_user_id,
+    })
+}
+
+pub fn group_reporting_enabled_of(data: &Value) -> bool {
+    let Some(rows) = data.as_array() else {
+        return false;
+    };
+    rows.iter().any(|row| {
+        req_text(row, "tool").as_deref() == Some("group_reporting")
+            && (row.get("enabled").and_then(Value::as_i64) == Some(1)
+                || row.get("enabled").and_then(Value::as_bool) == Some(true))
+    })
+}
+
+pub fn group_calc_is_bridge(calculation: &GroupCalculation) -> bool {
+    serde_json::from_str::<Value>(&calculation.explanation_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("engine")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .is_none_or(|engine| engine != "source-acquisition-v1")
+}
+
+pub fn group_calc_profit(calculation: &GroupCalculation) -> String {
+    serde_json::from_str::<Value>(&calculation.input_json)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("subsidiaryProfit")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "0".to_owned())
+}
+
+pub fn group_seed_for<'a>(page: &'a GroupEditionPage, edition_id: &str) -> Option<&'a GroupEditionSeed> {
+    page.seeds.iter().find(|seed| seed.edition_id == edition_id)
+}
+
+fn group_next_day(date: &str) -> Option<String> {
+    let year: i64 = date.get(0..4)?.parse().ok()?;
+    let month: u32 = date.get(5..7)?.parse().ok()?;
+    let day: u32 = date.get(8..10)?.parse().ok()?;
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let last = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    let (mut year, mut month, mut day) = (year, month, day + 1);
+    if day > last {
+        day = 1;
+        month += 1;
+        if month > 12 {
+            month = 1;
+            year += 1;
+        }
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
+}
+
+pub fn group_report_periods(periods: &[GroupPeriodOption], start: &str, end: &str) -> Vec<String> {
+    if !valid_date(start) || !valid_date(end) || start > end {
+        return Vec::new();
+    }
+    fn cover(
+        candidates: &[&GroupPeriodOption],
+        cursor: &str,
+        end: &str,
+        depth: usize,
+        missing: &mut Vec<String>,
+    ) -> Option<Vec<String>> {
+        if depth >= 24 {
+            return None;
+        }
+        let state = format!("{cursor}:{depth}");
+        if missing.contains(&state) {
+            return None;
+        }
+        for period in candidates.iter().filter(|period| period.start_date == cursor) {
+            if period.end_date == end {
+                return Some(vec![period.id.clone()]);
+            }
+            if let Some(next) = group_next_day(&period.end_date)
+                && let Some(mut rest) = cover(candidates, &next, end, depth + 1, missing)
+            {
+                let mut out = vec![period.id.clone()];
+                out.append(&mut rest);
+                return Some(out);
+            }
+        }
+        missing.push(state);
+        None
+    }
+    let mut candidates: Vec<&GroupPeriodOption> = periods
+        .iter()
+        .filter(|period| {
+            period.start_date.as_str() >= start
+                && period.end_date.as_str() <= end
+                && period.start_date <= period.end_date
+        })
+        .collect();
+    candidates.sort_by(|left, right| {
+        right
+            .end_date
+            .cmp(&left.end_date)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    cover(&candidates, start, end, 0, &mut Vec::new()).unwrap_or_default()
+}
+
+fn group_trimmed(value: &str, min: usize, max: usize) -> Option<String> {
+    let trimmed = value.trim();
+    (min..=max)
+        .contains(&trimmed.encode_utf16().count())
+        .then(|| trimmed.to_owned())
+}
+
+fn group_currency(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    (trimmed.encode_utf16().count() == 3).then(|| trimmed.to_uppercase())
+}
+
+fn group_amount_shape(value: &str, max_fraction: usize) -> bool {
+    let trimmed = value.trim();
+    let (whole, fraction) = match trimmed.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (trimmed, None),
+    };
+    !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && fraction.is_none_or(|fraction| {
+            (1..=max_fraction).contains(&fraction.chars().count())
+                && fraction.bytes().all(|byte| byte.is_ascii_digit())
+        })
+}
+
+pub fn intercompany_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "match" => Some("match"),
+        "settle" => Some("settle"),
+        "eliminate" => Some("eliminate"),
+        _ => None,
+    }
+}
+
+pub fn consolidation_run_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "review" => Some("review"),
+        "approve" => Some("approve"),
+        "publish" => Some("publish"),
+        _ => None,
+    }
+}
+
+pub fn consolidation_elimination_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "approve" => Some("approve"),
+        "post" => Some("post"),
+        _ => None,
+    }
+}
+
+pub fn group_edition_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "approve" => Some("approve"),
+        "reject" => Some("reject"),
+        _ => None,
+    }
+}
+
+pub fn group_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    let reason = group_trimmed(reason, 3, 2000)
+        .ok_or_else(|| "Give decision evidence of at least 3 characters (at most 2,000).".to_owned())?;
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the record, then decide it again.".into());
+    }
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+pub fn group_entity_create_body(input: &GroupEntityCreateInput) -> Result<String, String> {
+    let bad = || "Review the group entity details.".to_owned();
+    let company_id = group_trimmed(&input.company_id, 1, 160).ok_or_else(bad)?;
+    let reporting_name = group_trimmed(&input.reporting_name, 2, 160).ok_or_else(bad)?;
+    let functional_currency = group_currency(&input.functional_currency).ok_or_else(bad)?;
+    Ok(serde_json::json!({
+        "companyId": company_id,
+        "reportingName": reporting_name,
+        "functionalCurrency": functional_currency,
+    })
+    .to_string())
+}
+
+pub fn group_entity_create_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-group-entity-create", nonce)
+}
+
+fn created_group_entity_of(
+    data: &Value,
+    company_id: &str,
+) -> Result<CreatedGroupEntity, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group entity create".into());
+    let created = CreatedGroupEntity {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        company_id: req_text(data, "companyId").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    if created.company_id != company_id || created.status != "active" || created.version != 1 {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+fn group_journal_id(value: &Option<String>) -> Result<Option<String>, String> {
+    match value {
+        None => Ok(None),
+        Some(raw) if raw.trim().is_empty() => Ok(None),
+        Some(raw) => {
+            if (1..=160).contains(&raw.encode_utf16().count()) {
+                Ok(Some(raw.clone()))
+            } else {
+                Err("Review the intercompany journals.".into())
+            }
+        }
+    }
+}
+
+pub fn intercompany_create_body(input: &IntercompanyCreateInput) -> Result<String, String> {
+    let bad = || "Review the intercompany item details.".to_owned();
+    let target = &input.target_company_id;
+    if target.trim().is_empty() || !(1..=160).contains(&target.encode_utf16().count()) {
+        return Err(bad());
+    }
+    let reference = group_trimmed(&input.reference, 2, 120).ok_or_else(bad)?;
+    let currency = group_currency(&input.currency).ok_or_else(bad)?;
+    if !group_amount_shape(&input.amount, 6) {
+        return Err(bad());
+    }
+    let mut body = serde_json::json!({
+        "targetCompanyId": target,
+        "reference": reference,
+        "currency": currency,
+        "amount": input.amount.trim(),
+    });
+    if let Some(source) = group_journal_id(&input.source_journal_id)? {
+        body["sourceJournalId"] = Value::String(source);
+    }
+    if let Some(target_journal) = group_journal_id(&input.target_journal_id)? {
+        body["targetJournalId"] = Value::String(target_journal);
+    }
+    Ok(body.to_string())
+}
+
+pub fn intercompany_create_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-intercompany-create", nonce)
+}
+
+fn created_intercompany_of(data: &Value) -> Result<CreatedIntercompany, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed intercompany create".into());
+    let created = CreatedIntercompany {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        amount_minor: data
+            .get("amountMinor")
+            .and_then(Value::as_i64)
+            .filter(|value| *value >= 0),
+    };
+    if created.status != "unmatched" || created.version != 1 || created.amount_minor.is_none() {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+fn decided_intercompany_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedIntercompany, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed intercompany decision".into());
+    let decided = DecidedIntercompany {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let status = match action {
+        "match" => "matched",
+        "settle" => "settled",
+        _ => "eliminated",
+    };
+    if decided.id != id || decided.status != status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn intercompany_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match intercompany_action(action)? {
+        "match" => "finance-intercompany-match",
+        "settle" => "finance-intercompany-settle",
+        _ => "finance-intercompany-eliminate",
+    };
+    fixed_nonce_key(scope, nonce)
+}
+
+pub fn consolidation_run_prepare_body(
+    input: &ConsolidationRunPrepareInput,
+) -> Result<String, String> {
+    let bad = || "Review the consolidation snapshot details.".to_owned();
+    if !valid_date(input.as_of_date.trim()) {
+        return Err(bad());
+    }
+    let presentation = group_currency(&input.presentation_currency).ok_or_else(bad)?;
+    if input.translation_rates.len() > 50 {
+        return Err(bad());
+    }
+    let mut rates = Vec::with_capacity(input.translation_rates.len());
+    for (currency, rate) in &input.translation_rates {
+        let currency = group_currency(currency).ok_or_else(bad)?;
+        if !group_amount_shape(rate, 6) {
+            return Err(bad());
+        }
+        rates.push(serde_json::json!({
+            "currency": currency,
+            "rate": rate.trim(),
+        }));
+    }
+    Ok(serde_json::json!({
+        "asOfDate": input.as_of_date.trim(),
+        "presentationCurrency": presentation,
+        "translationRates": rates,
+    })
+    .to_string())
+}
+
+pub fn consolidation_run_prepare_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-consolidation-run-prepare", nonce)
+}
+
+fn prepared_consolidation_run_of(data: &Value) -> Result<PreparedConsolidationRun, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed consolidation run prepare".into());
+    let prepared = PreparedConsolidationRun {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        source_hash: req_text(data, "sourceHash")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        company_count: req_minor(data, "companyCount")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_consolidation_run_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedConsolidationRun, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed consolidation run decision".into());
+    let decided = DecidedConsolidationRun {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let status = match action {
+        "review" => "review",
+        "approve" => "approved",
+        _ => "published",
+    };
+    if decided.id != id || decided.status != status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn consolidation_run_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match consolidation_run_action(action)? {
+        "review" => "finance-consolidation-run-review",
+        "approve" => "finance-consolidation-run-approve",
+        _ => "finance-consolidation-run-publish",
+    };
+    fixed_nonce_key(scope, nonce)
+}
+
+pub fn consolidation_elimination_create_body(
+    input: &ConsolidationEliminationCreateInput,
+) -> Result<String, String> {
+    let bad = || "Review the consolidation elimination details.".to_owned();
+    let source = group_trimmed(&input.source_transaction_id, 1, 160).ok_or_else(bad)?;
+    let debit = group_trimmed(&input.debit_account_id, 1, 160).ok_or_else(bad)?;
+    let credit = group_trimmed(&input.credit_account_id, 1, 160).ok_or_else(bad)?;
+    let description = group_trimmed(&input.description, 3, 500).ok_or_else(bad)?;
+    if debit == credit || !group_amount_shape(&input.amount, 6) {
+        return Err(bad());
+    }
+    Ok(serde_json::json!({
+        "sourceTransactionId": source,
+        "debitAccountId": debit,
+        "creditAccountId": credit,
+        "amount": input.amount.trim(),
+        "description": description,
+    })
+    .to_string())
+}
+
+pub fn consolidation_elimination_create_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-consolidation-elimination-create", nonce)
+}
+
+fn created_consolidation_elimination_of(
+    data: &Value,
+    run_id: &str,
+) -> Result<CreatedConsolidationElimination, FinanceError> {
+    let malformed =
+        || FinanceError::Unavailable("malformed consolidation elimination create".into());
+    let created = CreatedConsolidationElimination {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        run_id: req_text(data, "runId").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        amount_minor: req_minor(data, "amountMinor")
+            .filter(|value| *value >= 0)
+            .ok_or_else(malformed)?,
+    };
+    if created.run_id != run_id || created.status != "proposed" || created.version != 1 {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
+fn decided_consolidation_elimination_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedConsolidationElimination, FinanceError> {
+    let malformed =
+        || FinanceError::Unavailable("malformed consolidation elimination decision".into());
+    let decided = DecidedConsolidationElimination {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        journal_id: opt_text(data, "journalId").ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let (status, posted) = match action {
+        "approve" => ("approved", false),
+        _ => ("posted", true),
+    };
+    if decided.id != id
+        || decided.status != status
+        || decided.version != wanted
+        || posted != decided.journal_id.is_some()
+    {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn consolidation_elimination_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match consolidation_elimination_action(action)? {
+        "approve" => "finance-consolidation-elimination-approve",
+        _ => "finance-consolidation-elimination-post",
+    };
+    fixed_nonce_key(scope, nonce)
+}
+
+fn group_code_ok(code: &str) -> bool {
+    let mut chars = code.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_alphanumeric())
+        && code.chars().count() <= 80
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-'))
+}
+
+fn group_rate_ok(rate: &str) -> bool {
+    group_amount_shape(rate, 6) && parse_fx_micros(rate).is_some_and(|micros| micros > 0)
+}
+
+fn group_existing_balance_ok(value: &str) -> bool {
+    let body = value.strip_prefix('-').unwrap_or(value);
+    group_amount_shape(body, 2)
+}
+
+fn group_account_def(
+    account: &GroupAccountDef,
+) -> Result<GroupAccountDef, String> {
+    let bad = || "Review the group reporting edition.".to_owned();
+    let code = group_trimmed(&account.code, 1, 80).ok_or_else(bad)?;
+    if !group_code_ok(&code) || !group_category(&account.category) {
+        return Err(bad());
+    }
+    let name = group_trimmed(&account.name, 1, 200).ok_or_else(bad)?;
+    Ok(GroupAccountDef {
+        code,
+        name,
+        category: account.category.clone(),
+    })
+}
+
+fn group_id_ok(value: &str) -> Option<String> {
+    group_trimmed(value, 1, 200)
+}
+
+pub fn validate_group_edition_prepare(
+    input: &GroupEditionPrepareInput,
+) -> Result<GroupEditionPrepareInput, String> {
+    let bad = || "Review the group reporting edition.".to_owned();
+    if !valid_date(input.start_date.trim()) || !valid_date(input.end_date.trim()) {
+        return Err(bad());
+    }
+    let start_date = input.start_date.trim().to_owned();
+    let end_date = input.end_date.trim().to_owned();
+    if start_date > end_date {
+        return Err(bad());
+    }
+    let currency = group_currency(&input.currency).ok_or_else(bad)?;
+    let parent = match (&input.parent_id, input.parent_version) {
+        (None, None) => (None, None),
+        (Some(parent_id), Some(parent_version)) => {
+            let parent_id = group_id_ok(parent_id).ok_or_else(bad)?;
+            if !(1..=9_007_199_254_740_990).contains(&parent_version) {
+                return Err(bad());
+            }
+            (Some(parent_id), Some(parent_version))
+        }
+        _ => return Err(bad()),
+    };
+    if !(2..=20).contains(&input.entities.len()) {
+        return Err(bad());
+    }
+    let mut entities = Vec::with_capacity(input.entities.len());
+    for entity in &input.entities {
+        let company_id = group_id_ok(&entity.company_id).ok_or_else(bad)?;
+        let chart_id = group_id_ok(&entity.chart_id).ok_or_else(bad)?;
+        if !(1..=24).contains(&entity.period_ids.len()) {
+            return Err(bad());
+        }
+        let mut period_ids = Vec::with_capacity(entity.period_ids.len());
+        for period_id in &entity.period_ids {
+            period_ids.push(group_id_ok(period_id).ok_or_else(bad)?);
+        }
+        let method = match entity.method.trim() {
+            "" | "full" => "full".to_owned(),
+            "equity" => "equity".to_owned(),
+            _ => return Err(bad()),
+        };
+        entities.push(GroupEntityDef {
+            company_id,
+            chart_id,
+            method,
+            period_ids,
+        });
+    }
+    if entities
+        .iter()
+        .enumerate()
+        .any(|(index, entity)| entities[..index].iter().any(|seen| seen.company_id == entity.company_id))
+    {
+        return Err(bad());
+    }
+    if !(1..=10_000).contains(&input.mappings.len()) {
+        return Err(bad());
+    }
+    let mut mappings = Vec::with_capacity(input.mappings.len());
+    for mapping in &input.mappings {
+        if !matches!(mapping.fx_type.trim(), "current" | "average" | "historical") {
+            return Err(bad());
+        }
+        let historical_rate = match &mapping.historical_rate {
+            None => None,
+            Some(rate) if rate.trim().is_empty() => None,
+            Some(rate) if group_rate_ok(rate.trim()) => Some(rate.trim().to_owned()),
+            Some(_) => return Err(bad()),
+        };
+        mappings.push(GroupMappingDef {
+            account_id: group_id_ok(&mapping.account_id).ok_or_else(bad)?,
+            group: group_account_def(&mapping.group)?,
+            fx_type: mapping.fx_type.trim().to_owned(),
+            historical_rate,
+        });
+    }
+    if mappings
+        .iter()
+        .enumerate()
+        .any(|(index, mapping)| mappings[..index].iter().any(|seen| seen.account_id == mapping.account_id))
+    {
+        return Err(bad());
+    }
+    if input.rates.len() > 50 {
+        return Err(bad());
+    }
+    let mut rates = Vec::with_capacity(input.rates.len());
+    for rate in &input.rates {
+        if !group_rate_ok(rate.current.trim()) || !group_rate_ok(rate.average.trim()) {
+            return Err(bad());
+        }
+        rates.push(GroupRateDef {
+            currency: group_currency(&rate.currency).ok_or_else(bad)?,
+            current: rate.current.trim().to_owned(),
+            average: rate.average.trim().to_owned(),
+        });
+    }
+    if rates
+        .iter()
+        .enumerate()
+        .any(|(index, rate)| rates[..index].iter().any(|seen| seen.currency == rate.currency))
+    {
+        return Err(bad());
+    }
+    if input.intercompany_pair_ids.len() > 500 {
+        return Err(bad());
+    }
+    let mut pair_ids = Vec::with_capacity(input.intercompany_pair_ids.len());
+    for pair_id in &input.intercompany_pair_ids {
+        pair_ids.push(group_id_ok(pair_id).ok_or_else(bad)?);
+    }
+    if pair_ids
+        .iter()
+        .enumerate()
+        .any(|(index, pair_id)| pair_ids[..index].contains(pair_id))
+    {
+        return Err(bad());
+    }
+    if input.acquisition_eliminations.len() > 20 {
+        return Err(bad());
+    }
+    let mut acquisition_eliminations =
+        Vec::with_capacity(input.acquisition_eliminations.len());
+    for elimination in &input.acquisition_eliminations {
+        acquisition_eliminations.push(GroupAcquisitionEliminationDef {
+            acquisition_id: group_id_ok(&elimination.acquisition_id).ok_or_else(bad)?,
+            investment_account_id: group_id_ok(&elimination.investment_account_id)
+                .ok_or_else(bad)?,
+            goodwill: group_account_def(&elimination.goodwill)?,
+            nci: group_account_def(&elimination.nci)?,
+            bargain_purchase: group_account_def(&elimination.bargain_purchase)?,
+        });
+    }
+    if acquisition_eliminations
+        .iter()
+        .enumerate()
+        .any(|(index, elimination)| {
+            acquisition_eliminations[..index]
+                .iter()
+                .any(|seen| seen.acquisition_id == elimination.acquisition_id)
+        })
+    {
+        return Err(bad());
+    }
+    if input.adjustments.len() > 100 {
+        return Err(bad());
+    }
+    let mut adjustments = Vec::with_capacity(input.adjustments.len());
+    for adjustment in &input.adjustments {
+        if !matches!(
+            adjustment.output.trim(),
+            "goodwill" | "bargainPurchase" | "nciClosing" | "nciProfitShare" | "equityMethodClosing"
+        ) {
+            return Err(bad());
+        }
+        let existing = adjustment.existing_debit_balance.trim();
+        let existing = if existing.is_empty() {
+            "0.00".to_owned()
+        } else if group_existing_balance_ok(existing) {
+            existing.to_owned()
+        } else {
+            return Err(bad());
+        };
+        adjustments.push(GroupAdjustmentDef {
+            calculation_run_id: group_id_ok(&adjustment.calculation_run_id).ok_or_else(bad)?,
+            ownership_id: group_id_ok(&adjustment.ownership_id).ok_or_else(bad)?,
+            acquisition_id: match &adjustment.acquisition_id {
+                None => None,
+                Some(value) => Some(group_id_ok(value).ok_or_else(bad)?),
+            },
+            output: adjustment.output.trim().to_owned(),
+            debit: group_account_def(&adjustment.debit)?,
+            credit: group_account_def(&adjustment.credit)?,
+            existing_debit_balance: existing,
+        });
+    }
+    if adjustments.iter().enumerate().any(|(index, adjustment)| {
+        adjustments[..index].iter().any(|seen| {
+            seen.ownership_id == adjustment.ownership_id && seen.output == adjustment.output
+        })
+    }) {
+        return Err(bad());
+    }
+    let reason = group_trimmed(&input.reason, 3, 2000).ok_or_else(bad)?;
+    Ok(GroupEditionPrepareInput {
+        start_date,
+        end_date,
+        currency,
+        parent_id: parent.0,
+        parent_version: parent.1,
+        entities,
+        mappings,
+        rates,
+        intercompany_pair_ids: pair_ids,
+        acquisition_eliminations,
+        adjustments,
+        reason,
+    })
+}
+
+fn group_account_json(account: &GroupAccountDef) -> Value {
+    serde_json::json!({
+        "code": account.code,
+        "name": account.name,
+        "category": account.category,
+    })
+}
+
+pub fn group_edition_prepare_body(input: &GroupEditionPrepareInput) -> Result<String, String> {
+    let prepared = validate_group_edition_prepare(input)?;
+    let mut body = serde_json::json!({
+        "startDate": prepared.start_date,
+        "endDate": prepared.end_date,
+        "currency": prepared.currency,
+        "entities": prepared.entities.iter().map(|entity| serde_json::json!({
+            "companyId": entity.company_id,
+            "chartId": entity.chart_id,
+            "method": entity.method,
+            "periodIds": entity.period_ids,
+        })).collect::<Vec<_>>(),
+        "mappings": prepared.mappings.iter().map(|mapping| {
+            let mut row = serde_json::json!({
+                "accountId": mapping.account_id,
+                "group": group_account_json(&mapping.group),
+                "fxType": mapping.fx_type,
+            });
+            if let Some(rate) = &mapping.historical_rate {
+                row["historicalRate"] = Value::String(rate.clone());
+            }
+            row
+        }).collect::<Vec<_>>(),
+        "rates": prepared.rates.iter().map(|rate| serde_json::json!({
+            "currency": rate.currency,
+            "current": rate.current,
+            "average": rate.average,
+        })).collect::<Vec<_>>(),
+        "intercompanyPairIds": prepared.intercompany_pair_ids,
+        "acquisitionEliminations": prepared.acquisition_eliminations.iter().map(|elimination| serde_json::json!({
+            "acquisitionId": elimination.acquisition_id,
+            "investmentAccountId": elimination.investment_account_id,
+            "goodwill": group_account_json(&elimination.goodwill),
+            "nci": group_account_json(&elimination.nci),
+            "bargainPurchase": group_account_json(&elimination.bargain_purchase),
+        })).collect::<Vec<_>>(),
+        "adjustments": prepared.adjustments.iter().map(|adjustment| {
+            let mut row = serde_json::json!({
+                "calculationRunId": adjustment.calculation_run_id,
+                "ownershipId": adjustment.ownership_id,
+                "output": adjustment.output,
+                "debit": group_account_json(&adjustment.debit),
+                "credit": group_account_json(&adjustment.credit),
+                "existingDebitBalance": adjustment.existing_debit_balance,
+            });
+            if let Some(acquisition_id) = &adjustment.acquisition_id {
+                row["acquisitionId"] = Value::String(acquisition_id.clone());
+            }
+            row
+        }).collect::<Vec<_>>(),
+        "reason": prepared.reason,
+    });
+    if let (Some(parent_id), Some(parent_version)) = (&prepared.parent_id, prepared.parent_version) {
+        body["parentId"] = Value::String(parent_id.clone());
+        body["parentVersion"] = serde_json::json!(parent_version);
+    }
+    Ok(body.to_string())
+}
+
+pub fn group_edition_prepare_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-group-edition-prepare", nonce)
+}
+
+fn prepared_group_edition_of(data: &Value) -> Result<PreparedGroupEdition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition prepare".into());
+    let prepared = PreparedGroupEdition {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version").ok_or_else(malformed)?,
+        source_hash: req_text(data, "sourceHash")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn seed_text(row: &Value, key: &str) -> Option<String> {
+    row.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn seed_account(row: &Value) -> Option<GroupAccountDef> {
+    Some(GroupAccountDef {
+        code: seed_text(row, "code")?,
+        name: seed_text(row, "name")?,
+        category: seed_text(row, "category")?,
+    })
+}
+
+fn seed_array<'a>(row: &'a Value, key: &str) -> Option<Vec<&'a Value>> {
+    match row.get(key) {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(values)) => Some(values.iter().collect()),
+        Some(_) => None,
+    }
+}
+
+fn group_edition_seed_of(content: &Value) -> Option<GroupEditionPrepareInput> {
+    let parent_id = match content.get("parentId") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) if !value.is_empty() => Some(value.clone()),
+        Some(_) => return None,
+    };
+    let parent_version = match content.get("parentVersion") {
+        None | Some(Value::Null) => None,
+        Some(Value::Number(value)) => Some(value.as_i64()?),
+        Some(_) => return None,
+    };
+    let mut entities = Vec::new();
+    for row in seed_array(content, "entities")? {
+        let mut period_ids = Vec::new();
+        for period in seed_array(row, "periodIds")? {
+            period_ids.push(period.as_str()?.to_owned());
+        }
+        entities.push(GroupEntityDef {
+            company_id: seed_text(row, "companyId")?,
+            chart_id: seed_text(row, "chartId")?,
+            method: seed_text(row, "method").unwrap_or_else(|| "full".to_owned()),
+            period_ids,
+        });
+    }
+    let mut mappings = Vec::new();
+    for row in seed_array(content, "mappings")? {
+        mappings.push(GroupMappingDef {
+            account_id: seed_text(row, "accountId")?,
+            group: seed_account(row.get("group")?)?,
+            fx_type: seed_text(row, "fxType")?,
+            historical_rate: seed_text(row, "historicalRate"),
+        });
+    }
+    let mut rates = Vec::new();
+    for row in seed_array(content, "rates")? {
+        rates.push(GroupRateDef {
+            currency: seed_text(row, "currency")?,
+            current: seed_text(row, "current")?,
+            average: seed_text(row, "average")?,
+        });
+    }
+    let mut pair_ids = Vec::new();
+    for row in seed_array(content, "intercompanyPairIds")? {
+        pair_ids.push(row.as_str()?.to_owned());
+    }
+    let mut acquisition_eliminations = Vec::new();
+    for row in seed_array(content, "acquisitionEliminations")? {
+        acquisition_eliminations.push(GroupAcquisitionEliminationDef {
+            acquisition_id: seed_text(row, "acquisitionId")?,
+            investment_account_id: seed_text(row, "investmentAccountId")?,
+            goodwill: seed_account(row.get("goodwill")?)?,
+            nci: seed_account(row.get("nci")?)?,
+            bargain_purchase: seed_account(row.get("bargainPurchase")?)?,
+        });
+    }
+    let mut adjustments = Vec::new();
+    for row in seed_array(content, "adjustments")? {
+        adjustments.push(GroupAdjustmentDef {
+            calculation_run_id: seed_text(row, "calculationRunId")?,
+            ownership_id: seed_text(row, "ownershipId")?,
+            acquisition_id: seed_text(row, "acquisitionId"),
+            output: seed_text(row, "output")?,
+            debit: seed_account(row.get("debit")?)?,
+            credit: seed_account(row.get("credit")?)?,
+            existing_debit_balance: seed_text(row, "existingDebitBalance")
+                .unwrap_or_else(|| "0.00".to_owned()),
+        });
+    }
+    let raw = GroupEditionPrepareInput {
+        start_date: seed_text(content, "startDate")?,
+        end_date: seed_text(content, "endDate")?,
+        currency: seed_text(content, "currency")?,
+        parent_id,
+        parent_version,
+        entities,
+        mappings,
+        rates,
+        intercompany_pair_ids: pair_ids,
+        acquisition_eliminations,
+        adjustments,
+        reason: seed_text(content, "reason")?,
+    };
+    validate_group_edition_prepare(&raw).ok()
+}
+
+pub fn group_minor_decimal(minor: i64) -> String {
+    let absolute = minor.unsigned_abs();
+    format!("{}.{:02}", absolute / 100, absolute % 100)
+}
+
+pub fn group_percent_bps(text: &str) -> Option<i64> {
+    let micros = parse_fx_micros(text)?;
+    let bps = (micros + 5_000) / 10_000;
+    (0..=10_000).contains(&bps).then_some(bps)
+}
+
+pub fn intercompany_pair_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "confirm" => Some("confirm"),
+        "reject" => Some("reject"),
+        "reverse" => Some("reverse"),
+        _ => None,
+    }
+}
+
+fn group_pair_side(side: &IntercompanyPairSide) -> Result<IntercompanyPairSide, String> {
+    let bad = || "Review the intercompany pair details.".to_owned();
+    Ok(IntercompanyPairSide {
+        company_id: group_id_ok(&side.company_id).ok_or_else(bad)?,
+        journal_id: group_id_ok(&side.journal_id).ok_or_else(bad)?,
+        account_id: group_id_ok(&side.account_id).ok_or_else(bad)?,
+    })
+}
+
+pub fn intercompany_pair_prepare_body(
+    input: &IntercompanyPairPrepareInput,
+) -> Result<String, String> {
+    let bad = || "Review the intercompany pair details.".to_owned();
+    let reference = group_trimmed(&input.reference, 2, 200).ok_or_else(bad)?;
+    let reason = group_trimmed(&input.reason, 3, 2000).ok_or_else(bad)?;
+    let currency = group_currency(&input.currency).ok_or_else(bad)?;
+    let amount = input.amount.trim();
+    if !group_amount_shape(amount, 2) || !parse_fx_micros(amount).is_some_and(|micros| micros > 0) {
+        return Err(bad());
+    }
+    let source = group_pair_side(&input.source)?;
+    let target = group_pair_side(&input.target)?;
+    if source.company_id == target.company_id {
+        return Err(bad());
+    }
+    let side = |side: &IntercompanyPairSide| {
+        serde_json::json!({
+            "companyId": side.company_id,
+            "journalId": side.journal_id,
+            "accountId": side.account_id,
+        })
+    };
+    Ok(serde_json::json!({
+        "reference": reference,
+        "source": side(&source),
+        "target": side(&target),
+        "currency": currency,
+        "amount": amount,
+        "reason": reason,
+    })
+    .to_string())
+}
+
+pub fn intercompany_pair_prepare_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-intercompany-pair-prepare", nonce)
+}
+
+pub fn intercompany_pair_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match intercompany_pair_action(action)? {
+        "confirm" => "finance-intercompany-pair-confirm",
+        "reject" => "finance-intercompany-pair-reject",
+        _ => "finance-intercompany-pair-reverse",
+    };
+    fixed_nonce_key(scope, nonce)
+}
+
+fn group_draft_receipt(data: &Value, label: &str) -> Result<(String, i64), FinanceError> {
+    let malformed = || FinanceError::Unavailable(format!("malformed {label}"));
+    let id = req_text(data, "id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let status = req_text(data, "status").ok_or_else(malformed)?;
+    let version = req_minor(data, "version").ok_or_else(malformed)?;
+    if status != "draft" || version != 1 {
+        return Err(malformed());
+    }
+    Ok((id, version))
+}
+
+fn prepared_intercompany_pair_of(
+    data: &Value,
+) -> Result<PreparedIntercompanyPair, FinanceError> {
+    let (id, version) = group_draft_receipt(data, "intercompany pair prepare")?;
+    Ok(PreparedIntercompanyPair {
+        id,
+        status: "draft".to_owned(),
+        version,
+    })
+}
+
+fn decided_intercompany_pair_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedIntercompanyPair, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed intercompany pair decision".into());
+    let decided = DecidedIntercompanyPair {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let status = match action {
+        "confirm" => "confirmed",
+        "reverse" => "reversed",
+        _ => "rejected",
+    };
+    if decided.id != id || decided.status != status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn ownership_prepare_body(input: &OwnershipPrepareInput) -> Result<String, String> {
+    let bad = || "Review the ownership evidence details.".to_owned();
+    let investor = group_id_ok(&input.investor_company_id).ok_or_else(bad)?;
+    let investee = group_id_ok(&input.investee_company_id).ok_or_else(bad)?;
+    if investor == investee
+        || !matches!(input.method.trim(), "subsidiary" | "equity" | "cost" | "excluded")
+        || !(0..=10_000).contains(&input.ownership_bps)
+        || !(0..=10_000).contains(&input.voting_bps)
+        || (input.method.trim() == "equity" && input.ownership_bps == 0)
+        || !valid_date(input.effective_from.trim())
+    {
+        return Err(bad());
+    }
+    let effective_from = input.effective_from.trim().to_owned();
+    let effective_to = match &input.effective_to {
+        None => None,
+        Some(value) if value.trim().is_empty() => None,
+        Some(value) if valid_date(value.trim()) && value.trim() >= effective_from.as_str() => {
+            Some(value.trim().to_owned())
+        }
+        Some(_) => return Err(bad()),
+    };
+    let parent = match (&input.parent_id, input.parent_version) {
+        (None, None) => (None, None),
+        (Some(parent_id), Some(parent_version)) => {
+            if !(1..=9_007_199_254_740_990).contains(&parent_version) {
+                return Err(bad());
+            }
+            (Some(group_id_ok(parent_id).ok_or_else(bad)?), Some(parent_version))
+        }
+        _ => return Err(bad()),
+    };
+    let mut body = serde_json::json!({
+        "investorCompanyId": investor,
+        "investeeCompanyId": investee,
+        "method": input.method.trim(),
+        "ownershipBps": input.ownership_bps,
+        "votingBps": input.voting_bps,
+        "controlAssessment": group_trimmed(&input.control_assessment, 3, 2000).ok_or_else(bad)?,
+        "effectiveFrom": effective_from,
+        "reason": group_trimmed(&input.reason, 3, 2000).ok_or_else(bad)?,
+    });
+    if let Some(value) = effective_to {
+        body["effectiveTo"] = Value::String(value);
+    }
+    if let (Some(parent_id), Some(parent_version)) = (parent.0, parent.1) {
+        body["parentId"] = Value::String(parent_id);
+        body["parentVersion"] = serde_json::json!(parent_version);
+    }
+    Ok(body.to_string())
+}
+
+pub fn ownership_prepare_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-ownership-prepare", nonce)
+}
+
+pub fn ownership_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match group_edition_action(action)? {
+        "approve" => "finance-ownership-approve",
+        _ => "finance-ownership-reject",
+    };
+    fixed_nonce_key(scope, nonce)
+}
+
+fn prepared_ownership_of(data: &Value) -> Result<PreparedOwnership, FinanceError> {
+    let (id, version) = group_draft_receipt(data, "ownership prepare")?;
+    Ok(PreparedOwnership {
+        id,
+        status: "draft".to_owned(),
+        version,
+    })
+}
+
+fn decided_evidence_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+    label: &str,
+) -> Result<(String, i64), FinanceError> {
+    let malformed = || FinanceError::Unavailable(format!("malformed {label}"));
+    let got_id = req_text(data, "id")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(malformed)?;
+    let status = req_text(data, "status").ok_or_else(malformed)?;
+    let version = req_minor(data, "version")
+        .filter(|value| *value >= 1)
+        .ok_or_else(malformed)?;
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let wanted_status = match action {
+        "approve" => "approved",
+        _ => "rejected",
+    };
+    if got_id != id || status != wanted_status || version != wanted {
+        return Err(malformed());
+    }
+    Ok((status, version))
+}
+
+fn decided_ownership_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedOwnership, FinanceError> {
+    let (status, version) = decided_evidence_of(data, id, action, expected_version, "ownership decision")?;
+    Ok(DecidedOwnership {
+        id: id.to_owned(),
+        status,
+        version,
+    })
+}
+
+fn group_money_ok(value: &str) -> bool {
+    group_amount_shape(value, 2)
+}
+
+pub fn acquisition_prepare_body(input: &AcquisitionPrepareInput) -> Result<String, String> {
+    let bad = || "Review the acquisition evidence details.".to_owned();
+    let parent = match (&input.parent_id, input.parent_version) {
+        (None, None) => (None, None),
+        (Some(parent_id), Some(parent_version)) => {
+            if !(1..=9_007_199_254_740_990).contains(&parent_version) {
+                return Err(bad());
+            }
+            (Some(group_id_ok(parent_id).ok_or_else(bad)?), Some(parent_version))
+        }
+        _ => return Err(bad()),
+    };
+    if !(1..=9_007_199_254_740_990).contains(&input.ownership_version)
+        || !valid_date(input.acquisition_date.trim())
+        || !matches!(input.nci_measurement.trim(), "fair_value" | "proportionate")
+    {
+        return Err(bad());
+    }
+    let money = |value: &str| -> Result<String, String> {
+        let trimmed = value.trim();
+        if group_money_ok(trimmed) {
+            Ok(trimmed.to_owned())
+        } else {
+            Err(bad())
+        }
+    };
+    let mut body = serde_json::json!({
+        "ownershipId": group_id_ok(&input.ownership_id).ok_or_else(bad)?,
+        "ownershipVersion": input.ownership_version,
+        "acquisitionDate": input.acquisition_date.trim(),
+        "currency": group_currency(&input.currency).ok_or_else(bad)?,
+        "consideration": money(&input.consideration)?,
+        "previousInterest": money(&input.previous_interest)?,
+        "nciMeasurement": input.nci_measurement.trim(),
+        "nciFairValue": money(&input.nci_fair_value)?,
+        "identifiableNetAssets": money(&input.identifiable_net_assets)?,
+        "deferredTax": money(&input.deferred_tax)?,
+        "cguReference": group_trimmed(&input.cgu_reference, 1, 200).ok_or_else(bad)?,
+        "reason": group_trimmed(&input.reason, 3, 2000).ok_or_else(bad)?,
+    });
+    if let (Some(parent_id), Some(parent_version)) = (parent.0, parent.1) {
+        body["parentId"] = Value::String(parent_id);
+        body["parentVersion"] = serde_json::json!(parent_version);
+    }
+    Ok(body.to_string())
+}
+
+pub fn acquisition_prepare_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-acquisition-prepare", nonce)
+}
+
+pub fn acquisition_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match group_edition_action(action)? {
+        "approve" => "finance-acquisition-approve",
+        _ => "finance-acquisition-reject",
+    };
+    fixed_nonce_key(scope, nonce)
+}
+
+fn prepared_acquisition_of(data: &Value) -> Result<PreparedAcquisition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed acquisition prepare".into());
+    let (id, version) = group_draft_receipt(data, "acquisition prepare")?;
+    let result = data.get("result").ok_or_else(malformed)?;
+    let field = |key: &str| -> Result<String, FinanceError> {
+        req_text(result, key)
+            .filter(|value| group_money_ok(value.trim()))
+            .ok_or_else(malformed)
+    };
+    for key in ["nciClosing", "nciProfitShare", "equityMethodClosing", "unrecognizedAssociateLoss"] {
+        field(key)?;
+    }
+    Ok(PreparedAcquisition {
+        id,
+        status: "draft".to_owned(),
+        version,
+        calculation_run_id: req_text(data, "calculationRunId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        goodwill: field("goodwill")?,
+        bargain_purchase: field("bargainPurchase")?,
+    })
+}
+
+fn decided_acquisition_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedAcquisition, FinanceError> {
+    let (status, version) =
+        decided_evidence_of(data, id, action, expected_version, "acquisition decision")?;
+    Ok(DecidedAcquisition {
+        id: id.to_owned(),
+        status,
+        version,
+    })
+}
+
+fn decided_group_edition_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedGroupEdition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed group edition decision".into());
+    let decided = DecidedGroupEdition {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let status = match action {
+        "approve" => "approved",
+        _ => "rejected",
+    };
+    if decided.id != id || decided.status != status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn group_edition_decision_key(action: &str, nonce: &str) -> Option<String> {
+    let scope = match group_edition_action(action)? {
+        "approve" => "finance-group-edition-approve",
+        _ => "finance-group-edition-reject",
+    };
+    fixed_nonce_key(scope, nonce)
 }
 
 fn group_edition_source_journal_of(
@@ -20900,6 +26862,816 @@ pub fn statement_source_record_of(
         chart_id: chart_id.to_owned(),
         access: access.clone(),
     })
+}
+
+fn statement_edition_workspace_of(
+    data: &Value,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<StatementEditionWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed statement edition workspace".into());
+    let rows = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| FinanceError::Unavailable(format!("missing statement {key} list")))
+    };
+    let packages = rows("packages")?
+        .iter()
+        .map(|row| statement_package_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<StatementPackage>, FinanceError>>()?;
+    let accounts = rows("accounts")?
+        .iter()
+        .map(|row| year_closing_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<YearClosingAccount>, FinanceError>>()?;
+    Ok(StatementEditionWorkspace {
+        packages,
+        accounts,
+        access,
+        current_user_id,
+    })
+}
+
+fn prepared_statement_edition_of(data: &Value) -> Result<PreparedStatementEdition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared statement edition".into());
+    let prepared = PreparedStatementEdition {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        edition: req_minor(data, "edition")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        source_fingerprint: req_text(data, "sourceFingerprint")
+            .filter(|value| value.len() == 64)
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_statement_edition_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedStatementEdition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed statement edition decision".into());
+    let decided = DecidedStatementEdition {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        edition: req_minor(data, "edition")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        sha256: opt_text(data, "sha256").ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let (status, issued) = match action {
+        "issue" => ("issued", true),
+        "reject" => ("rejected", false),
+        _ => ("cancelled", false),
+    };
+    let sha_ok = if issued {
+        decided.sha256.as_deref().is_some_and(|value| value.len() == 64)
+    } else {
+        decided.sha256.is_none()
+    };
+    if decided.id != id || decided.status != status || decided.version != wanted || !sha_ok {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn statement_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "issue" => Some("issue"),
+        "reject" => Some("reject"),
+        "cancel" => Some("cancel"),
+        _ => None,
+    }
+}
+
+fn statement_note_ok(value: &str) -> bool {
+    (10..=4000).contains(&value.trim().encode_utf16().count())
+}
+
+pub fn validate_statement_edition_prepare(
+    input: &StatementEditionPrepareInput,
+) -> Result<(), String> {
+    let bad = || "Review the statement edition details.".to_owned();
+    if input.chart_id.trim().is_empty() || input.chart_id.trim().chars().count() > 200 {
+        return Err(bad());
+    }
+    let dates = [
+        input.start_date.trim(),
+        input.end_date.trim(),
+        input.comparative_start_date.trim(),
+        input.comparative_end_date.trim(),
+    ];
+    if dates.iter().any(|value| !valid_date(value)) {
+        return Err(bad());
+    }
+    if dates[0] > dates[1] || dates[2] > dates[3] || dates[3] >= dates[0] {
+        return Err(bad());
+    }
+    if let Some(previous) = input.previous_package_id.as_deref() {
+        if previous.trim().is_empty() {
+            return Err(bad());
+        }
+    }
+    if !(1..=1000).contains(&input.presentation.len()) {
+        return Err(bad());
+    }
+    let mut seen: Vec<&str> = Vec::with_capacity(input.presentation.len());
+    for row in &input.presentation {
+        let account = row.account_id.trim();
+        if account.is_empty()
+            || seen.contains(&account)
+            || !STATEMENT_PRESENTATIONS
+                .iter()
+                .any(|(code, _, _)| *code == row.line.trim())
+        {
+            return Err(bad());
+        }
+        seen.push(account);
+    }
+    let notes = &input.notes;
+    if !statement_note_ok(&notes.basis)
+        || !statement_note_ok(&notes.policies)
+        || !statement_note_ok(&notes.going_concern)
+        || !statement_note_ok(&notes.judgments)
+        || !statement_note_ok(&notes.disclosures)
+        || !statement_note_ok(&input.reason)
+    {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+pub fn statement_edition_prepare_body(input: &StatementEditionPrepareInput) -> Result<String, String> {
+    validate_statement_edition_prepare(input)?;
+    let mut body = serde_json::json!({
+        "chartId": input.chart_id.trim(),
+        "startDate": input.start_date.trim(),
+        "endDate": input.end_date.trim(),
+        "comparativeStartDate": input.comparative_start_date.trim(),
+        "comparativeEndDate": input.comparative_end_date.trim(),
+        "presentation": input
+            .presentation
+            .iter()
+            .map(|row| serde_json::json!({
+                "accountId": row.account_id.trim(),
+                "line": row.line.trim(),
+            }))
+            .collect::<Vec<Value>>(),
+        "notes": {
+            "basis": input.notes.basis.trim(),
+            "policies": input.notes.policies.trim(),
+            "going_concern": input.notes.going_concern.trim(),
+            "judgments": input.notes.judgments.trim(),
+            "disclosures": input.notes.disclosures.trim(),
+        },
+        "reason": input.reason.trim(),
+    });
+    if let Some(previous) = input.previous_package_id.as_deref().map(str::trim) {
+        body["previousPackageId"] = Value::String(previous.to_owned());
+    }
+    Ok(body.to_string())
+}
+
+pub fn statement_edition_prepare_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-statement-edition-prepare", &[nonce]))
+}
+
+pub fn statement_decision_key(action: &str, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let scope = match statement_action(action)? {
+        "issue" => "finance-statement-issue",
+        "reject" => "finance-statement-reject",
+        _ => "finance-statement-cancel",
+    };
+    Some(wire_command_key(scope, &[nonce]))
+}
+
+fn planning_account_of(row: &Value) -> Option<PlanningAccount> {
+    Some(PlanningAccount {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        code: req_text(row, "code").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name")?,
+        category: req_text(row, "category").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn plan_edition_of(row: &Value) -> Option<PlanEdition> {
+    let kind = req_text(row, "kind")?;
+    let status = req_text(row, "status")?;
+    if !matches!(kind.as_str(), "budget" | "forecast" | "report")
+        || !matches!(status.as_str(), "draft" | "approved" | "rejected")
+    {
+        return None;
+    }
+    Some(PlanEdition {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        kind,
+        name: req_text(row, "name")?,
+        parent_id: opt_text(row, "parent_id")?,
+        edition: req_minor(row, "edition").filter(|value| *value >= 1)?,
+        status,
+        version: req_minor(row, "version").filter(|value| *value >= 1)?,
+        content_json: req_text(row, "content_json")?,
+        prepared_by: req_text(row, "prepared_by").filter(|value| !value.is_empty())?,
+    })
+}
+
+fn report_snapshot_info_of(row: &Value) -> Option<ReportSnapshotInfo> {
+    Some(ReportSnapshotInfo {
+        id: req_text(row, "id").filter(|value| !value.is_empty())?,
+        definition_id: req_text(row, "definition_id").filter(|value| !value.is_empty())?,
+        name: req_text(row, "name")?,
+        start_date: req_text(row, "start_date").filter(|value| valid_date(value))?,
+        end_date: req_text(row, "end_date").filter(|value| valid_date(value))?,
+    })
+}
+
+fn planning_workspace_of(
+    data: &Value,
+    access: Access,
+    current_user_id: Option<String>,
+) -> Result<PlanningWorkspace, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed planning workspace".into());
+    let rows = |key: &str| {
+        data.get(key)
+            .and_then(Value::as_array)
+            .ok_or_else(|| FinanceError::Unavailable(format!("missing planning {key} list")))
+    };
+    let accounts = rows("accounts")?
+        .iter()
+        .map(|row| planning_account_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<PlanningAccount>, FinanceError>>()?;
+    let editions = rows("editions")?
+        .iter()
+        .map(|row| plan_edition_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<PlanEdition>, FinanceError>>()?;
+    let snapshots = rows("snapshots")?
+        .iter()
+        .map(|row| report_snapshot_info_of(row).ok_or_else(malformed))
+        .collect::<Result<Vec<ReportSnapshotInfo>, FinanceError>>()?;
+    Ok(PlanningWorkspace {
+        accounts,
+        editions,
+        snapshots,
+        access,
+        current_user_id,
+    })
+}
+
+pub fn planning_enabled_of(data: &Value) -> bool {
+    let Some(rows) = data.as_array() else {
+        return false;
+    };
+    rows.iter().any(|row| {
+        req_text(row, "tool").as_deref() == Some("planning")
+            && (row.get("enabled").and_then(Value::as_i64) == Some(1)
+                || row.get("enabled").and_then(Value::as_bool) == Some(true))
+    })
+}
+
+fn prepared_plan_edition_of(data: &Value) -> Result<PreparedPlanEdition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed prepared plan edition".into());
+    let prepared = PreparedPlanEdition {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        edition: req_minor(data, "edition")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        content_hash: req_text(data, "contentHash")
+            .filter(|value| value.len() == 64)
+            .ok_or_else(malformed)?,
+    };
+    if prepared.status != "draft" || prepared.version != 1 {
+        return Err(malformed());
+    }
+    Ok(prepared)
+}
+
+fn decided_plan_edition_of(
+    data: &Value,
+    id: &str,
+    action: &'static str,
+    expected_version: i64,
+) -> Result<DecidedPlanEdition, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed plan edition decision".into());
+    let decided = DecidedPlanEdition {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+    };
+    let wanted = expected_version.checked_add(1).ok_or_else(malformed)?;
+    let status = if action == "approve" {
+        "approved"
+    } else {
+        "rejected"
+    };
+    if decided.id != id || decided.status != status || decided.version != wanted {
+        return Err(malformed());
+    }
+    Ok(decided)
+}
+
+pub fn plan_family(family: &str) -> Option<&'static str> {
+    match family.trim() {
+        "budget-revisions" => Some("budget-revisions"),
+        "forecasts" => Some("forecasts"),
+        "report-definitions" => Some("report-definitions"),
+        _ => None,
+    }
+}
+
+pub fn plan_action(action: &str) -> Option<&'static str> {
+    match action.trim() {
+        "approve" => Some("approve"),
+        "reject" => Some("reject"),
+        _ => None,
+    }
+}
+
+fn plan_base_ok(
+    chart_id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+    expected_version: Option<i64>,
+) -> bool {
+    if chart_id.trim().is_empty() || chart_id.trim().chars().count() > 200 {
+        return false;
+    }
+    if !(1..=160).contains(&name.trim().encode_utf16().count()) {
+        return false;
+    }
+    match (parent_id, expected_version) {
+        (Some(parent), Some(version)) => {
+            !parent.trim().is_empty() && (1..=9_007_199_254_740_990).contains(&version)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+fn plan_base_body(
+    body: &mut Value,
+    chart_id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+    expected_version: Option<i64>,
+) {
+    body["chartId"] = Value::String(chart_id.trim().to_owned());
+    body["name"] = Value::String(name.trim().to_owned());
+    if let Some(parent) = parent_id {
+        body["parentId"] = Value::String(parent.trim().to_owned());
+        body["expectedVersion"] = serde_json::json!(expected_version.unwrap_or_default());
+    }
+}
+
+pub fn validate_budget_csv_import(input: &BudgetCsvImportInput) -> Result<(), String> {
+    let bad = || "Review the budget details.".to_owned();
+    if !plan_base_ok(
+        &input.chart_id,
+        &input.name,
+        input.parent_id.as_deref(),
+        input.expected_version,
+    ) {
+        return Err(bad());
+    }
+    if !(2000..=2199).contains(&input.year) || input.csv.trim().is_empty() {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+pub fn budget_csv_import_body(input: &BudgetCsvImportInput) -> Result<String, String> {
+    validate_budget_csv_import(input)?;
+    let mut body = serde_json::json!({
+        "year": input.year,
+        "csv": input.csv,
+    });
+    plan_base_body(
+        &mut body,
+        &input.chart_id,
+        &input.name,
+        input.parent_id.as_deref(),
+        input.expected_version,
+    );
+    Ok(body.to_string())
+}
+
+pub fn budget_csv_import_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-budget-import", &[nonce]))
+}
+
+pub fn validate_forecast_edition(input: &ForecastEditionInput) -> Result<(), String> {
+    let bad = || "Review the forecast details.".to_owned();
+    if !plan_base_ok(
+        &input.chart_id,
+        &input.name,
+        input.parent_id.as_deref(),
+        input.expected_version,
+    ) || !valid_month(input.start_month.trim())
+        || !(3..=4000).contains(&input.assumptions.trim().encode_utf16().count())
+        || !(1..=500).contains(&input.lines.len())
+    {
+        return Err(bad());
+    }
+    for line in &input.lines {
+        if line.account_id.trim().is_empty()
+            || line.monthly_amount.trim().is_empty()
+            || !(-10000..=10000).contains(&line.monthly_growth_bps)
+            || !(-10000..=100000).contains(&line.good_bps)
+            || !(-10000..=100000).contains(&line.bad_bps)
+        {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+pub fn forecast_edition_body(input: &ForecastEditionInput) -> Result<String, String> {
+    validate_forecast_edition(input)?;
+    let mut body = serde_json::json!({
+        "startMonth": input.start_month.trim(),
+        "assumptions": input.assumptions.trim(),
+        "lines": input
+            .lines
+            .iter()
+            .map(|line| serde_json::json!({
+                "accountId": line.account_id.trim(),
+                "monthlyAmount": line.monthly_amount.trim(),
+                "monthlyGrowthBps": line.monthly_growth_bps,
+                "goodBps": line.good_bps,
+                "badBps": line.bad_bps,
+            }))
+            .collect::<Vec<Value>>(),
+    });
+    plan_base_body(
+        &mut body,
+        &input.chart_id,
+        &input.name,
+        input.parent_id.as_deref(),
+        input.expected_version,
+    );
+    Ok(body.to_string())
+}
+
+pub fn forecast_edition_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-forecast-prepare", &[nonce]))
+}
+
+pub fn validate_financial_report_definition(
+    input: &FinancialReportDefinitionInput,
+) -> Result<(), String> {
+    let bad = || "Review the financial report definition.".to_owned();
+    if !plan_base_ok(
+        &input.chart_id,
+        &input.name,
+        input.parent_id.as_deref(),
+        input.expected_version,
+    ) || !(1..=200).contains(&input.rows.len())
+    {
+        return Err(bad());
+    }
+    let mut keys: Vec<&str> = Vec::with_capacity(input.rows.len());
+    let mut money: Vec<bool> = Vec::with_capacity(input.rows.len());
+    for row in &input.rows {
+        let key = row.key.trim();
+        let key_ok = !key.is_empty()
+            && key.len() <= 40
+            && key
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_lowercase())
+            && key
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_');
+        if !key_ok
+            || keys.contains(&key)
+            || !(1..=160).contains(&row.label.trim().encode_utf16().count())
+        {
+            return Err(bad());
+        }
+        match row.kind.trim() {
+            "accounts" => {
+                if !(1..=2000).contains(&row.account_ids.len())
+                    || row.account_ids.iter().any(|id| id.trim().is_empty())
+                    || !matches!(row.sign.trim(), "debit" | "credit")
+                    || !matches!(row.basis.trim(), "period" | "cumulative")
+                {
+                    return Err(bad());
+                }
+                money.push(true);
+            }
+            "sum" | "difference" | "ratio" => {
+                let count_ok = if row.kind.trim() == "sum" {
+                    (1..=100).contains(&row.references.len())
+                } else {
+                    row.references.len() == 2
+                };
+                if !count_ok
+                    || row.references.iter().any(|reference| {
+                        keys.iter()
+                            .position(|seen| *seen == reference.trim())
+                            .is_none_or(|index| !money[index])
+                    })
+                {
+                    return Err(bad());
+                }
+                money.push(row.kind.trim() != "ratio");
+            }
+            _ => return Err(bad()),
+        }
+        keys.push(key);
+    }
+    if let Some(flow) = &input.cash_flow {
+        if flow.bank_account_ids.is_empty()
+            || flow.classifications.is_empty()
+            || flow
+                .bank_account_ids
+                .iter()
+                .any(|id| id.trim().is_empty())
+        {
+            return Err(bad());
+        }
+        let mut classified: Vec<&str> = Vec::with_capacity(flow.classifications.len());
+        for class in flow.classifications.iter() {
+            let account = class.account_id.trim();
+            if account.is_empty()
+                || classified.contains(&account)
+                || flow.bank_account_ids.contains(&class.account_id)
+                || !matches!(class.kind.trim(), "operating" | "investing" | "financing")
+            {
+                return Err(bad());
+            }
+            classified.push(account);
+        }
+    }
+    Ok(())
+}
+
+pub fn financial_report_definition_body(
+    input: &FinancialReportDefinitionInput,
+) -> Result<String, String> {
+    validate_financial_report_definition(input)?;
+    let rows: Vec<Value> = input
+        .rows
+        .iter()
+        .map(|row| {
+            if row.kind.trim() == "accounts" {
+                serde_json::json!({
+                    "key": row.key.trim(),
+                    "label": row.label.trim(),
+                    "kind": "accounts",
+                    "accountIds": row
+                        .account_ids
+                        .iter()
+                        .map(|id| id.trim())
+                        .collect::<Vec<&str>>(),
+                    "sign": row.sign.trim(),
+                    "basis": row.basis.trim(),
+                })
+            } else {
+                serde_json::json!({
+                    "key": row.key.trim(),
+                    "label": row.label.trim(),
+                    "kind": row.kind.trim(),
+                    "references": row
+                        .references
+                        .iter()
+                        .map(|reference| reference.trim())
+                        .collect::<Vec<&str>>(),
+                })
+            }
+        })
+        .collect();
+    let mut body = serde_json::json!({ "rows": rows });
+    if let Some(flow) = &input.cash_flow {
+        body["cashFlow"] = serde_json::json!({
+            "bankAccountIds": flow
+                .bank_account_ids
+                .iter()
+                .map(|id| id.trim())
+                .collect::<Vec<&str>>(),
+            "classifications": flow
+                .classifications
+                .iter()
+                .map(|class| serde_json::json!({
+                    "accountId": class.account_id.trim(),
+                    "kind": class.kind.trim(),
+                }))
+                .collect::<Vec<Value>>(),
+        });
+    }
+    plan_base_body(
+        &mut body,
+        &input.chart_id,
+        &input.name,
+        input.parent_id.as_deref(),
+        input.expected_version,
+    );
+    Ok(body.to_string())
+}
+
+pub fn financial_report_definition_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-report-definition-prepare", &[nonce]))
+}
+
+pub fn validate_plan_decision(expected_version: i64, reason: &str) -> Result<(), String> {
+    if !(1..=9_007_199_254_740_990).contains(&expected_version) {
+        return Err("Refresh the plan edition, then decide it again.".into());
+    }
+    if !(3..=2000).contains(&reason.trim().encode_utf16().count()) {
+        return Err("Give a decision reason of at least 3 characters (at most 2,000).".into());
+    }
+    Ok(())
+}
+
+pub fn plan_decision_body(expected_version: i64, reason: &str) -> Result<String, String> {
+    validate_plan_decision(expected_version, reason)?;
+    Ok(serde_json::json!({
+        "expectedVersion": expected_version,
+        "reason": reason.trim(),
+    })
+    .to_string())
+}
+
+pub fn plan_decision_key(family: &str, action: &str, nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let family = plan_family(family)?;
+    let action = plan_action(action)?;
+    let scope = match (family, action) {
+        ("budget-revisions", "approve") => "finance-budget-approve",
+        ("budget-revisions", _) => "finance-budget-reject",
+        ("forecasts", "approve") => "finance-forecast-approve",
+        ("forecasts", _) => "finance-forecast-reject",
+        ("report-definitions", "approve") => "finance-report-approve",
+        _ => "finance-report-reject",
+    };
+    Some(wire_command_key(scope, &[nonce]))
+}
+
+pub fn validate_report_snapshot_range(start_date: &str, end_date: &str) -> Result<(), String> {
+    if !valid_date(start_date.trim()) || !valid_date(end_date.trim()) {
+        return Err("Choose valid report dates.".into());
+    }
+    if end_date.trim() < start_date.trim() {
+        return Err("The report end date must not precede its start date.".into());
+    }
+    Ok(())
+}
+
+pub fn report_snapshot_body(start_date: &str, end_date: &str) -> Result<String, String> {
+    validate_report_snapshot_range(start_date, end_date)?;
+    Ok(serde_json::json!({
+        "startDate": start_date.trim(),
+        "endDate": end_date.trim(),
+    })
+    .to_string())
+}
+
+pub fn report_snapshot_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-report-snapshot", &[nonce]))
+}
+
+fn report_snapshot_result_of(
+    data: &Value,
+    definition_id: &str,
+) -> Result<ReportSnapshotResult, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed report snapshot".into());
+    let rows_raw = data
+        .get("rows")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut rows = Vec::with_capacity(rows_raw.len());
+    for row in rows_raw {
+        rows.push(SnapshotValueRow {
+            key: req_text(row, "key").ok_or_else(malformed)?,
+            label: req_text(row, "label").ok_or_else(malformed)?,
+            value: opt_text(row, "value").ok_or_else(malformed)?,
+            minor: match row.get("minor") {
+                None | Some(Value::Null) => None,
+                Some(_) => Some(req_minor(row, "minor").ok_or_else(malformed)?),
+            },
+            unit: req_text(row, "unit").ok_or_else(malformed)?,
+            journal_ids: row
+                .get("journalIds")
+                .and_then(Value::as_array)
+                .ok_or_else(malformed)?
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<String>>>()
+                .ok_or_else(malformed)?,
+        });
+    }
+    let cash_flow = match data.get("cashFlow") {
+        None | Some(Value::Null) => None,
+        Some(flow) => Some(SnapshotCashFlow {
+            opening: req_text(flow, "opening").ok_or_else(malformed)?,
+            operating: req_text(flow, "operating").ok_or_else(malformed)?,
+            investing: req_text(flow, "investing").ok_or_else(malformed)?,
+            financing: req_text(flow, "financing").ok_or_else(malformed)?,
+            change: req_text(flow, "change").ok_or_else(malformed)?,
+            closing: req_text(flow, "closing").ok_or_else(malformed)?,
+        }),
+    };
+    let result = ReportSnapshotResult {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        definition_id: req_text(data, "definitionId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        edition: req_minor(data, "edition")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        start_date: req_text(data, "startDate").filter(|value| valid_date(value)).ok_or_else(malformed)?,
+        end_date: req_text(data, "endDate").filter(|value| valid_date(value)).ok_or_else(malformed)?,
+        rows,
+        cash_flow,
+    };
+    if result.definition_id != definition_id || result.start_date > result.end_date {
+        return Err(malformed());
+    }
+    Ok(result)
+}
+
+fn budget_actuals_of(data: &Value, id: &str) -> Result<BudgetActuals, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed budget actuals".into());
+    let rows = data
+        .get("lines")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        lines.push(BudgetActualLine {
+            account_id: req_text(row, "accountId")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(malformed)?,
+            month: req_text(row, "month").filter(|value| valid_month(value)).ok_or_else(malformed)?,
+            budget: req_text(row, "budget").ok_or_else(malformed)?,
+            actual: req_text(row, "actual").ok_or_else(malformed)?,
+            variance: req_text(row, "variance").ok_or_else(malformed)?,
+        });
+    }
+    let actuals = BudgetActuals {
+        id: req_text(data, "id")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        edition: req_minor(data, "edition")
+            .filter(|value| *value >= 1)
+            .ok_or_else(malformed)?,
+        chart_id: req_text(data, "chartId")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        year: req_minor(data, "year").ok_or_else(malformed)?,
+        lines,
+    };
+    if actuals.id != id {
+        return Err(malformed());
+    }
+    Ok(actuals)
 }
 
 fn year_closing_of(row: &Value) -> Option<YearClosing> {
@@ -21862,6 +28634,234 @@ pub fn calc_decision_key(action: &str, nonce: &str) -> Option<String> {
         _ => "finance-calculation-reject",
     };
     Some(wire_command_key(scope, &[nonce]))
+}
+
+fn calc_dec_text<'a>(object: &'a Value, key: &str) -> Option<&'a str> {
+    object.get(key).and_then(Value::as_str)
+}
+
+fn calc_valid_decimal(value: &str, nonnegative: bool) -> bool {
+    if nonnegative && value.starts_with('-') {
+        return false;
+    }
+    let digits = value.strip_prefix('-').unwrap_or(value);
+    let (whole, fraction) = match digits.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (digits, None),
+    };
+    !whole.is_empty()
+        && whole.bytes().all(|byte| byte.is_ascii_digit())
+        && match fraction {
+            Some(fraction) => {
+                !fraction.is_empty() && fraction.bytes().all(|byte| byte.is_ascii_digit())
+            }
+            None => true,
+        }
+}
+
+fn calc_valid_quantity(value: &str) -> bool {
+    !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn calc_dec_req(object: &Value, key: &str, nonnegative: bool) -> bool {
+    calc_dec_text(object, key).is_some_and(|value| calc_valid_decimal(value, nonnegative))
+}
+
+fn calc_dec_opt(object: &Value, key: &str, nonnegative: bool) -> bool {
+    match object.get(key) {
+        None | Some(Value::Null) => true,
+        Some(Value::String(value)) => calc_valid_decimal(value, nonnegative),
+        Some(_) => false,
+    }
+}
+
+fn calc_qty_req(object: &Value, key: &str) -> bool {
+    calc_dec_text(object, key).is_some_and(calc_valid_quantity)
+}
+
+fn calc_bps_req(object: &Value, key: &str) -> bool {
+    object
+        .get(key)
+        .and_then(Value::as_i64)
+        .is_some_and(|value| (0..=10_000).contains(&value))
+}
+
+pub fn validate_calc_create(input: &CalculationCreateInput) -> Result<(), String> {
+    let bad = || "Review the calculation run details.".to_owned();
+    let kind = input.kind.trim();
+    if !calc_kind_ok(kind) {
+        return Err(bad());
+    }
+    if input.currency.trim().encode_utf16().count() != 3 {
+        return Err(bad());
+    }
+    if !(0..=12).contains(&input.currency_scale) {
+        return Err(bad());
+    }
+    if input.policy_version < 1 {
+        return Err(bad());
+    }
+    let parsed: Value = serde_json::from_str(&input.input_json).map_err(|_| bad())?;
+    if !parsed.is_object() {
+        return Err(bad());
+    }
+    let object = &parsed;
+    let valid = match kind {
+        "allocation" => {
+            calc_dec_req(object, "total", false)
+                && object
+                    .get("weights")
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| {
+                        !rows.is_empty()
+                            && rows.iter().all(|row| {
+                                calc_dec_text(row, "key")
+                                    .is_some_and(|value| !value.is_empty())
+                                    && calc_dec_text(row, "weight")
+                                        .is_some_and(|value| calc_valid_decimal(value, true))
+                            })
+                    })
+        }
+        "cash_flow" => [
+            "openingCash",
+            "closingCash",
+            "profit",
+            "nonCashAdjustments",
+            "workingCapitalChange",
+            "investing",
+            "financing",
+            "fxEffect",
+        ]
+        .iter()
+        .all(|key| calc_dec_req(object, key, false)),
+        "consolidation" => {
+            calc_dec_req(object, "consideration", false)
+                && calc_dec_req(object, "fairValueNetAssets", false)
+                && calc_bps_req(object, "parentBps")
+                && calc_bps_req(object, "associateBps")
+                && [
+                    "previousInterest",
+                    "nciFairValue",
+                    "openingNci",
+                    "subsidiaryProfit",
+                    "subsidiaryOci",
+                    "subsidiaryDividends",
+                    "nciOwnershipChange",
+                    "associateOpening",
+                    "associateProfit",
+                    "associateOci",
+                    "associateDividends",
+                    "associateImpairment",
+                ]
+                .iter()
+                .all(|key| calc_dec_opt(object, key, false))
+        }
+        "thai_statutory" => {
+            calc_dec_req(object, "outputVat", true)
+                && calc_dec_req(object, "inputVat", true)
+                && [
+                    "disallowedInputVat",
+                    "priorCredit",
+                    "pnd3Withholding",
+                    "pnd53Withholding",
+                    "pp36Vat",
+                    "pnd54Withholding",
+                ]
+                .iter()
+                .all(|key| calc_dec_opt(object, key, true))
+        }
+        "manufacturing_cost" => {
+            calc_qty_req(object, "openingQuantityMilli")
+                && calc_dec_req(object, "openingValue", true)
+                && calc_dec_req(object, "labor", true)
+                && calc_dec_req(object, "overhead", true)
+                && calc_dec_req(object, "abnormalScrapCost", true)
+                && calc_qty_req(object, "outputQuantityMilli")
+                && ["receipts", "issues"].iter().all(|key| match object.get(*key) {
+                    None | Some(Value::Null) => true,
+                    Some(Value::Array(rows)) => rows.iter().all(|row| {
+                        calc_dec_text(row, "quantityMilli")
+                            .is_some_and(calc_valid_quantity)
+                            && (*key == "issues"
+                                || calc_dec_text(row, "value")
+                                    .is_some_and(|value| calc_valid_decimal(value, true)))
+                    }),
+                    Some(_) => false,
+                })
+        }
+        "reconciliation" => {
+            calc_dec_req(object, "bankAmount", false)
+                && object
+                    .get("allocations")
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| {
+                        !rows.is_empty()
+                            && rows.iter().all(|row| {
+                                calc_dec_text(row, "reference")
+                                    .is_some_and(|value| !value.is_empty())
+                                    && calc_dec_text(row, "amount")
+                                        .is_some_and(|value| calc_valid_decimal(value, false))
+                            })
+                    })
+        }
+        _ => false,
+    };
+    if !valid {
+        return Err(bad());
+    }
+    Ok(())
+}
+
+pub fn calc_create_body(input: &CalculationCreateInput) -> Result<String, String> {
+    validate_calc_create(input)?;
+    let parsed: Value = serde_json::from_str(&input.input_json)
+        .map_err(|_| "Review the calculation run details.".to_owned())?;
+    let period_id = input
+        .period_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    Ok(serde_json::json!({
+        "kind": input.kind.trim(),
+        "currency": input.currency.trim().to_uppercase(),
+        "currencyScale": input.currency_scale,
+        "periodId": period_id,
+        "policyVersion": input.policy_version,
+        "input": parsed,
+    })
+    .to_string())
+}
+
+pub fn calc_create_key(nonce: &str) -> Option<String> {
+    if nonce.len() != 32 || !nonce.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(wire_command_key("finance-calculation-create", &[nonce]))
+}
+
+fn created_calc_of(
+    data: &Value,
+    input: &CalculationCreateInput,
+) -> Result<CreatedCalc, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created calculation run".into());
+    let created = CreatedCalc {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        kind: req_text(data, "kind").ok_or_else(malformed)?,
+        status: req_text(data, "status").ok_or_else(malformed)?,
+        version: req_minor(data, "version").filter(|value| *value >= 1).ok_or_else(malformed)?,
+        source_hash: req_text(data, "sourceHash")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(malformed)?,
+        result_json: data
+            .get("result")
+            .filter(|value| !matches!(value, Value::Null))
+            .map(Value::to_string)
+            .ok_or_else(malformed)?,
+    };
+    if created.kind != input.kind.trim() || created.status != "prepared" || created.version != 1 {
+        return Err(malformed());
+    }
+    Ok(created)
 }
 
 pub fn asset_policy_action(action: &str) -> Option<&'static str> {
@@ -23372,6 +30372,17 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.bank_page(cursor) })
     }
 
+    fn list_bank_workspace<'a>(
+        &'a self,
+        filters: &'a BankListFilters,
+        transaction_cursor: Option<&'a str>,
+        statement_cursor: Option<&'a str>,
+    ) -> Fut<'a, BankReadPage> {
+        Box::pin(async move {
+            self.bank_workspace_read(filters, transaction_cursor, statement_cursor)
+        })
+    }
+
     fn get_bank_match<'a>(&'a self, id: &'a str) -> Fut<'a, BankMatch> {
         Box::pin(async move { self.bank_match(id) })
     }
@@ -23451,6 +30462,161 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         })
     }
 
+    fn list_pms_booking_refunds<'a>(&'a self) -> Fut<'a, PmsBookingRefundPage> {
+        Box::pin(async move {
+            let extra = [("content-type".to_owned(), "application/json".to_owned())];
+            let reply = self.post_pms("/booking-refunds", &pms_booking_finance_body(), &extra)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| FinanceError::Unavailable("missing PMS booking refund list".into()))?;
+            if rows.len() > 100 {
+                return Err(FinanceError::Unavailable(
+                    "malformed PMS booking refund list".into(),
+                ));
+            }
+            let items = rows
+                .iter()
+                .map(|row| {
+                    pms_booking_refund_of(row).ok_or_else(|| {
+                        FinanceError::Unavailable("malformed PMS booking refund row".into())
+                    })
+                })
+                .collect::<Result<Vec<PmsBookingRefund>, FinanceError>>()?;
+            Ok(PmsBookingRefundPage {
+                items,
+                access: pms_refund_access_of_body(&reply.body),
+            })
+        })
+    }
+
+    fn approve_pms_booking_refund<'a>(
+        &'a self,
+        id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsBookingRefundOutcome> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = pms_booking_command_body("approve", id, None)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post_pms("/booking-refunds", &body, &extra)?;
+            pms_booking_outcome_of(&data_of(&reply.body)?, id.trim(), &["approved"])
+        })
+    }
+
+    fn retry_pms_booking_refund<'a>(
+        &'a self,
+        id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsBookingRefundOutcome> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = pms_booking_command_body("retry", id, Some(reason))?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post_pms("/booking-refunds", &body, &extra)?;
+            pms_booking_outcome_of(&data_of(&reply.body)?, id.trim(), &["approved"])
+        })
+    }
+
+    fn recover_pms_booking_receipt<'a>(
+        &'a self,
+        id: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsBookingRefundOutcome> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = pms_booking_command_body("recover-receipt", id, Some(reason))?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post_pms("/booking-refunds", &body, &extra)?;
+            pms_booking_outcome_of(&data_of(&reply.body)?, id.trim(), &["receipt_recovered"])
+        })
+    }
+
+    fn approve_pms_counter_refund<'a>(
+        &'a self,
+        id: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, PmsCounterRefundOutcome> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = pms_counter_command_body("approve", id, None, None)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post_pms("/stripe-refunds", &body, &extra)?;
+            pms_counter_outcome_of(&data_of(&reply.body)?, id.trim(), &["approved"])
+        })
+    }
+
+    fn recover_pms_counter_refund<'a>(
+        &'a self,
+        id: &'a str,
+        reason: &'a str,
+        payer_email: Option<&'a str>,
+        key: &'a str,
+    ) -> Fut<'a, PmsCounterRefundOutcome> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            let body = pms_counter_command_body("recover", id, Some(reason), payer_email)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post_pms("/stripe-refunds", &body, &extra)?;
+            pms_counter_outcome_of(&data_of(&reply.body)?, id.trim(), &["recovery_approved"])
+        })
+    }
+
+    fn list_counter_refunds_finance<'a>(&'a self) -> Fut<'a, PmsCounterRefundPage> {
+        Box::pin(async move {
+            let extra = [("content-type".to_owned(), "application/json".to_owned())];
+            let reply = self.post_pms("/stripe-refunds", &pms_counter_finance_body(), &extra)?;
+            let data = data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| FinanceError::Unavailable("missing PMS counter refund list".into()))?;
+            if rows.len() > 100 {
+                return Err(FinanceError::Unavailable(
+                    "malformed PMS counter refund list".into(),
+                ));
+            }
+            let items = rows
+                .iter()
+                .map(|row| {
+                    pms_counter_refund_of(row).ok_or_else(|| {
+                        FinanceError::Unavailable("malformed PMS counter refund row".into())
+                    })
+                })
+                .collect::<Result<Vec<PmsCounterRefund>, FinanceError>>()?;
+            Ok(PmsCounterRefundPage {
+                items,
+                access: pms_refund_access_of_body(&reply.body),
+            })
+        })
+    }
+
     fn get_refund_payout_context<'a>(&'a self, id: &'a str) -> Fut<'a, Option<RefundPayoutContext>> {
         Box::pin(async move { self.refund_payout_by_id(id) })
     }
@@ -23521,6 +30687,18 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.payment_page() })
     }
 
+    fn list_payments_filtered<'a>(
+        &'a self,
+        filters: &'a PaymentListFilters,
+        cursor: Option<&'a str>,
+    ) -> Fut<'a, PaymentRecordsPage> {
+        Box::pin(async move { self.payment_records_data(filters, cursor) })
+    }
+
+    fn list_payment_obligations<'a>(&'a self) -> Fut<'a, PaymentObligationPage> {
+        Box::pin(async move { self.payment_obligations_data() })
+    }
+
     fn list_supplier_batches<'a>(&'a self) -> Fut<'a, SupplierBatchPage> {
         Box::pin(async move { self.supplier_batch_page() })
     }
@@ -23530,6 +30708,28 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         id: &'a str,
     ) -> Fut<'a, Option<SupplierBatchDetail>> {
         Box::pin(async move { self.supplier_batch_by_id(id) })
+    }
+
+    fn create_supplier_batch<'a>(
+        &'a self,
+        input: &'a SupplierBatchCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedSupplierBatch> {
+        Box::pin(async move {
+            if !valid_command_key(key) {
+                return Err(FinanceError::Invalid("idempotency key is required".into()));
+            }
+            if self.held_context().is_none() {
+                return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+            }
+            let body = supplier_batch_create_body(input).map_err(FinanceError::Invalid)?;
+            let extra = [
+                ("content-type".to_owned(), "application/json".to_owned()),
+                ("idempotency-key".to_owned(), key.to_owned()),
+            ];
+            let reply = self.post("/supplier-batches", &body, &extra)?;
+            created_supplier_batch_of(&data_of(&reply.body)?, key)
+        })
     }
 
     fn get_payment_workspace<'a>(&'a self, id: &'a str) -> Fut<'a, Option<PaymentWorkspace>> {
@@ -23838,6 +31038,53 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.expense_setup_workspace_data() })
     }
 
+    fn create_expense_setup_chart<'a>(
+        &'a self,
+        input: &'a ExpenseSetupChartInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        Box::pin(async move { self.create_expense_setup_chart_record(input, context_key, key) })
+    }
+
+    fn create_expense_setup_account<'a>(
+        &'a self,
+        input: &'a ExpenseSetupAccountInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        Box::pin(async move { self.create_expense_setup_account_record(input, context_key, key) })
+    }
+
+    fn create_expense_setup_period<'a>(
+        &'a self,
+        input: &'a ExpenseSetupPeriodInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        Box::pin(async move { self.create_expense_setup_period_record(input, context_key, key) })
+    }
+
+    fn confirm_expense_setup_rate<'a>(
+        &'a self,
+        input: &'a ExpenseSetupRateInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, CreatedExpenseSetup> {
+        Box::pin(async move { self.confirm_expense_setup_rate_record(input, context_key, key) })
+    }
+
+    fn initialize_expense_setup_mapping<'a>(
+        &'a self,
+        input: &'a ExpenseSetupMappingInput,
+        context_key: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ConfiguredExpenseSetup> {
+        Box::pin(async move {
+            self.initialize_expense_setup_mapping_record(input, context_key, key)
+        })
+    }
+
     fn get_thai_tax_identity_workspace<'a>(
         &'a self,
     ) -> Fut<'a, ThaiTaxIdentityWorkspace> {
@@ -23893,6 +31140,93 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         id: &'a str,
     ) -> Fut<'a, StatementSourceRecord> {
         Box::pin(async move { self.statement_source_record(id) })
+    }
+
+    fn get_statement_edition_workspace<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, StatementEditionWorkspace> {
+        Box::pin(async move { self.statement_edition_workspace(chart_id) })
+    }
+
+    fn prepare_statement_edition<'a>(
+        &'a self,
+        input: &'a StatementEditionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedStatementEdition> {
+        Box::pin(async move { self.statement_prepare(input, key) })
+    }
+
+    fn decide_statement_edition<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedStatementEdition> {
+        Box::pin(async move { self.statement_decide(id, action, expected_version, reason, key) })
+    }
+
+    fn get_planning_workspace<'a>(
+        &'a self,
+        chart_id: &'a str,
+    ) -> Fut<'a, PlanningWorkspace> {
+        Box::pin(async move { self.planning_workspace_load(chart_id) })
+    }
+
+    fn get_planning_enabled<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { self.planning_enabled_load() })
+    }
+
+    fn prepare_budget_csv<'a>(
+        &'a self,
+        input: &'a BudgetCsvImportInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedPlanEdition> {
+        Box::pin(async move { self.plan_budget_csv(input, key) })
+    }
+
+    fn prepare_forecast<'a>(
+        &'a self,
+        input: &'a ForecastEditionInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedPlanEdition> {
+        Box::pin(async move { self.plan_forecast(input, key) })
+    }
+
+    fn prepare_financial_report<'a>(
+        &'a self,
+        input: &'a FinancialReportDefinitionInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedPlanEdition> {
+        Box::pin(async move { self.plan_financial_report(input, key) })
+    }
+
+    fn decide_plan_edition<'a>(
+        &'a self,
+        family: &'a str,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedPlanEdition> {
+        Box::pin(async move { self.plan_decide(family, id, action, expected_version, reason, key) })
+    }
+
+    fn create_report_snapshot<'a>(
+        &'a self,
+        definition_id: &'a str,
+        start_date: &'a str,
+        end_date: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, ReportSnapshotResult> {
+        Box::pin(async move { self.plan_snapshot(definition_id, start_date, end_date, key) })
+    }
+
+    fn get_budget_actuals<'a>(&'a self, id: &'a str) -> Fut<'a, BudgetActuals> {
+        Box::pin(async move { self.budget_actuals_load(id) })
     }
 
     fn prepare_tax_entry<'a>(
@@ -24082,6 +31416,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.import_bank_csv_record(input, key) })
     }
 
+    fn import_bank_statement<'a>(
+        &'a self,
+        input: &'a BankStatementImportInput,
+        key: &'a str,
+    ) -> Fut<'a, ImportedBankStatement> {
+        Box::pin(async move { self.import_bank_statement_record(input, key) })
+    }
+
     fn propose_bank_match_group<'a>(
         &'a self,
         input: &'a BankMatchGroupInput,
@@ -24144,6 +31486,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         filters: &'a SalesListFilters,
     ) -> Fut<'a, SalesInvoiceListData> {
         Box::pin(async move { self.sales_invoice_list_data(filters) })
+    }
+
+    fn get_sales_workspace<'a>(
+        &'a self,
+        tab: &'a str,
+        filters: &'a SalesListFilters,
+    ) -> Fut<'a, SalesWorkspaceData> {
+        Box::pin(async move { self.sales_workspace_data(tab, filters) })
     }
 
     fn create_sales_invoice<'a>(
@@ -24225,6 +31575,36 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move {
             self.decide_business_bill_correction_record(id, action, expected_version, reason, key)
         })
+    }
+
+    fn prepare_recognition_plan<'a>(
+        &'a self,
+        input: &'a RecognitionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedRecognitionPlan> {
+        Box::pin(async move { self.prepare_recognition_plan_record(input, key) })
+    }
+
+    fn decide_recognition_plan<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedRecognitionPlan> {
+        Box::pin(async move {
+            self.decide_recognition_plan_record(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn reverse_recognition_plan<'a>(
+        &'a self,
+        id: &'a str,
+        input: &'a RecognitionReverseInput,
+        key: &'a str,
+    ) -> Fut<'a, ReversedRecognitionPlan> {
+        Box::pin(async move { self.reverse_recognition_plan_record(id, input, key) })
     }
 
     fn get_book_workspace<'a>(&'a self) -> Fut<'a, BookWorkspace> {
@@ -24433,6 +31813,173 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.group_editions_page() })
     }
 
+    fn create_group_entity<'a>(
+        &'a self,
+        input: &'a GroupEntityCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedGroupEntity> {
+        Box::pin(async move { self.group_entity_create(input, key) })
+    }
+
+    fn create_intercompany<'a>(
+        &'a self,
+        input: &'a IntercompanyCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedIntercompany> {
+        Box::pin(async move { self.intercompany_create(input, key) })
+    }
+
+    fn decide_intercompany<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedIntercompany> {
+        Box::pin(async move {
+            self.intercompany_decide(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn prepare_consolidation_run<'a>(
+        &'a self,
+        input: &'a ConsolidationRunPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedConsolidationRun> {
+        Box::pin(async move { self.consolidation_run_prepare(input, key) })
+    }
+
+    fn decide_consolidation_run<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedConsolidationRun> {
+        Box::pin(async move {
+            self.consolidation_run_decide(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn create_consolidation_elimination<'a>(
+        &'a self,
+        run_id: &'a str,
+        input: &'a ConsolidationEliminationCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedConsolidationElimination> {
+        Box::pin(async move { self.consolidation_elimination_create(run_id, input, key) })
+    }
+
+    fn decide_consolidation_elimination<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedConsolidationElimination> {
+        Box::pin(async move {
+            self.consolidation_elimination_decide(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn decide_group_edition<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedGroupEdition> {
+        Box::pin(async move {
+            self.group_edition_decide(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn export_group_edition<'a>(
+        &'a self,
+        edition: &'a GroupEdition,
+    ) -> Fut<'a, ExportedGroupEdition> {
+        Box::pin(async move { self.group_edition_export(edition) })
+    }
+
+    fn get_group_reporting_enabled<'a>(&'a self) -> Fut<'a, bool> {
+        Box::pin(async move { self.group_reporting_enabled_load() })
+    }
+
+    fn prepare_group_edition<'a>(
+        &'a self,
+        input: &'a GroupEditionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedGroupEdition> {
+        Box::pin(async move { self.group_edition_prepare_post(input, key) })
+    }
+
+    fn prepare_intercompany_pair<'a>(
+        &'a self,
+        input: &'a IntercompanyPairPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedIntercompanyPair> {
+        Box::pin(async move { self.intercompany_pair_prepare_post(input, key) })
+    }
+
+    fn decide_intercompany_pair<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedIntercompanyPair> {
+        Box::pin(async move {
+            self.intercompany_pair_decide_post(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn prepare_ownership<'a>(
+        &'a self,
+        input: &'a OwnershipPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedOwnership> {
+        Box::pin(async move { self.ownership_prepare_post(input, key) })
+    }
+
+    fn decide_ownership<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedOwnership> {
+        Box::pin(async move {
+            self.ownership_decide_post(id, action, expected_version, reason, key)
+        })
+    }
+
+    fn prepare_acquisition<'a>(
+        &'a self,
+        input: &'a AcquisitionPrepareInput,
+        key: &'a str,
+    ) -> Fut<'a, PreparedAcquisition> {
+        Box::pin(async move { self.acquisition_prepare_post(input, key) })
+    }
+
+    fn decide_acquisition<'a>(
+        &'a self,
+        id: &'a str,
+        action: &'a str,
+        expected_version: i64,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, DecidedAcquisition> {
+        Box::pin(async move {
+            self.acquisition_decide_post(id, action, expected_version, reason, key)
+        })
+    }
+
     fn get_year_closing_workspace<'a>(
         &'a self,
         chart_id: &'a str,
@@ -24572,6 +32119,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, DecidedCalc> {
         Box::pin(async move { self.calc_decide_call(id, action, expected_version, reason, key) })
+    }
+
+    fn create_calc_run<'a>(
+        &'a self,
+        input: &'a CalculationCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedCalc> {
+        Box::pin(async move { self.calc_create_call(input, key) })
     }
 
     fn get_asset_policy_workspace<'a>(&'a self) -> Fut<'a, AssetPolicyWorkspace> {
@@ -28798,6 +36353,8 @@ mod detail_tests {
     }
 
     fn expense_setup_body() -> String {
+        let prereq_ctx = "a".repeat(64);
+        let mapping_ctx = "b".repeat(64);
         serde_json::json!({
             "context": {"companyId": "co-1", "userId": "user-9", "permissions": ["finance.read"], "role": "accountant"},
             "data": {
@@ -28805,7 +36362,7 @@ mod detail_tests {
                     "companyId": "co-1",
                     "available": true,
                     "configured": true,
-                    "contextKey": "ctx-1",
+                    "contextKey": prereq_ctx,
                     "defaultCurrency": "THB",
                     "currencies": ["THB", "USD"],
                     "canCreateChart": true,
@@ -28818,7 +36375,27 @@ mod detail_tests {
                     "rates": [{"id": "rate-1", "currency": "USD", "effectiveDate": "2026-01-01", "currencyPerUsd": "35.5", "confirmedAt": 1}],
                     "unavailableReason": null
                 },
-                "mapping": {}
+                "mapping": {
+                    "companyId": "co-1",
+                    "available": true,
+                    "configured": true,
+                    "version": 1,
+                    "canConfigure": false,
+                    "contextKey": mapping_ctx,
+                    "configuration": {
+                        "chartId": "chart-1", "currency": "THB",
+                        "receivableAccountId": "acc-1", "payableAccountId": "acc-1",
+                        "revenueAccountId": "acc-1", "inventoryAccountId": "acc-1",
+                        "clearingAccountId": "acc-1", "cogsAccountId": "acc-1",
+                        "inputTaxAccountId": "acc-1", "outputTaxAccountId": "acc-1",
+                        "cashAccountId": "acc-1"
+                    },
+                    "charts": [{"id": "chart-1", "name": "Main", "baseCurrency": "THB"}],
+                    "accounts": [{"id": "acc-1", "chartId": "chart-1", "code": "5100", "name": "Travel", "category": "expense", "currency": "THB", "controlKind": "none"}],
+                    "expectedSalesDefaults": null,
+                    "approvedSalesDefaults": null,
+                    "unavailableReason": null
+                }
             }
         })
         .to_string()
@@ -28841,6 +36418,21 @@ mod detail_tests {
         assert_eq!(ws.rates[0].currency_per_usd, "35.5");
         assert!(ws.mapping_present);
         assert!(ws.access.read);
+        assert_eq!(ws.context_key.as_deref(), Some("a".repeat(64).as_str()));
+        assert!(ws.can_create_chart && ws.can_create_account && ws.can_create_period);
+        assert!(!ws.can_confirm_rate);
+        assert!(ws.mapping_available);
+        assert_eq!(ws.mapping_configured, Some(true));
+        assert_eq!(ws.mapping_context_key.as_deref(), Some("b".repeat(64).as_str()));
+        assert!(!ws.can_configure);
+        assert_eq!(ws.mapping_version, Some(1));
+        assert_eq!(ws.mapping_charts[0].base_currency, "THB");
+        assert_eq!(ws.mapping_accounts[0].control_kind, "none");
+        assert_eq!(
+            ws.mapping_configuration.expect("configuration").cash_account_id,
+            "acc-1"
+        );
+        assert!(ws.expected_sales_defaults.is_none() && ws.approved_sales_defaults.is_none());
         assert!(seen.lock().expect("lock")[0].ends_with("/finance/expense-setup"));
         let mut wrong: Value = serde_json::from_str(&expense_setup_body()).expect("body");
         wrong["data"]["prerequisites"]["companyId"] = serde_json::json!("co-2");
@@ -28854,6 +36446,270 @@ mod detail_tests {
         );
         assert!(matches!(
             run(SummaryOnly.get_expense_setup_workspace()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let mut wrong_mapping: Value = serde_json::from_str(&expense_setup_body()).expect("body");
+        wrong_mapping["data"]["mapping"]["companyId"] = serde_json::json!("co-2");
+        let (port, _) = get_port(vec![reply(&wrong_mapping.to_string())]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        assert_eq!(
+            run(port.get_expense_setup_workspace()).expect_err("wrong mapping company"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+    }
+
+    struct ExpensePostFake {
+        replies: std::sync::Arc<
+            std::sync::Mutex<std::collections::VecDeque<Result<TransportResponse, String>>>,
+        >,
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    }
+
+    impl Transport for ExpensePostFake {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            Err("get is not used here".into())
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            self.seen
+                .lock()
+                .expect("lock")
+                .push((url.to_owned(), body.to_owned(), key));
+            self.replies
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Err("no reply queued".into()))
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    fn expense_post_port(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> (
+        HttpFinancePort<ExpensePostFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            ExpensePostFake {
+                replies: std::sync::Arc::new(std::sync::Mutex::new(replies.into_iter().collect())),
+                seen: seen.clone(),
+            },
+        )
+        .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+        .with_context_user("user-9");
+        (port, seen)
+    }
+
+    fn expense_setup_mapping_input() -> ExpenseSetupMappingInput {
+        ExpenseSetupMappingInput {
+            chart_id: "chart-1".into(),
+            currency: "thb".into(),
+            reason: "Initial expense posting setup".into(),
+            receivable_account_id: "acc-receivable".into(),
+            payable_account_id: "acc-payable".into(),
+            revenue_account_id: "acc-revenue".into(),
+            inventory_account_id: "acc-inventory".into(),
+            clearing_account_id: "acc-clearing".into(),
+            cogs_account_id: "acc-cogs".into(),
+            input_tax_account_id: "acc-input-tax".into(),
+            output_tax_account_id: "acc-output-tax".into(),
+            cash_account_id: "acc-cash".into(),
+            expected_sales_defaults: None,
+        }
+    }
+
+    #[test]
+    fn expense_setup_chart_create_posts_envelope_then_confirmation() {
+        let ctx = "a".repeat(64);
+        let key = expense_setup_chart_key("0123456789abcdef0123456789abcdef").expect("key");
+        let receipt = serde_json::json!({"data": {"id": "chart-9", "companyId": "co-1", "version": 1, "name": "Main", "baseCurrency": "THB", "accountingBasis": "IFRS"}}).to_string();
+        let confirmation = serde_json::json!({"data": {"kind": "chart", "commandId": key, "companyId": "co-1", "id": "chart-9", "status": "active", "version": 1}}).to_string();
+        let (port, seen) = expense_post_port(vec![reply(&receipt), reply(&confirmation)]);
+        let input = ExpenseSetupChartInput {
+            name: " Main ".into(),
+            base_currency: "thb".into(),
+            accounting_basis: " IFRS ".into(),
+        };
+        let created = run(port.create_expense_setup_chart(&input, &ctx, &key)).expect("chart");
+        assert_eq!(created.receipt.id, "chart-9");
+        assert_eq!(created.receipt.version, Some(1));
+        assert_eq!(created.confirmation.kind, "chart");
+        assert_eq!(created.confirmation.status, "active");
+        assert_eq!(created.confirmation.version, Some(1));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].0.ends_with("/finance/expense-setup/charts"), "{}", calls[0].0);
+        assert!(calls[1].0.ends_with("/finance/expense-setup/confirmations"), "{}", calls[1].0);
+        assert_eq!(calls[0].2, key);
+        assert_eq!(calls[1].2, key);
+        let first: Value = serde_json::from_str(&calls[0].1).expect("first body");
+        assert_eq!(first["expectedVersion"], 0);
+        assert_eq!(first["contextKey"], ctx.as_str());
+        assert_eq!(first["input"]["name"], "Main");
+        assert_eq!(first["input"]["baseCurrency"], "THB");
+        assert_eq!(first["input"]["accountingBasis"], "IFRS");
+        let second: Value = serde_json::from_str(&calls[1].1).expect("second body");
+        assert_eq!(second["kind"], "chart");
+        assert_eq!(second["request"], first);
+        drop(calls);
+        let wrong_receipt = serde_json::json!({"data": {"id": "chart-9", "companyId": "co-2", "version": 1, "name": "Main", "baseCurrency": "THB", "accountingBasis": "IFRS"}}).to_string();
+        let (port, seen) = expense_post_port(vec![reply(&wrong_receipt)]);
+        let err = run(port.create_expense_setup_chart(&input, &ctx, &key)).expect_err("wrong company receipt");
+        assert!(
+            matches!(&err, FinanceError::Unavailable(message) if message.contains("outcome unknown") && message.contains("same idempotency key")),
+            "{err}"
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let (port, seen) = expense_post_port(vec![]);
+        let err = run(port.create_expense_setup_chart(&input, "ctx-1", &key)).expect_err("bad context");
+        assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+        assert!(seen.lock().expect("lock").is_empty());
+        let err = run(port.create_expense_setup_chart(&input, &ctx, "short")).expect_err("bad key");
+        assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+        assert!(seen.lock().expect("lock").is_empty());
+        assert!(matches!(
+            run(SummaryOnly.create_expense_setup_chart(&input, &ctx, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn expense_setup_account_period_rate_create_and_confirm() {
+        let ctx = "c".repeat(64);
+        let account = ExpenseSetupAccountInput {
+            chart_id: "chart-1".into(),
+            code: "5100".into(),
+            name: "Travel".into(),
+            category: "expense".into(),
+            parent_id: Some("acc-parent".into()),
+            currency: "thb".into(),
+            is_control: false,
+            control_kind: "none".into(),
+        };
+        let key = expense_setup_account_key("0123456789abcdef0123456789abcdef").expect("key");
+        let receipt = serde_json::json!({"data": {"id": "acct-9", "companyId": "co-1", "version": 1, "chartId": "chart-1", "code": "5100", "name": "Travel", "category": "expense", "currency": "THB", "isControl": false, "controlKind": "none", "parentId": "acc-parent"}}).to_string();
+        let confirmation = serde_json::json!({"data": {"kind": "account", "commandId": key, "companyId": "co-1", "id": "acct-9", "status": "active", "version": 1}}).to_string();
+        let (port, seen) = expense_post_port(vec![reply(&receipt), reply(&confirmation)]);
+        let created = run(port.create_expense_setup_account(&account, &ctx, &key)).expect("account");
+        assert_eq!(created.receipt.id, "acct-9");
+        assert_eq!(created.confirmation.kind, "account");
+        {
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0].0.ends_with("/finance/expense-setup/accounts"), "{}", calls[0].0);
+            let first: Value = serde_json::from_str(&calls[0].1).expect("body");
+            assert_eq!(first["input"]["parentId"], "acc-parent");
+            assert_eq!(first["input"]["currency"], "THB");
+            assert_eq!(first["input"]["isControl"], false);
+        }
+        let period = ExpenseSetupPeriodInput {
+            name: "2026-02".into(),
+            start_date: "2026-02-01".into(),
+            end_date: "2026-02-28".into(),
+        };
+        let key = expense_setup_period_key("0123456789abcdef0123456789abcdef").expect("key");
+        let receipt = serde_json::json!({"data": {"id": "period-9", "companyId": "co-1", "version": 0, "state": "open", "name": "2026-02", "startDate": "2026-02-01", "endDate": "2026-02-28"}}).to_string();
+        let confirmation = serde_json::json!({"data": {"kind": "period", "commandId": key, "companyId": "co-1", "id": "period-9", "status": "open", "version": 0}}).to_string();
+        let (port, seen) = expense_post_port(vec![reply(&receipt), reply(&confirmation)]);
+        let created = run(port.create_expense_setup_period(&period, &ctx, &key)).expect("period");
+        assert_eq!(created.receipt.version, Some(0));
+        assert_eq!(created.confirmation.version, Some(0));
+        assert!(seen.lock().expect("lock")[0].0.ends_with("/finance/expense-setup/periods"));
+        let rate = ExpenseSetupRateInput {
+            currency: "eur".into(),
+            effective_date: "2026-02-01".into(),
+            currency_per_usd: "35.50".into(),
+            note: String::new(),
+        };
+        let key = expense_setup_rate_key("0123456789abcdef0123456789abcdef").expect("key");
+        let receipt = serde_json::json!({"data": {"id": "fx-9", "currency": "EUR", "effectiveDate": "2026-02-01", "currencyPerUsd": "35.5", "confirmedAt": 7}}).to_string();
+        let confirmation = serde_json::json!({"data": {"kind": "rate", "commandId": key, "companyId": "co-1", "id": "fx-9", "status": "confirmed", "version": null}}).to_string();
+        let (port, seen) = expense_post_port(vec![reply(&receipt), reply(&confirmation)]);
+        let created = run(port.confirm_expense_setup_rate(&rate, &ctx, &key)).expect("rate");
+        assert_eq!(created.receipt.id, "fx-9");
+        assert_eq!(created.receipt.version, None);
+        assert_eq!(created.confirmation.status, "confirmed");
+        assert_eq!(created.confirmation.version, None);
+        assert!(seen.lock().expect("lock")[0].0.ends_with("/finance/expense-setup/rates"));
+        let mut usd = rate.clone();
+        usd.currency = "USD".into();
+        assert!(expense_setup_rate_body(&usd, &ctx).is_err());
+        let mut bad_pair = account.clone();
+        bad_pair.control_kind = "payable".into();
+        assert!(expense_setup_account_body(&bad_pair, &ctx).is_err());
+        let mut zero = rate.clone();
+        zero.currency_per_usd = "0.00".into();
+        assert!(expense_setup_rate_body(&zero, &ctx).is_err());
+        let mut bad_period = period.clone();
+        bad_period.end_date = "2026-01-31".into();
+        assert!(expense_setup_period_body(&bad_period, &ctx).is_err());
+    }
+
+    #[test]
+    fn expense_setup_mapping_initialize_posts_flat_body() {
+        let ctx = "d".repeat(64);
+        let key = expense_setup_mapping_key("0123456789abcdef0123456789abcdef").expect("key");
+        let reply_body = r#"{"data":{"id":"co-1","status":"configured","version":1}}"#;
+        let (port, seen) = expense_post_port(vec![reply(reply_body)]);
+        let input = expense_setup_mapping_input();
+        let configured = run(port.initialize_expense_setup_mapping(&input, &ctx, &key)).expect("mapping");
+        assert_eq!(configured.id, "co-1");
+        assert_eq!(configured.status, "configured");
+        assert_eq!(configured.version, 1);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/expense-setup/mapping"), "{}", calls[0].0);
+        assert_eq!(calls[0].2, key);
+        let body: Value = serde_json::from_str(&calls[0].1).expect("body");
+        assert_eq!(body["expectedVersion"], 0);
+        assert_eq!(body["contextKey"], ctx.as_str());
+        assert_eq!(body["currency"], "THB");
+        assert_eq!(body["receivableAccountId"], "acc-receivable");
+        assert_eq!(body["cashAccountId"], "acc-cash");
+        assert_eq!(body["expectedSalesDefaults"], Value::Null);
+        assert!(body.get("input").is_none());
+        drop(calls);
+        let mut with_defaults = expense_setup_mapping_input();
+        with_defaults.expected_sales_defaults = Some(ExpenseSetupSalesDefaults {
+            id: "defaults-1".into(),
+            version: 2,
+        });
+        let body: Value = serde_json::from_str(&expense_setup_mapping_body(&with_defaults, &ctx).expect("body")).expect("json");
+        assert_eq!(body["expectedSalesDefaults"]["id"], "defaults-1");
+        assert_eq!(body["expectedSalesDefaults"]["version"], 2);
+        let mut short_reason = expense_setup_mapping_input();
+        short_reason.reason = "no".into();
+        assert!(expense_setup_mapping_body(&short_reason, &ctx).is_err());
+        assert!(matches!(
+            run(SummaryOnly.initialize_expense_setup_mapping(&input, &ctx, &key)),
             Err(FinanceError::Unavailable(_))
         ));
     }
@@ -30129,6 +37985,129 @@ mod detail_tests {
         );
     }
 
+    fn sales_workspace_body(tab: &str, items: Value, permission_required: Value) -> String {
+        let mut root = serde_json::json!({
+            "data": {
+                "query": {"tab": tab, "q": "", "status": ""},
+                "summary": [{"currency": "THB", "awaiting_minor": 107000, "overdue_minor": 107000}],
+                "received": [{"currency": "THB", "received_minor": 50000}],
+                "permissionRequired": permission_required
+            },
+            "context": {"permissions": ["finance.read", "finance.write"], "userId": "user-9"}
+        });
+        root["data"]["page"] = if root["data"]["permissionRequired"].is_null() {
+            serde_json::json!({"items": items, "nextCursor": "page-2", "previousCursor": null, "hasMore": true})
+        } else {
+            Value::Null
+        };
+        root.to_string()
+    }
+
+    fn sales_workspace_receipts_items() -> Value {
+        serde_json::json!([
+            {"id": "pay-1", "receipt_id": null, "number": "PAY-1", "date": "2026-09-20", "currency": "THB", "total_minor": 10701, "party_name": "Acme Co", "status": "ready", "page_key": "3"},
+            {"id": "pay-2", "receipt_id": "rcpt-1", "number": "RCPT-1", "date": "2026-09-21", "currency": "THB", "total_minor": 5000, "party_name": "Beta Ltd", "status": "issued", "page_key": "2"}
+        ])
+    }
+
+    #[test]
+    fn sales_workspace_receipts_parses_rows_and_cursors() {
+        let body = sales_workspace_body("receipts", sales_workspace_receipts_items(), Value::Null);
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let filters = SalesListFilters {
+            q: Some("acme".to_owned()),
+            ..SalesListFilters::default()
+        };
+        let data = run(port.get_sales_workspace("receipts", &filters)).expect("workspace");
+        assert_eq!(data.tab, "receipts");
+        assert_eq!(data.items.len(), 2);
+        assert_eq!(data.items[0].id, "pay-1");
+        assert_eq!(data.items[0].receipt_id, None);
+        assert_eq!(data.items[0].status, "ready");
+        assert_eq!(data.items[0].total_minor, 10701);
+        assert_eq!(data.items[1].receipt_id.as_deref(), Some("rcpt-1"));
+        assert_eq!(data.items[1].status, "issued");
+        assert_eq!(data.next_cursor.as_deref(), Some("page-2"));
+        assert!(data.has_more);
+        assert_eq!(data.permission_required, None);
+        assert_eq!(data.access.write, true);
+        let calls = seen.lock().expect("lock");
+        assert!(
+            calls[0].ends_with("/finance/sales?tab=receipts&q=acme"),
+            "{}",
+            calls[0]
+        );
+    }
+
+    #[test]
+    fn sales_workspace_quotations_total_falls_back_to_subtotal_plus_tax() {
+        let items = serde_json::json!([
+            {"id": "q-1", "company_id": "co-1", "kind": "quote", "number": "Q-1", "party_id": "party-1", "order_date": "2026-09-01", "currency": "THB", "subtotal_minor": 10000, "tax_minor": 700, "state": "draft", "party_name": "Acme Co", "page_key": "1"}
+        ]);
+        let body = sales_workspace_body("quotations", items, Value::Null);
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let data = run(port.get_sales_workspace("quotations", &SalesListFilters::default()))
+            .expect("workspace");
+        assert_eq!(data.items.len(), 1);
+        assert_eq!(data.items[0].number, "Q-1");
+        assert_eq!(data.items[0].date, "2026-09-01");
+        assert_eq!(data.items[0].status, "draft");
+        assert_eq!(data.items[0].total_minor, 10700);
+        assert_eq!(data.items[0].outstanding_minor, None);
+        let calls = seen.lock().expect("lock");
+        assert!(
+            calls[0].ends_with("/finance/sales?tab=quotations"),
+            "{}",
+            calls[0]
+        );
+    }
+
+    #[test]
+    fn sales_workspace_permission_required_page_null_parses_empty() {
+        let body = sales_workspace_body(
+            "orders",
+            serde_json::json!([]),
+            serde_json::json!("commerce.read"),
+        );
+        let (port, _) = get_port(vec![reply(&body)]);
+        let data = run(port.get_sales_workspace("orders", &SalesListFilters::default()))
+            .expect("workspace");
+        assert!(data.items.is_empty());
+        assert_eq!(data.next_cursor, None);
+        assert!(!data.has_more);
+        assert_eq!(data.permission_required.as_deref(), Some("commerce.read"));
+    }
+
+    #[test]
+    fn sales_workspace_rejects_wrong_tab_unknown_tab_and_bad_row() {
+        let malformed = FinanceError::Unavailable("malformed sales workspace".into());
+        let body = sales_workspace_body("quotations", serde_json::json!([]), Value::Null);
+        let (port, _) = get_port(vec![reply(&body)]);
+        assert_eq!(
+            run(port.get_sales_workspace("receipts", &SalesListFilters::default()))
+                .expect_err("wrong tab"),
+            malformed
+        );
+        let (port, _) = get_port(vec![]);
+        assert!(matches!(
+            run(port.get_sales_workspace("bogus", &SalesListFilters::default()))
+                .expect_err("unknown tab"),
+            FinanceError::Invalid(_)
+        ));
+        let mut bad_items = sales_workspace_receipts_items();
+        bad_items[0]
+            .as_object_mut()
+            .expect("row")
+            .remove("party_name");
+        let body = sales_workspace_body("receipts", bad_items, Value::Null);
+        let (port, _) = get_port(vec![reply(&body)]);
+        assert_eq!(
+            run(port.get_sales_workspace("receipts", &SalesListFilters::default()))
+                .expect_err("bad row"),
+            malformed
+        );
+    }
+
     fn sales_defaults_body() -> String {
         serde_json::json!({
             "data": {
@@ -30563,6 +38542,138 @@ mod detail_tests {
         assert!(calls[0].0.ends_with("/finance/billing-corrections/corr-1/post"));
         assert_eq!(calls[0].1, r#"{"expectedVersion":1,"reason":"Reviewed against the source"}"#);
         assert_eq!(calls[0].2, decide_key);
+    }
+
+    #[test]
+    fn recognition_plan_bodies_are_exact() {
+        let prepare = RecognitionPrepareInput {
+            billing_run_id: "bill-1".to_owned(),
+            item_key: "support:2026-09-30".to_owned(),
+            period_id: "period-1".to_owned(),
+            entry_date: "2026-09-30".to_owned(),
+            reason: "  September delivery confirmed  ".to_owned(),
+        };
+        assert_eq!(
+            recognition_prepare_body(&prepare).expect("body"),
+            r#"{"billingRunId":"bill-1","entryDate":"2026-09-30","itemKey":"support:2026-09-30","periodId":"period-1","reason":"September delivery confirmed"}"#
+        );
+        let mut bad = prepare.clone();
+        bad.period_id = "  ".to_owned();
+        assert!(recognition_prepare_body(&bad).is_err());
+        let mut bad = prepare.clone();
+        bad.entry_date = "2026-9-30".to_owned();
+        assert!(recognition_prepare_body(&bad).is_err());
+        let mut bad = prepare.clone();
+        bad.reason = "no".to_owned();
+        assert!(recognition_prepare_body(&bad).is_err());
+        let reverse = RecognitionReverseInput {
+            expected_version: 2,
+            period_id: "period-2".to_owned(),
+            entry_date: "2026-10-05".to_owned(),
+            reason: "Posted to the wrong period".to_owned(),
+        };
+        assert_eq!(
+            recognition_reverse_body(&reverse).expect("body"),
+            r#"{"entryDate":"2026-10-05","expectedVersion":2,"periodId":"period-2","reason":"Posted to the wrong period"}"#
+        );
+        let mut bad = reverse.clone();
+        bad.expected_version = 0;
+        assert!(recognition_reverse_body(&bad).is_err());
+        assert_eq!(
+            recognition_decision_body(1, "  Reviewed against the source  ").expect("body"),
+            r#"{"expectedVersion":1,"reason":"Reviewed against the source"}"#
+        );
+        assert!(recognition_decision_body(1, "no").is_err());
+        assert!(recognition_decision_body(0, "Reviewed against the source").is_err());
+        for key in [
+            recognition_prepare_key("0123456789abcdef0123456789abcdef"),
+            recognition_decision_key("post", "0123456789abcdef0123456789abcdef"),
+            recognition_decision_key("reject", "0123456789abcdef0123456789abcdef"),
+            recognition_reverse_key("0123456789abcdef0123456789abcdef"),
+        ] {
+            let key = key.expect("key");
+            assert!(valid_command_key(&key), "{key}");
+        }
+        assert_eq!(recognition_decision_key("approve", "0123456789abcdef0123456789abcdef"), None);
+    }
+
+    #[test]
+    fn recognition_plan_commands_post_exact_shapes() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"amount":"37.51","id":"recognition-9","sourceHash":"rhash-9","status":"draft","version":1},"context":{}}"#.to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = recognition_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        let prepare = RecognitionPrepareInput {
+            billing_run_id: "bill-1".to_owned(),
+            item_key: "support:2026-09-30".to_owned(),
+            period_id: "period-1".to_owned(),
+            entry_date: "2026-09-30".to_owned(),
+            reason: "September delivery confirmed".to_owned(),
+        };
+        let prepared = run(port.prepare_recognition_plan(&prepare, &key)).expect("prepared");
+        assert_eq!(prepared.id, "recognition-9");
+        assert_eq!(prepared.amount, "37.51");
+        {
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0].0.ends_with("/finance/recognition-plans"), "{}", calls[0].0);
+            assert_eq!(calls[0].2, key);
+        }
+        let decide_seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"recognition-1","journalId":"journal-9","status":"posted","version":2},"context":{}}"#.to_owned(),
+                seen: decide_seen.clone(),
+            },
+        );
+        let decide_key = recognition_decision_key("post", "0123456789abcdef0123456789abcdef").expect("key");
+        let err = run(port.decide_recognition_plan("recognition-1", "approve", 1, "Reviewed against the source", &decide_key)).expect_err("unknown action");
+        assert!(matches!(err, FinanceError::Invalid(_)), "{err}");
+        assert!(decide_seen.lock().expect("lock").is_empty());
+        let decided = run(port.decide_recognition_plan("recognition-1", "post", 1, "Reviewed against the source", &decide_key)).expect("decided");
+        assert_eq!(decided.status, "posted");
+        assert_eq!(decided.journal_id.as_deref(), Some("journal-9"));
+        {
+            let calls = decide_seen.lock().expect("lock");
+            assert!(calls[0].0.ends_with("/finance/recognition-plans/recognition-1/post"), "{}", calls[0].0);
+            assert_eq!(calls[0].1, r#"{"expectedVersion":1,"reason":"Reviewed against the source"}"#);
+            assert_eq!(calls[0].2, decide_key);
+        }
+        let reverse_seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"recognition-1","reversalJournalId":"journal-rev-9","status":"reversed","version":3},"context":{}}"#.to_owned(),
+                seen: reverse_seen.clone(),
+            },
+        );
+        let reverse_key = recognition_reverse_key("0123456789abcdef0123456789abcdef").expect("key");
+        let reverse = RecognitionReverseInput {
+            expected_version: 2,
+            period_id: "period-2".to_owned(),
+            entry_date: "2026-10-05".to_owned(),
+            reason: "Posted to the wrong period".to_owned(),
+        };
+        let reversed = run(port.reverse_recognition_plan("recognition-1", &reverse, &reverse_key)).expect("reversed");
+        assert_eq!(reversed.status, "reversed");
+        assert_eq!(reversed.reversal_journal_id, "journal-rev-9");
+        let calls = reverse_seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/recognition-plans/recognition-1/reverse"), "{}", calls[0].0);
+        assert_eq!(calls[0].2, reverse_key);
     }
 
     #[test]
@@ -31854,6 +39965,122 @@ mod detail_tests {
     }
 
     #[test]
+    fn bank_statement_import_body_is_strict_wire_shape() {
+        let input = BankStatementImportInput {
+            bank_account: " acct-1 ".into(),
+            statement_number: " S-1 ".into(),
+            statement_date: "2026-01-31".into(),
+            opening: "100.00".into(),
+            closing: "90.00".into(),
+            rows: vec![
+                BankStatementRowInput {
+                    external_id: " EXT-1 ".into(),
+                    transaction_date: "2026-01-15".into(),
+                    description: Some(" Fee ".into()),
+                    amount: "-10.00".into(),
+                    currency: "THB".into(),
+                },
+                BankStatementRowInput {
+                    external_id: "EXT-2".into(),
+                    transaction_date: "2026-01-16".into(),
+                    description: None,
+                    amount: "0.00".into(),
+                    currency: "THB".into(),
+                },
+            ],
+        };
+        let body = bank_statement_import_body(&input).expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({
+                "bankAccount": "acct-1",
+                "statementNumber": "S-1",
+                "statementDate": "2026-01-31",
+                "opening": "100.00",
+                "closing": "90.00",
+                "sourceHash": "server-computed",
+                "rows": [
+                    {"externalId": "EXT-1", "transactionDate": "2026-01-15", "amount": "-10.00", "currency": "THB", "description": "Fee"},
+                    {"externalId": "EXT-2", "transactionDate": "2026-01-16", "amount": "0.00", "currency": "THB"},
+                ],
+            })
+        );
+        let mut bad = input.clone();
+        bad.rows.clear();
+        assert!(bank_statement_import_body(&bad).is_err());
+        let mut bad = input.clone();
+        bad.rows[0].currency = "TH".into();
+        assert!(bank_statement_import_body(&bad).is_err());
+        let mut bad = input;
+        bad.opening = "soon".into();
+        assert!(bank_statement_import_body(&bad).is_err());
+    }
+
+    #[test]
+    fn bank_statement_import_key_uses_nonce_shape() {
+        assert!(bank_statement_import_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(bank_statement_import_key("short").is_none());
+        assert!(bank_statement_import_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz").is_none());
+    }
+
+    #[test]
+    fn bank_statement_import_posts_generic_import_and_parses_receipt() {
+        let key = bank_statement_import_key("0123456789abcdef0123456789abcdef").expect("key");
+        let body = format!(
+            r#"{{"data":{{"id":"statement-{key}","status":"imported","imported":2,"settlementPaymentId":null}},"context":{{}}}}"#
+        );
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body,
+                seen: seen.clone(),
+            },
+        );
+        let input = BankStatementImportInput {
+            bank_account: "acct-1".into(),
+            statement_number: "S-1".into(),
+            statement_date: "2026-01-31".into(),
+            opening: "100.00".into(),
+            closing: "90.00".into(),
+            rows: vec![
+                BankStatementRowInput {
+                    external_id: "EXT-1".into(),
+                    transaction_date: "2026-01-15".into(),
+                    description: Some("Fee".into()),
+                    amount: "-10.00".into(),
+                    currency: "THB".into(),
+                },
+                BankStatementRowInput {
+                    external_id: "EXT-2".into(),
+                    transaction_date: "2026-01-16".into(),
+                    description: None,
+                    amount: "0.00".into(),
+                    currency: "THB".into(),
+                },
+            ],
+        };
+        let imported = run(port.import_bank_statement(&input, &key)).expect("imported");
+        assert_eq!(imported.id, format!("statement-{key}"));
+        assert_eq!(imported.status, "imported");
+        assert_eq!(imported.imported, 2);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0]
+                .0
+                .ends_with("/finance/bank/statements/generic-import"),
+            "{}",
+            calls[0].0
+        );
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
     fn reconcile_key_uses_nonce_shape() {
         let key = reconcile_key("0123456789abcdef0123456789abcdef").expect("key");
         assert!(valid_command_key(&key));
@@ -31953,6 +40180,166 @@ mod detail_tests {
                 .items
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn bank_workspace_reads_filters_cursors_and_statements() {
+        let body = serde_json::json!({
+            "data": {
+                "transactions": [bank_txn_json()],
+                "transactionPage": {"items": [], "nextCursor": "tc2", "previousCursor": null, "hasMore": true},
+                "statements": [{
+                    "id": "st1",
+                    "statement_number": "S-1",
+                    "statement_date": "2026-01-15",
+                    "currency": "THB",
+                    "base_currency": "THB",
+                    "opening_minor": 10000,
+                    "closing_minor": 9000,
+                    "version": 1
+                }],
+                "statementPage": {"items": [], "nextCursor": "sc2", "previousCursor": null, "hasMore": true},
+                "payments": [],
+                "selectedTransaction": null
+            },
+            "context": {}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let filters = BankListFilters {
+            view: "all".to_owned(),
+            q: "rent".to_owned(),
+            chart_id: Some("ch-1".to_owned()),
+        };
+        let page = run(port.list_bank_workspace(&filters, Some("tc1"), Some("sc1")))
+            .expect("bank workspace");
+        assert_eq!(page.transactions.items.len(), 1);
+        assert_eq!(page.transactions.items[0].id, "bt1");
+        assert_eq!(page.transactions.next_cursor.as_deref(), Some("tc2"));
+        assert_eq!(page.statements.len(), 1);
+        assert_eq!(page.statements[0].statement_number, "S-1");
+        assert_eq!(page.statements[0].opening_minor, 10000);
+        assert_eq!(page.statements[0].closing_minor, 9000);
+        assert_eq!(page.statements[0].base_currency, "THB");
+        assert_eq!(page.statement_next_cursor.as_deref(), Some("sc2"));
+        assert_eq!(
+            seen.lock().expect("lock").as_slice(),
+            ["http://bank.test/api/v1/holdings/acme/finance/bank?view=all&chart=ch-1&q=rent&transactionCursor=tc1&statementCursor=sc1"]
+        );
+    }
+
+    #[test]
+    fn bank_workspace_rejects_invalid_filters_without_request() {
+        assert!(bank_list_filters_ok(&BankListFilters {
+            view: "unmatched".to_owned(),
+            q: String::new(),
+            chart_id: None,
+        }));
+        for filters in [
+            BankListFilters {
+                view: "bogus".to_owned(),
+                q: String::new(),
+                chart_id: None,
+            },
+            BankListFilters {
+                view: "all".to_owned(),
+                q: "x".repeat(201),
+                chart_id: None,
+            },
+            BankListFilters {
+                view: "all".to_owned(),
+                q: String::new(),
+                chart_id: Some(String::new()),
+            },
+            BankListFilters {
+                view: "all".to_owned(),
+                q: "rent\n".to_owned(),
+                chart_id: None,
+            },
+        ] {
+            assert!(!bank_list_filters_ok(&filters));
+            let (port, seen) = get_port(Vec::new());
+            assert_eq!(
+                run(port.list_bank_workspace(&filters, None, None)).expect_err("invalid filters"),
+                FinanceError::Invalid("use the bank list filters".to_owned())
+            );
+            assert!(seen.lock().expect("lock").is_empty());
+        }
+    }
+
+    #[test]
+    fn bank_workspace_rejects_foreign_duplicate_and_malformed_statements() {
+        fn statement_json() -> Value {
+            serde_json::json!({
+                "id": "st1",
+                "company_id": "co-a",
+                "bank_account": "bank-1",
+                "statement_number": "S-1",
+                "statement_date": "2026-01-15",
+                "opening_minor": 10000,
+                "closing_minor": 9000,
+                "currency": "THB",
+                "base_currency": "THB",
+                "version": 1
+            })
+        }
+        fn held_workspace(statements: Value) -> HttpFinancePort<QueueFake> {
+            let text = serde_json::json!({
+                "data": {
+                    "transactions": [],
+                    "transactionPage": {"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false},
+                    "statements": statements,
+                    "statementPage": {"items": [], "nextCursor": null, "previousCursor": null, "hasMore": false},
+                    "payments": [],
+                    "selectedTransaction": null
+                },
+                "context": {"permissions": ["finance.read"]}
+            })
+            .to_string();
+            get_port(vec![reply(&text)]).0.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+        }
+        let filters = BankListFilters {
+            view: "unmatched".to_owned(),
+            q: String::new(),
+            chart_id: None,
+        };
+        let owned = run(
+            held_workspace(serde_json::json!([statement_json()]))
+                .list_bank_workspace(&filters, None, None),
+        )
+        .expect("owned statement");
+        assert_eq!(owned.statements.len(), 1);
+        assert_eq!(owned.statements[0].id, "st1");
+        let mut foreign = statement_json();
+        foreign["company_id"] = serde_json::json!("co-b");
+        assert_eq!(
+            run(
+                held_workspace(serde_json::json!([foreign]))
+                    .list_bank_workspace(&filters, None, None)
+            )
+            .expect_err("foreign statement"),
+            FinanceError::Unavailable(STALE_SCOPE.into())
+        );
+        let mut malformed = statement_json();
+        malformed.as_object_mut().expect("object").remove("closing_minor");
+        assert_eq!(
+            run(
+                held_workspace(serde_json::json!([malformed]))
+                    .list_bank_workspace(&filters, None, None)
+            )
+            .expect_err("malformed statement"),
+            FinanceError::Unavailable("malformed bank statement".into())
+        );
+        assert_eq!(
+            run(
+                held_workspace(serde_json::json!([statement_json(), statement_json()]))
+                    .list_bank_workspace(&filters, None, None)
+            )
+            .expect_err("duplicate statement"),
+            FinanceError::Unavailable("malformed bank statement".into())
         );
     }
 
@@ -33098,6 +41485,204 @@ mod detail_tests {
         assert_eq!(seen.lock().expect("lock").len(), 1);
     }
 
+    fn payment_row(id: &str, number: &str, party: &str, date: &str, status: &str, outstanding: i64) -> Payment {
+        Payment {
+            id: id.to_owned(),
+            number: number.to_owned(),
+            kind: "payment".to_owned(),
+            counterparty: party.to_owned(),
+            payment_date: date.to_owned(),
+            amount_minor: 10_000,
+            outstanding_minor: outstanding,
+            currency: "THB".to_owned(),
+            status: status.to_owned(),
+        }
+    }
+
+    #[test]
+    fn payment_list_filters_validate_status_and_search_length() {
+        assert!(payment_list_filters_ok(&PaymentListFilters::default()));
+        assert!(payment_list_filters_ok(&PaymentListFilters {
+            q: "x".repeat(180),
+            status: "settled".to_owned(),
+        }));
+        assert!(!payment_list_filters_ok(&PaymentListFilters {
+            q: "x".repeat(181),
+            status: String::new(),
+        }));
+        assert!(!payment_list_filters_ok(&PaymentListFilters {
+            q: String::new(),
+            status: "open".to_owned(),
+        }));
+        assert!(matches!(
+            payment_records_page(
+                &[],
+                &PaymentListFilters { q: String::new(), status: "open".to_owned() },
+                None,
+                Access::none(),
+            ),
+            Err(FinanceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn payment_records_filter_search_status_and_paginate_descending() {
+        let rows: Vec<Payment> = (1..=35)
+            .map(|n| {
+                payment_row(
+                    &format!("pay-{n}"),
+                    &format!("PAY-{n:02}"),
+                    if n % 2 == 0 { "Acme Ltd" } else { "Beta Co" },
+                    &format!("2026-01-{:02}", n),
+                    if n % 3 == 0 { "settled" } else { "draft" },
+                    100,
+                )
+            })
+            .collect();
+        let first = payment_records_page(&rows, &PaymentListFilters::default(), None, Access::none())
+            .expect("first page");
+        assert_eq!(first.items.len(), 30);
+        assert_eq!(first.items[0].number, "PAY-35");
+        assert_eq!(first.next_cursor.as_deref(), Some("2026-01-06:PAY-06"));
+        let second = payment_records_page(
+            &rows,
+            &PaymentListFilters::default(),
+            first.next_cursor.as_deref(),
+            Access::none(),
+        )
+        .expect("second page");
+        assert_eq!(second.items.len(), 5);
+        assert_eq!(second.items[4].number, "PAY-01");
+        assert_eq!(second.next_cursor, None);
+        let acme = payment_records_page(
+            &rows,
+            &PaymentListFilters { q: "acme".to_owned(), status: String::new() },
+            None,
+            Access::none(),
+        )
+        .expect("party search");
+        assert_eq!(acme.items.len(), 17);
+        assert!(acme.items.iter().all(|row| row.counterparty == "Acme Ltd"));
+        let settled_acme = payment_records_page(
+            &rows,
+            &PaymentListFilters { q: "PAY-".to_owned(), status: "settled".to_owned() },
+            None,
+            Access::none(),
+        )
+        .expect("status search");
+        assert_eq!(settled_acme.items.len(), 11);
+        assert!(matches!(
+            payment_records_page(&rows, &PaymentListFilters::default(), Some("2026-01-01:PAY-99"), Access::none()),
+            Err(FinanceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn payment_records_filtered_sends_no_query_to_payments_endpoint() {
+        let body = r#"{"data":[
+            {"id":"pay-1","payment_number":"PAY-1","kind":"payment","party_name":"Acme","payment_date":"2026-01-02","amount_minor":5000,"outstanding_minor":5000,"currency":"THB","status":"draft"},
+            {"id":"pay-2","payment_number":"PAY-2","kind":"receipt","party_name":"Beta","payment_date":"2026-01-03","amount_minor":7000,"outstanding_minor":0,"currency":"THB","status":"settled"}
+        ],"context":{"permissions":["finance.read"]}}"#;
+        let (port, seen) = get_port(vec![reply(body)]);
+        let filters = PaymentListFilters { q: "acme".to_owned(), status: "draft".to_owned() };
+        let page = run(port.list_payments_filtered(&filters, None)).expect("filtered payments");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "pay-1");
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].ends_with("/finance/payments"), "{}", calls[0]);
+        assert!(!calls[0].contains('?'), "{}", calls[0]);
+    }
+
+    #[test]
+    fn payment_obligations_mirror_sources_actions_and_sort() {
+        let payments = vec![
+            payment_row("pay-1", "PAY-1", "Acme", "2026-02-01", "draft", 4000),
+            payment_row("pay-2", "PAY-2", "Beta", "2026-01-15", "settled", 0),
+            payment_row("pay-3", "PAY-3", "Beta", "2026-01-20", "approved", 2500),
+        ];
+        let mut receipt = payment_row("pay-4", "PAY-4", "Cy", "2026-01-10", "released", 1000);
+        receipt.kind = "receipt".to_owned();
+        let payments = [payments, vec![receipt]].concat();
+        let refunds = vec![
+            Refund {
+                id: "rf-1".to_owned(),
+                number: "RET-1".to_owned(),
+                counterparty: "Acme".to_owned(),
+                amount_minor: 9000,
+                outstanding_minor: 3000,
+                currency: "THB".to_owned(),
+                status: "pending".to_owned(),
+                direction: "outgoing".to_owned(),
+                version: 1,
+                beneficiary_name: None,
+                beneficiary_account: None,
+            },
+            Refund {
+                id: "rf-2".to_owned(),
+                number: String::new(),
+                counterparty: "Beta".to_owned(),
+                amount_minor: 9000,
+                outstanding_minor: 0,
+                currency: "THB".to_owned(),
+                status: "approved".to_owned(),
+                direction: "incoming".to_owned(),
+                version: 1,
+                beneficiary_name: None,
+                beneficiary_account: None,
+            },
+        ];
+        let batch = |id: &str, status: &str, date: &str| SupplierBatch {
+            id: id.to_owned(),
+            company_id: "co-a".to_owned(),
+            currency: "USD".to_owned(),
+            bank_account_id: "bank-1".to_owned(),
+            planned_date: date.to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            pending_count: 0,
+            failed_count: 0,
+            unknown_count: 0,
+        };
+        let instruction = |id: &str, status: &str, amount: i64| SupplierBatchInstruction {
+            id: id.to_owned(),
+            batch_id: "batch-1".to_owned(),
+            invoice_id: "inv-1".to_owned(),
+            invoice_number: "INV-1".to_owned(),
+            amount_minor: amount,
+            currency: "USD".to_owned(),
+            status: status.to_owned(),
+            version: 1,
+        };
+        let supplier = vec![
+            (
+                batch("batch-1", "draft", "2026-01-25"),
+                vec![
+                    instruction("i-1", "reserved", 1200),
+                    instruction("i-2", "exported", 800),
+                    instruction("i-3", "confirmed", 9999),
+                ],
+            ),
+            (batch("batch-2", "exported", "2026-01-05"), vec![instruction("i-4", "confirmed", 500)]),
+            (batch("batch-3", "exported", "2026-01-06"), vec![instruction("i-5", "failed", 700)]),
+        ];
+        let rows = payment_obligations(&payments, &refunds, &supplier).expect("obligations");
+        let ids: Vec<&str> = rows.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(ids, ["batch-3", "pay-4", "pay-3", "batch-1", "pay-1", "rf-1"]);
+        let by_id = |id: &str| rows.iter().find(|row| row.id == id).expect("row");
+        assert_eq!(by_id("pay-1").next_action, "Submit for independent approval");
+        assert_eq!(by_id("pay-3").next_action, "Release through Treasury");
+        assert_eq!(by_id("pay-4").next_action, "Match bank evidence");
+        assert_eq!(by_id("pay-4").source_label, "Customer receipt payment");
+        assert_eq!(by_id("batch-1").amount_minor, 2000);
+        assert_eq!(by_id("batch-1").next_action, "Review beneficiaries and approve");
+        assert_eq!(by_id("batch-3").next_action, "Confirm each bank result");
+        assert_eq!(by_id("rf-1").next_action, "Review and approve refund");
+        assert_eq!(by_id("rf-1").source_label, "Customer refund");
+        assert_eq!(by_id("rf-1").source_id, "RET-1");
+        assert_eq!(by_id("rf-1").due_date, None);
+    }
+
     #[test]
     fn privileged_then_context_less_get_keeps_seen_access() {
         let privileged =
@@ -33353,6 +41938,89 @@ mod detail_tests {
     fn supplier_batch_list_default_is_unavailable_not_fabricated() {
         assert!(matches!(
             run(SummaryOnly.list_supplier_batches()).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    fn supplier_batch_create_input() -> SupplierBatchCreateInput {
+        SupplierBatchCreateInput {
+            bank_account_id: " bank-1 ".to_owned(),
+            planned_date: "2026-10-08".to_owned(),
+            items: vec![SupplierBatchItemDraft {
+                invoice_id: "invoice-1".to_owned(),
+                expected_version: 3,
+                amount: "100.5".to_owned(),
+                beneficiary_name: " Seeded supplier ".to_owned(),
+                beneficiary_account: "1234567890".to_owned(),
+            }],
+        }
+    }
+
+    #[test]
+    fn supplier_batch_create_body_and_receipt() {
+        let body = supplier_batch_create_body(&supplier_batch_create_input()).expect("body");
+        let value: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(value["bankAccountId"], "bank-1");
+        assert_eq!(value["plannedDate"], "2026-10-08");
+        assert_eq!(value["items"][0]["invoiceId"], "invoice-1");
+        assert_eq!(value["items"][0]["expectedVersion"], 3);
+        assert_eq!(value["items"][0]["amount"], "100.50");
+        assert_eq!(value["items"][0]["beneficiaryName"], "Seeded supplier");
+        let key = supplier_batch_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert_eq!(supplier_batch_create_key("short"), None);
+        let receipt: Value = serde_json::json!({
+            "id": format!("supplier-batch-{key}"),
+            "status": "draft",
+            "version": 1,
+        });
+        let created = created_supplier_batch_of(&receipt, &key).expect("created");
+        assert_eq!(created.id, format!("supplier-batch-{key}"));
+        assert_eq!(created.status, "draft");
+        assert_eq!(created.version, 1);
+        let foreign: Value = serde_json::json!({
+            "id": "supplier-batch-other",
+            "status": "draft",
+            "version": 1,
+        });
+        assert!(created_supplier_batch_of(&foreign, &key).is_err());
+        let approved: Value = serde_json::json!({
+            "id": format!("supplier-batch-{key}"),
+            "status": "approved",
+            "version": 2,
+        });
+        assert!(created_supplier_batch_of(&approved, &key).is_err());
+    }
+
+    #[test]
+    fn supplier_batch_create_body_rejects_invalid_items() {
+        let mut empty_bank = supplier_batch_create_input();
+        empty_bank.bank_account_id = "  ".to_owned();
+        assert!(supplier_batch_create_body(&empty_bank).is_err());
+        let mut bad_date = supplier_batch_create_input();
+        bad_date.planned_date = "08/10/2026".to_owned();
+        assert!(supplier_batch_create_body(&bad_date).is_err());
+        let mut no_items = supplier_batch_create_input();
+        no_items.items.clear();
+        assert!(supplier_batch_create_body(&no_items).is_err());
+        let mut duplicate = supplier_batch_create_input();
+        duplicate.items.push(duplicate.items[0].clone());
+        assert!(supplier_batch_create_body(&duplicate).is_err());
+        let mut bad_version = supplier_batch_create_input();
+        bad_version.items[0].expected_version = 0;
+        assert!(supplier_batch_create_body(&bad_version).is_err());
+        let mut short_name = supplier_batch_create_input();
+        short_name.items[0].beneficiary_name = "A".to_owned();
+        assert!(supplier_batch_create_body(&short_name).is_err());
+        let mut short_account = supplier_batch_create_input();
+        short_account.items[0].beneficiary_account = "12".to_owned();
+        assert!(supplier_batch_create_body(&short_account).is_err());
+        let mut zero_amount = supplier_batch_create_input();
+        zero_amount.items[0].amount = "0.00".to_owned();
+        assert!(supplier_batch_create_body(&zero_amount).is_err());
+        assert!(matches!(
+            run(SummaryOnly.create_supplier_batch(&supplier_batch_create_input(), "key"))
+                .expect_err("default"),
             FinanceError::Unavailable(_)
         ));
     }
@@ -34165,6 +42833,379 @@ mod detail_tests {
             error,
             FinanceError::Forbidden("The refund requires independent review.".to_owned())
         );
+    }
+
+    fn pms_booking_row() -> Value {
+        serde_json::json!({
+            "id": "req-1234abcd",
+            "paymentId": "pay-1",
+            "propertyId": "prop-1",
+            "amountMinor": 25000,
+            "status": "refund_review",
+            "refundState": "requested",
+            "lastError": null,
+            "reason": "Guest cancelled",
+            "createdAt": 1700000000,
+            "needsReceiptRecovery": false
+        })
+    }
+
+    #[test]
+    fn pms_booking_finance_list_posts_finance_action_and_parses_access() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut row = pms_booking_row();
+        row["refundState"] = serde_json::json!("failed");
+        row["lastError"] = serde_json::json!("Provider timeout");
+        row["needsReceiptRecovery"] = serde_json::json!(true);
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: serde_json::json!({
+                    "data": [row],
+                    "context": {"permissions": ["finance.read", "pms.approve", "finance.approve"]}
+                })
+                .to_string(),
+                seen: seen.clone(),
+            },
+        );
+        let page = run(port.list_pms_booking_refunds()).expect("pms booking refunds");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "req-1234abcd");
+        assert_eq!(page.items[0].payment_id, "pay-1");
+        assert_eq!(page.items[0].amount_minor, 25000);
+        assert_eq!(page.items[0].refund_state, "failed");
+        assert_eq!(
+            page.items[0].last_error.as_deref(),
+            Some("Provider timeout")
+        );
+        assert!(page.items[0].needs_receipt_recovery);
+        assert!(page.access.read && page.access.approve && page.access.finance_approve);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/pms/booking-refunds"), "{}", calls[0].0);
+        assert_eq!(calls[0].1, r#"{"action":"finance"}"#);
+        assert_eq!(calls[0].2, "");
+    }
+
+    #[test]
+    fn pms_booking_finance_list_rejects_malformed_rows_before_render() {
+        for mutate in [
+            |row: &mut Value| {
+                row["amountMinor"] = serde_json::json!(-1);
+            },
+            |row: &mut Value| {
+                row["needsReceiptRecovery"] = serde_json::json!("yes");
+            },
+            |row: &mut Value| {
+                row["lastError"] = serde_json::json!("");
+            },
+            |row: &mut Value| {
+                row.as_object_mut().expect("object").remove("paymentId");
+            },
+        ] {
+            let mut row = pms_booking_row();
+            mutate(&mut row);
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 200,
+                    body: serde_json::json!({"data": [row], "context": {}}).to_string(),
+                    seen,
+                },
+            );
+            assert!(matches!(
+                run(port.list_pms_booking_refunds()).expect_err("malformed"),
+                FinanceError::Unavailable(_)
+            ));
+        }
+    }
+
+    fn pms_counter_finance_row() -> Value {
+        serde_json::json!({
+            "id": "pay-1234abcd",
+            "property_id": "prop-1",
+            "guest_account_id": "guest-1",
+            "amount_minor": 30000,
+            "refund_amount_minor": 12000,
+            "refund_state": "requested",
+            "last_error": null,
+            "refund_reason": "Duplicate payment",
+            "payer_email": "guest@example.test"
+        })
+    }
+
+    #[test]
+    fn pms_counter_finance_list_posts_finance_action_and_parses_access() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: serde_json::json!({
+                    "data": [pms_counter_finance_row()],
+                    "context": {"permissions": ["finance.read", "pms.approve"]}
+                })
+                .to_string(),
+                seen: seen.clone(),
+            },
+        );
+        let page = run(port.list_counter_refunds_finance()).expect("pms counter refunds");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "pay-1234abcd");
+        assert_eq!(page.items[0].property_id, "prop-1");
+        assert_eq!(page.items[0].guest_account_id, "guest-1");
+        assert_eq!(page.items[0].amount_minor, 30000);
+        assert_eq!(page.items[0].refund_amount_minor, Some(12000));
+        assert_eq!(page.items[0].refund_state, "requested");
+        assert_eq!(
+            page.items[0].refund_reason.as_deref(),
+            Some("Duplicate payment")
+        );
+        assert_eq!(
+            page.items[0].payer_email.as_deref(),
+            Some("guest@example.test")
+        );
+        assert!(page.access.read && page.access.approve && !page.access.finance_approve);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/pms/stripe-refunds"), "{}", calls[0].0);
+        assert_eq!(calls[0].1, r#"{"action":"finance"}"#);
+        assert_eq!(calls[0].2, "");
+    }
+
+    #[test]
+    fn pms_counter_finance_list_rejects_malformed_rows_before_render() {
+        for mutate in [
+            |row: &mut Value| {
+                row["amount_minor"] = serde_json::json!(-1);
+            },
+            |row: &mut Value| {
+                row["refund_amount_minor"] = serde_json::json!(-5);
+            },
+            |row: &mut Value| {
+                row["last_error"] = serde_json::json!("");
+            },
+            |row: &mut Value| {
+                row["refund_state"] = serde_json::json!("");
+            },
+            |row: &mut Value| {
+                row.as_object_mut().expect("object").remove("property_id");
+            },
+        ] {
+            let mut row = pms_counter_finance_row();
+            mutate(&mut row);
+            let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let port = HttpFinancePort::new(
+                "http://bank.test",
+                "acme",
+                Vec::new(),
+                Fake {
+                    status: 200,
+                    body: serde_json::json!({"data": [row], "context": {}}).to_string(),
+                    seen,
+                },
+            );
+            assert!(matches!(
+                run(port.list_counter_refunds_finance()).expect_err("malformed"),
+                FinanceError::Unavailable(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn pms_booking_approve_posts_id_with_key_and_checks_state() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"req-1","state":"approved","amountMinor":25000,"effects":{"postings":[],"documents":[]}},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = pms_booking_refund_key("0123456789abcdef0123456789abcdef").expect("key");
+        let outcome = run(port.approve_pms_booking_refund("req-1", &key)).expect("approved");
+        assert_eq!(outcome.id, "req-1");
+        assert_eq!(outcome.state, "approved");
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/pms/booking-refunds"));
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({"action": "approve", "id": "req-1"})
+        );
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn pms_booking_retry_and_recover_receipt_validate_reason_and_state() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"req-1","state":"receipt_recovered"},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = pms_booking_refund_key("0123456789abcdef0123456789abcdef").expect("key");
+        let error = run(port.retry_pms_booking_refund("req-1", "no", &key))
+            .expect_err("short reason");
+        assert!(matches!(error, FinanceError::Invalid(_)));
+        assert!(seen.lock().expect("lock").is_empty());
+        let outcome = run(port.recover_pms_booking_receipt("req-1", "Receipt verified", &key))
+            .expect("receipt recovered");
+        assert_eq!(outcome.state, "receipt_recovered");
+        let calls = seen.lock().expect("lock");
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({"action": "recover-receipt", "id": "req-1", "reason": "Receipt verified"})
+        );
+        assert_eq!(calls[0].2, key);
+    }
+
+    #[test]
+    fn pms_counter_approve_and_recover_post_stripe_refund_actions() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"pay-1","state":"approved"},"context":{}}"#.to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = pms_counter_refund_key("fedcba9876543210fedcba9876543210").expect("key");
+        let outcome = run(port.approve_pms_counter_refund("pay-1", &key)).expect("approved");
+        assert_eq!(outcome.state, "approved");
+        {
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0].0.ends_with("/pms/stripe-refunds"));
+            let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+            assert_eq!(
+                sent,
+                serde_json::json!({"action": "approve", "id": "pay-1"})
+            );
+            assert_eq!(calls[0].2, key);
+        }
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 200,
+                body: r#"{"data":{"id":"pay-1","state":"recovery_approved"},"context":{}}"#
+                    .to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let outcome = run(port.recover_pms_counter_refund(
+            "pay-1",
+            "Guest bank details received",
+            Some(" guest@example.test "),
+            &key,
+        ))
+        .expect("recovered");
+        assert_eq!(outcome.state, "recovery_approved");
+        let calls = seen.lock().expect("lock");
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(
+            sent,
+            serde_json::json!({"action": "recover", "id": "pay-1", "reason": "Guest bank details received", "payerEmail": "guest@example.test"})
+        );
+        let rejected = run(port.recover_pms_counter_refund(
+            "pay-1",
+            "Guest bank details received",
+            Some("not an email"),
+            &key,
+        ))
+        .expect_err("bad email");
+        assert!(matches!(rejected, FinanceError::Invalid(_)));
+        assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn pms_refund_keys_use_nonce_shape() {
+        let booking = pms_booking_refund_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&booking));
+        assert_eq!(
+            booking,
+            pms_booking_refund_key("0123456789abcdef0123456789abcdef").expect("key")
+        );
+        assert_ne!(
+            booking,
+            pms_counter_refund_key("0123456789abcdef0123456789abcdef").expect("key")
+        );
+        assert_eq!(pms_booking_refund_key("short"), None);
+        assert_eq!(pms_counter_refund_key("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
+    }
+
+    #[test]
+    fn pms_counter_refund_row_parses_presenter_shape() {
+        let row = serde_json::json!({
+            "id": "pay-1",
+            "property_id": "prop-1",
+            "guest_account_id": "guest-1",
+            "amount_minor": 30000,
+            "refund_amount_minor": 12000,
+            "refund_state": "requested",
+            "last_error": null,
+            "refund_reason": "Duplicate payment",
+            "payer_email": "guest@example.test"
+        });
+        let parsed = pms_counter_refund_of(&row).expect("counter row");
+        assert_eq!(parsed.id, "pay-1");
+        assert_eq!(parsed.refund_amount_minor, Some(12000));
+        assert_eq!(parsed.refund_reason.as_deref(), Some("Duplicate payment"));
+        assert_eq!(parsed.payer_email.as_deref(), Some("guest@example.test"));
+        let mut partial = row.clone();
+        partial["refund_amount_minor"] = Value::Null;
+        partial["refund_reason"] = Value::Null;
+        let parsed = pms_counter_refund_of(&partial).expect("counter row");
+        assert_eq!(parsed.refund_amount_minor, None);
+        assert_eq!(parsed.refund_reason, None);
+        let mut bad = row;
+        bad["amount_minor"] = serde_json::json!("30000");
+        assert!(pms_counter_refund_of(&bad).is_none());
+    }
+
+    #[test]
+    fn pms_booking_refunds_default_unavailable_not_fabricated() {
+        assert!(matches!(
+            run(SummaryOnly.list_pms_booking_refunds()).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.approve_pms_booking_refund("req-1", "key")).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.recover_pms_counter_refund("pay-1", "reason ok", None, "key"))
+                .expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.list_counter_refunds_finance()).expect_err("default"),
+            FinanceError::Unavailable(_)
+        ));
     }
 
     fn refund_instruction_input() -> RefundInstructionInput {
@@ -35829,6 +44870,7 @@ mod detail_tests {
     fn group_finance_workspace_parses_both_routes_and_merges_access() {
         let (port, seen) = group_workspace_port(&intercompany_workspace_body());
         let workspace = run(port.get_group_finance_workspace()).expect("workspace");
+        assert_eq!(workspace.company_id, "co-a");
         assert_eq!(workspace.runs.len(), 1);
         assert_eq!(workspace.runs[0].id, "run-cons-1");
         assert_eq!(workspace.eliminations.len(), 1);
@@ -36065,7 +45107,23 @@ mod detail_tests {
                     "currency": "THB",
                     "version": 2,
                     "status": "approved",
-                    "content_json": "{}",
+                    "content_json": serde_json::json!({
+                        "startDate": "2026-01-01",
+                        "endDate": "2026-01-31",
+                        "currency": "THB",
+                        "entities": [
+                            {"companyId": "co-1", "chartId": "chart-1", "method": "full", "periodIds": ["period-1"]},
+                            {"companyId": "co-2", "chartId": "chart-2", "method": "equity", "periodIds": ["period-2"]}
+                        ],
+                        "mappings": [
+                            {"accountId": "acct-1", "group": {"code": "cash", "name": "Cash", "category": "asset"}, "fxType": "current"}
+                        ],
+                        "rates": [],
+                        "intercompanyPairIds": [],
+                        "acquisitionEliminations": [],
+                        "adjustments": [],
+                        "reason": "Seeded retained edition"
+                    }).to_string(),
                     "source_json": proof.to_string(),
                     "result_json": "{}",
                     "source_hash": "hash-1"
@@ -36224,6 +45282,8 @@ mod detail_tests {
         assert_eq!(page.items[0].currency, "THB");
         assert_eq!(page.items[0].version, 2);
         assert_eq!(page.items[0].status, "approved");
+        assert_eq!(page.items[0].prepared_by, None);
+        assert_eq!(page.current_user_id.as_deref(), Some("user-9"));
         assert!(page.access.read);
         assert!(
             seen.lock()
@@ -36269,6 +45329,776 @@ mod detail_tests {
         ));
         let error = run(SummaryOnly.get_group_editions()).expect_err("default must fail");
         assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
+    #[test]
+    fn group_editions_page_parses_full_workspace_and_rejects_foreign_sections() {
+        let mut body: Value =
+            serde_json::from_str(&group_edition_workspace_body()).expect("workspace json");
+        body["data"]["entities"] = serde_json::json!([{
+            "id": "entity-2", "holding_id": "holding-1", "company_id": "co-2",
+            "reporting_name": "Sub Co", "functional_currency": "USD", "status": "active"
+        }]);
+        body["data"]["charts"] = serde_json::json!([{
+            "id": "chart-9", "company_id": "co-2", "name": "Main book",
+            "base_currency": "USD", "status": "active", "reporting_name": "Sub Co"
+        }]);
+        body["data"]["periods"] = serde_json::json!([{
+            "id": "period-9", "company_id": "co-2", "name": "FY26",
+            "start_date": "2026-01-01", "end_date": "2026-12-31", "state": "closed"
+        }]);
+        body["data"]["accounts"] = serde_json::json!([{
+            "id": "acct-9", "company_id": "co-2", "chart_id": "chart-9", "code": "1000",
+            "name": "Cash", "category": "asset", "status": "active", "reporting_name": "Sub Co"
+        }]);
+        body["data"]["documents"] = serde_json::json!([{
+            "journal_id": "journal-9", "company_id": "co-2", "chart_id": "chart-9",
+            "entry_date": "2026-01-15", "currency": "USD", "source_type": "manual",
+            "source_id": null, "memo": "Wire funds", "reporting_name": "Sub Co",
+            "account_id": "acct-9", "code": "1000", "name": "Cash", "category": "asset",
+            "amount_minor": -5000
+        }]);
+        body["data"]["pairs"] = serde_json::json!([{
+            "id": "pair-1", "holding_id": "holding-1", "company_id": "co-1",
+            "reference": "IC-1", "source_company_id": "co-1", "source_journal_id": "journal-1",
+            "source_account_id": "acct-1", "target_company_id": "co-2",
+            "target_journal_id": "journal-9", "target_account_id": "acct-9",
+            "currency": "THB", "amount_minor": 10000, "status": "draft", "version": 1,
+            "prepared_by": "user-1", "reason": "Matching wires"
+        }]);
+        body["data"]["ownership"] = serde_json::json!([{
+            "id": "own-1", "holding_id": "holding-1", "company_id": "co-1",
+            "investor_entity_id": "entity-1", "investee_entity_id": "entity-2",
+            "investor_company": "co-1", "investee_company": "co-2",
+            "investor_name": "Acme Holding", "investee_name": "Sub Co",
+            "accounting_method": "subsidiary", "ownership_bps": 7500, "voting_bps": 7500,
+            "effective_from": "2026-01-01", "effective_to": null, "status": "approved",
+            "version": 2, "control_assessment": "Controls the board",
+            "created_by": "user-1", "approved_by": "user-2",
+            "source_hash": "hash-own", "source_json": "{\"input\":{\"ownershipBps\":7500}}"
+        }]);
+        body["data"]["acquisitions"] = serde_json::json!([{
+            "id": "acq-1", "holding_id": "holding-1", "company_id": "co-1",
+            "investee_entity_id": "entity-2", "investee_name": "Sub Co",
+            "acquisition_date": "2026-01-01", "currency": "THB",
+            "consideration_minor": 100000, "goodwill_minor": 20000,
+            "bargain_purchase_minor": 0, "status": "approved", "version": 2,
+            "ownership_id": "own-1", "parent_id": null, "reason": "Bought control",
+            "created_by": "user-1", "source_hash": "hash-acq",
+            "source_json": "{\"input\":{\"consideration\":\"1000.00\"}}"
+        }]);
+        body["data"]["calculations"] = serde_json::json!([{
+            "id": "calc-1", "company_id": "co-1", "kind": "consolidation",
+            "status": "approved", "currency": "THB", "created_at": 123,
+            "input_json": "{\"subsidiaryProfit\":\"42.50\"}",
+            "explanation_json": "{\"engine\":\"consolidation-v1\"}"
+        }]);
+        let text = body.to_string();
+        let (port, _) = get_port(vec![reply(&text)]);
+        let port = port.with_context(
+            Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        let page = run(port.get_group_editions()).expect("full workspace");
+        assert_eq!(page.entities[0].reporting_name, "Sub Co");
+        assert_eq!(page.charts[0].base_currency, "USD");
+        assert_eq!(page.periods[0].name, "FY26");
+        assert_eq!(page.accounts[0].category, "asset");
+        assert_eq!(page.documents[0].amount_minor, -5000);
+        assert_eq!(page.documents[0].memo.as_deref(), Some("Wire funds"));
+        assert_eq!(page.pairs[0].reference, "IC-1");
+        assert_eq!(page.pairs[0].prepared_by.as_deref(), Some("user-1"));
+        assert_eq!(page.ownership[0].ownership_bps, 7500);
+        assert_eq!(page.ownership[0].investee_company, "co-2");
+        assert_eq!(page.acquisitions[0].consideration_minor, 100000);
+        assert_eq!(page.calculations[0].currency, "THB");
+        assert!(group_calc_is_bridge(&page.calculations[0]));
+        assert_eq!(group_calc_profit(&page.calculations[0]), "42.50");
+        assert_eq!(page.seeds.len(), 1);
+        assert_eq!(page.seeds[0].prepared.entities.len(), 2);
+        assert_eq!(page.seeds[0].prepared.entities[1].method, "equity");
+        assert_eq!(page.seeds[0].prepared.mappings[0].fx_type, "current");
+        let seed = group_seed_for(&page, "edition-1").expect("seed");
+        assert_eq!(seed.prepared.parent_id, None);
+        let mut foreign: Value = serde_json::from_str(&text).expect("workspace json");
+        foreign["data"]["ownership"][0]["company_id"] = serde_json::json!("co-2");
+        let (port, _) = get_port(vec![reply(&foreign.to_string())]);
+        let port = port.with_context(
+            Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_group_editions()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let mut broken: Value = serde_json::from_str(&text).expect("workspace json");
+        broken["data"]["accounts"][0]["category"] = serde_json::json!("mystery");
+        let (port, _) = get_port(vec![reply(&broken.to_string())]);
+        let port = port.with_context(
+            Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_group_editions()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let mut missing: Value = serde_json::from_str(&text).expect("workspace json");
+        missing["data"].as_object_mut().expect("data").remove("documents");
+        let (port, _) = get_port(vec![reply(&missing.to_string())]);
+        let port = port.with_context(
+            Context::new("co-1", "asg-a", 1, 1, None, None).expect("context"),
+        );
+        assert!(matches!(
+            run(port.get_group_editions()),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(group_report_periods(
+            &[
+                GroupPeriodOption {
+                    id: "p1".into(),
+                    company_id: "co-1".into(),
+                    name: "Jan".into(),
+                    start_date: "2026-01-01".into(),
+                    end_date: "2026-01-31".into(),
+                },
+                GroupPeriodOption {
+                    id: "p2".into(),
+                    company_id: "co-1".into(),
+                    name: "Feb".into(),
+                    start_date: "2026-02-01".into(),
+                    end_date: "2026-02-28".into(),
+                },
+            ],
+            "2026-01-01",
+            "2026-02-28",
+        ) == ["p1", "p2"]);
+        assert!(group_reporting_enabled_of(&serde_json::json!([
+            {"tool": "planning", "enabled": 1},
+            {"tool": "group_reporting", "enabled": 1}
+        ])));
+        assert!(!group_reporting_enabled_of(&serde_json::json!([
+            {"tool": "group_reporting", "enabled": 0}
+        ])));
+    }
+
+    #[test]
+    fn group_edition_flows_post_and_parse_receipts() {
+        let account = |code: &str, category: &str| GroupAccountDef {
+            code: code.into(),
+            name: "Cash".into(),
+            category: category.into(),
+        };
+        let edition_input = GroupEditionPrepareInput {
+            start_date: "2026-01-01".into(),
+            end_date: "2026-01-31".into(),
+            currency: "thb".into(),
+            parent_id: None,
+            parent_version: None,
+            entities: vec![
+                GroupEntityDef {
+                    company_id: "co-1".into(),
+                    chart_id: "chart-1".into(),
+                    method: "full".into(),
+                    period_ids: vec!["period-1".into()],
+                },
+                GroupEntityDef {
+                    company_id: "co-2".into(),
+                    chart_id: "chart-2".into(),
+                    method: "equity".into(),
+                    period_ids: vec!["period-2".into()],
+                },
+            ],
+            mappings: vec![GroupMappingDef {
+                account_id: "acct-1".into(),
+                group: account("cash", "asset"),
+                fx_type: "current".into(),
+                historical_rate: None,
+            }],
+            rates: vec![GroupRateDef {
+                currency: "USD".into(),
+                current: "35.5".into(),
+                average: "35.1".into(),
+            }],
+            intercompany_pair_ids: vec!["pair-1".into()],
+            acquisition_eliminations: Vec::new(),
+            adjustments: Vec::new(),
+            reason: "Retained January group edition".into(),
+        };
+        let body = group_edition_prepare_body(&edition_input).expect("edition body");
+        let sent: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["entities"][0]["periodIds"][0], "period-1");
+        assert_eq!(sent["mappings"][0]["group"]["code"], "cash");
+        assert_eq!(sent["rates"][0]["average"], "35.1");
+        assert!(sent.get("parentId").is_none());
+        let mut bad = edition_input.clone();
+        bad.entities.truncate(1);
+        assert!(group_edition_prepare_body(&bad).is_err());
+        bad = edition_input.clone();
+        bad.rates[0].current = "0".into();
+        assert!(group_edition_prepare_body(&bad).is_err());
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"group-edition-1","status":"draft","version":1,"sourceHash":"hash-1"},"context":{}}"#.to_owned(),
+        );
+        let key = group_edition_prepare_key(GROUP_NONCE).expect("key");
+        let prepared = run(port.prepare_group_edition(&edition_input, &key)).expect("prepared");
+        assert_eq!(prepared.id, "group-edition-1");
+        assert_eq!(prepared.source_hash, "hash-1");
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/group-editions"));
+        assert_eq!(calls[0].2, key);
+        drop(calls);
+        assert!(matches!(
+            run(SummaryOnly.prepare_group_edition(&edition_input, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+        let pair_input = IntercompanyPairPrepareInput {
+            reference: "IC-99".into(),
+            reason: "Matching January wires".into(),
+            currency: "thb".into(),
+            amount: "500.00".into(),
+            source: IntercompanyPairSide {
+                company_id: "co-1".into(),
+                journal_id: "journal-1".into(),
+                account_id: "acct-1".into(),
+            },
+            target: IntercompanyPairSide {
+                company_id: "co-2".into(),
+                journal_id: "journal-9".into(),
+                account_id: "acct-9".into(),
+            },
+        };
+        let pair_body = intercompany_pair_prepare_body(&pair_input).expect("pair body");
+        let sent: Value = serde_json::from_str(&pair_body).expect("json");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["source"]["journalId"], "journal-1");
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"intercompany-pair-1","status":"draft","version":1},"context":{}}"#.to_owned(),
+        );
+        let key = intercompany_pair_prepare_key(GROUP_NONCE).expect("key");
+        let prepared = run(port.prepare_intercompany_pair(&pair_input, &key)).expect("pair prepared");
+        assert_eq!(prepared.status, "draft");
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/intercompany-pairs"));
+        assert_eq!(calls[0].2, key);
+        drop(calls);
+        for (action, status) in [
+            ("confirm", "confirmed"),
+            ("reject", "rejected"),
+            ("reverse", "reversed"),
+        ] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(r#"{{"data":{{"id":"pair-1","status":"{status}","version":2}},"context":{{}}}}"#),
+            );
+            let key = intercompany_pair_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_intercompany_pair(
+                "pair-1",
+                action,
+                1,
+                "Evidence checked on both sides.",
+                &key,
+            ))
+            .expect("pair decided");
+            assert_eq!(decided.status, status);
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0]
+                .0
+                .ends_with(&format!("/finance/intercompany-pairs/pair-1/{action}")));
+            drop(calls);
+        }
+        let ownership_input = OwnershipPrepareInput {
+            investor_company_id: "co-1".into(),
+            investee_company_id: "co-2".into(),
+            method: "subsidiary".into(),
+            ownership_bps: 7500,
+            voting_bps: 7500,
+            control_assessment: "Controls the board".into(),
+            effective_from: "2026-02-01".into(),
+            effective_to: None,
+            parent_id: Some("own-1".into()),
+            parent_version: Some(2),
+            reason: "Dated revision".into(),
+        };
+        let own_body = ownership_prepare_body(&ownership_input).expect("ownership body");
+        let sent: Value = serde_json::from_str(&own_body).expect("json");
+        assert_eq!(sent["ownershipBps"], 7500);
+        assert_eq!(sent["parentVersion"], 2);
+        assert!(sent.get("effectiveTo").is_none());
+        let mut bad_own = ownership_input.clone();
+        bad_own.investee_company_id = "co-1".into();
+        assert!(ownership_prepare_body(&bad_own).is_err());
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"own-2","status":"draft","version":1},"context":{}}"#.to_owned(),
+        );
+        let key = ownership_prepare_key(GROUP_NONCE).expect("key");
+        let prepared = run(port.prepare_ownership(&ownership_input, &key)).expect("ownership prepared");
+        assert_eq!(prepared.id, "own-2");
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/ownership-editions"));
+        drop(calls);
+        for (action, status) in [("approve", "approved"), ("reject", "rejected")] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(r#"{{"data":{{"id":"own-2","status":"{status}","version":2}},"context":{{}}}}"#),
+            );
+            let key = ownership_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_ownership(
+                "own-2",
+                action,
+                1,
+                "Evidence checked.",
+                &key,
+            ))
+            .expect("ownership decided");
+            assert_eq!(decided.status, status);
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0]
+                .0
+                .ends_with(&format!("/finance/ownership-editions/own-2/{action}")));
+            drop(calls);
+        }
+        let acquisition_input = AcquisitionPrepareInput {
+            ownership_id: "own-1".into(),
+            ownership_version: 2,
+            acquisition_date: "2026-01-01".into(),
+            currency: "thb".into(),
+            consideration: "1000.00".into(),
+            previous_interest: "0.00".into(),
+            nci_measurement: "proportionate".into(),
+            nci_fair_value: "0.00".into(),
+            identifiable_net_assets: "800.00".into(),
+            deferred_tax: "0.00".into(),
+            cgu_reference: "CGU-1".into(),
+            parent_id: None,
+            parent_version: None,
+            reason: "Initial acquisition".into(),
+        };
+        let acq_body = acquisition_prepare_body(&acquisition_input).expect("acquisition body");
+        let sent: Value = serde_json::from_str(&acq_body).expect("json");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["ownershipVersion"], 2);
+        assert!(sent.get("parentId").is_none());
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"acq-9","status":"draft","version":1,"calculationRunId":"calc-9","result":{"goodwill":"200.00","bargainPurchase":"0.00","nciClosing":"0.00","nciProfitShare":"0.00","equityMethodClosing":"0.00","unrecognizedAssociateLoss":"0.00"}},"context":{}}"#.to_owned(),
+        );
+        let key = acquisition_prepare_key(GROUP_NONCE).expect("key");
+        let prepared = run(port.prepare_acquisition(&acquisition_input, &key)).expect("acquisition prepared");
+        assert_eq!(prepared.goodwill, "200.00");
+        assert_eq!(prepared.calculation_run_id, "calc-9");
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/acquisition-editions"));
+        drop(calls);
+        for (action, status) in [("approve", "approved"), ("reject", "rejected")] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(r#"{{"data":{{"id":"acq-9","status":"{status}","version":2}},"context":{{}}}}"#),
+            );
+            let key = acquisition_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_acquisition(
+                "acq-9",
+                action,
+                1,
+                "Evidence checked.",
+                &key,
+            ))
+            .expect("acquisition decided");
+            assert_eq!(decided.status, status);
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0]
+                .0
+                .ends_with(&format!("/finance/acquisition-editions/acq-9/{action}")));
+            drop(calls);
+        }
+        assert_eq!(group_minor_decimal(-5000), "50.00");
+        assert_eq!(group_percent_bps("75"), Some(7500));
+        assert_eq!(group_percent_bps("60.25"), Some(6025));
+        assert_eq!(group_percent_bps("100.01"), None);
+    }
+
+    const GROUP_NONCE: &str = "0123456789abcdef0123456789abcdef";
+
+    fn group_post_port(
+        status: u16,
+        body: String,
+    ) -> (
+        HttpFinancePort<Fake>,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status,
+                body,
+                seen: seen.clone(),
+            },
+        );
+        (port, seen)
+    }
+
+    #[test]
+    fn group_entity_create_body_key_and_post() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let body = r#"{"data":{"id":"entity-1","companyId":"co-b","status":"active","version":1},"context":{}}"#
+            .to_owned();
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body,
+                seen: seen.clone(),
+            },
+        );
+        let recreated = GroupEntityCreateInput {
+            company_id: "co-b".to_owned(),
+            reporting_name: "Acme Subsidiary".to_owned(),
+            functional_currency: "thb".to_owned(),
+        };
+        let key = group_entity_create_key(GROUP_NONCE).expect("key");
+        assert!(valid_command_key(&key));
+        assert!(group_entity_create_key("short").is_none());
+        let created = run(port.create_group_entity(&recreated, &key)).expect("created");
+        assert_eq!(created.id, "entity-1");
+        assert_eq!(created.company_id, "co-b");
+        assert_eq!(created.status, "active");
+        assert_eq!(created.version, 1);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/group-entities"));
+        assert_eq!(calls[0].2, key);
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["companyId"], "co-b");
+        assert_eq!(sent["functionalCurrency"], "THB");
+        drop(calls);
+        let bad = GroupEntityCreateInput {
+            company_id: "co-b".into(),
+            reporting_name: "A".into(),
+            functional_currency: "THB".into(),
+        };
+        assert!(matches!(
+            run(port.create_group_entity(&bad, &key)).expect_err("invalid stays local"),
+            FinanceError::Invalid(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        assert!(matches!(
+            run(SummaryOnly.create_group_entity(&recreated, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn intercompany_create_and_decide_post_and_validate() {
+        let input = IntercompanyCreateInput {
+            target_company_id: "co-b".into(),
+            reference: "IC-001".into(),
+            currency: "thb".into(),
+            amount: "1250.50".into(),
+            source_journal_id: Some("journal-1".into()),
+            target_journal_id: None,
+        };
+        let body = intercompany_create_body(&input).expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["sourceJournalId"], "journal-1");
+        assert!(sent.get("targetJournalId").is_none());
+        let mut bad_amount = IntercompanyCreateInput {
+            amount: "12.3456789".into(),
+            ..input.clone()
+        };
+        assert!(intercompany_create_body(&bad_amount).is_err());
+        bad_amount.amount = "-5".into();
+        assert!(intercompany_create_body(&bad_amount).is_err());
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"inter-1","status":"unmatched","version":1,"amountMinor":125050},"context":{}}"#.to_owned(),
+        );
+        let key = intercompany_create_key(GROUP_NONCE).expect("key");
+        let created = run(port.create_intercompany(&input, &key)).expect("created");
+        assert_eq!(created.status, "unmatched");
+        assert_eq!(created.amount_minor, Some(125050));
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/intercompany"));
+        assert_eq!(calls[0].2, key);
+        drop(calls);
+        for (action, status) in [
+            ("match", "matched"),
+            ("settle", "settled"),
+            ("eliminate", "eliminated"),
+        ] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(
+                    r#"{{"data":{{"id":"inter-1","status":"{status}","version":3}},"context":{{}}}}"#
+                ),
+            );
+            let key = intercompany_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_intercompany(
+                "inter-1",
+                action,
+                2,
+                "Evidence checked on both sides.",
+                &key,
+            ))
+            .expect("decided");
+            assert_eq!(decided.status, status);
+            assert_eq!(decided.version, 3);
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0]
+                .0
+                .ends_with(&format!("/finance/intercompany/inter-1/{action}")));
+            assert_eq!(calls[0].2, key);
+            let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+            assert_eq!(sent["expectedVersion"], 2);
+            assert_eq!(sent["reason"], "Evidence checked on both sides.");
+        }
+        let (port, seen) = group_post_port(
+            200,
+            r#"{"data":{"id":"inter-1","status":"matched","version":3},"context":{}}"#.to_owned(),
+        );
+        let key = intercompany_decision_key("match", GROUP_NONCE).expect("key");
+        assert!(matches!(
+            run(port.decide_intercompany("inter-1", "bogus", 2, "Evidence checked.", &key))
+                .expect_err("bogus action stays local"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(matches!(
+            run(port.decide_intercompany("  ", "match", 2, "Evidence checked.", &key))
+                .expect_err("blank id stays local"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+        assert!(matches!(
+            run(SummaryOnly.decide_intercompany(
+                "inter-1",
+                "match",
+                2,
+                "Evidence checked.",
+                &key
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(SummaryOnly.create_intercompany(&input, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn consolidation_prepare_decide_and_elimination_post_and_validate() {
+        let run_input = ConsolidationRunPrepareInput {
+            as_of_date: "2026-01-31".into(),
+            presentation_currency: "thb".into(),
+            translation_rates: vec![("usd".into(), "35.50".into())],
+        };
+        let body = consolidation_run_prepare_body(&run_input).expect("body");
+        let sent: Value = serde_json::from_str(&body).expect("json");
+        assert_eq!(sent["presentationCurrency"], "THB");
+        assert_eq!(sent["translationRates"][0]["currency"], "USD");
+        assert_eq!(sent["translationRates"][0]["rate"], "35.50");
+        let mut bad_rate = ConsolidationRunPrepareInput {
+            translation_rates: vec![("USD".into(), "abc".into())],
+            ..run_input.clone()
+        };
+        assert!(consolidation_run_prepare_body(&bad_rate).is_err());
+        bad_rate.translation_rates = vec![("USD".into(), "35.50".into())];
+        bad_rate.as_of_date = "2026-02-30".into();
+        assert!(consolidation_run_prepare_body(&bad_rate).is_err());
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"run-1","status":"draft","version":1,"sourceHash":"abc123","companyCount":2},"context":{}}"#.to_owned(),
+        );
+        let key = consolidation_run_prepare_key(GROUP_NONCE).expect("key");
+        let prepared = run(port.prepare_consolidation_run(&run_input, &key)).expect("prepared");
+        assert_eq!(prepared.source_hash, "abc123");
+        assert_eq!(prepared.company_count, 2);
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/consolidation-runs"));
+        assert_eq!(calls[0].2, key);
+        drop(calls);
+        for (action, status) in [
+            ("review", "review"),
+            ("approve", "approved"),
+            ("publish", "published"),
+        ] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(
+                    r#"{{"data":{{"id":"run-1","status":"{status}","version":2}},"context":{{}}}}"#
+                ),
+            );
+            let key = consolidation_run_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_consolidation_run(
+                "run-1",
+                action,
+                1,
+                "Snapshot evidence reviewed.",
+                &key,
+            ))
+            .expect("decided");
+            assert_eq!(decided.status, status);
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0]
+                .0
+                .ends_with(&format!("/finance/consolidation-runs/run-1/{action}")));
+        }
+        let elimination = ConsolidationEliminationCreateInput {
+            source_transaction_id: "inter-1".into(),
+            debit_account_id: "acct-debit".into(),
+            credit_account_id: "acct-credit".into(),
+            amount: "2500.00".into(),
+            description: "Settle intercompany balance".into(),
+        };
+        let mut same_side = ConsolidationEliminationCreateInput {
+            credit_account_id: "acct-debit".into(),
+            ..elimination.clone()
+        };
+        assert!(consolidation_elimination_create_body(&same_side).is_err());
+        same_side.credit_account_id = "acct-credit".into();
+        same_side.description = "ab".into();
+        assert!(consolidation_elimination_create_body(&same_side).is_err());
+        let (port, seen) = group_post_port(
+            201,
+            r#"{"data":{"id":"elim-1","runId":"run-1","status":"proposed","version":1,"amountMinor":250000},"context":{}}"#.to_owned(),
+        );
+        let key = consolidation_elimination_create_key(GROUP_NONCE).expect("key");
+        let created = run(port.create_consolidation_elimination("run-1", &elimination, &key))
+            .expect("created");
+        assert_eq!(created.amount_minor, 250000);
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0]
+            .0
+            .ends_with("/finance/consolidation-runs/run-1/eliminations"));
+        assert_eq!(calls[0].2, key);
+        drop(calls);
+        for (action, status, journal) in [
+            ("approve", "approved", "null"),
+            ("post", "posted", r#""journal-9""#),
+        ] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(
+                    r#"{{"data":{{"id":"elim-1","status":"{status}","version":2,"journalId":{journal}}},"context":{{}}}}"#
+                ),
+            );
+            let key = consolidation_elimination_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_consolidation_elimination(
+                "elim-1",
+                action,
+                1,
+                "Elimination evidence reviewed.",
+                &key,
+            ))
+            .expect("decided");
+            assert_eq!(decided.status, status);
+            assert!(seen.lock().expect("lock")[0]
+                .0
+                .ends_with(&format!("/finance/consolidation-eliminations/elim-1/{action}")));
+        }
+        let (port, _) = group_post_port(
+            200,
+            r#"{"data":{"id":"elim-1","status":"posted","version":2,"journalId":null},"context":{}}"#.to_owned(),
+        );
+        let key = consolidation_elimination_decision_key("post", GROUP_NONCE).expect("key");
+        assert!(matches!(
+            run(port.decide_consolidation_elimination(
+                "elim-1",
+                "post",
+                1,
+                "Elimination evidence reviewed.",
+                &key,
+            ))
+            .expect_err("posted without journal is malformed"),
+            FinanceError::Unavailable(_)
+        ));
+        assert!(matches!(
+            run(SummaryOnly.prepare_consolidation_run(&run_input, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(SummaryOnly.create_consolidation_elimination("run-1", &elimination, &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn group_edition_decide_and_export_post_get_and_gate() {
+        for (action, status) in [("approve", "approved"), ("reject", "rejected")] {
+            let (port, seen) = group_post_port(
+                200,
+                format!(
+                    r#"{{"data":{{"id":"edition-1","status":"{status}","version":3}},"context":{{}}}}"#
+                ),
+            );
+            let key = group_edition_decision_key(action, GROUP_NONCE).expect("key");
+            let decided = run(port.decide_group_edition(
+                "edition-1",
+                action,
+                2,
+                "Independent group review complete.",
+                &key,
+            ))
+            .expect("decided");
+            assert_eq!(decided.status, status);
+            assert_eq!(decided.version, 3);
+            let calls = seen.lock().expect("lock");
+            assert!(calls[0]
+                .0
+                .ends_with(&format!("/finance/group-editions/edition-1/{action}")));
+            assert_eq!(calls[0].2, key);
+        }
+        assert!(group_decision_body(0, "Independent group review complete.").is_err());
+        assert!(group_decision_body(1, "ab").is_err());
+        assert_eq!(group_edition_action(" approve "), Some("approve"));
+        assert_eq!(group_edition_action("publish"), None);
+        let edition = GroupEdition {
+            id: "edition-1".into(),
+            holding_id: "holding-1".into(),
+            company_id: "co-1".into(),
+            edition: 1,
+            start_date: "2026-01-01".into(),
+            end_date: "2026-01-31".into(),
+            currency: "THB".into(),
+            version: 2,
+            status: "approved".into(),
+            prepared_by: Some("user-1".into()),
+        };
+        let (port, seen) = get_port(vec![reply("\"Account\",\"Amount\"\r\n\"Cash\",\"100\"\r\n")]);
+        let exported = run(port.export_group_edition(&edition)).expect("exported");
+        assert_eq!(exported.filename, "group-2026-01-01-2026-01-31-1.csv");
+        assert!(exported.content.contains("Cash"));
+        assert!(seen.lock().expect("lock")[0]
+            .ends_with("/finance/group-editions/edition-1/export"));
+        let draft = GroupEdition {
+            status: "draft".into(),
+            ..edition.clone()
+        };
+        let (port, seen) = get_port(vec![]);
+        assert!(matches!(
+            run(port.export_group_edition(&draft)).expect_err("draft stays local"),
+            FinanceError::Invalid(_)
+        ));
+        assert!(seen.lock().expect("lock").is_empty());
+        let key = group_edition_decision_key("approve", GROUP_NONCE).expect("key");
+        assert!(matches!(
+            run(SummaryOnly.decide_group_edition(
+                "edition-1",
+                "approve",
+                2,
+                "Independent group review complete.",
+                &key,
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(SummaryOnly.export_group_edition(&edition)),
+            Err(FinanceError::Unavailable(_))
+        ));
     }
 
     #[test]
@@ -38098,6 +47928,160 @@ mod detail_tests {
         ));
     }
 
+    fn calc_create_input() -> CalculationCreateInput {
+        CalculationCreateInput {
+            kind: "cash_flow".to_owned(),
+            currency: "thb".to_owned(),
+            currency_scale: 2,
+            period_id: Some("period-1".to_owned()),
+            policy_version: 1,
+            input_json: r#"{"openingCash":"0","closingCash":"10.00","profit":"10.00","nonCashAdjustments":"0","workingCapitalChange":"0","investing":"0","financing":"0","fxEffect":"0"}"#.to_owned(),
+        }
+    }
+
+    #[test]
+    fn calc_create_body_and_validation() {
+        let input = calc_create_input();
+        let body: Value =
+            serde_json::from_str(&calc_create_body(&input).expect("body")).expect("json");
+        assert_eq!(body["kind"], "cash_flow");
+        assert_eq!(body["currency"], "THB");
+        assert_eq!(body["currencyScale"], 2);
+        assert_eq!(body["periodId"], "period-1");
+        assert_eq!(body["policyVersion"], 1);
+        assert_eq!(body["input"]["closingCash"], "10.00");
+        let mut no_period = calc_create_input();
+        no_period.period_id = None;
+        let body: Value =
+            serde_json::from_str(&calc_create_body(&no_period).expect("body")).expect("json");
+        assert!(body["periodId"].is_null());
+        assert!(calc_create_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(calc_create_key("short").is_none());
+        let mut bad = calc_create_input();
+        bad.currency = "TH".to_owned();
+        assert!(validate_calc_create(&bad).is_err());
+        let mut bad = calc_create_input();
+        bad.currency_scale = 13;
+        assert!(validate_calc_create(&bad).is_err());
+        let mut bad = calc_create_input();
+        bad.policy_version = 0;
+        assert!(validate_calc_create(&bad).is_err());
+        let mut bad = calc_create_input();
+        bad.kind = "bogus".to_owned();
+        assert!(validate_calc_create(&bad).is_err());
+        let mut bad = calc_create_input();
+        bad.input_json = r#"{"openingCash":"x"}"#.to_owned();
+        assert!(validate_calc_create(&bad).is_err());
+        let mut thai = calc_create_input();
+        thai.kind = "thai_statutory".to_owned();
+        thai.input_json = r#"{"outputVat":"-1","inputVat":"0"}"#.to_owned();
+        assert!(validate_calc_create(&thai).is_err());
+        let mut consolidation = calc_create_input();
+        consolidation.kind = "consolidation".to_owned();
+        consolidation.input_json =
+            r#"{"consideration":"100","fairValueNetAssets":"80","parentBps":11000,"associateBps":3000}"#
+                .to_owned();
+        assert!(validate_calc_create(&consolidation).is_err());
+        consolidation.input_json =
+            r#"{"consideration":"100","fairValueNetAssets":"80","parentBps":8000,"associateBps":3000}"#
+                .to_owned();
+        assert!(validate_calc_create(&consolidation).is_ok());
+        let mut allocation = calc_create_input();
+        allocation.kind = "allocation".to_owned();
+        allocation.input_json =
+            r#"{"total":"100.00","weights":[{"key":"A","weight":"-1"}]}"#.to_owned();
+        assert!(validate_calc_create(&allocation).is_err());
+    }
+
+    #[test]
+    fn calc_create_http_posts_exact_shape() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"run-9","kind":"cash_flow","status":"prepared","version":1,"sourceHash":"hash-9","result":{"closingCash":"10.00"}},"context":{}}"#.to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = calc_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(port.create_calc_run(&calc_create_input(), &key)).expect("created");
+        assert_eq!(created.id, "run-9");
+        assert_eq!(created.kind, "cash_flow");
+        assert_eq!(created.status, "prepared");
+        assert_eq!(created.version, 1);
+        assert_eq!(created.source_hash, "hash-9");
+        assert!(created.result_json.contains("10.00"));
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/calculation-runs"), "{}", calls[0].0);
+        assert_eq!(calls[0].2, key);
+        let sent: Value = serde_json::from_str(&calls[0].1).expect("sent json");
+        assert_eq!(sent["kind"], "cash_flow");
+        assert_eq!(sent["currency"], "THB");
+        assert_eq!(sent["periodId"], "period-1");
+        assert_eq!(sent["policyVersion"], 1);
+        assert_eq!(sent["input"]["profit"], "10.00");
+    }
+
+    #[test]
+    fn calc_create_rejects_before_transport_and_bad_receipt() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 403,
+                body: r#"{"error":{"code":"PERMISSION_REQUIRED","message":"No access."}}"#.to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = calc_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(matches!(
+            run(port.create_calc_run(&calc_create_input(), "bad-key")).expect_err("bad key"),
+            FinanceError::Invalid(_)
+        ));
+        let mut bad = calc_create_input();
+        bad.currency = "TOOLONG".to_owned();
+        assert!(matches!(
+            run(port.create_calc_run(&bad, &key)).expect_err("bad currency"),
+            FinanceError::Invalid(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 0);
+        assert!(matches!(
+            run(port.create_calc_run(&calc_create_input(), &key)).expect_err("denied"),
+            FinanceError::Forbidden(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let wrong = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"run-9","kind":"allocation","status":"prepared","version":1,"sourceHash":"hash-9","result":{}}"#.to_owned(),
+                seen: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            },
+        );
+        assert!(matches!(
+            run(wrong.create_calc_run(&calc_create_input(), &key)).expect_err("wrong kind"),
+            FinanceError::Unavailable(_)
+        ));
+    }
+
+    #[test]
+    fn calc_create_default_is_unavailable_not_fabricated() {
+        let error = run(SummaryOnly.create_calc_run(
+            &calc_create_input(),
+            &calc_create_key("0123456789abcdef0123456789abcdef").expect("key"),
+        ))
+        .expect_err("default create must fail");
+        assert!(matches!(error, FinanceError::Unavailable(_)));
+    }
+
     fn asset_prepare_input() -> AssetPolicyPrepareInput {
         AssetPolicyPrepareInput {
             asset_id: "asset-1".to_owned(),
@@ -39053,5 +49037,497 @@ mod selection_blocked_tests {
         }
         .into_error();
         assert!(matches!(plain, FinanceError::Unavailable(_)));
+    }
+}
+
+#[cfg(test)]
+mod reports_write_tests {
+    use super::*;
+
+    struct Fake {
+        status: u16,
+        body: String,
+        gets: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        posts: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    }
+
+    impl Fake {
+        fn new(status: u16, body: String) -> Self {
+            Self {
+                status,
+                body,
+                gets: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                posts: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl Transport for Fake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.gets.lock().expect("lock").push(url.to_owned());
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            self.posts
+                .lock()
+                .expect("lock")
+                .push((url.to_owned(), body.to_owned(), key));
+            Ok(TransportResponse {
+                status: self.status,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    fn run<T>(future: impl std::future::Future<Output = T>) -> T {
+        use std::task::{Context as TaskContext, Poll, Waker};
+        let mut future = Box::pin(future);
+        let waker = Waker::noop();
+        let mut cx = TaskContext::from_waker(&waker);
+        loop {
+            match future.as_mut().poll(&mut cx) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    fn port(fake: Fake) -> HttpFinancePort<Fake> {
+        HttpFinancePort::new("http://bank.test", "acme", Vec::new(), fake)
+    }
+
+    fn statement_input() -> StatementEditionPrepareInput {
+        StatementEditionPrepareInput {
+            chart_id: "chart-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-12-31".to_owned(),
+            previous_package_id: None,
+            presentation: vec![StatementPresentationInput {
+                account_id: "account-1".to_owned(),
+                line: "cash_equivalents".to_owned(),
+            }],
+            notes: StatementEditionNotes {
+                basis: "Basis of preparation text".to_owned(),
+                policies: "Significant policies text here".to_owned(),
+                going_concern: "Going concern text here".to_owned(),
+                judgments: "Material judgments text".to_owned(),
+                disclosures: "Disclosures and commitments".to_owned(),
+            },
+            reason: "Prepare the annual statement edition".to_owned(),
+        }
+    }
+
+    #[test]
+    fn statement_prepare_body_key_and_validation() {
+        let body: Value =
+            serde_json::from_str(&statement_edition_prepare_body(&statement_input()).expect("body"))
+                .expect("json");
+        assert_eq!(body["chartId"], "chart-1");
+        assert_eq!(body["presentation"][0]["line"], "cash_equivalents");
+        assert_eq!(body["notes"]["basis"], "Basis of preparation text");
+        assert!(body.get("previousPackageId").is_none());
+        let mut with_previous = statement_input();
+        with_previous.previous_package_id = Some("pkg-0".to_owned());
+        let body: Value =
+            serde_json::from_str(&statement_edition_prepare_body(&with_previous).expect("body"))
+                .expect("json");
+        assert_eq!(body["previousPackageId"], "pkg-0");
+        let mut duplicate = statement_input();
+        duplicate.presentation.push(duplicate.presentation[0].clone());
+        assert!(statement_edition_prepare_body(&duplicate).is_err());
+        let mut bad_line = statement_input();
+        bad_line.presentation[0].line = "bogus".to_owned();
+        assert!(statement_edition_prepare_body(&bad_line).is_err());
+        let mut overlap = statement_input();
+        overlap.comparative_end_date = "2026-06-30".to_owned();
+        assert!(statement_edition_prepare_body(&overlap).is_err());
+        let key = statement_edition_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        assert!(valid_command_key(&key));
+        assert!(statement_edition_prepare_key("short").is_none());
+        assert!(statement_decision_key("issue", "0123456789abcdef0123456789abcdef").is_some());
+        assert!(statement_decision_key("bogus", "0123456789abcdef0123456789abcdef").is_none());
+    }
+
+    #[test]
+    fn statement_prepare_posts_and_parses() {
+        let body = serde_json::json!({
+            "data": {
+                "id": "pkg-1", "status": "draft", "version": 1, "edition": 2,
+                "sourceFingerprint": "b".repeat(64)
+            },
+            "context": {}
+        })
+        .to_string();
+        let fake = Fake::new(201, body);
+        let gets = fake.gets.clone();
+        let posts = fake.posts.clone();
+        let p = port(fake);
+        let key = statement_edition_prepare_key("0123456789abcdef0123456789abcdef").expect("key");
+        let prepared = run(p.prepare_statement_edition(&statement_input(), &key)).expect("prepared");
+        assert_eq!(prepared.id, "pkg-1");
+        assert_eq!(prepared.edition, 2);
+        let calls = posts.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.ends_with("/finance/statement-packages"), "{}", calls[0].0);
+        assert_eq!(calls[0].2, key);
+        drop(calls);
+        assert!(gets.lock().expect("lock").is_empty());
+        let mut bad = statement_input();
+        bad.reason = "short".to_owned();
+        assert!(matches!(
+            run(p.prepare_statement_edition(&bad, &key)),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            run(p.prepare_statement_edition(&statement_input(), "bad-key")),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(posts.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn statement_decision_posts_each_action_and_rejects_mismatch() {
+        for (action, status, sha) in [
+            ("issue", "issued", Some("c".repeat(64))),
+            ("reject", "rejected", None),
+            ("cancel", "cancelled", None),
+        ] {
+            let body = serde_json::json!({
+                "data": {
+                    "id": "pkg-1", "status": status, "version": 3, "edition": 2, "sha256": sha
+                },
+                "context": {}
+            })
+            .to_string();
+            let fake = Fake::new(200, body);
+            let posts = fake.posts.clone();
+            let p = port(fake);
+            let key = statement_decision_key(action, "0123456789abcdef0123456789abcdef")
+                .expect("key");
+            let decided = run(p.decide_statement_edition(
+                "pkg-1",
+                action,
+                2,
+                "Independent review complete",
+                &key,
+            ))
+            .expect("decided");
+            assert_eq!(decided.status, status);
+            let calls = posts.lock().expect("lock");
+            assert!(calls[0].0.ends_with(&format!("/finance/statement-packages/pkg-1/{action}")));
+            assert_eq!(
+                calls[0].1,
+                r#"{"expectedVersion":2,"reason":"Independent review complete"}"#
+            );
+        }
+        let body = serde_json::json!({
+            "data": {"id": "pkg-1", "status": "issued", "version": 3, "edition": 2, "sha256": null},
+            "context": {}
+        })
+        .to_string();
+        let p = port(Fake::new(200, body));
+        let key = statement_decision_key("issue", "0123456789abcdef0123456789abcdef").expect("key");
+        assert!(matches!(
+            run(p.decide_statement_edition("pkg-1", "issue", 2, "Independent review complete", &key)),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(matches!(
+            run(p.decide_statement_edition("pkg-1", "bogus", 2, "Independent review complete", &key)),
+            Err(FinanceError::Invalid(_))
+        ));
+    }
+
+    fn statement_workspace_body() -> String {
+        serde_json::json!({
+            "data": {
+                "packages": [{
+                    "id": "pkg-1", "start_date": "2026-01-01", "end_date": "2026-12-31",
+                    "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-12-31",
+                    "edition": 2, "previous_package_id": null, "status": "draft",
+                    "version": 1, "prepared_by": "user-1"
+                }],
+                "closings": [],
+                "accounts": [
+                    {"id": "account-1", "code": "1000", "name": "Cash", "category": "asset", "status": "active"}
+                ]
+            },
+            "context": {"role": "accountant", "userId": "user-2", "permissions": ["finance.read", "finance.write"]}
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn statement_workspace_gets_chart_query_and_parses() {
+        let fake = Fake::new(200, statement_workspace_body());
+        let gets = fake.gets.clone();
+        let p = port(fake);
+        let workspace = run(p.get_statement_edition_workspace("chart-1")).expect("workspace");
+        assert_eq!(workspace.packages.len(), 1);
+        assert_eq!(workspace.packages[0].prepared_by, "user-1");
+        assert_eq!(workspace.accounts.len(), 1);
+        assert!(workspace.access.read && workspace.access.write && !workspace.access.approve);
+        assert_eq!(workspace.current_user_id.as_deref(), Some("user-2"));
+        assert!(gets.lock().expect("lock")[0].ends_with("/finance/statement-packages?chartId=chart-1"));
+        assert!(matches!(
+            run(p.get_statement_edition_workspace("  ")),
+            Err(FinanceError::Invalid(_))
+        ));
+    }
+
+    fn plan_edition_row() -> Value {
+        serde_json::json!({
+            "id": "plan-1", "company_id": "company-1", "chart_id": "chart-1",
+            "kind": "budget", "name": "Budget 2026", "parent_id": null, "edition": 1,
+            "status": "draft", "version": 1, "content_json": "{\"lines\":[]}",
+            "content_hash": "d".repeat(64), "prepared_by": "user-1"
+        })
+    }
+
+    #[test]
+    fn planning_workspace_parses_and_tools_gate() {
+        let body = serde_json::json!({
+            "data": {
+                "accounts": [{"id": "account-1", "code": "5000", "name": "Sales", "category": "revenue"}],
+                "editions": [plan_edition_row()],
+                "snapshots": [{
+                    "id": "snap-1", "definition_id": "plan-2", "start_date": "2026-01-01",
+                    "end_date": "2026-12-31", "source_hash": "e".repeat(64),
+                    "created_at": 10, "name": "Report 2026"
+                }]
+            },
+            "context": {"role": "accountant", "userId": "user-2", "permissions": ["finance.read", "finance.write", "finance.approve"]}
+        })
+        .to_string();
+        let fake = Fake::new(200, body);
+        let gets = fake.gets.clone();
+        let p = port(fake);
+        let workspace = run(p.get_planning_workspace("chart-1")).expect("workspace");
+        assert_eq!(workspace.accounts[0].code, "5000");
+        assert_eq!(workspace.editions[0].kind, "budget");
+        assert_eq!(workspace.snapshots[0].name, "Report 2026");
+        assert!(workspace.access.approve);
+        assert!(gets.lock().expect("lock")[0].ends_with("/finance/planning?chartId=chart-1"));
+        assert!(planning_enabled_of(&serde_json::json!([
+            {"tool": "planning", "enabled": 1, "version": 2}
+        ])));
+        assert!(!planning_enabled_of(&serde_json::json!([
+            {"tool": "planning", "enabled": 0, "version": 2}
+        ])));
+        assert!(!planning_enabled_of(&serde_json::json!({"tool": "planning"})));
+    }
+
+    #[test]
+    fn budget_forecast_report_bodies_validate() {
+        let budget = BudgetCsvImportInput {
+            chart_id: "chart-1".to_owned(),
+            name: "Budget 2026".to_owned(),
+            parent_id: Some("plan-0".to_owned()),
+            expected_version: Some(2),
+            year: 2026,
+            csv: "account,month,amount\n5000,2026-09,10000.00".to_owned(),
+        };
+        let body: Value =
+            serde_json::from_str(&budget_csv_import_body(&budget).expect("body")).expect("json");
+        assert_eq!(body["parentId"], "plan-0");
+        assert_eq!(body["expectedVersion"], 2);
+        assert_eq!(body["year"], 2026);
+        let mut orphan_parent = budget.clone();
+        orphan_parent.expected_version = None;
+        assert!(budget_csv_import_body(&orphan_parent).is_err());
+        let forecast = ForecastEditionInput {
+            chart_id: "chart-1".to_owned(),
+            name: "Forecast".to_owned(),
+            parent_id: None,
+            expected_version: None,
+            start_month: "2026-09".to_owned(),
+            assumptions: "Steady growth".to_owned(),
+            lines: vec![ForecastLineInput {
+                account_id: "account-1".to_owned(),
+                monthly_amount: "10000.00".to_owned(),
+                monthly_growth_bps: 0,
+                good_bps: 1000,
+                bad_bps: -1000,
+            }],
+        };
+        assert!(forecast_edition_body(&forecast).is_ok());
+        let mut bad_month = forecast.clone();
+        bad_month.start_month = "2026-13".to_owned();
+        assert!(forecast_edition_body(&bad_month).is_err());
+        let report = FinancialReportDefinitionInput {
+            chart_id: "chart-1".to_owned(),
+            name: "Report".to_owned(),
+            parent_id: None,
+            expected_version: None,
+            rows: vec![
+                ReportDefinitionRowInput {
+                    key: "sales".to_owned(),
+                    label: "Sales".to_owned(),
+                    kind: "accounts".to_owned(),
+                    account_ids: vec!["account-1".to_owned()],
+                    references: Vec::new(),
+                    sign: "credit".to_owned(),
+                    basis: "period".to_owned(),
+                },
+                ReportDefinitionRowInput {
+                    key: "total".to_owned(),
+                    label: "Total".to_owned(),
+                    kind: "sum".to_owned(),
+                    account_ids: Vec::new(),
+                    references: vec!["sales".to_owned()],
+                    sign: String::new(),
+                    basis: String::new(),
+                },
+            ],
+            cash_flow: None,
+        };
+        let body: Value =
+            serde_json::from_str(&financial_report_definition_body(&report).expect("body"))
+                .expect("json");
+        assert_eq!(body["rows"][1]["kind"], "sum");
+        assert!(body.get("cashFlow").is_none());
+        let mut duplicate = report.clone();
+        duplicate.rows[1].key = "sales".to_owned();
+        assert!(financial_report_definition_body(&duplicate).is_err());
+        let mut forward = report.clone();
+        forward.rows[0].kind = "sum".to_owned();
+        forward.rows[0].references = vec!["total".to_owned()];
+        forward.rows[0].account_ids = Vec::new();
+        assert!(financial_report_definition_body(&forward).is_err());
+        assert!(budget_csv_import_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(forecast_edition_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(financial_report_definition_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(plan_decision_key("forecasts", "approve", "0123456789abcdef0123456789abcdef").is_some());
+        assert!(plan_decision_key("bogus", "approve", "0123456789abcdef0123456789abcdef").is_none());
+    }
+
+    #[test]
+    fn plan_prepare_decide_snapshot_and_actuals_post_and_parse() {
+        let prepared_body = serde_json::json!({
+            "data": {
+                "id": "plan-1", "version": 1, "status": "draft", "edition": 1,
+                "contentHash": "f".repeat(64)
+            },
+            "context": {}
+        })
+        .to_string();
+        let fake = Fake::new(201, prepared_body);
+        let posts = fake.posts.clone();
+        let p = port(fake);
+        let budget = BudgetCsvImportInput {
+            chart_id: "chart-1".to_owned(),
+            name: "Budget 2026".to_owned(),
+            parent_id: None,
+            expected_version: None,
+            year: 2026,
+            csv: "account,month,amount\n5000,2026-09,10000.00".to_owned(),
+        };
+        let key = budget_csv_import_key("0123456789abcdef0123456789abcdef").expect("key");
+        let prepared = run(p.prepare_budget_csv(&budget, &key)).expect("prepared");
+        assert_eq!(prepared.edition, 1);
+        assert!(posts.lock().expect("lock")[0]
+            .0
+            .ends_with("/finance/budget-revisions/import"));
+        let decided_body = serde_json::json!({
+            "data": {"id": "plan-1", "status": "approved", "version": 2},
+            "context": {}
+        })
+        .to_string();
+        let fake = Fake::new(200, decided_body);
+        let posts = fake.posts.clone();
+        let p = port(fake);
+        let key = plan_decision_key("budget-revisions", "approve", "0123456789abcdef0123456789abcdef")
+            .expect("key");
+        let decided = run(p.decide_plan_edition(
+            "budget-revisions",
+            "plan-1",
+            "approve",
+            1,
+            "Reviewed and approved",
+            &key,
+        ))
+        .expect("decided");
+        assert_eq!(decided.status, "approved");
+        assert!(posts.lock().expect("lock")[0]
+            .0
+            .ends_with("/finance/budget-revisions/plan-1/approve"));
+        assert!(matches!(
+            run(p.decide_plan_edition("budget-revisions", "plan-1", "approve", 1, "no", &key)),
+            Err(FinanceError::Invalid(_))
+        ));
+        let snapshot_body = serde_json::json!({
+            "data": {
+                "id": "snap-1", "definitionId": "plan-2", "edition": 1, "chartId": "chart-1",
+                "startDate": "2026-01-01", "endDate": "2026-12-31",
+                "sourceHash": "a".repeat(64),
+                "rows": [{
+                    "key": "sales", "label": "Sales", "value": "100.00", "minor": 10000,
+                    "unit": "money", "journalIds": ["journal-1"]
+                }],
+                "cashFlow": null
+            },
+            "context": {}
+        })
+        .to_string();
+        let fake = Fake::new(201, snapshot_body);
+        let posts = fake.posts.clone();
+        let p = port(fake);
+        let key = report_snapshot_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(p.create_report_snapshot("plan-2", "2026-01-01", "2026-12-31", &key))
+            .expect("snapshot");
+        assert_eq!(created.rows[0].label, "Sales");
+        assert!(posts.lock().expect("lock")[0]
+            .0
+            .ends_with("/finance/report-definitions/plan-2/snapshot"));
+        assert!(matches!(
+            run(p.create_report_snapshot("plan-2", "2026-12-31", "2026-01-01", &key)),
+            Err(FinanceError::Invalid(_))
+        ));
+        let actuals_body = serde_json::json!({
+            "data": {
+                "id": "plan-1", "edition": 1, "chartId": "chart-1", "year": 2026,
+                "lines": [{
+                    "accountId": "account-1", "month": "2026-09", "minor": 1000000,
+                    "dimensions": {}, "budget": "10000.00", "actual": "9000.00",
+                    "variance": "-1000.00", "actualMinor": 900000
+                }]
+            },
+            "context": {}
+        })
+        .to_string();
+        let fake = Fake::new(200, actuals_body);
+        let gets = fake.gets.clone();
+        let p = port(fake);
+        let actuals = run(p.get_budget_actuals("plan-1")).expect("actuals");
+        assert_eq!(actuals.lines[0].variance, "-1000.00");
+        assert!(gets.lock().expect("lock")[0].ends_with("/finance/budget-revisions/plan-1/actuals"));
     }
 }
