@@ -5,8 +5,8 @@ use serde_json::Value;
 
 use crate::port::{CustomerError, CustomerPort, stale_org_error};
 use crate::screens::{
-    View, entropy_error, error_line, fail_block, mint_key, org_changed, retryable, scoped_stamp,
-    view,
+    DocPort, View, entropy_error, error_line, fail_block, mint_key, org_changed, retryable,
+    scoped_stamp, view,
 };
 
 pub const DUP_ACTIONS: [&str; 4] = ["distinct", "duplicate", "merge", "reopen"];
@@ -975,52 +975,95 @@ fn local_change_state(
     dup_change_view_for(row, intent, result)
 }
 
+#[component]
+fn DupReviewView(port: DocPort, review_id: String, on_refresh: Callback<()>) -> Element {
+    DupReview(port.0, review_id, on_refresh)
+}
+
 #[allow(non_snake_case)]
 pub fn DupReview(
     port: Arc<dyn CustomerPort>,
     review_id: String,
     on_refresh: Callback<()>,
 ) -> Element {
-    let want = review_id.clone();
-    let load_port = port.clone();
-    let load = use_resource(move || {
-        let p = load_port.clone();
-        let want = want.clone();
-        async move {
-            let org = p.active_organization();
-            let outcome = p.get_duplicate(&want).await;
-            if org_changed(&org, &p.active_organization()) {
-                Err(stale_org_error())
-            } else {
-                outcome
-            }
-        }
+    let scope = use_signal(|| (port.clone(), port.scope_stamp(), review_id.clone()));
+    let load = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let org = p.active_organization();
+        let outcome = p.get_duplicate(&want).await;
+        let outcome = if stamp != p.scope_stamp() || org_changed(&org, &p.active_organization()) {
+            Err(stale_org_error())
+        } else {
+            outcome
+        };
+        (p, stamp, want, outcome)
     });
     let mut change_intent = use_signal(|| None::<DupChangeIntent>);
     let mut change_local = use_signal(|| None::<CustomerError>);
     let mut ch_action = use_signal(String::new);
     let mut ch_canonical = use_signal(String::new);
     let mut ch_reason = use_signal(String::new);
-    let change_port = port.clone();
-    let change_submit = use_resource(move || {
-        let p = change_port.clone();
-        async move {
-            match change_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.change_duplicate(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let change_submit = use_resource(move || async move {
+        let (p, stamp, want) = scope.read().clone();
+        let outcome = match change_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p.change_duplicate(&intent.input, &intent.key).await.map(Some);
+                if stamp != p.scope_stamp() || org_changed(&org, &p.active_organization()) {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
-        }
+            None => Ok(None),
+        };
+        (p, stamp, want, outcome)
     });
+    {
+        let current_stamp = port.scope_stamp();
+        let seen_scope = scope.read().clone();
+        if !Arc::ptr_eq(&seen_scope.0, &port)
+            || seen_scope.1 != current_stamp
+            || seen_scope.2 != review_id
+        {
+            let mut next_scope = scope;
+            *next_scope.write() = (port.clone(), current_stamp, review_id.clone());
+            let mut next_intent = change_intent;
+            next_intent.set(None);
+            let mut next_local = change_local;
+            next_local.set(None);
+            let mut next_action = ch_action;
+            next_action.set(String::new());
+            let mut next_canonical = ch_canonical;
+            next_canonical.set(String::new());
+            let mut next_reason = ch_reason;
+            next_reason.set(String::new());
+            let mut next_load = load;
+            next_load.restart();
+            let mut next_change = change_submit;
+            next_change.restart();
+        }
+    }
     let got = load.read();
     let got_change = change_submit.read();
+    let fresh_load = (*got)
+        .as_ref()
+        .and_then(|(seen_port, seen_stamp, seen_review, outcome)| {
+            if seen_review != &review_id {
+                None
+            } else {
+                fresh_scoped(seen_port, seen_stamp, &port, outcome)
+            }
+        });
+    let fresh_change = (*got_change)
+        .as_ref()
+        .and_then(|(seen_port, seen_stamp, seen_review, outcome)| {
+            if seen_review != &review_id {
+                None
+            } else {
+                fresh_scoped(seen_port, seen_stamp, &port, outcome)
+            }
+        });
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -1029,7 +1072,7 @@ pub fn DupReview(
         let mut c = change_submit;
         c.restart();
     });
-    match view((*got).as_ref()) {
+    match view(fresh_load) {
         View::Wait => rsx! {
             div { class: "cus-ack",
                 p { class: "cus-muted", "Loading duplicate review…" }
@@ -1068,7 +1111,7 @@ pub fn DupReview(
                 &row,
                 change_intent.read().as_ref(),
                 change_local.read().as_ref(),
-                (*got_change).as_ref(),
+                fresh_change,
             );
             let submit_ok = dup_change_input_for(
                 &row,
@@ -1091,7 +1134,18 @@ pub fn DupReview(
                 ch_reason.set(text);
                 change_local.set(None);
             });
+            let submit_scope = scope;
+            let submit_port = port.clone();
+            let submit_review = review_id.clone();
             let on_submit = Callback::new(move |_: ()| {
+                let (seen_port, seen_stamp, seen_review) = submit_scope.read().clone();
+                if !Arc::ptr_eq(&seen_port, &submit_port)
+                    || seen_stamp != submit_port.scope_stamp()
+                    || seen_review != submit_review
+                {
+                    change_local.set(Some(stale_org_error()));
+                    return;
+                }
                 let action = ch_action.read().clone();
                 let allowed_now = dup_allowed_actions(&row_now);
                 let action = if allowed_now.contains(&action.as_str()) {
@@ -1174,6 +1228,23 @@ pub fn DupReview(
     }
 }
 
+fn fresh_scoped<'a, T>(
+    seen_port: &Arc<dyn CustomerPort>,
+    seen_stamp: &str,
+    current: &Arc<dyn CustomerPort>,
+    value: &'a T,
+) -> Option<&'a T> {
+    if Arc::ptr_eq(seen_port, current) && seen_stamp == current.scope_stamp() {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn dup_detail_key(port: &Arc<dyn CustomerPort>, review_id: &str) -> String {
+    format!("dup-{review_id}-{}", scoped_stamp(port))
+}
+
 fn local_request_state(
     can_create: bool,
     intent: Option<&DupRequestIntent>,
@@ -1203,17 +1274,17 @@ fn dup_body(
     holding_slug: Option<String>,
     only_customer: Option<String>,
 ) -> Element {
-    let scope = use_signal(|| (port.clone(), scoped_stamp(&port)));
+    let scope = use_signal(|| (port.clone(), port.scope_stamp()));
     let load = use_resource(move || async move {
         let (p, stamp) = scope.read().clone();
         let org = p.active_organization();
         let outcome = p.list_duplicates().await;
-        let outcome = if org_changed(&org, &p.active_organization()) {
+        let outcome = if stamp != p.scope_stamp() || org_changed(&org, &p.active_organization()) {
             Err(stale_org_error())
         } else {
             outcome
         };
-        (stamp, outcome)
+        (p, stamp, outcome)
     });
     let mut picked = use_signal(|| None::<String>);
     let mut request_intent = use_signal(|| None::<DupRequestIntent>);
@@ -1222,28 +1293,26 @@ fn dup_body(
     let mut left_pick = use_signal(move || left_seed.clone().unwrap_or_default());
     let mut right_pick = use_signal(String::new);
     let mut evidence = use_signal(String::new);
-    let request_port = port.clone();
-    let request_submit = use_resource(move || {
-        let p = request_port.clone();
-        async move {
-            match request_intent.read().clone() {
-                Some(intent) => {
-                    let org = p.active_organization();
-                    let outcome = p.request_duplicate(&intent.input, &intent.key).await.map(Some);
-                    if org_changed(&org, &p.active_organization()) {
-                        Err(stale_org_error())
-                    } else {
-                        outcome
-                    }
+    let request_submit = use_resource(move || async move {
+        let (p, stamp) = scope.read().clone();
+        let outcome = match request_intent.read().clone() {
+            Some(intent) => {
+                let org = p.active_organization();
+                let outcome = p.request_duplicate(&intent.input, &intent.key).await.map(Some);
+                if stamp != p.scope_stamp() || org_changed(&org, &p.active_organization()) {
+                    Err(stale_org_error())
+                } else {
+                    outcome
                 }
-                None => Ok(None),
             }
-        }
+            None => Ok(None),
+        };
+        (p, stamp, outcome)
     });
     let got = load.read();
     let got_request = request_submit.read();
     {
-        let current_stamp = scoped_stamp(&port);
+        let current_stamp = port.scope_stamp();
         let seen_scope = scope.read().clone();
         if !Arc::ptr_eq(&seen_scope.0, &port) || seen_scope.1 != current_stamp {
             let mut next_scope = scope;
@@ -1254,12 +1323,28 @@ fn dup_body(
             next_request_intent.set(None);
             let mut next_request_local = request_local;
             next_request_local.set(None);
+            let mut next_left = left_pick;
+            next_left.set(only_customer.clone().unwrap_or_default());
+            let mut next_right = right_pick;
+            next_right.set(String::new());
+            let mut next_evidence = evidence;
+            next_evidence.set(String::new());
+            let mut next_load = load;
+            next_load.restart();
+            let mut next_request_submit = request_submit;
+            next_request_submit.restart();
         }
     }
-    let fresh_load = match (*got).as_ref() {
-        Some((seen_stamp, outcome)) if *seen_stamp == scoped_stamp(&port) => Some(outcome),
-        _ => None,
-    };
+    let fresh_load = (*got)
+        .as_ref()
+        .and_then(|(seen_port, seen_stamp, outcome)| {
+            fresh_scoped(seen_port, seen_stamp, &port, outcome)
+        });
+    let fresh_request = (*got_request)
+        .as_ref()
+        .and_then(|(seen_port, seen_stamp, outcome)| {
+            fresh_scoped(seen_port, seen_stamp, &port, outcome)
+        });
     let retry_load = Callback::new(move |_: ()| {
         let mut r = load;
         r.restart();
@@ -1295,7 +1380,7 @@ fn dup_body(
                 dup_can_create(loaded.can_create, &loaded.customers, fixed.as_deref()),
                 request_intent.read().as_ref(),
                 request_local.read().as_ref(),
-                (*got_request).as_ref(),
+                fresh_request,
             );
             let customers_now = loaded.customers.clone();
             let rows_now = dup_rows_for(&loaded.rows, fixed.as_deref());
@@ -1317,7 +1402,16 @@ fn dup_body(
             });
             let lock_left = fixed.is_some();
             let fixed_left = fixed.clone().unwrap_or_default();
+            let submit_port = port.clone();
+            let submit_scope = scope;
             let on_submit = Callback::new(move |_: ()| {
+                let (seen_port, seen_stamp) = submit_scope.read().clone();
+                if !Arc::ptr_eq(&seen_port, &submit_port)
+                    || seen_stamp != submit_port.scope_stamp()
+                {
+                    request_local.set(Some(stale_org_error()));
+                    return;
+                }
                 let input = DupRequestInput {
                     left_customer_id: if fixed_left.is_empty() {
                         left_pick.read().clone()
@@ -1345,6 +1439,7 @@ fn dup_body(
                 picked.set(Some(id));
             });
             let detail_port = port.clone();
+            let detail_key = dup_detail_key(&detail_port, picked_now.as_deref().unwrap_or_default());
             let empty_text = if fixed.is_some() {
                 "No duplicate reviews for this customer yet."
             } else {
@@ -1381,8 +1476,11 @@ fn dup_body(
                     }
                     if let Some(review_id) = &picked_now {
                         if rows_now.iter().any(|row| &row.id == review_id) {
-                            div { key: "dup-{review_id}",
-                                { DupReview(detail_port.clone(), review_id.clone(), refresh) }
+                            DupReviewView {
+                                key: "{detail_key}",
+                                port: DocPort(detail_port.clone()),
+                                review_id: review_id.clone(),
+                                on_refresh: refresh,
                             }
                         }
                     }
@@ -1455,6 +1553,75 @@ mod tests {
             can_reopen: false,
             can_merge: false,
         }
+    }
+
+    struct StampPort;
+
+    impl CustomerPort for StampPort {
+        fn list_customers<'a>(
+            &'a self,
+            _cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, crate::port::CustomerPage> {
+            Box::pin(async { Err(CustomerError::Unavailable("unavailable".into())) })
+        }
+
+        fn get_customer<'a>(
+            &'a self,
+            _id: &'a str,
+        ) -> crate::port::Fut<'a, Option<crate::port::TimelinePage>> {
+            Box::pin(async { Err(CustomerError::Unavailable("unavailable".into())) })
+        }
+
+        fn get_customer_page<'a>(
+            &'a self,
+            _id: &'a str,
+            _cursor: Option<&'a str>,
+        ) -> crate::port::Fut<'a, Option<crate::port::TimelineDetail>> {
+            Box::pin(async { Err(CustomerError::Unavailable("unavailable".into())) })
+        }
+
+        fn list_docs<'a>(&'a self) -> crate::port::Fut<'a, crate::port::DocPage> {
+            Box::pin(async { Err(CustomerError::Unavailable("unavailable".into())) })
+        }
+
+        fn get_doc<'a>(&'a self, _id: &'a str) -> crate::port::Fut<'a, Option<crate::port::Doc>> {
+            Box::pin(async { Err(CustomerError::Unavailable("unavailable".into())) })
+        }
+
+        fn scope_stamp(&self) -> String {
+            "constant".to_owned()
+        }
+    }
+
+    #[test]
+    fn fresh_scoped_rejects_other_port_with_same_stamp() {
+        let old: Arc<dyn CustomerPort> = Arc::new(StampPort);
+        let new: Arc<dyn CustomerPort> = Arc::new(StampPort);
+        let value = 1;
+        assert_eq!(fresh_scoped(&old, "constant", &old, &value), Some(&1));
+        assert_eq!(fresh_scoped(&old, "constant", &new, &value), None);
+        assert_eq!(fresh_scoped(&old, "stale", &old, &value), None);
+    }
+
+    #[test]
+    fn detail_key_changes_with_port_even_when_stamp_collides() {
+        let old: Arc<dyn CustomerPort> = Arc::new(StampPort);
+        let new: Arc<dyn CustomerPort> = Arc::new(StampPort);
+        assert_eq!(dup_detail_key(&old, "rev-1"), dup_detail_key(&old, "rev-1"));
+        assert_ne!(dup_detail_key(&old, "rev-1"), dup_detail_key(&new, "rev-1"));
+        assert_ne!(dup_detail_key(&old, "rev-1"), dup_detail_key(&old, "rev-2"));
+    }
+
+    #[test]
+    fn review_renders_as_keyed_component_and_resets_on_review_change() {
+        let source = include_str!("duplicates.rs");
+        assert!(source.contains("DupReviewView {"));
+        assert!(source.contains(concat!("key: \"" , "{detail_key}\"")));
+        assert!(!source.contains(concat!("DupReview {", " key:")));
+        assert!(!source.contains(concat!("{ DupReview(", "detail_port")));
+        assert!(source.contains(concat!("port: DocPort(", "detail_port.clone())")));
+        assert!(source.contains(concat!("seen_scope.2 != ", "review_id")));
+        assert!(source.contains(concat!("seen_review != ", "&review_id")));
     }
 
     #[test]

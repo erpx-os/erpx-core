@@ -1301,6 +1301,7 @@ pub fn CustomerStandalone() -> Element {
     let home_portal_value = home_portal_memo.read().clone().1;
     let view = Port(port.clone());
     let notes_stamp = view.0.scope_stamp();
+    let dup_stamp = view.0.scope_stamp();
     let body = match active {
         Screen::Home if portal_only => rsx! {
             section { class: "cus-card",
@@ -1364,7 +1365,7 @@ pub fn CustomerStandalone() -> Element {
             }
         }
         Screen::Duplicates => rsx! {
-            div { key: "{Screen::Duplicates.key()}",
+            div { key: "cus-duplicates-{dup_stamp}",
                 DuplicatesView { port: view.clone(), slug: slug.clone() }
             }
         },
@@ -2087,6 +2088,14 @@ mod screen_tests {
         assert!(source.contains("Entry::Nav | Entry::Notes(_)"));
         assert!(source.contains("cus-notes-{id}-{notes_stamp}"));
         assert!(source.contains("let notes_stamp = view.0.scope_stamp();"));
+    }
+
+    #[test]
+    fn duplicates_screen_keys_by_scope_stamp() {
+        let source = include_str!("customer.rs");
+        assert!(source.contains("let dup_stamp = view.0.scope_stamp();"));
+        assert!(source.contains("cus-duplicates-{dup_stamp}"));
+        assert!(!source.contains("key: \"{Screen::Duplicates.key()}\""));
     }
 
     #[test]
