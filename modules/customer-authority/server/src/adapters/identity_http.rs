@@ -72,11 +72,12 @@ pub struct CustomerIdentityHttpTarget {
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn CustomerIdentityHttpBackend>,
 }
 
 struct CustomerIdentityHttpState {
-    targets: BTreeMap<(String, String), CustomerIdentityHttpTarget>,
+    targets: BTreeMap<(String, String, String), CustomerIdentityHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -169,10 +170,35 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    if let Some(target) = requested.and_then(|company| {
+        state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+    }) {
+        return Ok(target);
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() || requested.is_some() {
+        return Err(if requested.is_some() {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            )
+        } else {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_COMPANY_REQUIRED",
+                "Select the Company before reading this Holding workspace.",
+            )
+        });
+    }
+    Ok(target)
 }
 fn ensure_no_query<T>(query: &BTreeMap<String, T>) -> Result<(), BusinessError> {
     if query.is_empty() {
@@ -229,8 +255,16 @@ pub fn customer_identity_http_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
+            || target.company_id.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -325,5 +359,157 @@ async fn command(
     match result {
         Ok(reply) => bounded(reply.value()),
         Err(error) => error_response(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe(String);
+
+    impl CustomerIdentityHttpBackend for Probe {
+        fn execute<'a>(
+            &'a self,
+            _request: CustomerIdentityHttpRequest<'a>,
+        ) -> CustomerIdentityHttpFuture<'a, CustomerIdentityHttpResponse> {
+            Box::pin(async move {
+                Ok(CustomerIdentityHttpResponse {
+                    data: serde_json::json!({"target": self.0.clone()}),
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+    }
+
+    fn identity_target(company_id: &str) -> CustomerIdentityHttpTarget {
+        CustomerIdentityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend: Arc::new(Probe(company_id.into())),
+        }
+    }
+
+    fn state(targets: Vec<CustomerIdentityHttpTarget>) -> CustomerIdentityHttpState {
+        CustomerIdentityHttpState {
+            targets: targets
+                .into_iter()
+                .map(|target| {
+                    (
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn err(result: Result<&CustomerIdentityHttpTarget, BusinessError>) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(customer_identity_http_router(vec![identity_target("company-1")]).is_ok());
+        assert!(
+            customer_identity_http_router(vec![
+                identity_target("company-1"),
+                identity_target("company-2"),
+            ])
+            .is_ok()
+        );
+        assert!(
+            customer_identity_http_router(vec![
+                identity_target("company-1"),
+                identity_target("company-1"),
+            ])
+            .is_err()
+        );
+        assert!(customer_identity_http_router(vec![identity_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target() {
+        let multi = state(vec![
+            identity_target("company-1"),
+            identity_target("company-2"),
+        ]);
+        let picked = target(&multi, &headers(Some("company-2")), "acme").unwrap();
+        assert_eq!(picked.company_id, "company-2");
+        let single = state(vec![identity_target("company-1")]);
+        assert_eq!(
+            target(&single, &headers(None), "acme").unwrap().company_id,
+            "company-1"
+        );
+        assert_eq!(
+            target(&single, &headers(Some("company-1")), "acme")
+                .unwrap()
+                .company_id,
+            "company-1"
+        );
+    }
+
+    #[test]
+    fn selection_fails_closed_on_ambiguous_missing_or_mismatched_company() {
+        let multi = state(vec![
+            identity_target("company-1"),
+            identity_target("company-2"),
+        ]);
+        let missing = err(target(&multi, &headers(None), "acme"));
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        let forged = err(target(&multi, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = state(vec![identity_target("company-1")]);
+        let mismatched = err(target(&single, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        let mut duplicate = headers(Some("company-1"));
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        let duplicate = err(target(&multi, &duplicate, "acme"));
+        assert_eq!(duplicate.kind, FailureKind::InvalidInput);
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = state(vec![identity_target("company-1")]);
+        let mut wrong_host = headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(
+            err(target(&known, &wrong_host, "acme")).code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            err(target(&known, &headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
     }
 }

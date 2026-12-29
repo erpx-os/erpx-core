@@ -137,6 +137,7 @@ fn target_configuration_requires_distinct_exact_holdings() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: backend.clone(),
     };
     assert!(customer_access_http_router(vec![target()]).is_ok());
@@ -213,6 +214,7 @@ async fn command_plan_route_returns_owner_read_statement() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Noop),
     }])
     .unwrap();
@@ -262,6 +264,7 @@ async fn command_plan_route_returns_history_read_statements() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Noop),
     }])
     .unwrap();
@@ -312,6 +315,7 @@ async fn command_plan_route_returns_access_history_read_statements() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Noop),
     }])
     .unwrap();
@@ -362,6 +366,7 @@ async fn command_plan_route_returns_access_identity_read_statement() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Noop),
     }])
     .unwrap();
@@ -397,6 +402,7 @@ async fn command_plan_route_returns_pending_duplicate_reviews_metric_statement()
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Noop),
     }])
     .unwrap();
@@ -434,6 +440,7 @@ async fn command_plan_route_returns_identity_change_events_breakdown_statements(
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Noop),
     }])
     .unwrap();
@@ -485,6 +492,7 @@ async fn detail_history_is_a_distinct_private_selected_read() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Probe { seen: seen.clone(), fail: false }),
     }]).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -523,6 +531,7 @@ async fn actual_router_forwards_access_reads_and_commands() {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe {
                 seen: seen.clone(),
                 fail: false,
@@ -532,6 +541,7 @@ async fn actual_router_forwards_access_reads_and_commands() {
             host: "fail.example.test".into(),
             holding_slug: "fail".into(),
             origin: "https://fail.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe {
                 seen: seen.clone(),
                 fail: true,
@@ -733,6 +743,7 @@ async fn browser_ingress_requires_public_transport_and_retains_only_browser_data
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(Probe {
             seen: Arc::clone(&seen),
             fail: false,

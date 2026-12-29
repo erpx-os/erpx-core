@@ -39,11 +39,12 @@ pub struct CustomerTimelineActivityHttpTarget {
     pub host: String,
     pub holding_slug: String,
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn CustomerTimelineActivityHttpBackend>,
 }
 
 struct CustomerTimelineActivityHttpState {
-    targets: BTreeMap<(String, String), CustomerTimelineActivityHttpTarget>,
+    targets: BTreeMap<(String, String, String), CustomerTimelineActivityHttpTarget>,
 }
 
 fn missing() -> BusinessError {
@@ -140,10 +141,40 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    if let Some(company) = requested {
+        if let Some(target) = state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+        {
+            return Ok(target);
+        }
+        if state
+            .targets
+            .keys()
+            .any(|(h, s, _)| h == host && s == slug)
+        {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your work role changed. Reload and review before submitting.",
+            ));
+        }
+        return Err(missing());
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if candidates.next().is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
+    }
+    Ok(target)
 }
 fn require_origin(
     target: &CustomerTimelineActivityHttpTarget,
@@ -264,8 +295,16 @@ pub fn customer_timeline_activity_http_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
+            || target.company_id.is_empty()
             || map
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());
@@ -277,4 +316,149 @@ pub fn customer_timeline_activity_http_router(
             get(read),
         )
         .with_state(Arc::new(CustomerTimelineActivityHttpState { targets: map })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Probe;
+
+    impl CustomerTimelineActivityHttpBackend for Probe {
+        fn read<'a>(
+            &'a self,
+            _request: CustomerTimelineActivityHttpReadRequest<'a>,
+        ) -> CustomerTimelineActivityHttpFuture<'a, Vec<CustomerTimelineActivityRow>> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    fn activity_target(company_id: &str) -> CustomerTimelineActivityHttpTarget {
+        CustomerTimelineActivityHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend: Arc::new(Probe),
+        }
+    }
+
+    fn state(
+        targets: Vec<CustomerTimelineActivityHttpTarget>,
+    ) -> CustomerTimelineActivityHttpState {
+        CustomerTimelineActivityHttpState {
+            targets: targets
+                .into_iter()
+                .map(|target| {
+                    (
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn err(
+        result: Result<&CustomerTimelineActivityHttpTarget, BusinessError>,
+    ) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    fn headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(
+            customer_timeline_activity_http_router(vec![activity_target("company-1")]).is_ok()
+        );
+        assert!(
+            customer_timeline_activity_http_router(vec![
+                activity_target("company-1"),
+                activity_target("company-2"),
+            ])
+            .is_ok()
+        );
+        assert!(
+            customer_timeline_activity_http_router(vec![
+                activity_target("company-1"),
+                activity_target("company-1"),
+            ])
+            .is_err()
+        );
+        assert!(customer_timeline_activity_http_router(vec![activity_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target() {
+        let multi = state(vec![activity_target("company-1"), activity_target("company-2")]);
+        assert_eq!(
+            target(&multi, &headers(Some("company-2")), "acme")
+                .unwrap()
+                .company_id,
+            "company-2"
+        );
+        let single = state(vec![activity_target("company-1")]);
+        assert_eq!(
+            target(&single, &headers(None), "acme").unwrap().company_id,
+            "company-1"
+        );
+    }
+
+    #[test]
+    fn selection_fails_closed_on_explicit_mismatch_or_missing_multi_company() {
+        let multi = state(vec![activity_target("company-1"), activity_target("company-2")]);
+        let missing_company = err(target(&multi, &headers(None), "acme"));
+        assert_eq!(missing_company.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing_company.kind, FailureKind::Conflict);
+        let forged = err(target(&multi, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = state(vec![activity_target("company-1")]);
+        let mismatched = err(target(&single, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        let mut duplicate = headers(Some("company-1"));
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        assert_eq!(
+            err(target(&multi, &duplicate, "acme")).kind,
+            FailureKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = state(vec![activity_target("company-1")]);
+        let mut wrong_host = headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(err(target(&known, &wrong_host, "acme")).code, "NOT_FOUND");
+        assert_eq!(
+            err(target(&known, &headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
+        assert_eq!(err(target(&known, &headers(None), "unknown")).code, "NOT_FOUND");
+    }
 }

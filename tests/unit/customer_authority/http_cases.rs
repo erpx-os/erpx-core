@@ -308,6 +308,7 @@ async fn identity_router_forwards_reads_commands_and_owner_errors() {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(IdentityProbe {
                 seen: seen.clone(),
                 fail: false,
@@ -317,6 +318,7 @@ async fn identity_router_forwards_reads_commands_and_owner_errors() {
             host: "fail.example.test".into(),
             holding_slug: "fail".into(),
             origin: "https://fail.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(IdentityProbe {
                 seen: seen.clone(),
                 fail: true,

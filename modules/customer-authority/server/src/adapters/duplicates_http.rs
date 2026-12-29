@@ -184,20 +184,19 @@ fn target<'a>(
         .iter()
         .filter(|((h, s, _), _)| h == host && s == slug);
     let (_, target) = candidates.next().ok_or_else(missing)?;
+    if requested.is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before submitting.",
+        ));
+    }
     if candidates.next().is_some() {
-        return Err(if requested.is_some() {
-            BusinessError::new(
-                FailureKind::Conflict,
-                "WORK_CONTEXT_CHANGED",
-                "Your work role changed. Reload and review before submitting.",
-            )
-        } else {
-            BusinessError::new(
-                FailureKind::Conflict,
-                "WORK_COMPANY_REQUIRED",
-                "Select the Company before reading this Holding workspace.",
-            )
-        });
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
     }
     Ok(target)
 }
@@ -454,12 +453,9 @@ mod tests {
             target(&single, &headers(None), "acme").unwrap().company_id,
             "company-1"
         );
-        assert_eq!(
-            target(&single, &headers(Some("company-unknown")), "acme")
-                .unwrap()
-                .company_id,
-            "company-1"
-        );
+        let forged_single = err(target(&single, &headers(Some("company-unknown")), "acme"));
+        assert_eq!(forged_single.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged_single.kind, FailureKind::Conflict);
     }
 
     #[test]

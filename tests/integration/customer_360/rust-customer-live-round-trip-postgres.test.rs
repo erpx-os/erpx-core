@@ -157,6 +157,7 @@ fn router(p: &review::Prepared) -> axum::Router {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend,
     }])
     .unwrap();
@@ -178,6 +179,7 @@ fn router(p: &review::Prepared) -> axum::Router {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
+            company_id: "company".into(),
             backend: timeline_backend.clone(),
         }])
         .unwrap();
@@ -185,6 +187,7 @@ fn router(p: &review::Prepared) -> axum::Router {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: timeline_backend.clone(),
     }])
     .unwrap();
@@ -192,6 +195,7 @@ fn router(p: &review::Prepared) -> axum::Router {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: timeline_backend,
     }])
     .unwrap();

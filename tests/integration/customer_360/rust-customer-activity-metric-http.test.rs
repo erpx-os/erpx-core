@@ -73,6 +73,7 @@ fn target(backend: Arc<dyn CustomerActivityMetricHttpBackend>) -> CustomerActivi
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend,
     }
 }
@@ -152,6 +153,7 @@ async fn actual_router_forwards_bounded_metric_and_maps_errors() {
             host: "fail.example.test".into(),
             holding_slug: "fail".into(),
             origin: "https://fail.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe {
                 seen: seen.clone(),
                 fail: Some(BusinessError::new(

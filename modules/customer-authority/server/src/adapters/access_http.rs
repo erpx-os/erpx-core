@@ -110,11 +110,12 @@ pub struct CustomerAccessHttpTarget {
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn CustomerAccessHttpBackend>,
 }
 
 struct CustomerAccessHttpState {
-    targets: BTreeMap<(String, String), CustomerAccessHttpTarget>,
+    targets: BTreeMap<(String, String, String), CustomerAccessHttpTarget>,
 }
 
 /// Owner-unit read plan request. Only an allow-listed kind and bounded
@@ -221,10 +222,34 @@ fn target<'a>(
     let host = unique_header(headers, header::HOST)?
         .filter(|value| !value.is_empty())
         .ok_or_else(missing)?;
-    state
+    let requested = unique_header(headers, HeaderName::from_static("x-erpx-context-company"))?;
+    if let Some(target) = requested.and_then(|company| {
+        state
+            .targets
+            .get(&(host.to_owned(), slug.to_owned(), company.to_owned()))
+    }) {
+        return Ok(target);
+    }
+    let mut candidates = state
         .targets
-        .get(&(host.to_owned(), slug.to_owned()))
-        .ok_or_else(missing)
+        .iter()
+        .filter(|((h, s, _), _)| h == host && s == slug);
+    let (_, target) = candidates.next().ok_or_else(missing)?;
+    if requested.is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_CONTEXT_CHANGED",
+            "Your work role changed. Reload and review before submitting.",
+        ));
+    }
+    if candidates.next().is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "WORK_COMPANY_REQUIRED",
+            "Select the Company before reading this Holding workspace.",
+        ));
+    }
+    Ok(target)
 }
 fn ensure_no_query(request: &Request) -> Result<(), BusinessError> {
     match request.uri().query() {
@@ -422,6 +447,7 @@ mod read_plan_tests {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
+            company_id: "company-1".into(),
             backend,
         }])
         .unwrap()
@@ -547,6 +573,170 @@ mod read_plan_tests {
         assert!(!valid_origin("https://acme.example.test:123456"));
     }
 
+    fn access_target(company_id: &str) -> CustomerAccessHttpTarget {
+        CustomerAccessHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend: Arc::new(PlanningBackend),
+        }
+    }
+
+    fn access_state(
+        targets: Vec<CustomerAccessHttpTarget>,
+    ) -> CustomerAccessHttpState {
+        CustomerAccessHttpState {
+            targets: targets
+                .into_iter()
+                .map(|target| {
+                    (
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn company_headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::HOST,
+            HeaderValue::from_static("acme.example.test"),
+        );
+        if let Some(company) = company {
+            headers.insert(
+                HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn target_err(
+        result: Result<&CustomerAccessHttpTarget, BusinessError>,
+    ) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(customer_access_http_router(vec![access_target("company-1")]).is_ok());
+        assert!(customer_access_http_router(vec![
+            access_target("company-1"),
+            access_target("company-2"),
+        ])
+        .is_ok());
+        assert!(customer_access_http_router(vec![
+            access_target("company-1"),
+            access_target("company-1"),
+        ])
+        .is_err());
+        assert!(customer_access_http_router(vec![access_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target_without_hint() {
+        let multi = access_state(vec![
+            access_target("company-1"),
+            access_target("company-2"),
+        ]);
+        let picked = target(&multi, &company_headers(Some("company-2")), "acme").unwrap();
+        assert_eq!(picked.company_id, "company-2");
+        let single = access_state(vec![access_target("company-1")]);
+        assert_eq!(
+            target(&single, &company_headers(None), "acme")
+                .unwrap()
+                .company_id,
+            "company-1"
+        );
+        assert_eq!(
+            target(&single, &company_headers(Some("company-1")), "acme")
+                .unwrap()
+                .company_id,
+            "company-1"
+        );
+    }
+
+    #[test]
+    fn selection_fails_closed_on_ambiguous_missing_or_explicit_mismatch() {
+        let multi = access_state(vec![
+            access_target("company-1"),
+            access_target("company-2"),
+        ]);
+        let missing = target_err(target(&multi, &company_headers(None), "acme"));
+        assert_eq!(missing.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing.kind, FailureKind::Conflict);
+        let forged = target_err(target(
+            &multi,
+            &company_headers(Some("company-unknown")),
+            "acme",
+        ));
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = access_state(vec![access_target("company-1")]);
+        let explicit_mismatch = target_err(target(
+            &single,
+            &company_headers(Some("company-unknown")),
+            "acme",
+        ));
+        assert_eq!(explicit_mismatch.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(explicit_mismatch.kind, FailureKind::Conflict);
+    }
+
+    #[test]
+    fn selection_rejects_duplicate_or_invalid_company_header() {
+        let multi = access_state(vec![
+            access_target("company-1"),
+            access_target("company-2"),
+        ]);
+        let mut duplicate = company_headers(Some("company-1"));
+        duplicate.append(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        let duplicate = target_err(target(&multi, &duplicate, "acme"));
+        assert_eq!(duplicate.kind, FailureKind::InvalidInput);
+        let mut invalid = HeaderMap::new();
+        invalid.insert(
+            header::HOST,
+            HeaderValue::from_static("acme.example.test"),
+        );
+        invalid.insert(
+            HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_bytes(&[0xff]).unwrap(),
+        );
+        let invalid = target_err(target(&multi, &invalid, "acme"));
+        assert_eq!(invalid.kind, FailureKind::InvalidInput);
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = access_state(vec![access_target("company-1")]);
+        let mut wrong_host = company_headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(
+            target_err(target(&known, &wrong_host, "acme")).code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            target_err(target(&known, &company_headers(Some("company-1")), "unknown"))
+                .code,
+            "NOT_FOUND"
+        );
+    }
+
     #[tokio::test]
     async fn command_plan_keeps_plan_reply_and_not_found_semantics() {
         let router = plan_router(Arc::new(PlanningBackend));
@@ -641,8 +831,16 @@ pub fn customer_access_http_router(
         if target.host.is_empty()
             || !valid_slug(&target.holding_slug)
             || !valid_origin(&target.origin)
+            || target.company_id.is_empty()
             || configured
-                .insert((target.host.clone(), target.holding_slug.clone()), target)
+                .insert(
+                    (
+                        target.host.clone(),
+                        target.holding_slug.clone(),
+                        target.company_id.clone(),
+                    ),
+                    target,
+                )
                 .is_some()
         {
             return Err(configuration_invalid());

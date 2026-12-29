@@ -16471,6 +16471,8 @@ async fn assemble_checked(
         let mut customer_portal_quick_access_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut customer_portal_quick_access_backends = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut customer_portal_registered = BTreeSet::new();
         let mut customer_directory_targets = Vec::new();
         let mut customer_metric_targets = Vec::new();
         let mut customer_notes_targets = Vec::new();
@@ -20375,6 +20377,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: customer_360_backend.clone(),
                     },
                 );
@@ -20383,6 +20386,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: customer_360_backend.clone(),
                     },
                 );
@@ -20391,6 +20395,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: customer_360_backend.clone(),
                     },
                 );
@@ -20411,7 +20416,10 @@ async fn assemble_checked(
                                     || portal_product
                                         .is_some_and(|portal| portal.host == configured.host))
                         });
-                    if portal_configured {
+                    if portal_configured
+                        && customer_portal_registered
+                            .insert(holding.registration.holding_id.clone())
+                    {
                         let customer_portal_backend =
                             Arc::new(crate::customer_portal::CustomerPortalBackend::new_with_holdings(
                                 pools[0].clone(),
@@ -20507,6 +20515,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: customer_360_backend.clone(),
                     },
                 );
@@ -20515,6 +20524,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: customer_360_backend,
                     },
                 );
@@ -20560,6 +20570,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: Arc::new(crate::customer_360_notes::CustomerNotesBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
@@ -20607,6 +20618,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: Arc::new(
                             crate::customer_authority::CustomerAuthorityBackend::new(
                                 config.policy.clone(),
@@ -20650,6 +20662,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: Arc::new(
                             crate::customer_authority::CustomerAuthorityBackend::new(
                                 config.policy.clone(),
