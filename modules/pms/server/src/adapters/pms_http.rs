@@ -304,10 +304,11 @@ pub struct PmsHttpCreateStripePaymentRequest<'a> {
     pub idempotency_key: String,
 }
 
-/// One staff counter-Stripe refund command (`request`, `approve` or
-/// `recover`). Transport facts only: the validated action and payment id
-/// plus the per-action fields the retained route forwards. Permissions,
-/// purchase guard, provider calls and accounting stay composition-owned.
+/// One staff counter-Stripe refund command (`request`, `approve`,
+/// `recover` or `finance`). Transport facts only: the validated action
+/// and payment id (empty for `finance`, the company list) plus the
+/// per-action fields the retained route forwards. Permissions, purchase
+/// guard, provider calls and accounting stay composition-owned.
 pub struct PmsHttpStripeRefundRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -679,7 +680,7 @@ pub trait PmsHttpBackend: Send + Sync {
             ))
         })
     }
-    /// Staff counter-Stripe refund command (request/approve/recover).
+    /// Staff counter-Stripe refund command (request/approve/recover/finance).
     /// Composition opts in explicitly; the default fails closed until a
     /// backend does so.
     fn stripe_refund<'a>(
@@ -1795,9 +1796,10 @@ pub fn parse_create_stripe_payment_command(
 }
 
 /// Actions accepted by the native counter-Stripe refund ingress. This is
-/// a transport allow-list mirroring the retained route dispatch; any
-/// other action is the retained 422 `PMS_REFUND_ACTION`.
-pub const STRIPE_REFUND_ACTIONS: &[&str] = &["request", "approve", "recover"];
+/// a transport allow-list mirroring the retained route dispatch plus the
+/// company Finance list; any other action is the retained 422
+/// `PMS_REFUND_ACTION`.
+pub const STRIPE_REFUND_ACTIONS: &[&str] = &["request", "approve", "recover", "finance"];
 
 fn stripe_refund_malformed() -> BusinessError {
     BusinessError::invalid(
@@ -1818,9 +1820,11 @@ pub struct PmsStripeRefundCommand {
 }
 
 /// Bounded transport parser for counter-Stripe refunds, mirroring the
-/// retained route exactly: a missing or non-string `id` is the retained
-/// 422 `PMS_REFUND_ID_REQUIRED` (checked before the action), an unknown
-/// or missing `action` is the retained 422 `PMS_REFUND_ACTION`, `request`
+/// retained route exactly: `finance` is the company Finance list and needs
+/// no `id` (mirroring the booking-refund `finance` action), otherwise a
+/// missing or non-string `id` is the retained 422 `PMS_REFUND_ID_REQUIRED`
+/// (checked before the action), an unknown or missing `action` is the
+/// retained 422 `PMS_REFUND_ACTION`, `request`
 /// requires a positive bounded `amountMinor` and a reason trimming to at
 /// least 3 scalars, `recover` collapses a non-string `reason` to empty
 /// as the route presents it and forwards an optional bounded
@@ -1831,6 +1835,15 @@ pub fn parse_stripe_refund_command(bytes: &[u8]) -> Result<PmsStripeRefundComman
     }
     let value: serde_json::Value =
         serde_json::from_slice(bytes).map_err(|_| stripe_refund_malformed())?;
+    if value.get("action").and_then(serde_json::Value::as_str) == Some("finance") {
+        return Ok(PmsStripeRefundCommand {
+            action: "finance".to_owned(),
+            payment_id: String::new(),
+            amount_minor: None,
+            reason: String::new(),
+            payer_email: None,
+        });
+    }
     let payment_id = value
         .get("id")
         .and_then(serde_json::Value::as_str)
@@ -4350,6 +4363,19 @@ mod tests {
         .expect("recover collapses non-string reason");
         assert_eq!(command.reason, "");
         assert_eq!(command.payer_email.as_deref(), Some("a@b.co"));
+        let command = parse_stripe_refund_command(br#"{"action":"finance"}"#)
+            .expect("finance list needs no payment id");
+        assert_eq!(command.action, "finance");
+        assert_eq!(command.payment_id, "");
+        assert_eq!(command.amount_minor, None);
+        assert_eq!(command.reason, "");
+        assert_eq!(command.payer_email, None);
+        let command = parse_stripe_refund_command(
+            br#"{"action":"finance","id":"pay-1","amountMinor":100}"#,
+        )
+        .expect("finance ignores payment fields");
+        assert_eq!(command.action, "finance");
+        assert_eq!(command.payment_id, "");
         for (body, code) in [
             (
                 br#"{"action":"request","amountMinor":100,"reason":"Guest asked"}"#.as_slice(),
@@ -5232,6 +5258,21 @@ mod tests {
         let (status, value) = response_json(response).await;
         assert_eq!(status, super::StatusCode::OK);
         assert_eq!(value["data"]["id"], "pay-1");
+        let response = super::stripe_refund_command(
+            super::State(staff_state()),
+            super::Path("acme".to_owned()),
+            staff_request(
+                "/api/v1/holdings/acme/pms/stripe-refunds",
+                Some("https://acme.example"),
+                None,
+                r#"{"action":"finance"}"#,
+            ),
+        )
+        .await;
+        let (status, value) = response_json(response).await;
+        assert_eq!(status, super::StatusCode::OK);
+        assert_eq!(value["data"]["action"], "finance");
+        assert_eq!(value["data"]["id"], "");
     }
 
     fn staff_request_host(

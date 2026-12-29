@@ -164,7 +164,7 @@ use erpx_pms_server::public::stay_room::{
 };
 use erpx_pms_server::public::stripe_payment::{
     CounterIntentFacts, CounterPaymentProvider, CounterPaymentRow, CounterPurchaseGuard,
-    CounterRefundFacts, PgPmsCounterPaymentRepository,
+    CounterRefundFacts, PgPmsCounterPaymentRepository, counter_refunds_for_finance,
 };
 use erpx_pms_server::public::stripe_refund::{
     PgPmsStripeRefundPurchaseGuard, PgPmsStripeRefundRepository, PmsStripeRefundEffectsPoster,
@@ -5314,6 +5314,61 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
             )
             .await
     }
+    pub async fn stripe_refund_finance(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        selection: HoldingWorkspaceRequest,
+    ) -> Result<PmsHttpResponse, Error> {
+        let configuration = self.configuration.clone();
+        self.authorizer
+            .execute_with_sources(
+                host,
+                proof,
+                selection,
+                WorkAuthorizationRequest {
+                    permission: "finance.read".into(),
+                    module: Some("pms".into()),
+                    destination: "pms".into(),
+                    api: true,
+                },
+                PmsStripeRefundSources,
+                move |connection, current| {
+                    let configuration = configuration.clone();
+                    Box::pin(async move {
+                        let company = current.selection().workspace().company_id.clone();
+                        if !configuration.allows(current.holding_id(), &company) {
+                            return Err(Error::from(scope()));
+                        }
+                        current.require_permission("finance.read")?;
+                        let actor = pms_actor(current)?;
+                        let mut repository = PgPmsCounterPaymentRepository::new(connection);
+                        let rows = counter_refunds_for_finance(&mut repository, &actor).await?;
+                        Ok(PmsHttpResponse {
+                            data: Value::Array(
+                                rows.iter()
+                                    .map(|row| {
+                                        serde_json::json!({
+                                            "id": row.id,
+                                            "property_id": row.property_id,
+                                            "guest_account_id": row.guest_account_id,
+                                            "amount_minor": row.amount_minor,
+                                            "refund_amount_minor": row.refund_amount_minor,
+                                            "refund_state": row.refund_state,
+                                            "last_error": row.last_error,
+                                            "refund_reason": row.refund_reason,
+                                            "payer_email": row.payer_email,
+                                        })
+                                    })
+                                    .collect(),
+                            ),
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
     /// Apply one native `stay.assign`/`stay.move` command. Context selectors
     /// supplied by transport are compared with the retained Account selection;
     /// they never become authority. The commercial entitlement is the retained
@@ -7267,7 +7322,8 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
         Box::pin(async move {
             let (proof, captured) = self.context(request.headers)?;
             // Action dispatch mirrors the retained TS route exactly
-            // (request/approve/recover); the transport parser already
+            // (request/approve/recover) plus the company Finance list
+            // (`finance`, mirroring booking refunds); the transport parser already
             // bounded each action's fields. Only a truly unsupported action
             // keeps the fail-closed `PMS_STRIPE_REFUND_UNAVAILABLE`.
             match request.action {
@@ -7314,6 +7370,13 @@ impl<C: Clock + Send + Sync + 'static> PmsHttpBackend for PmsBackend<C> {
                             request.reason,
                             request.payer_email,
                         )
+                        .await
+                        .map_err(business)
+                }
+                "finance" => {
+                    let selection = captured.resolve()?;
+                    self.service
+                        .stripe_refund_finance(request.host, proof, selection)
                         .await
                         .map_err(business)
                 }
