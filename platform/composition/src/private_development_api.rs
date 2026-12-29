@@ -369,6 +369,16 @@ fn withdrawal_isolated_backed(
 ) -> bool {
     !isolated || (holding_mounted && !served.is_empty() && served.is_subset(verified))
 }
+#[cfg(feature = "existing-business")]
+fn pos_holding_once_ids(
+    companies_by_holding: &BTreeMap<HoldingId, BTreeSet<CompanyId>>,
+) -> BTreeSet<HoldingId> {
+    companies_by_holding
+        .iter()
+        .filter(|(_, companies)| !companies.is_empty())
+        .map(|(holding, _)| holding.clone())
+        .collect()
+}
 fn front_logo_files<'a>(
     holdings: impl IntoIterator<Item = (&'a str, &'a str)>,
     storage_environment: &str,
@@ -17499,6 +17509,8 @@ async fn assemble_checked(
                 }
             }
         }
+        #[cfg(feature = "existing-business")]
+        let pos_holding_once = pos_holding_once_ids(&config.pos_companies);
         for (i, holding) in config.holdings.iter().enumerate() {
             let Some(companies) = config.pos_companies.get(&holding.registration.holding_id) else {
                 continue;
@@ -17533,6 +17545,33 @@ async fn assemble_checked(
                 )
                 .map_err(|_| "PRIVATE_API_CONFIGURATION_INVALID")?,
             );
+            #[cfg(feature = "existing-business")]
+            if pos_holding_once.contains(&holding.registration.holding_id) {
+                release_acceptance_targets.push(
+                    erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(ReleaseAcceptanceBackend {
+                            authorizer: holding_authorizer.clone(),
+                            policy: config.policy.clone(),
+                            pool: pools[i + 1].clone(),
+                        }),
+                    },
+                );
+                feature_catalogue_targets.push(
+                    erpx_pms_server::public::feature_catalogue::FeatureCatalogueHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(FeatureCatalogueBackend {
+                            authorizer: holding_authorizer.clone(),
+                            policy: config.policy.clone(),
+                            pool: pools[i + 1].clone(),
+                        }),
+                    },
+                );
+            }
             for company in companies {
                 let command_enabled = config
                     .pos_command_companies
@@ -17606,32 +17645,6 @@ async fn assemble_checked(
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
                         backend: pos_backend,
-                    },
-                );
-                #[cfg(feature = "existing-business")]
-                release_acceptance_targets.push(
-                    erpx_platform_administration_server::public::native_release_acceptance_write::ReleaseAcceptanceWriteHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(ReleaseAcceptanceBackend {
-                            authorizer: holding_authorizer.clone(),
-                            policy: config.policy.clone(),
-                            pool: pools[i + 1].clone(),
-                        }),
-                    },
-                );
-                #[cfg(feature = "existing-business")]
-                feature_catalogue_targets.push(
-                    erpx_pms_server::public::feature_catalogue::FeatureCatalogueHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(FeatureCatalogueBackend {
-                            authorizer: holding_authorizer.clone(),
-                            policy: config.policy.clone(),
-                            pool: pools[i + 1].clone(),
-                        }),
                     },
                 );
                 if command_enabled {
@@ -43189,6 +43202,41 @@ mod directory_configuration_tests {
             })
             .collect();
         assert_eq!(commands, vec![("h002".to_owned(), "co-2".to_owned())]);
+    }
+
+    #[test]
+    #[cfg(feature = "existing-business")]
+    fn pos_per_holding_targets_emit_once_for_multi_company_holding() {
+        let mut derived_document = document();
+        derived_document["financeJournalReads"] = serde_json::json!([
+            {"holdingId": "h001", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-1"},
+            {"holdingId": "h002", "companyId": "co-2"}
+        ]);
+        let parsed = DevelopmentApiConfiguration::parse(&derived_document.to_string()).unwrap();
+        let mut companies_by_holding = parsed.pos_companies.clone();
+        companies_by_holding.insert(
+            super::HoldingId::new("h003").unwrap(),
+            std::collections::BTreeSet::new(),
+        );
+        let once: Vec<String> = super::pos_holding_once_ids(&companies_by_holding)
+            .iter()
+            .map(|holding| holding.as_str().to_owned())
+            .collect();
+        assert_eq!(once, vec!["h001".to_owned(), "h002".to_owned()]);
+        let lowered: Vec<(&str, &str)> = companies_by_holding
+            .iter()
+            .filter(|(holding, _)| once.contains(&holding.as_str().to_owned()))
+            .flat_map(|(holding, companies)| {
+                companies
+                    .iter()
+                    .map(move |company| (holding.as_str(), company.as_str()))
+            })
+            .collect();
+        assert_eq!(
+            lowered,
+            vec![("h001", "co-1"), ("h002", "co-1"), ("h002", "co-2")]
+        );
     }
 
     #[test]
