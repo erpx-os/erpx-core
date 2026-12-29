@@ -1,7 +1,9 @@
 #![allow(dead_code)]
 #[path = "../../support/finance/review-composition.rs"]
 mod review;
+use erpx_assets_product_ui::{AssetsPort, HttpAssetsPort, RetireRequest};
 use erpx_assets_server::public::asset_http::{AssetHttpTarget, asset_router};
+use erpx_client::{Context, Transport, TransportResponse};
 use erpx_platform_composition::asset_http::{
     AssetHttpConfiguration, AssetHttpService, FinanceAssetCost,
 };
@@ -113,6 +115,66 @@ async fn serve(app: axum::Router) -> std::net::SocketAddr {
         let _ = axum::serve(listener, app).await;
     });
     addr
+}
+
+struct LoopbackTransport {
+    addr: std::net::SocketAddr,
+}
+
+impl LoopbackTransport {
+    fn blocking(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+    ) -> Result<TransportResponse, String> {
+        let path = url
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|index| &rest[index..]))
+            .expect("assets loopback url path")
+            .to_owned();
+        let addr = self.addr;
+        let method = method.to_owned();
+        let headers = headers.to_owned();
+        let body = body.map(str::to_owned);
+        let handle = tokio::runtime::Handle::current();
+        let joined = tokio::task::block_in_place(|| {
+            handle.block_on(tokio::task::spawn_blocking(move || {
+                exchange(addr, &method, &path, headers, body)
+            }))
+        });
+        let (status, value) =
+            joined.map_err(|_| "assets loopback transport failed".to_owned())?;
+        Ok(TransportResponse {
+            status,
+            body: value.to_string(),
+        })
+    }
+}
+
+impl Transport for LoopbackTransport {
+    fn get(&self, url: &str, headers: &[(String, String)]) -> Result<TransportResponse, String> {
+        self.blocking("GET", url, headers, None)
+    }
+
+    fn post(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.blocking("POST", url, headers, Some(body))
+    }
+
+    fn patch(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: &str,
+    ) -> Result<TransportResponse, String> {
+        self.blocking("PATCH", url, headers, Some(body))
+    }
 }
 
 fn router(p: &review::Prepared) -> axum::Router {
@@ -5404,7 +5466,7 @@ mod s2_lease {
 
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn assets_live_retirement_request_independent_approval_and_readback() {
     review::account::with_system(|system| async move {
         let p = review::setup_with_finance(system, false).await;
@@ -5487,28 +5549,38 @@ async fn assets_live_retirement_request_independent_approval_and_readback() {
         assert_eq!(placed["data"]["version"], 2, "{placed}");
         assert_eq!(placed["data"]["status"], "in_service", "{placed}");
 
-        let mut rh = hdrs(&p, "4", Some(&request_key));
-        rh.push(("content-type".to_owned(), "application/json".to_owned()));
-        let (status, requested) = call(
-            addr,
-            "POST",
-            "/api/v1/holdings/acme/assets",
-            rh,
-            Some(
-                serde_json::json!({
-                    "id": id,
-                    "action": "retire-request",
-                    "expectedVersion": 2,
-                    "reason": "End of service life"
-                })
-                .to_string(),
-            ),
+        let port = HttpAssetsPort::new(
+            format!("http://{addr}"),
+            "acme",
+            hdrs(&p, "4", None),
+            LoopbackTransport { addr },
         )
-        .await;
-        assert_eq!(status, 200, "{requested}");
-        assert_eq!(requested["data"]["id"], id, "{requested}");
-        assert_eq!(requested["data"]["version"], 3, "{requested}");
-        assert_eq!(requested["data"]["status"], "retirement_pending", "{requested}");
+        .with_context(
+            Context::new("company", "finance-fixture-a", 7, 4, None, None)
+                .expect("asset loopback context"),
+        );
+        let outcome = port
+            .request_retirement(
+                &id,
+                &RetireRequest {
+                    expected_version: 2,
+                    reason: "End of service life".to_owned(),
+                    idempotency_key: request_key.clone(),
+                },
+            )
+            .await
+            .expect("retire request");
+        assert_eq!(outcome.id, id, "{outcome:?}");
+        assert_eq!(outcome.version, 3, "{outcome:?}");
+        assert_eq!(outcome.status, "retirement_pending", "{outcome:?}");
+        let readback = port
+            .get_asset(&id)
+            .await
+            .expect("asset readback")
+            .expect("asset present");
+        assert_eq!(readback.id, id, "{readback:?}");
+        assert_eq!(readback.state, "retirement_pending", "{readback:?}");
+        assert_eq!(readback.placement, "Retirement desk", "{readback:?}");
 
         let (status, detail) = call(
             addr,

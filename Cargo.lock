@@ -3113,6 +3113,7 @@ dependencies = [
  "dioxus",
  "erpx-admin-product-ui",
  "erpx-agent-server",
+ "erpx-assets-product-ui",
  "erpx-assets-server",
  "erpx-benefits-server",
  "erpx-billing-server",
