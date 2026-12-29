@@ -23,7 +23,8 @@ use crate::port::{
     DecidedPayment,
     DecidedYearClosing, DimensionCreateInput,
     DecidedAccountingProfile, DimensionValueInput, DueDraft, DueDraftPage, DueDraftScheduleInput,
-    EditedJournal, DepreciatedFixedAsset, FinancialReport, FixedAsset, FixedAssetActivateInput,
+    EditedJournal, DepreciatedFixedAsset, FinancialReport, FinancialReportAccountLines,
+    FinancialReportAccountLinesQuery, FixedAsset, FixedAssetActivateInput,
     FixedAssetCreateInput, FixedAssetDepreciateInput, FixedAssetDetail, FixedAssetDisposal,
     FixedAssetDisposalInput, FixedAssetEditInput, FixedAssetPage, PreparedFixedDisposal,
     DecidedInstrument, DecidedTax, ExportedTaxPackage, ConsolidationEliminationDetail,
@@ -49059,7 +49060,64 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let mut stmt_picked = use_signal(|| None::<String>);
     let mut closing_picked = use_signal(|| None::<String>);
     let mut plan_picked = use_signal(|| None::<String>);
+    let mut trial_picked = use_signal(
+        || None::<(String, String, Option<String>, Option<String>, Option<String>)>,
+    );
+    let mut trial_page = use_signal(|| 1i64);
+    let mut trial_period = use_signal(|| None::<String>);
+    let mut trial_scope = use_signal(
+        || None::<(String, Option<String>, Option<String>, Option<String>)>,
+    );
+    let trial_pick_sig = trial_picked;
+    let trial_page_sig = trial_page;
+    let trial_period_sig = trial_period;
+    let mut trial_scope_sig = trial_scope;
+    let ninth = port.clone();
+    let trial_res = use_resource(move || {
+        let p = ninth.clone();
+        async move {
+            let Some(pick) = trial_pick_sig.read().clone() else {
+                return Ok::<Option<FinancialReportAccountLines>, FinanceError>(None);
+            };
+            let page = trial_page_sig.read().clone();
+            if pick.0.trim().is_empty() || page < 1 {
+                return Ok(None);
+            }
+            let (period_id, start_date, end_date) = match &pick.2 {
+                Some(period) if !period.trim().is_empty() => (Some(period.clone()), None, None),
+                _ => (None, pick.3.clone(), pick.4.clone()),
+            };
+            let query = FinancialReportAccountLinesQuery {
+                account_id: pick.0.clone(),
+                chart_id: if pick.1.trim().is_empty() {
+                    None
+                } else {
+                    Some(pick.1.clone())
+                },
+                period_id,
+                start_date,
+                end_date,
+                exclude_year_close: Some(false),
+                page,
+            };
+            let lines = p.get_financial_report_account_lines(&query).await?;
+            if trial_pick_sig.read().as_ref() != Some(&pick)
+                || trial_page_sig.read().clone() != page
+            {
+                return Ok(None);
+            }
+            Ok(Some(lines))
+        }
+    });
     let apply_cb = Callback::new(move |_: ()| {
+        let accepted_period = period_sig.read().clone();
+        trial_period.set(if accepted_period.trim().is_empty() {
+            None
+        } else {
+            Some(accepted_period)
+        });
+        trial_picked.set(None);
+        trial_page.set(1);
         let mut r = report_res;
         r.restart();
         let mut p = packages_res;
@@ -49105,6 +49163,10 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     });
     let retry_periods = Callback::new(move |_: ()| {
         let mut r = periods_res;
+        r.restart();
+    });
+    let retry_trial = Callback::new(move |_: ()| {
+        let mut r = trial_res;
         r.restart();
     });
     let done_stmt = Callback::new(move |_: ()| {
@@ -49217,6 +49279,108 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             end_in.set(fresh.end_date);
         }
     });
+    use_effect(move || {
+        let report = match &*report_res.read() {
+            Some(Ok(report)) => report.clone(),
+            _ => return,
+        };
+        let selected_chart = chart_sig.read().clone();
+        let chart_id = if !selected_chart.trim().is_empty() {
+            selected_chart
+        } else {
+            match &*charts_res.read() {
+                Some(Ok(list)) => list
+                    .first()
+                    .map(|first| first.id.clone())
+                    .unwrap_or_default(),
+                _ => return,
+            }
+        };
+        let next = Some((
+            chart_id,
+            trial_period_sig.read().clone(),
+            report.start_date,
+            report.end_date,
+        ));
+        if *trial_scope_sig.read() != next {
+            trial_scope_sig.set(next);
+        }
+    });
+    let trial_got = trial_res.read();
+    let (trial_data, trial_error) = match view((*trial_got).as_ref()) {
+        View::Ready(lines) => (lines.clone(), None),
+        View::Fail(err) => (None, Some(err.clone())),
+        View::Wait => (None, None),
+    };
+    let trial_waiting = (*trial_got).is_none();
+    let trial_pick_now = trial_pick_sig.read().clone();
+    let trial_scope_now = trial_scope_sig.read().clone();
+    let trial_page_now = trial_page_sig.read().clone();
+    let trial_pick_live = matches!((&trial_pick_now, &trial_scope_now, &data), (Some(pick), Some(scope), Some(report))
+        if pick.1 == scope.0
+            && pick.2 == scope.1
+            && pick.3 == scope.2
+            && pick.4 == scope.3
+            && report.trial_balance.iter().any(|row| row.id == pick.0));
+    let trial_shown = trial_data.clone().filter(|lines| {
+        let Some(pick) = &trial_pick_now else {
+            return false;
+        };
+        trial_pick_live
+            && lines.account_id == pick.0
+            && lines.page == trial_page_now
+            && !lines.exclude_year_close
+            && lines.can_read()
+            && (pick.1.trim().is_empty() || pick.1 == lines.chart_id)
+            && lines.start_date == pick.3
+            && lines.end_date == pick.4
+    });
+    let trial_dates_line = match (&trial_shown.as_ref().and_then(|lines| lines.start_date.as_ref()), &trial_shown.as_ref().and_then(|lines| lines.end_date.as_ref())) {
+        (Some(start), Some(end)) => format!("{start} to {end}"),
+        (Some(start), None) => format!("From {start}"),
+        (None, Some(end)) => format!("To {end}"),
+        (None, None) => "All posted entries".to_owned(),
+    };
+    let trial_line_rows: Vec<Row> = trial_shown
+        .as_ref()
+        .map(|lines| {
+            lines
+                .lines
+                .iter()
+                .map(|line| Row {
+                    id: line.id.clone(),
+                    title: format!("{} · {}", line.journal_number, line.entry_date),
+                    sub: join_bits(&[
+                        &line.description,
+                        &line.status,
+                        &line.currency,
+                        &format!(
+                            "transaction debit {}",
+                            money(line.debit_minor, &line.currency)
+                        ),
+                        &format!(
+                            "transaction credit {}",
+                            money(line.credit_minor, &line.currency)
+                        ),
+                        &format!(
+                            "base debit {}",
+                            money(line.base_debit_minor, &chart_currency)
+                        ),
+                        &format!(
+                            "base credit {}",
+                            money(line.base_credit_minor, &chart_currency)
+                        ),
+                    ]),
+                    amount: money(
+                        line.base_debit_minor
+                            .checked_sub(line.base_credit_minor)
+                            .unwrap_or_default(),
+                        &chart_currency,
+                    ),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let periods_display = if periods_error.is_some() || periods_waiting {
         periods_cache.read().clone()
     } else {
@@ -49323,13 +49487,68 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                         }
                     }
                     div { class: "fin-rows",
-                        for row in rows.clone() {
-                            div { class: "fin-row", key: "{row.id}",
+                        for (row, acct) in rows.clone().into_iter().zip(report.trial_balance.clone()) {
+                            button {
+                                key: "{acct.id}",
+                                class: if trial_pick_now.as_ref().is_some_and(|pick| pick.0 == acct.id) { "fin-row fin-row-active" } else { "fin-row" },
+                                aria_pressed: if trial_pick_now.as_ref().is_some_and(|pick| pick.0 == acct.id) { "true" } else { "false" },
+                                onclick: move |_| {
+                                    let scope = trial_scope_sig.read().clone();
+                                    trial_page.set(1);
+                                    trial_picked.set(scope.map(|scope| (acct.id.clone(), scope.0, scope.1, scope.2, scope.3)));
+                                    let mut r = trial_res;
+                                    r.restart();
+                                },
                                 span {
                                     span { class: "fin-row-title", "{row.title}" }
                                     span { class: "fin-row-sub", "{row.sub}" }
                                 }
                                 span { class: "fin-row-amount", "{row.amount}" }
+                            }
+                        }
+                    }
+                    if trial_pick_live {
+                        h2 { class: "fin-h2", "Journal lines" }
+                        if trial_waiting {
+                            p { class: "fin-muted", "Loading…" }
+                        }
+                        if let Some(err) = &trial_error {
+                            {fail_block(err, retry_trial)}
+                        }
+                        if let Some(lines) = &trial_shown {
+                            p { class: "fin-muted", "{lines.category} · year closing entries included · {trial_dates_line} · page {lines.page}" }
+                            if trial_line_rows.is_empty() {
+                                div { class: "fin-empty",
+                                    p { class: "fin-empty-title", "No journal lines for this account" }
+                                    p { class: "fin-muted", "Posted journal lines will appear here for the selected ledger and dates." }
+                                }
+                            }
+                            div { class: "fin-rows",
+                                for row in trial_line_rows.clone() {
+                                    div { class: "fin-row", key: "{row.id}",
+                                        span {
+                                            span { class: "fin-row-title", "{row.title}" }
+                                            span { class: "fin-row-sub", "{row.sub}" }
+                                        }
+                                        span { class: "fin-row-amount", "{row.amount}" }
+                                    }
+                                }
+                            }
+                            div { class: "fin-void-actions",
+                                if trial_page_now > 1 {
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        onclick: move |_| { trial_page.set(trial_page_now.saturating_sub(1)); let mut r = trial_res; r.restart(); },
+                                        "Earlier journal lines"
+                                    }
+                                }
+                                if lines.has_next {
+                                    button {
+                                        class: "fin-btn fin-btn-ghost",
+                                        onclick: move |_| { trial_page.set(trial_page_now.saturating_add(1)); let mut r = trial_res; r.restart(); },
+                                        "More journal lines"
+                                    }
+                                }
                             }
                         }
                     }

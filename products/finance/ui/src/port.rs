@@ -4189,6 +4189,101 @@ pub struct FinancialReport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialReportAccountLine {
+    pub id: String,
+    pub journal_id: String,
+    pub journal_number: String,
+    pub entry_date: String,
+    pub currency: String,
+    pub status: String,
+    pub description: String,
+    pub debit_minor: i64,
+    pub credit_minor: i64,
+    pub base_debit_minor: i64,
+    pub base_credit_minor: i64,
+    pub ordinal: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialReportAccountLines {
+    pub account_id: String,
+    pub chart_id: String,
+    pub category: String,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub exclude_year_close: bool,
+    pub page: i64,
+    pub has_next: bool,
+    pub lines: Vec<FinancialReportAccountLine>,
+    pub access: Access,
+}
+
+impl FinancialReportAccountLines {
+    pub fn can_read(&self) -> bool {
+        self.access.read
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FinancialReportAccountLinesQuery {
+    pub account_id: String,
+    pub chart_id: Option<String>,
+    pub period_id: Option<String>,
+    pub start_date: Option<String>,
+    pub end_date: Option<String>,
+    pub exclude_year_close: Option<bool>,
+    pub page: i64,
+}
+
+fn account_lines_id_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && value.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+fn account_lines_scope_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= 200
+        && value.trim() == value
+        && !value.chars().any(char::is_control)
+}
+
+pub fn financial_report_account_lines_query_ok(query: &FinancialReportAccountLinesQuery) -> bool {
+    let page_ok = query.page >= 1
+        && query
+            .page
+            .checked_sub(1)
+            .and_then(|index| index.checked_mul(30))
+            .is_some();
+    let dates_ok = [query.start_date.as_deref(), query.end_date.as_deref()]
+        .iter()
+        .all(|date| date.is_none_or(|value| valid_date(value)));
+    let order_ok = query
+        .start_date
+        .as_deref()
+        .zip(query.end_date.as_deref())
+        .is_none_or(|(start, end)| start <= end);
+    account_lines_id_ok(&query.account_id)
+        && page_ok
+        && dates_ok
+        && order_ok
+        && query
+            .period_id
+            .as_deref()
+            .is_none_or(|_| query.start_date.is_none() && query.end_date.is_none())
+        && query
+            .chart_id
+            .as_deref()
+            .is_none_or(account_lines_scope_ok)
+        && query
+            .period_id
+            .as_deref()
+            .is_none_or(account_lines_scope_ok)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TodayAmount {
     pub currency: String,
     pub amount_minor: i64,
@@ -7276,6 +7371,21 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "financial report is not available on this connection".into(),
+            ))
+        })
+    }
+    fn get_financial_report_account_lines<'a>(
+        &'a self,
+        query: &'a FinancialReportAccountLinesQuery,
+    ) -> Fut<'a, FinancialReportAccountLines> {
+        Box::pin(async move {
+            if !financial_report_account_lines_query_ok(query) {
+                return Err(FinanceError::Invalid(
+                    "use the financial report account filters".into(),
+                ));
+            }
+            Err(FinanceError::Unavailable(
+                "financial report account lines are not available on this connection".into(),
             ))
         })
     }
@@ -10774,6 +10884,52 @@ impl<T: Transport> HttpFinancePort<T> {
         financial_report_context_of(&reply.body, company.as_deref(), user.as_deref())?;
         let data = data_of(&reply.body)?;
         financial_report_of(&data, access_of_body(&reply.body).unwrap_or_default())
+    }
+
+    fn financial_report_account_lines_data(
+        &self,
+        query: &FinancialReportAccountLinesQuery,
+    ) -> Result<FinancialReportAccountLines, FinanceError> {
+        if !financial_report_account_lines_query_ok(query) {
+            return Err(FinanceError::Invalid(
+                "use the financial report account filters".into(),
+            ));
+        }
+        let mut suffix = format!("/reports/account-lines?accountId={}", escape(&query.account_id));
+        if let Some(chart_id) = query.chart_id.as_deref() {
+            suffix.push_str(&format!("&chartId={}", escape(chart_id)));
+        }
+        if let Some(period_id) = query.period_id.as_deref() {
+            suffix.push_str(&format!("&periodId={}", escape(period_id)));
+        }
+        if let Some(start_date) = query.start_date.as_deref() {
+            suffix.push_str(&format!("&startDate={}", escape(start_date)));
+        }
+        if let Some(end_date) = query.end_date.as_deref() {
+            suffix.push_str(&format!("&endDate={}", escape(end_date)));
+        }
+        if let Some(exclude_year_close) = query.exclude_year_close {
+            suffix.push_str(&format!(
+                "&excludeYearClose={}",
+                if exclude_year_close { "1" } else { "0" }
+            ));
+        }
+        suffix.push_str(&format!("&page={}", query.page));
+        let held = self.held_context();
+        let company = held.as_ref().map(|context| context.company().to_owned());
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        financial_report_context_of(&reply.body, company.as_deref(), user.as_deref())?;
+        let data = data_of(&reply.body)?;
+        financial_report_account_lines_of(
+            &data,
+            access_of_body(&reply.body).unwrap_or_default(),
+            query,
+        )
     }
 
     fn today_data(&self) -> Result<Today, FinanceError> {
@@ -18699,6 +18855,151 @@ fn financial_report_of(data: &Value, access: Access) -> Result<FinancialReport, 
             net_profit: report_amount(loss, "netProfit").ok_or_else(malformed)?,
         },
         trial_balance,
+        access,
+    })
+}
+
+fn financial_report_account_line_of(
+    row: &Value,
+    account_id: &str,
+    start_date: Option<&str>,
+    end_date: Option<&str>,
+) -> Option<FinancialReportAccountLine> {
+    let nonneg = |key: &str| req_minor(row, key).filter(|value| *value >= 0 && *value <= MAX_MINOR);
+    let entry_date = req_text(row, "entry_date")?;
+    if !valid_date(&entry_date)
+        || start_date.is_some_and(|start| entry_date.as_str() < start)
+        || end_date.is_some_and(|end| entry_date.as_str() > end)
+    {
+        return None;
+    }
+    let currency = req_text(row, "currency")?;
+    let status = req_text(row, "status")?;
+    let parsed = FinancialReportAccountLine {
+        id: req_text(row, "id")?.trim().to_owned(),
+        journal_id: req_text(row, "journal_id")?.trim().to_owned(),
+        journal_number: req_text(row, "journal_number")?,
+        entry_date,
+        currency,
+        status,
+        description: req_text(row, "description")?,
+        debit_minor: nonneg("debit_minor")?,
+        credit_minor: nonneg("credit_minor")?,
+        base_debit_minor: nonneg("base_debit_minor")?,
+        base_credit_minor: nonneg("base_credit_minor")?,
+        ordinal: req_minor(row, "ordinal").filter(|value| *value >= 0)?,
+    };
+    let currency_ok = parsed.currency.len() == 3
+        && parsed.currency.bytes().all(|byte| byte.is_ascii_uppercase());
+    let amounts_ok = (parsed.debit_minor > 0) != (parsed.credit_minor > 0);
+    (req_text(row, "account_id").as_deref() == Some(account_id)
+        && !parsed.id.is_empty()
+        && !parsed.journal_id.is_empty()
+        && !parsed.journal_number.trim().is_empty()
+        && currency_ok
+        && matches!(parsed.status.as_str(), "posted" | "reversed")
+        && amounts_ok)
+        .then_some(parsed)
+}
+
+fn financial_report_account_lines_of(
+    data: &Value,
+    access: Access,
+    query: &FinancialReportAccountLinesQuery,
+) -> Result<FinancialReportAccountLines, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed financial report account lines".into());
+    if !access.read || !financial_report_account_lines_query_ok(query) {
+        return Err(malformed());
+    }
+    let account_id = req_text(data, "accountId").ok_or_else(malformed)?;
+    let chart_id = req_text(data, "chartId").ok_or_else(malformed)?;
+    let category = req_text(data, "category").ok_or_else(malformed)?;
+    if account_id != query.account_id
+        || !account_lines_scope_ok(&chart_id)
+        || query
+            .chart_id
+            .as_deref()
+            .is_some_and(|selected| selected != chart_id)
+        || !matches!(
+            category.as_str(),
+            "asset" | "liability" | "equity" | "revenue" | "expense" | "other_income" | "other_expense"
+        )
+    {
+        return Err(malformed());
+    }
+    let derived_exclude = matches!(
+        category.as_str(),
+        "revenue" | "expense" | "other_income" | "other_expense"
+    );
+    let exclude_year_close = data
+        .get("excludeYearClose")
+        .and_then(Value::as_bool)
+        .filter(|value| query.exclude_year_close.is_none_or(|selected| selected == *value))
+        .filter(|value| query.exclude_year_close.is_some() || *value == derived_exclude)
+        .ok_or_else(malformed)?;
+    let page = data.get("page").and_then(Value::as_i64).ok_or_else(malformed)?;
+    if page != query.page {
+        return Err(malformed());
+    }
+    let has_next = data
+        .get("hasNext")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let dates = data.get("dates").ok_or_else(malformed)?;
+    let date = |key: &str| -> Result<Option<String>, FinanceError> {
+        match opt_str(dates, key) {
+            Some(value) if value.is_empty() => Ok(None),
+            Some(value) if valid_date(&value) => Ok(Some(value)),
+            _ => Err(malformed()),
+        }
+    };
+    let start_date = date("startDate")?;
+    let end_date = date("endDate")?;
+    if start_date
+        .as_deref()
+        .zip(end_date.as_deref())
+        .is_some_and(|(start, end)| start > end)
+    {
+        return Err(malformed());
+    }
+    let dates_ok = if query.period_id.is_some() {
+        start_date.is_some() && end_date.is_some()
+    } else {
+        start_date.as_deref() == query.start_date.as_deref()
+            && end_date.as_deref() == query.end_date.as_deref()
+    };
+    if !dates_ok {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("lines")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > 30 || (has_next && rows.len() != 30) {
+        return Err(malformed());
+    }
+    let mut lines = Vec::with_capacity(rows.len());
+    for row in rows {
+        lines.push(
+            financial_report_account_line_of(
+                row,
+                &query.account_id,
+                start_date.as_deref(),
+                end_date.as_deref(),
+            )
+            .ok_or_else(malformed)?,
+        );
+    }
+    Ok(FinancialReportAccountLines {
+        account_id,
+        chart_id,
+        category,
+        start_date,
+        end_date,
+        exclude_year_close,
+        page,
+        has_next,
+        lines,
         access,
     })
 }
@@ -31116,6 +31417,13 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         )
     }
 
+    fn get_financial_report_account_lines<'a>(
+        &'a self,
+        query: &'a FinancialReportAccountLinesQuery,
+    ) -> Fut<'a, FinancialReportAccountLines> {
+        Box::pin(async move { self.financial_report_account_lines_data(query) })
+    }
+
     fn get_today<'a>(&'a self) -> Fut<'a, Today> {
         Box::pin(async move { self.today_data() })
     }
@@ -34230,6 +34538,95 @@ mod detail_tests {
         assert!(calls[0].contains("/finance/reports?chart=chart-1"), "{}", calls[0]);
         assert!(calls[0].contains("startDate=2026-01-01"), "{}", calls[0]);
         assert!(calls[0].contains("endDate=2026-01-31"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn financial_report_account_lines_parses_and_scopes() {
+        let query = FinancialReportAccountLinesQuery {
+            account_id: "acct-cash".into(),
+            chart_id: Some("chart-1".into()),
+            period_id: None,
+            start_date: Some("2026-01-01".into()),
+            end_date: Some("2026-01-31".into()),
+            exclude_year_close: Some(false),
+            page: 2,
+        };
+        let body = serde_json::json!({
+            "data": {
+                "accountId": "acct-cash",
+                "chartId": "chart-1",
+                "category": "asset",
+                "dates": {"startDate": "2026-01-01", "endDate": "2026-01-31"},
+                "excludeYearClose": false,
+                "page": 2,
+                "hasNext": false,
+                "lines": [{
+                    "id": "line-1", "journal_id": "jrnl-1", "account_id": "acct-cash",
+                    "description": "Opening cash", "debit_minor": 100000, "credit_minor": 0,
+                    "base_debit_minor": 100000, "base_credit_minor": 0,
+                    "dimension_json": "{}", "ordinal": 0,
+                    "journal_number": "JE-1", "entry_date": "2026-01-15",
+                    "currency": "THB", "status": "posted"
+                }]
+            },
+            "context": {"companyId": "co-a", "userId": "u-1", "permissions": ["finance.read"], "role": "accountant"}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
+        let lines = run(port.get_financial_report_account_lines(&query)).expect("account lines");
+        assert_eq!(lines.account_id, "acct-cash");
+        assert_eq!(lines.chart_id, "chart-1");
+        assert_eq!(lines.category, "asset");
+        assert_eq!(lines.page, 2);
+        assert!(!lines.has_next && lines.can_read());
+        assert_eq!(lines.lines.len(), 1);
+        assert_eq!(lines.lines[0].journal_number, "JE-1");
+        assert_eq!(lines.lines[0].debit_minor, 100_000);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].contains("/finance/reports/account-lines?accountId=acct-cash&chartId=chart-1&startDate=2026-01-01&endDate=2026-01-31&excludeYearClose=0&page=2"),
+            "{}",
+            calls[0]
+        );
+        drop(calls);
+        let access = Access {
+            read: true,
+            write: false,
+            approve: false,
+            pay: false,
+            role: Some("accountant".into()),
+        };
+        let mut wrong_chart = serde_json::from_str::<Value>(&body).expect("body");
+        wrong_chart["data"]["chartId"] = Value::String("chart-2".into());
+        assert!(
+            financial_report_account_lines_of(&wrong_chart["data"], access.clone(), &query).is_err()
+        );
+        let mut wrong_page = serde_json::from_str::<Value>(&body).expect("body");
+        wrong_page["data"]["page"] = serde_json::json!(1);
+        assert!(
+            financial_report_account_lines_of(&wrong_page["data"], access.clone(), &query).is_err()
+        );
+        let mut wrong_account_line = serde_json::from_str::<Value>(&body).expect("body");
+        wrong_account_line["data"]["lines"][0]["account_id"] = Value::String("acct-other".into());
+        assert!(
+            financial_report_account_lines_of(&wrong_account_line["data"], access, &query).is_err()
+        );
+        assert!(!financial_report_account_lines_query_ok(
+            &FinancialReportAccountLinesQuery {
+                period_id: Some("period-1".into()),
+                ..query.clone()
+            }
+        ));
+        assert!(!financial_report_account_lines_query_ok(
+            &FinancialReportAccountLinesQuery {
+                page: 0,
+                ..query
+            }
+        ));
     }
 
     #[test]
