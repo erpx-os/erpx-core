@@ -16012,6 +16012,8 @@ async fn assemble_checked(
         let mut finance_payment_export_stub_targets: Vec<erpx_finance_server::public::finance_payment_export_stub_http::FinancePaymentExportStubHttpTarget> = Vec::new();
         let mut finance_refund_command_targets: Vec<erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpTarget> = Vec::new();
         let mut finance_starter_command_targets: Vec<erpx_finance_server::public::finance_starter_command_http::FinanceStarterCommandHttpTarget> = Vec::new();
+        let mut finance_expense_setup_command_targets: Vec<erpx_finance_server::public::finance_expense_setup_command_http::FinanceExpenseSetupCommandHttpTarget> = Vec::new();
+        let mut finance_expense_mapping_command_targets: Vec<erpx_finance_server::public::finance_expense_mapping_command_http::FinanceExpenseMappingCommandHttpTarget> = Vec::new();
         let mut finance_tax_identity_command_targets: Vec<erpx_finance_server::public::finance_tax_identity_command_http::FinanceTaxIdentityCommandHttpTarget> = Vec::new();
         let mut finance_intercompany_workspace_targets: Vec<erpx_finance_server::public::finance_intercompany_workspace_http::FinanceIntercompanyWorkspaceHttpTarget> = Vec::new();
         let mut finance_accrual_workspace_targets: Vec<erpx_finance_server::public::finance_accrual_workspace_http::FinanceAccrualWorkspaceHttpTarget> = Vec::new();
@@ -23482,6 +23484,38 @@ finance_starter_command_targets.push(
         }),
     },
 );
+finance_expense_setup_command_targets.push(
+    erpx_finance_server::public::finance_expense_setup_command_http::FinanceExpenseSetupCommandHttpTarget {
+        host: holding.host.clone(),
+        holding_slug: holding.registration.slug.clone(),
+        origin: format!("https://{}", holding.host),
+        backend: Arc::new(crate::finance_expense_setup_command::FinanceExpenseSetupCommandBackend {
+            policy: config.policy.clone(),
+            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+            authorizer: authorizer.clone(),
+            holding: holding.registration.holding_id.clone(),
+            catalogue: catalogue.clone(),
+            clock: Arc::new(SystemAccountClock),
+            purchase_mode: finance_package_mode,
+        }),
+    },
+);
+finance_expense_mapping_command_targets.push(
+    erpx_finance_server::public::finance_expense_mapping_command_http::FinanceExpenseMappingCommandHttpTarget {
+        host: holding.host.clone(),
+        holding_slug: holding.registration.slug.clone(),
+        origin: format!("https://{}", holding.host),
+        backend: Arc::new(crate::finance_expense_setup_command::FinanceExpenseSetupCommandBackend {
+            policy: config.policy.clone(),
+            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+            authorizer: authorizer.clone(),
+            holding: holding.registration.holding_id.clone(),
+            catalogue: catalogue.clone(),
+            clock: Arc::new(SystemAccountClock),
+            purchase_mode: finance_package_mode,
+        }),
+    },
+);
 finance_tax_identity_command_targets.push(
     erpx_finance_server::public::finance_tax_identity_command_http::FinanceTaxIdentityCommandHttpTarget {
         host: holding.host.clone(),
@@ -25143,6 +25177,34 @@ if !finance_starter_command_targets.is_empty() {
     router = router.merge(
         erpx_finance_server::public::finance_starter_command_http::finance_starter_command_http_router_with_origin_policy(
             finance_starter_command_targets,
+            origin_policy,
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+    );
+}
+if !finance_expense_setup_command_targets.is_empty() {
+    let origin_policy = if config.environment == "development" {
+        erpx_finance_server::public::finance_expense_setup_command_http::FinanceExpenseSetupCommandOriginPolicy::NonProduction
+    } else {
+        erpx_finance_server::public::finance_expense_setup_command_http::FinanceExpenseSetupCommandOriginPolicy::Production
+    };
+    router = router.merge(
+        erpx_finance_server::public::finance_expense_setup_command_http::finance_expense_setup_command_http_router_with_origin_policy(
+            finance_expense_setup_command_targets,
+            origin_policy,
+        )
+        .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
+    );
+}
+if !finance_expense_mapping_command_targets.is_empty() {
+    let origin_policy = if config.environment == "development" {
+        erpx_finance_server::public::finance_expense_mapping_command_http::FinanceExpenseMappingCommandOriginPolicy::NonProduction
+    } else {
+        erpx_finance_server::public::finance_expense_mapping_command_http::FinanceExpenseMappingCommandOriginPolicy::Production
+    };
+    router = router.merge(
+        erpx_finance_server::public::finance_expense_mapping_command_http::finance_expense_mapping_command_http_router_with_origin_policy(
+            finance_expense_mapping_command_targets,
             origin_policy,
         )
         .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,

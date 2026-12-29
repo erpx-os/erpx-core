@@ -71,6 +71,7 @@ pub mod other_flow_work;
 pub mod pos_posting_setup;
 pub mod posting_setup;
 pub mod posting_setup_http;
+pub mod expense_posting_setup;
 pub mod purchase_controls;
 pub mod records_request_page_source;
 pub mod sales_service_products;
