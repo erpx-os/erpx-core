@@ -122,6 +122,7 @@ fn target_configuration_requires_distinct_exact_holdings() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: backend.clone(),
     };
     assert!(customer_duplicate_http_router(vec![target()]).is_ok());
@@ -134,6 +135,7 @@ fn target_configuration_requires_distinct_exact_holdings() {
         assert!(
             customer_duplicate_http_router(vec![CustomerDuplicateHttpTarget {
                 origin: origin.into(),
+                company_id: "company".into(),
                 ..target()
             }])
             .is_err()
@@ -183,6 +185,7 @@ async fn duplicate_router_forwards_reads_and_commands() {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend: Arc::new(DuplicateProbe { seen: seen.clone() }),
     }])
     .unwrap();

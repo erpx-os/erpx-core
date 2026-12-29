@@ -20462,6 +20462,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: Arc::new(
                             crate::customer_authority::CustomerAuthorityBackend::new(
                                 config.policy.clone(),
