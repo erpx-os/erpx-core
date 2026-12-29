@@ -445,6 +445,28 @@ pub fn kept_drawer_pick(
     picked.clone()
 }
 
+pub fn kept_work_drawer_pick(
+    picked: &Option<String>,
+    rows: &[Row],
+    ready: bool,
+    dirty: bool,
+    detail: Option<&WorkDetailView>,
+) -> Option<String> {
+    let confirms = detail.is_some_and(|view| picked.as_ref() == Some(&view.work.id));
+    let resumed = detail.is_some_and(|view| {
+        view.work.blocked_reason.trim().is_empty()
+            && maintenance_resumed_event(view).is_some()
+            && maintenance_retained_block_event(view).is_some()
+    });
+    kept_drawer_pick(picked, rows, ready, dirty, confirms).or_else(|| {
+        if confirms && resumed {
+            picked.clone()
+        } else {
+            None
+        }
+    })
+}
+
 pub fn ctx_scope(holding_slug: &str, port: usize, id: &str) -> String {
     format!("{holding_slug}\u{1f}{port:x}\u{1f}{id}")
 }
@@ -13582,17 +13604,16 @@ fn WorkListBody(port: Arc<dyn AssetsPort>, holding_slug: String) -> Element {
     let ready = matches!(view((*got).as_ref()), View::Ready(_));
     let got_record = record.read();
     let picked_now = picked.read().clone();
-    let detail_confirms = match (*got_record).as_ref() {
-        Some(Ok(Some(detail))) => picked_now.as_ref() == Some(&detail.work.id),
-        _ => false,
-    };
     let want = work_pick_after_detail(
-        &kept_drawer_pick(
+        &kept_work_drawer_pick(
             &picked_now,
             &rows,
             ready,
             drawer_dirty(&dirty_panels.read().clone()),
-            detail_confirms,
+            match (*got_record).as_ref() {
+                Some(Ok(Some(detail))) => Some(detail),
+                _ => None,
+            },
         ),
         (*got_record).as_ref(),
     );
@@ -16113,6 +16134,41 @@ mod asset_maintenance_tests {
             status: action.to_owned(),
             version,
         }
+    }
+
+    #[test]
+    fn kept_work_pick_retains_resumed_detail_hidden_by_blocked_filter() {
+        let mut block = event("block", "Waiting on seal", 2);
+        block.status = "blocked".to_owned();
+        let mut resume = event("resume", "Seal arrived", 3);
+        resume.status = "in_progress".to_owned();
+        let resumed = work_view("in_progress", vec![block, resume]);
+        let picked = Some("w1".to_owned());
+        let hidden: Vec<Row> = Vec::new();
+        assert_eq!(
+            kept_work_drawer_pick(&picked, &hidden, true, false, Some(&resumed)),
+            picked
+        );
+        let blocked = work_view("blocked", vec![event("block", "Waiting on seal", 3)]);
+        assert_eq!(
+            kept_work_drawer_pick(&picked, &hidden, true, false, Some(&blocked)),
+            None
+        );
+        let mut still_blocked_reason = resumed.clone();
+        still_blocked_reason.work.blocked_reason = "Waiting on seal".to_owned();
+        assert_eq!(
+            kept_work_drawer_pick(&picked, &hidden, true, false, Some(&still_blocked_reason)),
+            None
+        );
+        let other = Some("w9".to_owned());
+        assert_eq!(
+            kept_work_drawer_pick(&other, &hidden, true, false, Some(&resumed)),
+            None
+        );
+        assert_eq!(
+            kept_work_drawer_pick(&picked, &hidden, true, false, None),
+            None
+        );
     }
 
     #[test]
