@@ -48,11 +48,12 @@ use crate::port::{
     ContractMilestoneInput, ContractObligationInput, ContractParty, ContractPeriod,
     ContractPricing,
     DecidedBusinessContract, PreparedBusinessBill, PreparedBusinessContract,
-    CreatedSalesInvoice, IssuedSalesReceipt, SalesAccountRef, SalesChartRef,
+    CreatedSalesInvoice, CreatedSupplierBill, IssuedSalesReceipt, SalesAccountRef, SalesChartRef,
+    SupplierBillCreateInput,
     SalesDefaultsDecideInput, SalesDefaultsEdition, SalesDefaultsOutcome,
     SalesDefaultsPrepareInput, SalesDefaultsWorkspaceData, SalesInvoiceCreateInput,
     SalesDocumentRow, SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow,
-    SalesListFilters, SalesMoneyRow, SalesReceiptAllocation, SalesReceiptDetail,
+    SalesListFilters, SalesMoneyRow, SalesPartyRef, SalesReceiptAllocation, SalesReceiptDetail,
     SalesWorkspaceData,
     SalesReceiptExportData, StatementPackage, StatementSourceRecord, SupplierBatchPage,
     CreatedSupplierBatch, SupplierBatchCreateInput, SupplierBatchItemDraft,
@@ -124,6 +125,7 @@ use crate::port::{
     billing_correction_decision_key, business_bill_correction_key,
     business_bill_revision_key,
     sales_invoice_create_key, sales_receipt_issue_key, supplier_batch_create_key,
+    supplier_bill_create_key, validate_supplier_bill_create,
     validate_business_bill_correction,
     sales_defaults_decision_key, sales_defaults_prepare_key,
     validate_business_bill_revision, validate_sales_defaults_decide,
@@ -52254,7 +52256,7 @@ fn TodayBody(port: Arc<dyn FinancePort>, holding_slug: String, open_tab: Option<
                 }
             }
             if create_now {
-                SalesNewBodyView { port: AppPort(port.clone()), holding_slug: holding_slug.clone() }
+                SalesNewBodyView { port: AppPort(port.clone()), holding_slug: holding_slug.clone(), kind: "receivable".to_owned(), chart_id: None }
             }
             section { class: "fin-card", aria_label: "Next actions",
                 h2 { class: "fin-h2", "Next actions" }
@@ -56439,7 +56441,7 @@ fn HomeSectionView(port: AppPort, holding_slug: String) -> Element {
 #[component]
 fn InvoicesSectionView(port: AppPort, holding_slug: String, filter: TodayFilter, create: bool) -> Element {
     if create {
-        rsx! { SalesNewBodyView { port: port, holding_slug: holding_slug } }
+        rsx! { SalesNewBodyView { port: port, holding_slug: holding_slug, kind: "receivable".to_owned(), chart_id: None } }
     } else {
         InvoiceListFiltered(port.0, holding_slug, filter)
     }
@@ -72833,6 +72835,122 @@ pub fn build_sales_invoice_create(
     Ok(input)
 }
 
+pub fn payable_chart_preselect(charts: &[SalesChartRef], chart_id: Option<&str>) -> String {
+    if let Some(want) = chart_id.map(str::trim).filter(|value| !value.is_empty()) {
+        if let Some(chart) = charts.iter().find(|chart| chart.id == want) {
+            return chart.id.clone();
+        }
+    }
+    if let Some(chart) = charts.iter().find(|chart| chart.name == "Operations ledger") {
+        return chart.id.clone();
+    }
+    charts.first().map(|chart| chart.id.clone()).unwrap_or_default()
+}
+
+pub fn can_create_payable_invoice(access: &Access) -> bool {
+    access.can_write()
+}
+
+pub fn payable_new_denied_note(access: &Access) -> Option<String> {
+    if can_create_payable_invoice(access) {
+        None
+    } else {
+        Some("Your role cannot create supplier bills.".to_owned())
+    }
+}
+
+pub fn payable_debit_accounts<'a>(
+    accounts: &'a [SalesAccountRef],
+    chart_id: &str,
+    currency: &str,
+) -> Vec<&'a SalesAccountRef> {
+    accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id
+                && account.currency == currency
+                && account.status == "active"
+                && matches!(
+                    account.category.as_str(),
+                    "expense" | "asset" | "other_expense"
+                )
+                && account.control_kind.as_deref() == Some("none")
+        })
+        .collect()
+}
+
+pub fn payable_credit_accounts<'a>(
+    accounts: &'a [SalesAccountRef],
+    chart_id: &str,
+    currency: &str,
+) -> Vec<&'a SalesAccountRef> {
+    accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id
+                && account.currency == currency
+                && account.status == "active"
+                && account.category == "liability"
+                && account.control_kind.as_deref() == Some("payable")
+        })
+        .collect()
+}
+
+pub fn payable_tax_accounts<'a>(
+    accounts: &'a [SalesAccountRef],
+    chart_id: &str,
+    currency: &str,
+) -> Vec<&'a SalesAccountRef> {
+    accounts
+        .iter()
+        .filter(|account| {
+            account.chart_id == chart_id
+                && account.currency == currency
+                && account.status == "active"
+                && account.category == "asset"
+                && account.control_kind.as_deref() == Some("none")
+        })
+        .collect()
+}
+
+pub fn build_supplier_bill_create(
+    access: &Access,
+    party_id: &str,
+    invoice_number: &str,
+    invoice_date: &str,
+    due_date: &str,
+    currency: &str,
+    subtotal: &str,
+    tax: &str,
+    debit_account_id: &str,
+    credit_account_id: &str,
+    tax_account_id: &str,
+) -> Result<SupplierBillCreateInput, String> {
+    if !access.write {
+        return Err("read-only access cannot create a supplier bill".to_owned());
+    }
+    let tax_account = tax_account_id.trim();
+    let input = SupplierBillCreateInput {
+        party_id: party_id.trim().to_owned(),
+        invoice_number: invoice_number.trim().to_owned(),
+        invoice_date: invoice_date.trim().to_owned(),
+        due_date: due_date.trim().to_owned(),
+        currency: currency.trim().to_owned(),
+        subtotal: subtotal.trim().to_owned(),
+        tax: tax.trim().to_owned(),
+        debit_account_id: debit_account_id.trim().to_owned(),
+        credit_account_id: credit_account_id.trim().to_owned(),
+        tax_account_id: if tax_account.is_empty() {
+            None
+        } else {
+            Some(tax_account.to_owned())
+        },
+        lines: Vec::new(),
+    };
+    validate_supplier_bill_create(&input)?;
+    Ok(input)
+}
+
 pub fn confirm_sales_invoice_create(
     created: &CreatedSalesInvoice,
     list: &SalesInvoiceListData,
@@ -75388,22 +75506,33 @@ fn SalesBody(
 }
 
 #[allow(non_snake_case)]
-pub fn SalesNew(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
-    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
+pub fn SalesNew(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    kind: String,
+    chart_id: Option<String>,
+) -> Element {
+    let scope = format!(
+        "{}|{}|{}",
+        ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, ""),
+        kind,
+        chart_id.as_deref().unwrap_or_default()
+    );
     rsx! {
         div { key: "{scope}",
-            SalesNewBodyView { port: AppPort(port), holding_slug: holding_slug }
+            SalesNewBodyView { port: AppPort(port), holding_slug: holding_slug, kind: kind, chart_id: chart_id }
         }
     }
 }
 
 #[component]
-fn SalesNewBodyView(port: AppPort, holding_slug: String) -> Element {
-    SalesNewBody(port.0, holding_slug)
+fn SalesNewBodyView(port: AppPort, holding_slug: String, kind: String, chart_id: Option<String>) -> Element {
+    SalesNewBody(port.0, holding_slug, kind, chart_id)
 }
 
 #[allow(non_snake_case)]
-fn SalesNewBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
+fn SalesNewBody(port: Arc<dyn FinancePort>, holding_slug: String, kind: String, chart_id: Option<String>) -> Element {
+    let payable = kind == "payable";
     let first = port.clone();
     let defaults_res = use_resource(move || {
         let p = first.clone();
@@ -75424,11 +75553,17 @@ fn SalesNewBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         View::Wait => (None, None),
     };
     let waiting = (*got).is_none();
+    let title = if payable { "New supplier bill" } else { "New sales invoice" };
+    let intro = if payable {
+        "Record a supplier bill. Viewing this form creates nothing."
+    } else {
+        "Invoice completed services. Viewing this form creates nothing."
+    };
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
-            {head("New sales invoice", &holding_slug)}
-            p { class: "fin-muted", "Invoice completed services. Viewing this form creates nothing." }
+            {head(title, &holding_slug)}
+            p { class: "fin-muted", "{intro}" }
             if waiting {
                 p { class: "fin-muted", "Loading…" }
             }
@@ -75436,13 +75571,423 @@ fn SalesNewBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 {fail_block(err, retry)}
             }
             if let Some(ws) = &data {
-                if !ws.access.write {
-                    p { class: "fin-muted", "Your role cannot create sales invoices." }
+                if payable {
+                    if let Some(note) = payable_new_denied_note(&ws.access) {
+                        p { class: "fin-muted", "{note}" }
+                    }
+                    {PayableInvoiceCreateForm(port.clone(), ws.clone(), chart_id.clone(), done)}
+                } else {
+                    if !ws.access.write {
+                        p { class: "fin-muted", "Your role cannot create sales invoices." }
+                    }
+                    for issue in ws.issues.clone() {
+                        p { class: "fin-error", role: "alert", key: "{issue.currency}", "{issue.currency}: {issue.message}" }
+                    }
+                    {SalesInvoiceCreateForm(port.clone(), ws.clone(), done)}
                 }
-                for issue in ws.issues.clone() {
-                    p { class: "fin-error", role: "alert", key: "{issue.currency}", "{issue.currency}: {issue.message}" }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct PreparedSupplierBillForm {
+    input: SupplierBillCreateInput,
+    key: String,
+}
+
+fn held_supplier_bill_uncertain(
+    held: Option<&PreparedSupplierBillForm>,
+    failed: Option<&(String, FinanceError)>,
+) -> bool {
+    let Some((key, FinanceError::Unavailable(_))) = failed else {
+        return false;
+    };
+    held.is_some_and(|prepared| prepared.key.as_str() == key.as_str())
+}
+
+fn payable_currencies(
+    accounts: &[SalesAccountRef],
+    chart_id: &str,
+) -> Vec<String> {
+    let mut seen: Vec<String> = Vec::new();
+    for account in accounts {
+        if account.chart_id != chart_id {
+            continue;
+        }
+        let currency = account.currency.clone();
+        if seen.contains(&currency) {
+            continue;
+        }
+        if !payable_debit_accounts(accounts, chart_id, &currency).is_empty()
+            && !payable_credit_accounts(accounts, chart_id, &currency).is_empty()
+        {
+            seen.push(currency);
+        }
+    }
+    seen
+}
+
+fn PayableInvoiceCreateForm(
+    port: Arc<dyn FinancePort>,
+    defaults: SalesDefaultsWorkspaceData,
+    chart_preselect: Option<String>,
+    done: Callback<()>,
+) -> Element {
+    let first_chart = payable_chart_preselect(&defaults.charts, chart_preselect.as_deref());
+    let first_currency = {
+        let currencies = payable_currencies(&defaults.accounts, &first_chart);
+        let base = defaults
+            .charts
+            .iter()
+            .find(|chart| chart.id == first_chart)
+            .map(|chart| chart.base_currency.clone())
+            .unwrap_or_default();
+        if currencies.iter().any(|value| value == &base) {
+            base
+        } else {
+            currencies.first().cloned().unwrap_or_default()
+        }
+    };
+    let mut chart_in = use_signal(|| first_chart.clone());
+    let mut currency_in = use_signal(|| first_currency.clone());
+    let mut party_in = use_signal(String::new);
+    let mut number_in = use_signal(String::new);
+    let mut invoice_date_in = use_signal(String::new);
+    let mut due_date_in = use_signal(String::new);
+    let mut subtotal_in = use_signal(String::new);
+    let mut tax_in = use_signal(String::new);
+    let mut debit_in = use_signal(String::new);
+    let mut credit_in = use_signal(String::new);
+    let mut tax_account_in = use_signal(String::new);
+    let mut prepared = use_signal(|| None::<PreparedSupplierBillForm>);
+    let mut prep_error = use_signal(|| None::<String>);
+    let mut attempt = use_signal(|| None::<PreparedSupplierBillForm>);
+    let mut tick = use_signal(|| 0u64);
+    let mut failed = use_signal(|| None::<(String, FinanceError)>);
+    let mut latched_uncertain = use_signal(|| false);
+    let mut receipt = use_signal(|| None::<CreatedSupplierBill>);
+    let create_port = port.clone();
+    let create_res = use_resource(move || {
+        let p = create_port.clone();
+        async move {
+            let _run = tick.read();
+            match attempt.read().clone() {
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.create_supplier_bill(&a.input, &a.key).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    use_effect(move || {
+        let current = attempt.read().clone();
+        let Some(current) = current else {
+            return;
+        };
+        let outcome = (*create_res.read()).clone().flatten();
+        let Some((came_key, result)) = outcome else {
+            return;
+        };
+        if came_key != current.key {
+            return;
+        }
+        attempt.set(None);
+        match result {
+            Ok(written) => {
+                latched_uncertain.set(false);
+                receipt.set(Some(written));
+                prepared.set(None);
+                failed.set(None);
+                prep_error.set(None);
+                done.call(());
+            }
+            Err(error) => {
+                if matches!(error, FinanceError::Unavailable(_)) {
+                    latched_uncertain.set(true);
                 }
-                {SalesInvoiceCreateForm(port.clone(), ws.clone(), done)}
+                failed.set(Some((current.key, error)));
+            }
+        }
+    });
+    let access_prepare = defaults.access.clone();
+    let prepare_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let held = prepared.read().clone();
+        let failed_now = failed.read().clone();
+        if held_supplier_bill_uncertain(held.as_ref(), failed_now.as_ref())
+            || *latched_uncertain.read()
+        {
+            if let Some(held_item) = &held {
+                prep_error.set(Some(format!(
+                    "Result unknown: this bill may already have been created under reference {}. Retrying resends exactly this bill under the same reference, so it cannot create twice. Reload to check whether it landed before changing anything.",
+                    held_item.key
+                )));
+            }
+            return;
+        }
+        match build_supplier_bill_create(
+            &access_prepare,
+            &party_in.read().clone(),
+            &number_in.read().clone(),
+            &invoice_date_in.read().clone(),
+            &due_date_in.read().clone(),
+            &currency_in.read().clone(),
+            &subtotal_in.read().clone(),
+            &tax_in.read().clone(),
+            &debit_in.read().clone(),
+            &credit_in.read().clone(),
+            &tax_account_in.read().clone(),
+        ) {
+            Err(message) => {
+                prep_error.set(Some(message));
+                prepared.set(None);
+            }
+            Ok(input) => {
+                match erpx_client::new_intent_nonce()
+                    .and_then(|nonce| supplier_bill_create_key(&nonce))
+                {
+                    Some(key) => {
+                        prepared.set(Some(PreparedSupplierBillForm { input, key }));
+                        prep_error.set(None);
+                        failed.set(None);
+                    }
+                    None => {
+                        prep_error.set(Some(
+                            "A secure reference is unavailable — reload the page, then try again."
+                                .to_owned(),
+                        ));
+                        prepared.set(None);
+                    }
+                }
+            }
+        }
+    });
+    let submit_cb = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        let Some(current) = prepared.read().clone() else {
+            return;
+        };
+        attempt.set(Some(current));
+        let next_tick = tick.read().saturating_add(1);
+        tick.set(next_tick);
+        failed.set(None);
+    });
+    let refresh_cb = Callback::new(move |_: ()| {
+        failed.set(None);
+        latched_uncertain.set(false);
+        prepared.set(None);
+        prep_error.set(None);
+        done.call(());
+    });
+    let reset_prepared = Callback::new(move |_: ()| {
+        if attempt.read().is_some() {
+            return;
+        }
+        prepared.set(None);
+        prep_error.set(None);
+        failed.set(None);
+    });
+    let chart_now = chart_in.read().clone();
+    let currencies = payable_currencies(&defaults.accounts, &chart_now);
+    let currency_now = {
+        let picked = currency_in.read().clone();
+        if currencies.iter().any(|value| value == &picked) {
+            picked
+        } else {
+            currencies.first().cloned().unwrap_or_default()
+        }
+    };
+    let suppliers: Vec<SalesPartyRef> = defaults
+        .parties
+        .iter()
+        .filter(|party| party.kind == "supplier" && party.status == "active")
+        .cloned()
+        .collect();
+    let debit_options = payable_debit_accounts(&defaults.accounts, &chart_now, &currency_now);
+    let credit_options = payable_credit_accounts(&defaults.accounts, &chart_now, &currency_now);
+    let tax_options = payable_tax_accounts(&defaults.accounts, &chart_now, &currency_now);
+    let party_now = party_in.read().clone();
+    let number_now = number_in.read().clone();
+    let invoice_date_now = invoice_date_in.read().clone();
+    let due_date_now = due_date_in.read().clone();
+    let subtotal_now = subtotal_in.read().clone();
+    let tax_now = tax_in.read().clone();
+    let debit_now = debit_in.read().clone();
+    let credit_now = credit_in.read().clone();
+    let tax_account_now = tax_account_in.read().clone();
+    let prepared_now = prepared.read().clone();
+    let prep_error_now = prep_error.read().clone();
+    let failed_now = failed.read().clone();
+    let receipt_now = receipt.read().clone();
+    let busy = attempt.read().is_some();
+    let uncertain = *latched_uncertain.read()
+        || held_supplier_bill_uncertain(prepared_now.as_ref(), failed_now.as_ref());
+    let locked = receipt_now.is_some() || uncertain;
+    let prepared_line = prepared_now
+        .as_ref()
+        .map(|item| {
+            format!(
+                "Prepared under reference {} for bill {}. Submitting creates exactly this bill.",
+                item.key, item.input.invoice_number
+            )
+        })
+        .unwrap_or_default();
+    let can_create = can_create_payable_invoice(&defaults.access)
+        && !suppliers.is_empty()
+        && !debit_options.is_empty()
+        && !credit_options.is_empty()
+        && !currencies.is_empty();
+    let chart_change = defaults.clone();
+    rsx! {
+        section { class: "fin-card", aria_label: "Supplier bill",
+            h3 { class: "fin-h2", "Supplier bill" }
+            p { class: "fin-muted", "Record what the supplier billed. The bill starts as a draft; posting stays a separate reviewed step." }
+            if !defaults.access.write {
+                p { class: "fin-muted", "Your role cannot create supplier bills." }
+            } else if let Some(created) = &receipt_now {
+                p { class: "fin-muted", role: "status", "Created supplier bill {created.number}: total {created.total} {currency_now}, status {created.status}." }
+                button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh" }
+            } else {
+                label { class: "fin-label", r#for: "fin-payable-chart", "Ledger" }
+                select { id: "fin-payable-chart", class: "fin-select", value: "{chart_now}", disabled: busy || locked,
+                    onchange: move |event| {
+                        let value = event.value();
+                        let next_currencies = payable_currencies(&chart_change.accounts, &value);
+                        let base = chart_change
+                            .charts
+                            .iter()
+                            .find(|chart| chart.id == value)
+                            .map(|chart| chart.base_currency.clone())
+                            .unwrap_or_default();
+                        let next_currency = if next_currencies.iter().any(|item| item == &base) {
+                            base
+                        } else {
+                            next_currencies.first().cloned().unwrap_or_default()
+                        };
+                        chart_in.set(value);
+                        currency_in.set(next_currency);
+                        debit_in.set(String::new());
+                        credit_in.set(String::new());
+                        tax_account_in.set(String::new());
+                        prepared.set(None);
+                        prep_error.set(None);
+                        failed.set(None);
+                    },
+                    for chart in defaults.charts.iter() {
+                        option { key: "{chart.id}", value: "{chart.id}", "{chart.name} · {chart.base_currency}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-currency", "Currency" }
+                select { id: "fin-payable-currency", class: "fin-select", value: "{currency_now}", disabled: busy || locked,
+                    onchange: move |event| {
+                        currency_in.set(event.value());
+                        debit_in.set(String::new());
+                        credit_in.set(String::new());
+                        tax_account_in.set(String::new());
+                        prepared.set(None);
+                        prep_error.set(None);
+                        failed.set(None);
+                    },
+                    for currency in currencies.clone() {
+                        option { key: "{currency}", value: "{currency}", "{currency}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-party", "Supplier" }
+                select { id: "fin-payable-party", class: "fin-select", value: "{party_now}", disabled: busy || locked,
+                    onchange: move |event| { party_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); },
+                    option { value: "", "Select supplier" }
+                    for party in suppliers.iter() {
+                        option { key: "{party.id}", value: "{party.id}", "{party.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-number", "Bill number" }
+                input { id: "fin-payable-number", class: "fin-input", value: "{number_now}", disabled: busy || locked,
+                    oninput: move |event| { number_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); } }
+                div { class: "fin-form-row",
+                    div {
+                        label { class: "fin-label", r#for: "fin-payable-invoice-date", "Bill date" }
+                        input { id: "fin-payable-invoice-date", class: "fin-input", value: "{invoice_date_now}", disabled: busy || locked,
+                            oninput: move |event| { invoice_date_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); } }
+                    }
+                    div {
+                        label { class: "fin-label", r#for: "fin-payable-due-date", "Due date" }
+                        input { id: "fin-payable-due-date", class: "fin-input", value: "{due_date_now}", disabled: busy || locked,
+                            oninput: move |event| { due_date_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); } }
+                    }
+                }
+                div { class: "fin-form-row",
+                    div {
+                        label { class: "fin-label", r#for: "fin-payable-subtotal", "Subtotal ({currency_now})" }
+                        input { id: "fin-payable-subtotal", class: "fin-input", value: "{subtotal_now}", placeholder: "100.00", disabled: busy || locked,
+                            oninput: move |event| { subtotal_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); } }
+                    }
+                    div {
+                        label { class: "fin-label", r#for: "fin-payable-tax", "Tax ({currency_now})" }
+                        input { id: "fin-payable-tax", class: "fin-input", value: "{tax_now}", placeholder: "0.00", disabled: busy || locked,
+                            oninput: move |event| { tax_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); } }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-debit", "Debit account" }
+                select { id: "fin-payable-debit", class: "fin-select", value: "{debit_now}", disabled: busy || locked,
+                    onchange: move |event| { debit_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); },
+                    option { value: "", "Select account" }
+                    for account in debit_options.iter() {
+                        option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-credit", "Credit account" }
+                select { id: "fin-payable-credit", class: "fin-select", value: "{credit_now}", disabled: busy || locked,
+                    onchange: move |event| { credit_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); },
+                    option { value: "", "Select account" }
+                    for account in credit_options.iter() {
+                        option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                    }
+                }
+                label { class: "fin-label", r#for: "fin-payable-tax-account", "Tax account (optional)" }
+                select { id: "fin-payable-tax-account", class: "fin-select", value: "{tax_account_now}", disabled: busy || locked,
+                    onchange: move |event| { tax_account_in.set(event.value()); prepared.set(None); prep_error.set(None); failed.set(None); },
+                    option { value: "", "No tax account" }
+                    for account in tax_options.iter() {
+                        option { key: "{account.id}", value: "{account.id}", "{account.code} · {account.name}" }
+                    }
+                }
+                if suppliers.is_empty() {
+                    p { class: "fin-error", role: "alert", "Configure a supplier first." }
+                }
+                if debit_options.is_empty() {
+                    p { class: "fin-error", role: "alert", "Configure an active expense or asset account on this ledger and currency." }
+                }
+                if credit_options.is_empty() {
+                    p { class: "fin-error", role: "alert", "Configure an active trade payables account on this ledger and currency." }
+                }
+                if let Some(message) = &prep_error_now {
+                    p { class: "fin-error", role: "alert", "{message}" }
+                }
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy || locked || !can_create, onclick: move |_| prepare_cb.call(()), "Prepare bill" }
+                }
+                if let Some(current) = &prepared_now {
+                    p { class: "fin-muted", "{prepared_line}" }
+                    div { class: "fin-void-actions",
+                        button { class: "fin-btn", disabled: busy, onclick: move |_| submit_cb.call(()), "Confirm and create bill" }
+                        button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| reset_prepared.call(()), "Change" }
+                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| refresh_cb.call(()), "Refresh" }
+                    }
+                    if let Some((failed_key, error)) = &failed_now {
+                        if failed_key == &current.key {
+                            p { class: "fin-error", role: "alert", "{error_line(error)}" }
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", disabled: busy, onclick: move |_| submit_cb.call(()), "Try again" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -76394,6 +76939,106 @@ mod sales_billing_tests {
         );
         data.permission_required = None;
         assert_eq!(sales_workspace_permission_note(&data), None);
+    }
+
+    #[test]
+    fn payable_preselect_and_gate_match_ts_defaults() {
+        let charts = vec![
+            SalesChartRef {
+                id: "chart-9".to_owned(),
+                name: "Other ledger".to_owned(),
+                base_currency: "USD".to_owned(),
+                status: "active".to_owned(),
+            },
+            SalesChartRef {
+                id: "chart-1".to_owned(),
+                name: "Operations ledger".to_owned(),
+                base_currency: "THB".to_owned(),
+                status: "active".to_owned(),
+            },
+        ];
+        assert_eq!(payable_chart_preselect(&charts, Some("chart-9")), "chart-9");
+        assert_eq!(payable_chart_preselect(&charts, Some("missing")), "chart-1");
+        assert_eq!(payable_chart_preselect(&charts, None), "chart-1");
+        assert_eq!(payable_chart_preselect(&[], Some("chart-1")), "");
+        assert_eq!(
+            payable_new_denied_note(&access(false, false)).as_deref(),
+            Some("Your role cannot create supplier bills.")
+        );
+        assert_eq!(payable_new_denied_note(&access(true, false)), None);
+        let accounts = vec![
+            SalesAccountRef {
+                id: "acct-exp".to_owned(),
+                chart_id: "chart-1".to_owned(),
+                code: "5100".to_owned(),
+                name: "Rent".to_owned(),
+                category: "expense".to_owned(),
+                currency: "THB".to_owned(),
+                status: "active".to_owned(),
+                control_kind: Some("none".to_owned()),
+            },
+            SalesAccountRef {
+                id: "acct-pay".to_owned(),
+                chart_id: "chart-1".to_owned(),
+                code: "2100".to_owned(),
+                name: "Trade payables".to_owned(),
+                category: "liability".to_owned(),
+                currency: "THB".to_owned(),
+                status: "active".to_owned(),
+                control_kind: Some("payable".to_owned()),
+            },
+            SalesAccountRef {
+                id: "acct-rev".to_owned(),
+                chart_id: "chart-1".to_owned(),
+                code: "4100".to_owned(),
+                name: "Revenue".to_owned(),
+                category: "revenue".to_owned(),
+                currency: "THB".to_owned(),
+                status: "active".to_owned(),
+                control_kind: Some("none".to_owned()),
+            },
+        ];
+        let debit_ids: Vec<&str> = payable_debit_accounts(&accounts, "chart-1", "THB")
+            .iter()
+            .map(|account| account.id.as_str())
+            .collect();
+        assert_eq!(debit_ids, ["acct-exp"]);
+        let credit_ids: Vec<&str> = payable_credit_accounts(&accounts, "chart-1", "THB")
+            .iter()
+            .map(|account| account.id.as_str())
+            .collect();
+        assert_eq!(credit_ids, ["acct-pay"]);
+        assert!(payable_tax_accounts(&accounts, "chart-1", "THB").is_empty());
+        assert!(build_supplier_bill_create(
+            &access(false, false),
+            "supplier-1",
+            "BILL-1",
+            "2026-09-16",
+            "2026-09-30",
+            "THB",
+            "100.00",
+            "0.00",
+            "acct-exp",
+            "acct-pay",
+            "",
+        )
+        .is_err());
+        let built = build_supplier_bill_create(
+            &access(true, false),
+            "supplier-1",
+            "BILL-1",
+            "2026-09-16",
+            "2026-09-30",
+            "THB",
+            "100.00",
+            "",
+            "acct-exp",
+            "acct-pay",
+            "",
+        )
+        .expect("built");
+        assert_eq!(built.tax_account_id, None);
+        assert!(built.lines.is_empty());
     }
 
     fn access(write: bool, approve: bool) -> Access {

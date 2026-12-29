@@ -187,7 +187,7 @@ fn setup_root(props: RootProps) -> Element {
 }
 
 fn sales_new_root(props: RootProps) -> Element {
-    SalesNew(props.port.0, props.holding_slug)
+    SalesNew(props.port.0, props.holding_slug, "receivable".to_owned(), None)
 }
 
 fn sales_root(props: RootProps) -> Element {

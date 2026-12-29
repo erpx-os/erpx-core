@@ -617,6 +617,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             .or_else(|| entry_for_document_lists(path, slug))
             .or_else(|| entry_for_collections_list(path, slug))
             .or_else(|| entry_for_group_edition(path, slug))
+            .or_else(|| entry_for_sales_new(path, slug, query))
             .or_else(|| entry_for_sales(path, slug, query))
             .or_else(|| entry_for_group_lists(path, slug))
             .or_else(|| entry_for_group_edition_source(path, slug))
@@ -671,7 +672,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         }
         if parts[3] == "invoices" {
             match invoices_new_query(query) {
-                InvoicesNew::Yes => return Entry::Section(Screen::NewInvoice),
+                InvoicesNew::Yes(_) => return Entry::Section(Screen::NewInvoice),
                 InvoicesNew::Bad => return Entry::Unavailable,
                 InvoicesNew::No => {}
             }
@@ -789,7 +790,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         }
         if parts.len() == 5 {
             return match invoices_new_query(query) {
-                InvoicesNew::Yes => Entry::Section(Screen::NewInvoice),
+                InvoicesNew::Yes(_) => Entry::Section(Screen::NewInvoice),
                 InvoicesNew::Bad => Entry::Unavailable,
                 InvoicesNew::No => Entry::Section(Screen::Invoices),
             };
@@ -860,6 +861,12 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return match (parts[4], parts.len(), parts.get(5).copied()) {
             ("expenses", 6, Some("new")) if parts[2] == slug && !slug.is_empty() => {
                 Entry::Section(Screen::NewExpense)
+            }
+            ("sales", 6, Some("new")) if !slug.is_empty() => {
+                match sales_new_query(query) {
+                    Some(_) => Entry::Section(Screen::NewInvoice),
+                    None => Entry::Unavailable,
+                }
             }
             ("sales", 6, Some("settings")) if !slug.is_empty() => {
                 Entry::Section(Screen::SalesSettings)
@@ -2650,10 +2657,16 @@ fn entry_for_fixed_asset_record(path: &str, slug: &str) -> Option<Entry> {
     Some(Entry::Link(Link::FixedAsset(id.to_owned())))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct NewInvoicePreseed {
+    kind: String,
+    chart_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum InvoicesNew {
     No,
-    Yes,
+    Yes(NewInvoicePreseed),
     Bad,
 }
 
@@ -2722,6 +2735,7 @@ fn bank_query(query: &str) -> BankQuery {
 fn invoices_new_query(query: &str) -> InvoicesNew {
     let mut new_value: Option<&str> = None;
     let mut kind_value: Option<&str> = None;
+    let mut chart_id_value: Option<&str> = None;
     let mut bad = false;
     for part in query.split('&') {
         if part.is_empty() {
@@ -2747,18 +2761,95 @@ fn invoices_new_query(query: &str) -> InvoicesNew {
                 }
                 kind_value = Some(value);
             }
-            "q" | "status" | "queue" | "chartId" | "asOf" | "cursor" => {}
+            "chartId" => {
+                if chart_id_value.is_some() {
+                    bad = true;
+                }
+                chart_id_value = Some(value);
+            }
+            "q" | "status" | "queue" | "asOf" | "cursor" => {}
             _ => {
                 bad = true;
             }
         }
     }
+    if let Some(chart_id) = chart_id_value {
+        if !id_ok(chart_id) {
+            bad = true;
+        }
+    }
     match new_value {
         None => InvoicesNew::No,
-        Some("1") if !bad && kind_value.is_none_or(|kind| kind == "receivable") => {
-            InvoicesNew::Yes
+        Some("1")
+            if !bad
+                && kind_value.is_none_or(|kind| matches!(kind, "receivable" | "payable")) =>
+        {
+            InvoicesNew::Yes(NewInvoicePreseed {
+                kind: kind_value.unwrap_or("receivable").to_owned(),
+                chart_id: chart_id_value.map(str::to_owned),
+            })
         }
         Some(_) => InvoicesNew::Bad,
+    }
+}
+
+fn sales_new_query(query: &str) -> Option<NewInvoicePreseed> {
+    let mut kind_value: Option<&str> = None;
+    let mut chart_id_value: Option<&str> = None;
+    for part in query.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (key, value) = part.split_once('=')?;
+        if value.is_empty() || value.len() > 200 {
+            return None;
+        }
+        match key {
+            "kind" => {
+                if kind_value.is_some() {
+                    return None;
+                }
+                kind_value = Some(value);
+            }
+            "chartId" => {
+                if chart_id_value.is_some() || !id_ok(value) {
+                    return None;
+                }
+                chart_id_value = Some(value);
+            }
+            _ => return None,
+        }
+    }
+    let kind = match kind_value {
+        None | Some("invoice" | "receivable") => "receivable",
+        Some("payable") => "payable",
+        Some(_) => return None,
+    };
+    Some(NewInvoicePreseed {
+        kind: kind.to_owned(),
+        chart_id: chart_id_value.map(str::to_owned),
+    })
+}
+
+fn new_invoice_preseed_from_raw(raw: &str) -> Option<NewInvoicePreseed> {
+    let hash_at = raw.find('#');
+    let query = match raw.find('?') {
+        Some(at) if hash_at.map_or(true, |hash| at < hash) => {
+            raw[at + 1..].split('#').next().unwrap_or_default()
+        }
+        _ => "",
+    };
+    if raw
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .ends_with("/documents/sales/new")
+    {
+        return sales_new_query(query);
+    }
+    match invoices_new_query(query) {
+        InvoicesNew::Yes(preseed) => Some(preseed),
+        InvoicesNew::No | InvoicesNew::Bad => None,
     }
 }
 
@@ -2783,10 +2874,36 @@ fn entry_for_invoices_new(path: &str, slug: &str, query: &str) -> Option<Entry> 
         return None;
     }
     match invoices_new_query(query) {
-        InvoicesNew::Yes => Some(Entry::Section(Screen::NewInvoice)),
+        InvoicesNew::Yes(_) => Some(Entry::Section(Screen::NewInvoice)),
         InvoicesNew::Bad => Some(Entry::Unavailable),
         InvoicesNew::No => None,
     }
+}
+
+fn entry_for_sales_new(path: &str, slug: &str, query: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    let candidate = parts
+        .windows(3)
+        .any(|w| w[0] == "documents" && w[1] == "sales" && w[2] == "new");
+    if !candidate {
+        return None;
+    }
+    let Some(finance_at) = holdings_finance_at(&parts, false) else {
+        return Some(Entry::Unavailable);
+    };
+    if parts.get(2) != Some(&slug)
+        || !seg_ok(slug)
+        || parts.len() != finance_at + 4
+        || parts.get(finance_at + 1) != Some(&"documents")
+        || parts.get(finance_at + 2) != Some(&"sales")
+        || parts.get(finance_at + 3) != Some(&"new")
+    {
+        return Some(Entry::Unavailable);
+    }
+    Some(match sales_new_query(query) {
+        Some(_) => Entry::Section(Screen::NewInvoice),
+        None => Entry::Unavailable,
+    })
 }
 
 fn entry_for_documents_invoice(path: &str, slug: &str) -> Option<Entry> {
@@ -3576,8 +3693,8 @@ fn NewExpenseView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn NewInvoiceView(port: Port, slug: String) -> Element {
-    SalesNew(port.0, slug)
+fn NewInvoiceView(port: Port, slug: String, kind: String, chart_id: Option<String>) -> Element {
+    SalesNew(port.0, slug, kind, chart_id)
 }
 
 #[component]
@@ -4580,6 +4697,7 @@ pub fn FinanceStandalone() -> Element {
     let entry = entry_for(&stand.slug, raw_route(&stand.slug));
     let slug = stand.slug.clone();
     let expense_ret = raw_route(&stand.slug).and_then(|raw| expense_ret_href(&raw, &slug));
+    let new_invoice_preseed = raw_route(&stand.slug).and_then(|raw| new_invoice_preseed_from_raw(&raw));
     let linked_screen = match &entry {
         Entry::Section(screen) => *screen,
         Entry::Link(Link::Invoice(..)) => Screen::Invoice,
@@ -5819,7 +5937,7 @@ pub fn FinanceStandalone() -> Element {
         },
         Screen::NewInvoice => rsx! {
             div { key: "{Screen::NewInvoice.key()}-{stamp}",
-                NewInvoiceView { port: view.clone(), slug: slug.clone() }
+                NewInvoiceView { port: view.clone(), slug: slug.clone(), kind: new_invoice_preseed.as_ref().map_or_else(|| "receivable".to_owned(), |preseed| preseed.kind.clone()), chart_id: new_invoice_preseed.as_ref().and_then(|preseed| preseed.chart_id.clone()) }
             }
         },
         Screen::Journal => rsx! {
@@ -6341,7 +6459,8 @@ pub fn FinanceStandalone() -> Element {
 mod screen_tests {
     use super::{
         AppView, Entry, FinancePort, Gate, Link, Port, RET_DEFAULT, SCREEN_TAB_IDS, Screen,
-        accrual_section, clean_aging_bucket_id, clean_id, detail_key, detail_stamp, entry_for, expense_ret_href, follow,
+        NewInvoicePreseed, accrual_section, clean_aging_bucket_id, clean_id, detail_key, detail_stamp,
+        entry_for, expense_ret_href, follow, new_invoice_preseed_from_raw,
         gate, id_ok, launch_key, pct_decode, port_scope, ret_filters, role_choice_key, rove,
     };
     use crate::role_choice::RoleEntry;
@@ -9004,12 +9123,15 @@ mod screen_tests {
             "/holdings/acme/finance/documents/sales/invoices/extra",
             "/holdings/acme/finance/documents/sales/quote/extra",
             "/holdings/acme/finance/documents/sales/orders",
-            "/holdings/acme/finance/documents/sales/new",
+            "/holdings/acme/finance/documents/sales/new?kind=quote",
+            "/holdings/acme/finance/documents/sales/new/extra",
+            "/holdings/other/finance/documents/sales/new",
             "/finance/other/documents/sales/invoices",
             "/finance/acme/documents/sales/invoices/extra",
             "/finance/acme/documents/sales/quote/extra",
             "/finance/acme/documents/sales/orders",
-            "/finance/acme/documents/sales/new",
+            "/finance/acme/documents/sales/new?kind=quote",
+            "/finance/acme/documents/sales/new/extra",
             "/holdings/acme/finance/documents/sales/settings/extra",
             "/holdings/acme/finance/sales/bogus",
             "/holdings/acme/finance/sales/",
@@ -10213,6 +10335,22 @@ mod screen_tests {
             "/finance/acme/documents/invoices?new=1",
             "/finance/acme/invoices?new=1",
             "/finance/acme/invoices?kind=receivable&new=1",
+            "/holdings/acme/finance/documents/invoices?new=1&kind=payable",
+            "/finance/acme/documents/invoices?new=1&kind=payable",
+            "/finance/acme/invoices?new=1&kind=payable",
+            "/finance/acme/invoices?new=1&kind=payable&chartId=chart-1",
+            "/finance/acme/invoices?new=1&chartId=chart-1",
+            "/holdings/acme/finance/documents/invoices?new=1&kind=receivable&chartId=chart-1",
+            "/holdings/acme/finance/documents/sales/new",
+            "/holdings/acme/finance/documents/sales/new?kind=invoice",
+            "/holdings/acme/finance/documents/sales/new?kind=receivable",
+            "/holdings/acme/finance/documents/sales/new?kind=payable&chartId=chart-1",
+            "/holdings/acme/branches/bangkok/finance/documents/sales/new?kind=invoice",
+            "/holdings/acme/departments/sales/finance/documents/sales/new?kind=invoice",
+            "/holdings/acme/branches/bangkok/departments/sales/finance/documents/sales/new",
+            "/finance/acme/documents/sales/new",
+            "/finance/acme/documents/sales/new?kind=invoice",
+            "/finance/acme/documents/sales/new?chartId=chart-2",
         ] {
             assert_eq!(entry_for("acme", Some(raw.to_owned())), create, "{raw}");
         }
@@ -10226,12 +10364,25 @@ mod screen_tests {
         }
         for raw in [
             "/holdings/acme/finance/documents/invoices?new=2",
-            "/holdings/acme/finance/documents/invoices?new=1&kind=payable",
             "/holdings/acme/finance/documents/invoices?new=1&new=1",
             "/holdings/acme/finance/documents/invoices?new=1&bogus=x",
-            "/finance/acme/documents/invoices?new=1&kind=payable",
             "/finance/acme/invoices?new=2",
-            "/finance/acme/invoices?new=1&kind=payable",
+            "/finance/acme/invoices?new=1&kind=other",
+            "/finance/acme/invoices?new=1&kind=payable&kind=payable",
+            "/finance/acme/invoices?new=1&kind=payable&chartId=chart-1&chartId=chart-2",
+            "/finance/acme/invoices?new=1&kind=payable&chartId=",
+            "/finance/acme/invoices?new=1&kind=payable&chartId=bad id",
+            "/holdings/acme/finance/documents/sales/new?kind=quote",
+            "/holdings/acme/finance/documents/sales/new?kind=other",
+            "/holdings/acme/finance/documents/sales/new?kind=invoice&kind=invoice",
+            "/holdings/acme/finance/documents/sales/new?chartId=chart-1&chartId=chart-2",
+            "/holdings/acme/finance/documents/sales/new?chartId=",
+            "/holdings/acme/finance/documents/sales/new?chartId=bad id",
+            "/holdings/acme/finance/documents/sales/new?bogus=x",
+            "/holdings/acme/finance/documents/sales/new?new=1",
+            "/holdings/acme/finance/documents/sales/new?tab=receipts",
+            "/finance/acme/documents/sales/new?kind=quote",
+            "/finance/acme/documents/sales/new?chartId=bad id",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -10239,6 +10390,59 @@ mod screen_tests {
                 "{raw}"
             );
         }
+        assert_eq!(
+            new_invoice_preseed_from_raw("/finance/acme/invoices?new=1&kind=payable&chartId=chart-1"),
+            Some(NewInvoicePreseed {
+                kind: "payable".to_owned(),
+                chart_id: Some("chart-1".to_owned()),
+            })
+        );
+        assert_eq!(
+            new_invoice_preseed_from_raw("/finance/acme/invoices?new=1"),
+            Some(NewInvoicePreseed {
+                kind: "receivable".to_owned(),
+                chart_id: None,
+            })
+        );
+        assert_eq!(
+            new_invoice_preseed_from_raw("/finance/acme/invoices?new=1&chartId=chart-2#top"),
+            Some(NewInvoicePreseed {
+                kind: "receivable".to_owned(),
+                chart_id: Some("chart-2".to_owned()),
+            })
+        );
+        assert_eq!(new_invoice_preseed_from_raw("/finance/acme/invoices"), None);
+        assert_eq!(
+            new_invoice_preseed_from_raw("/finance/acme/invoices?new=1&kind=other"),
+            None
+        );
+        assert_eq!(
+            new_invoice_preseed_from_raw("/holdings/acme/finance/documents/sales/new?kind=invoice"),
+            Some(NewInvoicePreseed {
+                kind: "receivable".to_owned(),
+                chart_id: None,
+            })
+        );
+        assert_eq!(
+            new_invoice_preseed_from_raw(
+                "/finance/acme/documents/sales/new?kind=payable&chartId=chart-1"
+            ),
+            Some(NewInvoicePreseed {
+                kind: "payable".to_owned(),
+                chart_id: Some("chart-1".to_owned()),
+            })
+        );
+        assert_eq!(
+            new_invoice_preseed_from_raw("/finance/acme/documents/sales/new"),
+            Some(NewInvoicePreseed {
+                kind: "receivable".to_owned(),
+                chart_id: None,
+            })
+        );
+        assert_eq!(
+            new_invoice_preseed_from_raw("/finance/acme/documents/sales/new?kind=quote"),
+            None
+        );
     }
 
     #[test]

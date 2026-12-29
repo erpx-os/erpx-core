@@ -6044,6 +6044,41 @@ pub struct CreatedSalesInvoice {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBillLineInput {
+    pub description: String,
+    pub quantity: String,
+    pub unit_price: String,
+    pub tax_bps: i64,
+    pub account_id: String,
+    pub tax_account_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SupplierBillCreateInput {
+    pub party_id: String,
+    pub invoice_number: String,
+    pub invoice_date: String,
+    pub due_date: String,
+    pub currency: String,
+    pub subtotal: String,
+    pub tax: String,
+    pub debit_account_id: String,
+    pub credit_account_id: String,
+    pub tax_account_id: Option<String>,
+    pub lines: Vec<SupplierBillLineInput>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreatedSupplierBill {
+    pub id: String,
+    pub number: String,
+    pub total: String,
+    pub outstanding: String,
+    pub status: String,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SalesChartRef {
     pub id: String,
     pub name: String,
@@ -7909,6 +7944,18 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "sales invoice create is not available on this connection".into(),
+            ))
+        })
+    }
+    fn create_supplier_bill<'a>(
+        &'a self,
+        input: &'a SupplierBillCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedSupplierBill> {
+        let _ = (input, key);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "supplier bill create is not available on this connection".into(),
             ))
         })
     }
@@ -12260,6 +12307,16 @@ impl<T: Transport> HttpFinancePort<T> {
         let body = sales_invoice_create_body(input).map_err(FinanceError::Invalid)?;
         let reply = self.tax_post("/sales/invoices", &body, key)?;
         created_sales_invoice_of(&data_of(&reply.body)?)
+    }
+
+    fn create_supplier_bill_record(
+        &self,
+        input: &SupplierBillCreateInput,
+        key: &str,
+    ) -> Result<CreatedSupplierBill, FinanceError> {
+        let body = supplier_bill_create_body(input).map_err(FinanceError::Invalid)?;
+        let reply = self.tax_post("/payables", &body, key)?;
+        created_supplier_bill_of(&data_of(&reply.body)?)
     }
 
     fn sales_defaults_workspace_data(&self) -> Result<SalesDefaultsWorkspaceData, FinanceError> {
@@ -23127,6 +23184,26 @@ fn created_sales_invoice_of(data: &Value) -> Result<CreatedSalesInvoice, Finance
     Ok(created)
 }
 
+fn created_supplier_bill_of(data: &Value) -> Result<CreatedSupplierBill, FinanceError> {
+    let malformed = || FinanceError::Unavailable("malformed created supplier bill".into());
+    let created = CreatedSupplierBill {
+        id: req_text(data, "id").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        number: req_text(data, "number").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        total: req_text(data, "total")
+            .filter(|value| instrument_money_minor(value).is_some())
+            .ok_or_else(malformed)?,
+        outstanding: req_text(data, "outstanding")
+            .filter(|value| instrument_money_minor(value).is_some())
+            .ok_or_else(malformed)?,
+        status: req_text(data, "status").filter(|value| !value.is_empty()).ok_or_else(malformed)?,
+        version: req_minor(data, "version").filter(|value| *value >= 1).ok_or_else(malformed)?,
+    };
+    if created.status != "draft" {
+        return Err(malformed());
+    }
+    Ok(created)
+}
+
 fn sales_chart_of(row: &Value) -> Option<SalesChartRef> {
     Some(SalesChartRef {
         id: req_text(row, "id").filter(|value| !value.is_empty())?,
@@ -23509,6 +23586,134 @@ pub fn sales_defaults_decide_body(input: &SalesDefaultsDecideInput) -> Result<St
 
 pub fn sales_invoice_create_key(nonce: &str) -> Option<String> {
     fixed_nonce_key("finance-sales-invoice-create", nonce)
+}
+
+pub fn validate_supplier_bill_create(input: &SupplierBillCreateInput) -> Result<(), String> {
+    if input.party_id.trim().is_empty() || input.party_id.trim().chars().count() > 200 {
+        return Err("Choose the supplier.".into());
+    }
+    let number_len = input.invoice_number.trim().chars().count();
+    if number_len == 0 || number_len > 100 {
+        return Err("Give the bill number (at most 100 characters).".into());
+    }
+    if !valid_date(input.invoice_date.trim()) || !valid_date(input.due_date.trim()) {
+        return Err("Choose valid bill and due dates.".into());
+    }
+    if input.due_date.trim() < input.invoice_date.trim() {
+        return Err("Due date must not be before bill date.".into());
+    }
+    if !currency_upper_ok(input.currency.trim()) {
+        return Err("Currency must be a three-letter code.".into());
+    }
+    if instrument_money_minor(input.subtotal.trim())
+        .filter(|value| *value > 0)
+        .is_none()
+    {
+        return Err("Subtotal must be an amount above zero, such as 100.01.".into());
+    }
+    let tax_text = input.tax.trim();
+    if !tax_text.is_empty()
+        && instrument_money_minor(tax_text)
+            .filter(|value| *value >= 0)
+            .is_none()
+    {
+        return Err("Tax must be zero or an amount such as 7.00.".into());
+    }
+    let debit = input.debit_account_id.trim();
+    let credit = input.credit_account_id.trim();
+    if debit.is_empty() || credit.is_empty() || debit == credit {
+        return Err("Choose different debit and credit accounts.".into());
+    }
+    if let Some(tax_account) = &input.tax_account_id {
+        let tax_account = tax_account.trim();
+        if !tax_account.is_empty() && (tax_account == debit || tax_account == credit) {
+            return Err("The tax account must differ from debit and credit.".into());
+        }
+    }
+    if input.lines.len() > 100 {
+        return Err("Give at most 100 bill lines.".into());
+    }
+    for line in &input.lines {
+        let description = line.description.trim().chars().count();
+        if description == 0 || description > 500 {
+            return Err("Each bill line needs a description of at most 500 characters.".into());
+        }
+        if !quantity_ok(&line.quantity) {
+            return Err("Each quantity must be a positive amount such as 1.5.".into());
+        }
+        if instrument_money_minor(line.unit_price.trim())
+            .filter(|value| *value > 0)
+            .is_none()
+        {
+            return Err("Each unit price must be an amount such as 100.01.".into());
+        }
+        if !(0..=10_000).contains(&line.tax_bps) {
+            return Err("VAT rate must be between 0 and 10,000 basis points.".into());
+        }
+        let account = line.account_id.trim();
+        if account.is_empty() || account.chars().count() > 128 {
+            return Err("Each bill line needs an account.".into());
+        }
+        if let Some(tax_account) = &line.tax_account_id {
+            let tax_account = tax_account.trim();
+            if !tax_account.is_empty()
+                && (tax_account.chars().count() > 128 || tax_account == account)
+            {
+                return Err("Each line tax account must differ from its account.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn supplier_bill_create_body(input: &SupplierBillCreateInput) -> Result<String, String> {
+    validate_supplier_bill_create(input)?;
+    let mut body = serde_json::json!({
+        "kind": "payable",
+        "partyId": input.party_id.trim(),
+        "invoiceNumber": input.invoice_number.trim(),
+        "invoiceDate": input.invoice_date.trim(),
+        "dueDate": input.due_date.trim(),
+        "currency": input.currency.trim(),
+        "subtotal": input.subtotal.trim(),
+        "tax": if input.tax.trim().is_empty() { "0.00" } else { input.tax.trim() },
+        "debitAccountId": input.debit_account_id.trim(),
+        "creditAccountId": input.credit_account_id.trim(),
+    });
+    if let Some(tax_account) = &input.tax_account_id {
+        if !tax_account.trim().is_empty() {
+            body["taxAccountId"] = Value::String(tax_account.trim().to_owned());
+        }
+    }
+    if !input.lines.is_empty() {
+        body["lines"] = Value::Array(
+            input
+                .lines
+                .iter()
+                .map(|line| {
+                    let mut row = serde_json::json!({
+                        "description": line.description.trim(),
+                        "quantity": js_trim(&line.quantity),
+                        "unitPrice": line.unit_price.trim(),
+                        "taxBps": line.tax_bps,
+                        "accountId": line.account_id.trim(),
+                    });
+                    if let Some(tax_account) = &line.tax_account_id {
+                        if !tax_account.trim().is_empty() {
+                            row["taxAccountId"] =
+                                Value::String(tax_account.trim().to_owned());
+                        }
+                    }
+                    row
+                })
+                .collect(),
+        );
+    }
+    Ok(body.to_string())
+}
+
+pub fn supplier_bill_create_key(nonce: &str) -> Option<String> {
+    fixed_nonce_key("finance-supplier-bill-create", nonce)
 }
 
 pub fn sales_defaults_prepare_key(nonce: &str) -> Option<String> {
@@ -31812,6 +32017,14 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         Box::pin(async move { self.create_sales_invoice_record(input, key) })
     }
 
+    fn create_supplier_bill<'a>(
+        &'a self,
+        input: &'a SupplierBillCreateInput,
+        key: &'a str,
+    ) -> Fut<'a, CreatedSupplierBill> {
+        Box::pin(async move { self.create_supplier_bill_record(input, key) })
+    }
+
     fn get_sales_defaults_workspace<'a>(
         &'a self,
     ) -> Fut<'a, SalesDefaultsWorkspaceData> {
@@ -38821,6 +39034,85 @@ mod detail_tests {
         assert!(calls[0].0.ends_with("/finance/sales/receipts/pay-1/issue"));
         assert_eq!(calls[0].1, "{}");
         assert_eq!(calls[0].2, issue_key);
+    }
+
+    fn supplier_bill_create_input() -> SupplierBillCreateInput {
+        SupplierBillCreateInput {
+            party_id: "supplier-1".to_owned(),
+            invoice_number: "BILL-1".to_owned(),
+            invoice_date: "2026-09-16".to_owned(),
+            due_date: "2026-09-30".to_owned(),
+            currency: "THB".to_owned(),
+            subtotal: "100.00".to_owned(),
+            tax: "7.00".to_owned(),
+            debit_account_id: "acct-exp".to_owned(),
+            credit_account_id: "acct-pay".to_owned(),
+            tax_account_id: None,
+            lines: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn supplier_bill_body_is_exact_and_validated() {
+        assert_eq!(
+            supplier_bill_create_body(&supplier_bill_create_input()).expect("body"),
+            r#"{"creditAccountId":"acct-pay","currency":"THB","debitAccountId":"acct-exp","dueDate":"2026-09-30","invoiceDate":"2026-09-16","invoiceNumber":"BILL-1","kind":"payable","partyId":"supplier-1","subtotal":"100.00","tax":"7.00"}"#
+        );
+        let mut with_lines = supplier_bill_create_input();
+        with_lines.tax_account_id = Some("acct-tax".to_owned());
+        with_lines.lines = vec![SupplierBillLineInput {
+            description: "Rent".to_owned(),
+            quantity: "1".to_owned(),
+            unit_price: "100.00".to_owned(),
+            tax_bps: 700,
+            account_id: "acct-exp".to_owned(),
+            tax_account_id: None,
+        }];
+        assert_eq!(
+            supplier_bill_create_body(&with_lines).expect("body"),
+            r#"{"creditAccountId":"acct-pay","currency":"THB","debitAccountId":"acct-exp","dueDate":"2026-09-30","invoiceDate":"2026-09-16","invoiceNumber":"BILL-1","kind":"payable","lines":[{"accountId":"acct-exp","description":"Rent","quantity":"1","taxBps":700,"unitPrice":"100.00"}],"partyId":"supplier-1","subtotal":"100.00","tax":"7.00","taxAccountId":"acct-tax"}"#
+        );
+        let mut bad = supplier_bill_create_input();
+        bad.party_id = " ".to_owned();
+        assert!(supplier_bill_create_body(&bad).is_err());
+        let mut bad = supplier_bill_create_input();
+        bad.due_date = "2026-09-01".to_owned();
+        assert!(supplier_bill_create_body(&bad).is_err());
+        let mut bad = supplier_bill_create_input();
+        bad.credit_account_id = bad.debit_account_id.clone();
+        assert!(supplier_bill_create_body(&bad).is_err());
+        let mut bad = supplier_bill_create_input();
+        bad.subtotal = "0.00".to_owned();
+        assert!(supplier_bill_create_body(&bad).is_err());
+        let mut bad = supplier_bill_create_input();
+        bad.tax_account_id = Some(bad.debit_account_id.clone());
+        assert!(supplier_bill_create_body(&bad).is_err());
+        assert!(supplier_bill_create_key("0123456789abcdef0123456789abcdef").is_some());
+        assert!(supplier_bill_create_key("short").is_none());
+    }
+
+    #[test]
+    fn supplier_bill_create_posts_to_payables() {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            Fake {
+                status: 201,
+                body: r#"{"data":{"id":"bill-9","number":"BILL-1","outstanding":"107.00","status":"draft","total":"107.00","version":1},"context":{}}"#.to_owned(),
+                seen: seen.clone(),
+            },
+        );
+        let key = supplier_bill_create_key("0123456789abcdef0123456789abcdef").expect("key");
+        let created = run(port.create_supplier_bill(&supplier_bill_create_input(), &key)).expect("created");
+        assert_eq!(created.id, "bill-9");
+        assert_eq!(created.number, "BILL-1");
+        assert_eq!(created.status, "draft");
+        let calls = seen.lock().expect("lock");
+        assert!(calls[0].0.ends_with("/finance/payables"), "{}", calls[0].0);
+        assert_eq!(calls[0].2, key);
+        assert!(calls[0].1.contains(r#""kind":"payable""#), "{}", calls[0].1);
     }
 
     #[test]
