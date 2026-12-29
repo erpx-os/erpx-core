@@ -4400,6 +4400,24 @@ pub struct DecidedStatementEdition {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExportedStatementPackage {
+    pub package_id: String,
+    pub chart_id: String,
+    pub edition: i64,
+    pub version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadedStatementPackage {
+    pub package_id: String,
+    pub chart_id: String,
+    pub edition: i64,
+    pub version: i64,
+    pub filename: String,
+    pub content: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StatementEditionWorkspace {
     pub packages: Vec<StatementPackage>,
     pub accounts: Vec<YearClosingAccount>,
@@ -7491,6 +7509,29 @@ pub trait FinancePort: Send + Sync {
         Box::pin(async move {
             Err(FinanceError::Unavailable(
                 "statement edition decision is not available on this connection".into(),
+            ))
+        })
+    }
+    fn prepare_statement_package_export<'a>(
+        &'a self,
+        chart_id: &'a str,
+        package: &'a StatementPackage,
+    ) -> Fut<'a, ExportedStatementPackage> {
+        let _ = (chart_id, package);
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "statement package export preparation is not available on this connection".into(),
+            ))
+        })
+    }
+    fn download_statement_package_export<'a>(
+        &'a self,
+        _chart_id: &'a str,
+        _package: &'a StatementPackage,
+    ) -> Fut<'a, DownloadedStatementPackage> {
+        Box::pin(async move {
+            Err(FinanceError::Unavailable(
+                "statement package export download is not available on this connection".into(),
             ))
         })
     }
@@ -11091,6 +11132,168 @@ impl<T: Transport> HttpFinancePort<T> {
         ];
         let reply = self.post(&suffix, &body, &extra)?;
         decided_statement_edition_of(&data_of(&reply.body)?, id, action, expected_version)
+    }
+
+    fn statement_package_prepare_load(
+        &self,
+        chart_id: &str,
+        package: &StatementPackage,
+    ) -> Result<ExportedStatementPackage, FinanceError> {
+        let chart_id = chart_id.trim();
+        let id = package.id.trim();
+        if chart_id.is_empty() || id.is_empty() || package.edition < 1 || package.version < 1 {
+            return Err(FinanceError::Invalid(
+                "refresh the statement package, then export it again".into(),
+            ));
+        }
+        let (packages, _, _) = self.statement_packages_reply(chart_id, Access::none())?;
+        let retained = statement_package_scoped(&packages, id)?;
+        if retained.status != "issued"
+            || retained.edition != package.edition
+            || retained.version != package.version
+            || retained.start_date != package.start_date
+            || retained.end_date != package.end_date
+            || retained.comparative_start_date != package.comparative_start_date
+            || retained.comparative_end_date != package.comparative_end_date
+        {
+            return Err(FinanceError::Invalid(
+                "refresh the issued statement package, then export it again".into(),
+            ));
+        }
+        Ok(ExportedStatementPackage {
+            package_id: retained.id.clone(),
+            chart_id: chart_id.to_owned(),
+            edition: retained.edition,
+            version: retained.version,
+        })
+    }
+
+    fn statement_package_download_load(
+        &self,
+        chart_id: &str,
+        package: &StatementPackage,
+    ) -> Result<DownloadedStatementPackage, FinanceError> {
+        let refresh = || {
+            FinanceError::Invalid(
+                "refresh the issued statement package, then export it again".into(),
+            )
+        };
+        let malformed =
+            || FinanceError::Unavailable("malformed statement package detail".into());
+        let id = package.id.as_str();
+        if chart_id.is_empty()
+            || chart_id.trim() != chart_id
+            || !bank_doc_bounded(chart_id, 200)
+            || package.status != "issued"
+            || id.is_empty()
+            || id.trim() != id
+            || !bank_doc_id(id)
+            || package.edition < 1
+            || package.version < 1
+            || package.prepared_by.is_empty()
+            || package.prepared_by.trim() != package.prepared_by
+        {
+            return Err(refresh());
+        }
+        let held = self.held_context();
+        let Some(company) = held.as_ref().map(|context| context.company().to_owned()) else {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        };
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&held, user.as_deref());
+        let detail_suffix = format!("/statement-packages/{}", escape(id));
+        let detail = self.get(&detail_suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        statement_context_of(&detail.body, Some(&company), user.as_deref())?;
+        let data = data_of(&detail.body)?;
+        let row = data
+            .get("row")
+            .filter(|value| value.is_object())
+            .ok_or_else(malformed)?;
+        if !data.get("snapshot").is_some_and(Value::is_object)
+            || !data.get("history").is_some_and(Value::is_array)
+        {
+            return Err(malformed());
+        }
+        row_company_scoped(row, Some(&company), "statement package")?;
+        if req_text(row, "company_id").as_deref() != Some(company.as_str()) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let retained = statement_package_of(row).ok_or_else(malformed)?;
+        let detail_chart_id = req_text(row, "chart_id")
+            .filter(|value| bank_doc_bounded(value, 200))
+            .ok_or_else(malformed)?;
+        let reviewed_by = req_text(row, "reviewed_by").filter(|value| !value.is_empty());
+        let export_sha256 = req_text(row, "export_sha256").filter(|value| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        });
+        if retained.id != id
+            || retained.status != "issued"
+            || retained.edition != package.edition
+            || retained.version != package.version
+            || retained.start_date != package.start_date
+            || retained.end_date != package.end_date
+            || retained.comparative_start_date != package.comparative_start_date
+            || retained.comparative_end_date != package.comparative_end_date
+            || retained.prepared_by != package.prepared_by
+            || retained.previous_package_id != package.previous_package_id
+            || detail_chart_id != chart_id
+            || reviewed_by.is_none()
+            || reviewed_by.as_deref() == Some(retained.prepared_by.as_str())
+            || export_sha256.is_none()
+        {
+            return Err(refresh());
+        }
+        let export_sha256 = export_sha256.ok_or_else(refresh)?;
+        let root: Value = serde_json::from_str(&detail.body).map_err(|_| malformed())?;
+        let access = match access_of_body(&detail.body) {
+            Some(access) => access,
+            None if root.get("context").is_some_and(Value::is_object) => Access::none(),
+            None => Access {
+                read: true,
+                ..Access::default()
+            },
+        };
+        if !access.read {
+            return Err(FinanceError::Forbidden(
+                "Your role cannot view statement source accounts.".into(),
+            ));
+        }
+        let suffix = format!("/statement-packages/{}/export", escape(id));
+        let reply = self.get(&suffix)?;
+        if !self.stamp_live(&stamp) {
+            return Err(FinanceError::Unavailable(STALE_SCOPE.into()));
+        }
+        let content = reply.body;
+        if content.is_empty()
+            || content.len() > 10 * 1024 * 1024
+            || !content.starts_with("<!doctype html><html lang=\"en\">")
+            || !erpx_client::visit_download::verified(
+                content.as_bytes(),
+                content.len(),
+                &export_sha256,
+            )
+        {
+            return Err(FinanceError::Unavailable(
+                "statement package export is unavailable".into(),
+            ));
+        }
+        Ok(DownloadedStatementPackage {
+            package_id: retained.id,
+            chart_id: detail_chart_id,
+            edition: retained.edition,
+            version: retained.version,
+            filename: format!(
+                "financial-statements-edition-{}.html",
+                retained.edition
+            ),
+            content,
+        })
     }
 
     fn planning_workspace_load(
@@ -27457,6 +27660,20 @@ fn decided_statement_edition_of(
     Ok(decided)
 }
 
+fn statement_package_scoped<'a>(
+    packages: &'a [StatementPackage],
+    id: &str,
+) -> Result<&'a StatementPackage, FinanceError> {
+    let mut found = packages.iter().filter(|package| package.id == id);
+    match (found.next(), found.next()) {
+        (Some(package), None) => Ok(package),
+        (None, _) => Err(FinanceError::NotFound),
+        (Some(_), Some(_)) => Err(FinanceError::Unavailable(
+            "duplicate statement package record".into(),
+        )),
+    }
+}
+
 pub fn statement_action(action: &str) -> Option<&'static str> {
     match action.trim() {
         "issue" => Some("issue"),
@@ -30436,6 +30653,16 @@ fn data_of(body: &str) -> Result<Value, FinanceError> {
     data_envelope(body).map_err(FinanceError::Unavailable)
 }
 
+fn bank_doc_bounded(value: &str, max: usize) -> bool {
+    !value.is_empty() && value.chars().count() <= max && !value.chars().any(char::is_control)
+}
+
+fn bank_doc_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.encode_utf16().count() <= 200
+        && !value.chars().any(char::is_control)
+}
+
 fn work_role_option_of(row: &Value) -> Option<WorkRoleOption> {
     Some(WorkRoleOption {
         assignment_id: req_text(row, "id")?,
@@ -31679,6 +31906,22 @@ impl<T: Transport + Send + Sync> FinancePort for HttpFinancePort<T> {
         key: &'a str,
     ) -> Fut<'a, DecidedStatementEdition> {
         Box::pin(async move { self.statement_decide(id, action, expected_version, reason, key) })
+    }
+
+    fn prepare_statement_package_export<'a>(
+        &'a self,
+        chart_id: &'a str,
+        package: &'a StatementPackage,
+    ) -> Fut<'a, ExportedStatementPackage> {
+        Box::pin(async move { self.statement_package_prepare_load(chart_id, package) })
+    }
+
+    fn download_statement_package_export<'a>(
+        &'a self,
+        chart_id: &'a str,
+        package: &'a StatementPackage,
+    ) -> Fut<'a, DownloadedStatementPackage> {
+        Box::pin(async move { self.statement_package_download_load(chart_id, package) })
     }
 
     fn get_planning_workspace<'a>(
@@ -49812,6 +50055,153 @@ mod reports_write_tests {
         HttpFinancePort::new("http://bank.test", "acme", Vec::new(), fake)
     }
 
+    struct QueueFake {
+        replies: std::sync::Arc<
+            std::sync::Mutex<std::collections::VecDeque<Result<TransportResponse, String>>>,
+        >,
+        gets: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        posts: std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    }
+
+    impl QueueFake {
+        fn next(&self) -> Result<TransportResponse, String> {
+            self.replies
+                .lock()
+                .expect("lock")
+                .pop_front()
+                .unwrap_or_else(|| Err("no reply queued".into()))
+        }
+    }
+
+    impl Transport for QueueFake {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            self.gets.lock().expect("lock").push(url.to_owned());
+            self.next()
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .unwrap_or_default();
+            self.posts
+                .lock()
+                .expect("lock")
+                .push((url.to_owned(), body.to_owned(), key));
+            self.next()
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Err("patch is not used here".into())
+        }
+    }
+
+    fn queued(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> (
+        HttpFinancePort<QueueFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+        std::sync::Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    ) {
+        let gets = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let posts = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let port = HttpFinancePort::new(
+            "http://bank.test",
+            "acme",
+            Vec::new(),
+            QueueFake {
+                replies: std::sync::Arc::new(std::sync::Mutex::new(replies.into_iter().collect())),
+                gets: gets.clone(),
+                posts: posts.clone(),
+            },
+        );
+        (port, gets, posts)
+    }
+
+    fn queued_reply(status: u16, body: &str) -> Result<TransportResponse, String> {
+        Ok(TransportResponse {
+            status,
+            body: body.to_owned(),
+        })
+    }
+
+    fn statement_package_row(id: &str, status: &str, edition: i64, version: i64) -> Value {
+        serde_json::json!({
+            "id": id, "start_date": "2026-01-01", "end_date": "2026-12-31",
+            "comparative_start_date": "2025-01-01", "comparative_end_date": "2025-12-31",
+            "edition": edition, "previous_package_id": null, "status": status,
+            "version": version, "prepared_by": "user-1"
+        })
+    }
+
+    fn statement_list_body(rows: Vec<Value>) -> String {
+        serde_json::json!({"data": {"packages": rows}, "context": {}}).to_string()
+    }
+
+    fn statement_detail_value() -> Value {
+        let mut row = statement_package_row("pkg-1", "issued", 2, 2);
+        row["company_id"] = serde_json::json!("co-1");
+        row["chart_id"] = serde_json::json!("chart-1");
+        row["reviewed_by"] = serde_json::json!("user-2");
+        row["export_sha256"] = serde_json::json!(
+            "e1427952ab5332224e66edda7985ed5f2d2a5f31d52c1355ca225e6436502bc9"
+        );
+        serde_json::json!({
+            "data": {"row": row, "snapshot": {}, "history": []},
+            "context": {
+                "companyId": "co-1", "userId": "user-9",
+                "permissions": ["finance.read"]
+            }
+        })
+    }
+
+    fn statement_download_port(
+        detail: &Value,
+        export: &str,
+    ) -> (
+        HttpFinancePort<QueueFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (port, gets, _posts) = queued(vec![
+            queued_reply(200, &detail.to_string()),
+            queued_reply(200, export),
+        ]);
+        let port = port
+            .with_context(Context::new("co-1", "asg-1", 1, 1, None, None).expect("context"))
+            .with_context_user("user-9");
+        (port, gets)
+    }
+
+    fn statement_package_copy(status: &str, edition: i64, version: i64) -> StatementPackage {
+        StatementPackage {
+            id: "pkg-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-12-31".to_owned(),
+            edition,
+            previous_package_id: None,
+            status: status.to_owned(),
+            version,
+            prepared_by: "user-1".to_owned(),
+        }
+    }
+
     fn statement_input() -> StatementEditionPrepareInput {
         StatementEditionPrepareInput {
             chart_id: "chart-1".to_owned(),
@@ -49953,6 +50343,197 @@ mod reports_write_tests {
             run(p.decide_statement_edition("pkg-1", "bogus", 2, "Independent review complete", &key)),
             Err(FinanceError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn statement_export_reloads_scoped_issued_package_before_download() {
+        let list = statement_list_body(vec![statement_package_row("pkg-1", "issued", 2, 2)]);
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &list)]);
+        let exported = run(
+            port.prepare_statement_package_export("chart-1", &statement_package_copy("issued", 2, 2)),
+        )
+        .expect("exported");
+        assert_eq!(exported.package_id, "pkg-1");
+        assert_eq!(exported.chart_id, "chart-1");
+        assert_eq!(exported.edition, 2);
+        assert_eq!(exported.version, 2);
+        let gets = gets.lock().expect("lock");
+        assert_eq!(gets.len(), 1);
+        assert!(gets[0].ends_with("/finance/statement-packages?chartId=chart-1"), "{}", gets[0]);
+    }
+
+    #[test]
+    fn statement_download_fetches_export_through_scoped_transport() {
+        let html = "<!doctype html><html lang=\"en\"><body>Retained statement</body></html>";
+        let (port, gets) = statement_download_port(&statement_detail_value(), html);
+        assert!(
+            port.send_headers()
+                .iter()
+                .any(|(name, value)| name == "x-erpx-context-company" && value == "co-1")
+        );
+        let downloaded = run(
+            port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2),
+            ),
+        )
+        .expect("downloaded");
+        assert_eq!(downloaded.package_id, "pkg-1");
+        assert_eq!(downloaded.chart_id, "chart-1");
+        assert_eq!(downloaded.edition, 2);
+        assert_eq!(downloaded.version, 2);
+        assert_eq!(downloaded.filename, "financial-statements-edition-2.html");
+        assert_eq!(downloaded.content, html);
+        let gets = gets.lock().expect("lock");
+        assert_eq!(gets.len(), 2);
+        assert!(gets[0].ends_with("/finance/statement-packages/pkg-1"), "{}", gets[0]);
+        assert!(!gets[0].contains('?'));
+        assert!(gets[1].ends_with("/finance/statement-packages/pkg-1/export"), "{}", gets[1]);
+        assert!(!gets[1].contains('?'));
+    }
+
+    #[test]
+    fn statement_download_stays_local_for_draft_stale_unscoped_and_empty_exports() {
+        let html = "<!doctype html><html lang=\"en\"><body>Retained statement</body></html>";
+        let detail = statement_detail_value();
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &detail.to_string())]);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("draft", 2, 2)
+            )),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(gets.lock().expect("lock").is_empty());
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &detail.to_string())]);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                " chart-1 ",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(gets.lock().expect("lock").is_empty());
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &detail.to_string())]);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert!(gets.lock().expect("lock").is_empty());
+        let mut stale = statement_detail_value();
+        stale["data"]["row"]["version"] = serde_json::json!(3);
+        let (port, gets) = statement_download_port(&stale, html);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let (port, gets) = statement_download_port(&detail, "");
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn statement_download_rejects_unbound_digest_reviewer_company_and_access() {
+        let html = "<!doctype html><html lang=\"en\"><body>Retained statement</body></html>";
+        let mut wrong_digest = statement_detail_value();
+        wrong_digest["data"]["row"]["export_sha256"] = serde_json::json!("0".repeat(64));
+        let (port, gets) = statement_download_port(&wrong_digest, html);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 2);
+        let (port, gets) = statement_download_port(&statement_detail_value(), "not html");
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 2);
+        let mut same_reviewer = statement_detail_value();
+        same_reviewer["data"]["row"]["reviewed_by"] = serde_json::json!("user-1");
+        let (port, gets) = statement_download_port(&same_reviewer, html);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let mut foreign = statement_detail_value();
+        foreign["data"]["row"]["company_id"] = serde_json::json!("co-2");
+        let (port, gets) = statement_download_port(&foreign, html);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Unavailable(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let mut no_read = statement_detail_value();
+        no_read["context"]["permissions"] = serde_json::json!([]);
+        let (port, gets) = statement_download_port(&no_read, html);
+        assert!(matches!(
+            run(port.download_statement_package_export(
+                "chart-1",
+                &statement_package_copy("issued", 2, 2)
+            )),
+            Err(FinanceError::Forbidden(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn statement_export_stays_local_for_draft_stale_and_unscoped_copies() {
+        let list = statement_list_body(vec![statement_package_row("pkg-1", "draft", 1, 1)]);
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &list)]);
+        assert!(matches!(
+            run(port.prepare_statement_package_export("chart-1", &statement_package_copy("draft", 1, 1))),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let list = statement_list_body(vec![statement_package_row("pkg-1", "issued", 2, 3)]);
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &list)]);
+        assert!(matches!(
+            run(port.prepare_statement_package_export("chart-1", &statement_package_copy("issued", 2, 2))),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let list = statement_list_body(vec![statement_package_row("pkg-9", "issued", 2, 2)]);
+        let (port, gets, _posts) = queued(vec![queued_reply(200, &list)]);
+        assert!(matches!(
+            run(port.prepare_statement_package_export("chart-1", &statement_package_copy("issued", 2, 2))),
+            Err(FinanceError::NotFound)
+        ));
+        assert_eq!(gets.lock().expect("lock").len(), 1);
+        let (port, gets, _posts) = queued(vec![]);
+        let mut blank = statement_package_copy("issued", 2, 2);
+        blank.id = "  ".to_owned();
+        assert!(matches!(
+            run(port.prepare_statement_package_export("chart-1", &blank)),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(gets.lock().expect("lock").is_empty());
     }
 
     fn statement_workspace_body() -> String {

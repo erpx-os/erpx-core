@@ -83,6 +83,86 @@ pub fn headers_ok(
     .then(|| digest.to_owned())
 }
 
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn dir_from(explicit: Option<&str>, home: Option<&str>) -> Option<std::path::PathBuf> {
+    let candidate = match explicit.filter(|value| !value.is_empty()) {
+        Some(value) => std::path::PathBuf::from(value),
+        None => {
+            let mut dir = std::path::PathBuf::from(home.filter(|value| !value.is_empty())?);
+            dir.push("Downloads");
+            dir
+        }
+    };
+    if !candidate.is_absolute() {
+        return None;
+    }
+    let dir = std::fs::canonicalize(&candidate).ok()?;
+    dir.is_dir().then_some(dir)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn name_ok(name: &str) -> bool {
+    use std::path::Component;
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|ch| ch == '/' || ch == '\\' || ch.is_control())
+        && matches!(
+            std::path::Path::new(name).components().next(),
+            Some(Component::Normal(part)) if part == name
+        )
+        && std::path::Path::new(name).components().count() == 1
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn write_new(dir: &std::path::Path, name: &str, bytes: &[u8]) -> bool {
+    use std::io::Write;
+    if !name_ok(name) || bytes.is_empty() || bytes.len() > 10 * 1024 * 1024 {
+        return false;
+    }
+    let path = dir.join(name);
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return false;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&path) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    if file.write_all(bytes).is_err() || file.sync_all().is_err() {
+        drop(file);
+        let _ = std::fs::remove_file(&path);
+        return false;
+    }
+    true
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+pub fn save_bytes(name: &str, bytes: &[u8]) -> Option<String> {
+    let explicit = std::env::var("ERPX_DOWNLOAD_DIR")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let home = std::env::var("HOME").ok().filter(|value| !value.is_empty());
+    let overridden = explicit.is_some();
+    let dir = dir_from(explicit.as_deref(), home.as_deref())?;
+    write_new(&dir, name, bytes).then(|| {
+        if overridden {
+            dir.to_string_lossy().into_owned()
+        } else {
+            "Downloads".to_owned()
+        }
+    })
+}
+
 #[cfg(target_arch = "wasm32")]
 pub async fn save_original(
     slug: &str,
@@ -288,5 +368,68 @@ mod tests {
         let mut bad = good.clone();
         bad[4].1 = "inline; filename*=UTF-8''site.pdf".to_owned();
         assert_eq!(headers_ok(&bad, "application/pdf", 3), None);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+    #[test]
+    fn native_dir_requires_absolute_existing_directory() {
+        let base = std::env::temp_dir().join(format!("erpx-save2316-{}-dir", std::process::id()));
+        let home = base.join("home");
+        let downloads = home.join("Downloads");
+        let explicit = base.join("explicit");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&downloads).unwrap();
+        std::fs::create_dir_all(&explicit).unwrap();
+        let canonical = |path: &std::path::Path| std::fs::canonicalize(path).unwrap();
+        assert_eq!(
+            dir_from(explicit.to_str(), None),
+            Some(canonical(&explicit))
+        );
+        assert_eq!(dir_from(None, home.to_str()), Some(canonical(&downloads)));
+        assert_eq!(dir_from(Some("relative/path"), home.to_str()), None);
+        assert_eq!(
+            dir_from(Some(base.join("missing").to_str().unwrap()), home.to_str()),
+            None
+        );
+        assert_eq!(dir_from(None, None), None);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+    #[test]
+    fn native_save_refuses_traversal_links_and_overwrites() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("erpx-save2316-{}-write", std::process::id()));
+        let dir = base.join("downloads");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["", ".", "..", "../x.html", "a/b.html", "a\\b.html"] {
+            assert!(!name_ok(name));
+            assert!(!write_new(&dir, name, b"<html>"));
+        }
+        assert!(write_new(&dir, "kept.html", b"<html>kept</html>"));
+        let kept = dir.join("kept.html");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"<html>kept</html>");
+        assert_eq!(
+            std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!write_new(&dir, "kept.html", b"changed"));
+        assert_eq!(std::fs::read(&kept).unwrap(), b"<html>kept</html>");
+        let victim = base.join("victim.txt");
+        std::fs::write(&victim, b"victim").unwrap();
+        let link = dir.join("link.html");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(!write_new(&dir, "link.html", b"changed"));
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(!write_new(&dir, "empty.html", b""));
+        assert!(!dir.join("empty.html").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

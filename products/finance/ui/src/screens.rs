@@ -56,7 +56,9 @@ use crate::port::{
     SalesDocumentRow, SalesInvoiceLineInput, SalesInvoiceListData, SalesInvoiceRow,
     SalesListFilters, SalesMoneyRow, SalesPartyRef, SalesReceiptAllocation, SalesReceiptDetail,
     SalesWorkspaceData,
-    SalesReceiptExportData, StatementPackage, StatementSourceRecord, SupplierBatchPage,
+    SalesReceiptExportData, DownloadedStatementPackage, ExportedStatementPackage,
+    StatementPackage, StatementSourceRecord,
+    SupplierBatchPage,
     CreatedSupplierBatch, SupplierBatchCreateInput, SupplierBatchItemDraft,
     CashForecast, CashForecastMonth, CollectionCase, CollectionInvoice, CollectionPage,
     CollectionPrepareInput,
@@ -32371,6 +32373,7 @@ pub fn statement_source_package<'a>(
 struct StatementSourceData {
     access: Access,
     package: Option<StatementPackage>,
+    chart_id: String,
 }
 
 fn statement_source_detail(package: &StatementPackage) -> Element {
@@ -32418,6 +32421,7 @@ fn StatementSourceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, i
                 return Ok::<StatementSourceData, FinanceError>(StatementSourceData {
                     access,
                     package: None,
+                    chart_id: String::new(),
                 });
             }
             let charts = p.list_charts().await?;
@@ -32426,7 +32430,11 @@ fn StatementSourceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, i
                 packages.extend(p.list_statement_packages(&chart.id).await?);
             }
             let package = statement_source_package(&packages, &want).cloned();
-            Ok::<StatementSourceData, FinanceError>(StatementSourceData { access, package })
+            Ok::<StatementSourceData, FinanceError>(StatementSourceData {
+                access,
+                package,
+                chart_id: String::new(),
+            })
         }
     });
     let got = data_res.read();
@@ -32531,6 +32539,42 @@ pub fn statement_package_previous_line(package: &StatementPackage) -> Option<Str
         .map(|id| format!("Earlier issued edition: {id}"))
 }
 
+pub fn statement_package_previous_id(package: &StatementPackage) -> Option<String> {
+    let id = package.previous_package_id.as_deref()?.trim();
+    if id.is_empty() || id == package.id.trim() {
+        None
+    } else {
+        Some(id.to_owned())
+    }
+}
+
+pub const STATEMENT_PACKAGE_PREVIOUS_MAX: usize = 16;
+
+pub fn statement_package_detail_id(requested: &str) -> Option<String> {
+    let id = requested.trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_owned())
+    }
+}
+
+pub fn statement_package_previous_next(
+    current: &str,
+    previous: &str,
+    visited: &[String],
+) -> Option<String> {
+    let current = current.trim();
+    let previous = statement_package_detail_id(previous)?;
+    if previous == current || visited.len() >= STATEMENT_PACKAGE_PREVIOUS_MAX {
+        return None;
+    }
+    if visited.iter().any(|id| id.trim() == previous) {
+        return None;
+    }
+    Some(previous)
+}
+
 pub fn statement_package_retained_line(package: &StatementPackage) -> Option<String> {
     if package.status == "issued" {
         Some(
@@ -32542,8 +32586,237 @@ pub fn statement_package_retained_line(package: &StatementPackage) -> Option<Str
     }
 }
 
-fn statement_package_detail(package: &StatementPackage) -> Element {
-    let previous = statement_package_previous_line(package);
+pub fn statement_export_can_export(package: &StatementPackage) -> bool {
+    package.status == "issued"
+        && !package.id.trim().is_empty()
+        && package.edition >= 1
+        && package.version >= 1
+}
+
+pub fn statement_export_matches(
+    package: &StatementPackage,
+    chart_id: &str,
+    held_chart_id: &str,
+    exported: &ExportedStatementPackage,
+) -> bool {
+    statement_export_can_export(package)
+        && !chart_id.is_empty()
+        && chart_id.trim() == chart_id
+        && chart_id == held_chart_id
+        && exported.chart_id == chart_id
+        && exported.package_id == package.id
+        && exported.edition == package.edition
+        && exported.version == package.version
+}
+
+pub fn statement_download_matches(
+    package: &StatementPackage,
+    chart_id: &str,
+    held_chart_id: &str,
+    downloaded: &DownloadedStatementPackage,
+) -> bool {
+    statement_export_can_export(package)
+        && !chart_id.is_empty()
+        && chart_id.trim() == chart_id
+        && chart_id == held_chart_id
+        && downloaded.chart_id == chart_id
+        && downloaded.package_id == package.id
+        && downloaded.edition == package.edition
+        && downloaded.version == package.version
+        && downloaded.filename
+            == format!("financial-statements-edition-{}.html", package.edition)
+        && !downloaded.content.is_empty()
+        && downloaded.content.len() <= 10 * 1024 * 1024
+        && downloaded.content.trim_start().starts_with('<')
+}
+
+pub fn retained_download_note(destination: &str) -> String {
+    if destination.is_empty() {
+        "Retained HTML downloaded.".to_owned()
+    } else {
+        format!("Retained HTML saved to {destination}.")
+    }
+}
+
+pub fn retained_download_label() -> &'static str {
+    if cfg!(all(not(target_arch = "wasm32"), target_os = "macos")) {
+        "Save to Downloads"
+    } else {
+        "Download retained HTML"
+    }
+}
+
+pub fn statement_download_script(downloaded: &DownloadedStatementPackage) -> Option<String> {
+    let name = downloaded.filename.trim();
+    if name.is_empty()
+        || name.len() > 255
+        || name
+            .chars()
+            .any(|ch| ch == '/' || ch == '\\' || ch.is_control())
+    {
+        return None;
+    }
+    let text = serde_json::to_string(&downloaded.content).ok()?;
+    let filename = serde_json::to_string(name).ok()?;
+    Some(format!(
+        "(() => {{ const blob = new Blob([{text}], {{ type: \"text/html;charset=utf-8\" }}); const url = URL.createObjectURL(blob); const anchor = document.createElement(\"a\"); anchor.href = url; anchor.download = {filename}; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }})();"
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_statement_download(downloaded: &DownloadedStatementPackage) -> Option<String> {
+    let script = statement_download_script(downloaded)?;
+    document::eval(&script);
+    Some(String::new())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn save_statement_download(downloaded: &DownloadedStatementPackage) -> Option<String> {
+    erpx_client::visit_download::save_bytes(
+        downloaded.filename.trim(),
+        downloaded.content.as_bytes(),
+    )
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+fn save_statement_download(_downloaded: &DownloadedStatementPackage) -> Option<String> {
+    None
+}
+
+#[component]
+fn StatementPackageExportView(
+    port: AppPort,
+    chart_id: String,
+    package: StatementPackage,
+) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut error = use_signal(|| None::<String>);
+    let mut held = use_signal(|| None::<(String, ExportedStatementPackage)>);
+    let mut downloaded_note = use_signal(|| None::<String>);
+    let submit_port = port.0.clone();
+    let submit_chart = chart_id.clone();
+    let submit_package = package.clone();
+    let load = Callback::new(move |_: ()| {
+        if *busy.read() {
+            return;
+        }
+        if submit_chart.trim().is_empty() || !statement_export_can_export(&submit_package) {
+            error.set(Some(
+                "Refresh the issued statement package, then export it again.".to_owned(),
+            ));
+            return;
+        }
+        let writer = submit_port.clone();
+        let chart = submit_chart.clone();
+        let held_package = submit_package.clone();
+        busy.set(true);
+        error.set(None);
+        held.set(None);
+        downloaded_note.set(None);
+        spawn(async move {
+            match writer.prepare_statement_package_export(&chart, &held_package).await {
+                Ok(value) => {
+                    if statement_export_matches(&held_package, &chart, &chart, &value) {
+                        held.set(Some((chart, value)));
+                    } else {
+                        error.set(Some(
+                            "Refresh the issued statement package, then export it again."
+                                .to_owned(),
+                        ));
+                    }
+                }
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let download_port = port.0.clone();
+    let download_chart = chart_id.clone();
+    let download_package = package.clone();
+    let download = Callback::new(move |_: ()| {
+        if *busy.read() {
+            return;
+        }
+        let Some((held_chart, prepared)) = held.read().clone() else {
+            return;
+        };
+        if !statement_export_matches(&download_package, &download_chart, &held_chart, &prepared) {
+            error.set(Some(
+                "Refresh the issued statement package, then export it again.".to_owned(),
+            ));
+            return;
+        }
+        let writer = download_port.clone();
+        let chart = download_chart.clone();
+        let held_package = download_package.clone();
+        busy.set(true);
+        error.set(None);
+        downloaded_note.set(None);
+        spawn(async move {
+            match writer
+                .download_statement_package_export(&chart, &held_package)
+                .await
+            {
+                Ok(value)
+                    if statement_download_matches(&held_package, &chart, &chart, &value) =>
+                {
+                    match save_statement_download(&value) {
+                        Some(destination) => downloaded_note
+                            .set(Some(retained_download_note(&destination))),
+                        None => error.set(Some(STATEMENT_PACKAGE_UNAVAILABLE.to_owned())),
+                    }
+                }
+                Ok(_) => error.set(Some(
+                    "Refresh the issued statement package, then export it again.".to_owned(),
+                )),
+                Err(problem) => error.set(Some(error_line(&problem))),
+            }
+            busy.set(false);
+        });
+    });
+    let busy_now = *busy.read();
+    let held_export = held.read().clone();
+    let current = held_export
+        .as_ref()
+        .filter(|(held_chart, value)| {
+            statement_export_matches(&package, &chart_id, held_chart, value)
+        })
+        .map(|(_, value)| value.clone());
+    let current_downloaded = downloaded_note.read().clone();
+    rsx! {
+        div { class: "fin-void",
+            p { class: "fin-void-title", "Retained export" }
+            if let Some(message) = &*error.read() {
+                p { class: "fin-error", role: "alert", "{message}" }
+            }
+            if let Some(message) = &current_downloaded {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            if current.is_some() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy_now, onclick: move |_| download.call(()),
+                        if busy_now { "Downloading…" } else { "{retained_download_label()}" } }
+                }
+            } else {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy_now, onclick: move |_| load.call(()),
+                        if busy_now { "Preparing…" } else { "Prepare retained HTML" } }
+                }
+            }
+        }
+    }
+}
+
+fn statement_package_detail(
+    package: &StatementPackage,
+    open_previous: Callback<String>,
+    visited: &[String],
+) -> Element {
+    let previous_line = statement_package_previous_line(package);
+    let previous_id = statement_package_previous_id(package);
+    let previous_next = previous_id
+        .as_deref()
+        .and_then(|id| statement_package_previous_next(&package.id, id, visited));
     rsx! {
         dl { class: "fin-fields",
             div { class: "fin-field", dt { "Statement period" } dd { "{package.start_date} to {package.end_date}" } }
@@ -32551,7 +32824,13 @@ fn statement_package_detail(package: &StatementPackage) -> Element {
             div { class: "fin-field", dt { "Edition" } dd { "{package.edition}" } }
             div { class: "fin-field", dt { "Status" } dd { "{package.status} · v{package.version}" } }
             div { class: "fin-field", dt { "Prepared by" } dd { "{package.prepared_by}" } }
-            if let Some(line) = &previous {
+            if let (Some(line), Some(previous_id)) = (previous_line.clone(), previous_next) {
+                div { class: "fin-field", dt { "Previous edition" } dd {
+                    button { class: "fin-btn fin-btn-ghost",
+                        onclick: move |_| open_previous.call(previous_id.clone()),
+                        "{line}" }
+                } }
+            } else if let Some(line) = &previous_line {
                 div { class: "fin-field", dt { "Previous edition" } dd { "{line}" } }
             }
         }
@@ -32590,32 +32869,51 @@ fn StatementPackageRecordBodyView(port: AppPort, holding_slug: String, id: Strin
 
 #[allow(non_snake_case)]
 fn StatementPackageRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: String) -> Element {
+    let selected_id = id.clone();
+    let mut selected = use_signal(move || selected_id.trim().to_owned());
+    let mut visited = use_signal(move || {
+        let initial = id.trim().to_owned();
+        if initial.is_empty() {
+            Vec::new()
+        } else {
+            vec![initial]
+        }
+    });
+    let selected_sig = selected;
     let first = port.clone();
-    let want = id.clone();
     let data_res = use_resource(move || {
         let p = first.clone();
-        let want = want.clone();
+        let selected = selected_sig;
         async move {
+            let want = selected.read().clone();
             let access = p.access().await?;
             let want = want.trim().to_owned();
             if !access.read || want.is_empty() {
                 return Ok::<StatementSourceData, FinanceError>(StatementSourceData {
                     access,
                     package: None,
+                    chart_id: String::new(),
                 });
             }
             match p.get_statement_source_record(&want).await {
                 Ok(record) => {
                     let package = statement_package_from_record(&record, &want);
+                    let chart_id = if package.is_some() {
+                        record.chart_id.clone()
+                    } else {
+                        String::new()
+                    };
                     Ok::<StatementSourceData, FinanceError>(StatementSourceData {
                         access: record.access,
                         package,
+                        chart_id,
                     })
                 }
                 Err(FinanceError::NotFound) => Ok::<StatementSourceData, FinanceError>(
                     StatementSourceData {
                         access,
                         package: None,
+                        chart_id: String::new(),
                     },
                 ),
                 Err(error) => Err(error),
@@ -32627,6 +32925,22 @@ fn StatementPackageRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, 
         let mut r = data_res;
         r.restart();
     });
+    let open_previous = Callback::new(move |next: String| {
+        let current = selected.read().clone();
+        let Some(next) = statement_package_previous_next(&current, &next, &visited.read())
+        else {
+            return;
+        };
+        let mut seen = visited.read().clone();
+        if !seen.iter().any(|seen_id| seen_id.trim() == current.trim()) {
+            seen.push(current);
+        }
+        visited.set(seen);
+        selected.set(next);
+        let mut r = data_res;
+        r.restart();
+    });
+    let visited_now = visited.read().clone();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -32640,11 +32954,15 @@ fn StatementPackageRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, 
                         None => match &data.package {
                             Some(package) => rsx! {
                                 h2 { class: "fin-h2", "Financial statement edition {package.edition}" }
-                                div { {statement_package_detail(package)} }
+                                div { {statement_package_detail(package, open_previous, &visited_now)} }
                                 if let Some(line) = statement_package_retained_line(package) {
                                     p { class: "fin-muted", "{line}" }
                                 }
-                                p { class: "fin-error", role: "alert", "{STATEMENT_PACKAGE_UNAVAILABLE}" }
+                                if statement_export_can_export(package) {
+                                    StatementPackageExportView { port: AppPort(port.clone()), chart_id: data.chart_id.clone(), package: package.clone() }
+                                } else {
+                                    p { class: "fin-error", role: "alert", "{STATEMENT_PACKAGE_UNAVAILABLE}" }
+                                }
                             },
                             None => not_found("Financial statement edition not found"),
                         },
@@ -77068,17 +77386,21 @@ pub fn sales_receipt_print_script(export: &SalesReceiptExportData) -> Option<Str
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save_sales_receipt_download(export: &SalesReceiptExportData) -> bool {
-    let Some(script) = sales_receipt_download_script(export) else {
-        return false;
-    };
+fn save_sales_receipt_download(export: &SalesReceiptExportData) -> Option<String> {
+    let script = sales_receipt_download_script(export)?;
     document::eval(&script);
-    true
+    Some(String::new())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-fn save_sales_receipt_download(_export: &SalesReceiptExportData) -> bool {
-    false
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn save_sales_receipt_download(export: &SalesReceiptExportData) -> Option<String> {
+    let name = sales_receipt_export_filename(&export.document_number)?;
+    erpx_client::visit_download::save_bytes(&name, export.content.as_bytes())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+fn save_sales_receipt_download(_export: &SalesReceiptExportData) -> Option<String> {
+    None
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -77190,11 +77512,11 @@ fn SalesReceiptRecordBody(
                     };
                     export_action_error.set(None);
                     export_action_note.set(None);
-                    if save_sales_receipt_download(&export) {
-                        export_action_note.set(Some("Retained HTML downloaded.".to_owned()));
-                    } else {
-                        export_action_error
-                            .set(Some(SALES_RECEIPT_EXPORT_UNAVAILABLE.to_owned()));
+                    match save_sales_receipt_download(&export) {
+                        Some(destination) => export_action_note
+                            .set(Some(retained_download_note(&destination))),
+                        None => export_action_error
+                            .set(Some(SALES_RECEIPT_EXPORT_UNAVAILABLE.to_owned())),
                     }
                 });
                 let print_export = validated_export.clone();
@@ -77278,7 +77600,7 @@ fn SalesReceiptRecordBody(
                             }
                             if let Some(export) = &validated_export {
                                 div { class: "fin-void-actions",
-                                    button { class: "fin-btn", onclick: move |_| download.call(()), "Download retained HTML" }
+                                    button { class: "fin-btn", onclick: move |_| download.call(()), "{retained_download_label()}" }
                                     button { class: "fin-btn fin-btn-ghost", onclick: move |_| print.call(()), "Print retained copy" }
                                 }
                                 p { class: "fin-muted", "{export.document_number} · SHA256 {export.sha256} · {export.content.len()} bytes" }
@@ -80886,6 +81208,32 @@ mod expense_new_tests {
             statement_package_previous_line(&package).as_deref(),
             Some("Earlier issued edition: package-0")
         );
+        assert_eq!(
+            statement_package_previous_id(&package).as_deref(),
+            Some("package-0")
+        );
+        assert_eq!(
+            statement_package_previous_id(&StatementPackage {
+                previous_package_id: Some(" package-0 ".to_owned()),
+                ..package.clone()
+            })
+            .as_deref(),
+            Some("package-0")
+        );
+        assert_eq!(
+            statement_package_previous_id(&StatementPackage {
+                previous_package_id: Some("  ".to_owned()),
+                ..package.clone()
+            }),
+            None
+        );
+        assert_eq!(
+            statement_package_previous_id(&StatementPackage {
+                previous_package_id: Some("package-1".to_owned()),
+                ..package.clone()
+            }),
+            None
+        );
         assert_eq!(statement_package_retained_line(&package), None);
         let issued = StatementPackage {
             status: "issued".to_owned(),
@@ -80894,6 +81242,125 @@ mod expense_new_tests {
         };
         assert_eq!(statement_package_previous_line(&issued), None);
         assert!(statement_package_retained_line(&issued).is_some_and(|line| line.contains("issued")));
+        assert!(statement_export_can_export(&issued));
+        let exported = ExportedStatementPackage {
+            package_id: "package-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            edition: 2,
+            version: 1,
+        };
+        assert!(statement_export_matches(&issued, "chart-1", "chart-1", &exported));
+        assert!(!statement_export_matches(&issued, "chart-1", "chart-2", &exported));
+        assert!(!statement_export_matches(&issued, " chart-1 ", "chart-1", &exported));
+        assert!(!statement_export_matches(
+            &issued,
+            "chart-1",
+            "chart-1",
+            &ExportedStatementPackage { version: 2, ..exported.clone() }
+        ));
+        assert!(!statement_export_matches(
+            &issued,
+            "chart-1",
+            "chart-1",
+            &ExportedStatementPackage { edition: 3, ..exported }
+        ));
+    }
+
+    #[test]
+    fn statement_previous_next_is_bounded_and_rejects_cycles() {
+        let visited = vec!["package-1".to_owned(), "package-0".to_owned()];
+        assert_eq!(
+            statement_package_detail_id(" package-9 ").as_deref(),
+            Some("package-9")
+        );
+        assert_eq!(statement_package_detail_id("  "), None);
+        assert_eq!(
+            statement_package_previous_next("package-1", " package-9 ", &visited).as_deref(),
+            Some("package-9")
+        );
+        assert_eq!(
+            statement_package_previous_next("package-1", "package-1", &visited),
+            None
+        );
+        assert_eq!(
+            statement_package_previous_next("package-0", "package-1", &visited),
+            None
+        );
+        assert_eq!(
+            statement_package_previous_next("package-0", "  ", &visited),
+            None
+        );
+        let full: Vec<String> = (0..STATEMENT_PACKAGE_PREVIOUS_MAX)
+            .map(|index| format!("package-{index}"))
+            .collect();
+        assert_eq!(
+            statement_package_previous_next("package-0", "package-9", &full),
+            None
+        );
+    }
+
+    #[test]
+    fn statement_download_matches_and_blob_script_save_isolated_bytes() {
+        let package = StatementPackage {
+            id: "package-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-03-31".to_owned(),
+            comparative_start_date: "2025-01-01".to_owned(),
+            comparative_end_date: "2025-03-31".to_owned(),
+            edition: 2,
+            previous_package_id: None,
+            status: "issued".to_owned(),
+            version: 1,
+            prepared_by: "user-1".to_owned(),
+        };
+        let downloaded = DownloadedStatementPackage {
+            package_id: "package-1".to_owned(),
+            chart_id: "chart-1".to_owned(),
+            edition: 2,
+            version: 1,
+            filename: "financial-statements-edition-2.html".to_owned(),
+            content: "<html><body>\"Retained\"</body></html>".to_owned(),
+        };
+        assert!(statement_download_matches(
+            &package,
+            "chart-1",
+            "chart-1",
+            &downloaded
+        ));
+        assert!(!statement_download_matches(
+            &package,
+            "chart-1",
+            "chart-2",
+            &downloaded
+        ));
+        assert!(!statement_download_matches(
+            &package,
+            "chart-1",
+            "chart-1",
+            &DownloadedStatementPackage {
+                version: 2,
+                ..downloaded.clone()
+            }
+        ));
+        let script = statement_download_script(&downloaded).expect("script");
+        assert!(script.contains("new Blob([\"<html><body>\\\"Retained\\\"</body></html>\"]"));
+        assert!(script.contains("URL.createObjectURL(blob)"));
+        assert!(script.contains("URL.revokeObjectURL(url)"));
+        assert!(script.contains("anchor.download = \"financial-statements-edition-2.html\""));
+        assert!(!script.contains("data:"));
+        assert!(!script.contains("innerHTML"));
+        let mut bad_name = downloaded.clone();
+        bad_name.filename = "../evil.html".to_owned();
+        assert!(statement_download_script(&bad_name).is_none());
+        assert_eq!(retained_download_note(""), "Retained HTML downloaded.");
+        assert_eq!(
+            retained_download_note("Downloads"),
+            "Retained HTML saved to Downloads."
+        );
+        assert_eq!(
+            retained_download_note("/tmp/exports"),
+            "Retained HTML saved to /tmp/exports."
+        );
     }
 
     #[test]
