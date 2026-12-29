@@ -23778,6 +23778,14 @@ finance_payment_export_stub_targets.push(
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
             });
             seen.clear();
+            finance_expense_setup_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
+            finance_expense_mapping_command_targets.retain(|target| {
+                seen.insert((target.host.clone(), target.holding_slug.clone()))
+            });
+            seen.clear();
             finance_tax_identity_command_targets.retain(|target| {
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
             });
