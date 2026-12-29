@@ -1,5 +1,5 @@
 import { ownerWorkspacePath } from "../local/workspace-paths";
-import { readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { appDefinitions } from '@erpx/platform-contracts/apps';
@@ -25,6 +25,7 @@ export function refreshWorkspaceStyles(check = false) {
 const styleGraph = loadWorkspaceGraph(root,{excludeStyleSources:true,runtimeOnly:true});
 for (const app of appDefinitions) {
   const path = resolve(root, app.directory, "src/app/globals.css"), contents=workspaceStyleSheet(styleGraph,app.directory);
+  if(!existsSync(path)&&!existsSync(resolve(root, app.directory, "package.json")))continue;
   if (check) { if (readFileSync(path, "utf8") !== contents) throw new Error(`WORKSPACE_STYLE_INPUTS_STALE:${app.id}`); }
   else if(readFileSync(path,'utf8')!==contents){
     const temporary=path+'.'+randomUUID()+'.tmp';
