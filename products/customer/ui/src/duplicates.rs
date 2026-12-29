@@ -144,6 +144,13 @@ pub fn dup_shows_tax_registration(row: &DupRow) -> bool {
     row.can_review || row.can_reopen || row.can_merge || row.actor_eligible
 }
 
+fn dup_merged_pair(row: &DupRow) -> Option<(String, String)> {
+    if row.status != "merged" {
+        return None;
+    }
+    row.merge_target().map(|(keep, merged)| (merged, keep))
+}
+
 pub fn dup_action_status(action: &str) -> Option<&'static str> {
     match action {
         "distinct" => Some("distinct"),
@@ -383,6 +390,8 @@ fn row_of(row: &Value) -> Option<DupRow> {
         || (parsed.can_review && parsed.status != "pending")
         || (parsed.can_merge && parsed.status != "duplicate")
         || (parsed.can_reopen && (parsed.status == "pending" || parsed.status == "merged"))
+        || parsed.left_merged_into_id.as_deref() == Some(parsed.left_customer_id.as_str())
+        || parsed.right_merged_into_id.as_deref() == Some(parsed.right_customer_id.as_str())
         || (parsed.can_review && !parsed.actor_eligible)
         || (parsed.can_merge && !parsed.actor_eligible)
         || (parsed.can_reopen && !parsed.actor_eligible)
@@ -801,8 +810,10 @@ fn request_section(
 fn side_name(row: &DupRow, customer_id: &str) -> String {
     if customer_id == row.left_customer_id {
         format!("{} · {}", row.left_name, row.left_code)
-    } else {
+    } else if customer_id == row.right_customer_id {
         format!("{} · {}", row.right_name, row.right_code)
+    } else {
+        customer_id.to_owned()
     }
 }
 
@@ -853,6 +864,11 @@ fn change_section(
                     select {
                         class: "cus-input",
                         onchange: move |event| on_canonical.call(event.value()),
+                        option {
+                            value: "",
+                            selected: canonical.is_empty(),
+                            "Choose a customer record to keep"
+                        }
                         option {
                             value: "{row.left_customer_id}",
                             selected: canonical == row.left_customer_id,
@@ -1104,7 +1120,7 @@ pub fn DupReview(
             {
                 picked_canonical.clone()
             } else {
-                row.left_customer_id.clone()
+                String::new()
             };
             let reason_now = ch_reason.read().clone();
             let state = local_change_state(
@@ -1159,7 +1175,7 @@ pub fn DupReview(
                 {
                     canonical
                 } else {
-                    row_now.left_customer_id.clone()
+                    String::new()
                 };
                 match dup_change_input_for(
                     &row_now,
@@ -1203,6 +1219,9 @@ pub fn DupReview(
                     p { class: "cus-muted", "Status {row.status} · version {row.version} · requested by {row.created_by}" }
                     if let Some(keep) = &row.canonical_customer_id {
                         p { class: "cus-muted", "Record to keep {side_name(&row, keep)}" }
+                    }
+                    if let Some((merged, keep)) = dup_merged_pair(&row) {
+                        p { class: "cus-muted", "{side_name(&row, &merged)} merged into {side_name(&row, &keep)}" }
                     }
                     if let Some(reviewer) = &row.reviewed_by {
                         p { class: "cus-muted", "Decided by {reviewer}" }
@@ -1651,5 +1670,134 @@ mod tests {
         assert!(dup_can_create(true, &customers, Some("c1")));
         assert!(!dup_can_create(true, &customers, Some("c9")));
         assert!(!dup_can_create(false, &customers, Some("c1")));
+    }
+
+    #[test]
+    fn merged_pair_uses_persisted_canonical_on_merged_status() {
+        let mut found = row("c1", "c2");
+        found.status = "merged".to_owned();
+        found.canonical_customer_id = Some("c2".to_owned());
+        assert_eq!(
+            dup_merged_pair(&found),
+            Some(("c1".to_owned(), "c2".to_owned()))
+        );
+    }
+
+    #[test]
+    fn merged_pair_ignores_merged_into_after_chained_merge() {
+        let mut found = row("c1", "c2");
+        found.status = "merged".to_owned();
+        found.canonical_customer_id = Some("c1".to_owned());
+        found.right_merged_into_id = Some("c1".to_owned());
+        found.left_merged_into_id = Some("c3".to_owned());
+        assert_eq!(
+            dup_merged_pair(&found),
+            Some(("c2".to_owned(), "c1".to_owned()))
+        );
+        found.right_merged_into_id = Some("c3".to_owned());
+        assert_eq!(
+            dup_merged_pair(&found),
+            Some(("c2".to_owned(), "c1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn merged_pair_ignores_merged_into_before_merged_status() {
+        let mut found = row("c1", "c2");
+        found.left_merged_into_id = Some("c2".to_owned());
+        assert_eq!(dup_merged_pair(&found), None);
+        found.right_merged_into_id = Some("c1".to_owned());
+        assert_eq!(dup_merged_pair(&found), None);
+    }
+
+    #[test]
+    fn duplicate_requires_explicit_canonical_choice() {
+        let found = row("c1", "c2");
+        assert!(dup_change_input_for(&found, "duplicate", None, "Same customer record").is_err());
+        assert!(
+            dup_change_input_for(&found, "duplicate", Some(""), "Same customer record").is_err()
+        );
+        assert!(
+            dup_change_input_for(&found, "duplicate", Some("c9"), "Same customer record").is_err()
+        );
+        let left = dup_change_input_for(&found, "duplicate", Some("c1"), "Same customer record")
+            .unwrap();
+        assert_eq!(left.canonical_customer_id.as_deref(), Some("c1"));
+        let right = dup_change_input_for(&found, "duplicate", Some("c2"), "Same customer record")
+            .unwrap();
+        assert_eq!(right.canonical_customer_id.as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn reopen_does_not_require_canonical_choice() {
+        let mut found = row("c1", "c2");
+        found.status = "duplicate".to_owned();
+        found.canonical_customer_id = Some("c1".to_owned());
+        found.can_review = false;
+        found.can_reopen = true;
+        let input = dup_change_input_for(&found, "reopen", None, "Reopen for new evidence")
+            .unwrap();
+        assert_eq!(input.canonical_customer_id, None);
+    }
+
+    #[test]
+    fn canonical_picker_has_no_silent_default() {
+        let source = include_str!("duplicates.rs");
+        assert!(source.contains("Choose a customer record to keep"));
+        assert!(!source.contains(concat!("row.left_customer_id.", "clone()")));
+        assert!(!source.contains(concat!("row_now.left_customer_id.", "clone()")));
+    }
+
+    #[test]
+    fn row_of_rejects_self_merged_into_but_allows_chained_merge() {
+        let base = serde_json::json!({
+            "id": "rev-1",
+            "company_id": "co-1",
+            "left_customer_id": "c1",
+            "right_customer_id": "c2",
+            "left_name": "Name c1",
+            "right_name": "Name c2",
+            "left_code": "CODE-c1",
+            "right_code": "CODE-c2",
+            "left_tax_registration": null,
+            "right_tax_registration": null,
+            "left_status": "active",
+            "right_status": "active",
+            "left_merged_into_id": "c3",
+            "right_merged_into_id": "c1",
+            "status": "merged",
+            "canonical_customer_id": "c1",
+            "evidence": "Possible duplicate registration",
+            "created_by": "u1",
+            "reviewed_by": null,
+            "version": 2,
+            "created_at": 1700000000000i64,
+            "updated_at": 1700000000000i64,
+            "actor_eligible": true,
+            "canReview": false,
+            "canReopen": false,
+            "canMerge": false,
+        });
+        assert!(row_of(&base).is_some());
+        let mut self_merged = base.clone();
+        self_merged["left_merged_into_id"] = Value::String("c1".to_owned());
+        assert!(row_of(&self_merged).is_none());
+    }
+
+    #[test]
+    fn merged_pair_absent_before_merge() {
+        let mut found = row("c1", "c2");
+        assert_eq!(dup_merged_pair(&found), None);
+        found.status = "duplicate".to_owned();
+        found.canonical_customer_id = Some("c1".to_owned());
+        assert_eq!(dup_merged_pair(&found), None);
+    }
+
+    #[test]
+    fn side_name_falls_back_to_unknown_customer_id() {
+        let found = row("c1", "c2");
+        assert_eq!(side_name(&found, "c1"), "Name c1 · CODE-c1");
+        assert_eq!(side_name(&found, "c2"), "Name c2 · CODE-c2");
+        assert_eq!(side_name(&found, "c9"), "c9");
     }
 }
