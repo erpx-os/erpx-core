@@ -834,7 +834,7 @@ fn forms_entry_path(path: &str, host: Option<&str>) -> bool {
 
 #[cfg(any(target_arch = "wasm32", test))]
 fn sales_marketing_entry_path(path: &str, raw: &str) -> bool {
-    let parts: Vec<&str> = path.split('/').collect();
+    let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
     if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || !holding_slug_ok(parts[2])
     {
         return false;
@@ -5239,6 +5239,53 @@ mod tests {
                 "{path}"
             );
         }
+        for prefix in ["/dom", "/blitz"] {
+            for scope in ["", "/branches/main", "/departments/ops"] {
+                let path = format!("{prefix}/holdings/acme{scope}/customers-sales/marketing");
+                for search in ["", "?product=sales", "?product=marketing"] {
+                    assert_eq!(
+                        selection_from_search_path(search, Some(&path), host),
+                        Selection::Product(Product::Sales),
+                        "{search} {path}"
+                    );
+                }
+                assert_eq!(
+                    selection_from_search_path("?product=finance", Some(&path), host),
+                    Selection::Invalid("?product="),
+                    "{path}"
+                );
+                let candidate = format!("{path}/cand-1/overview");
+                assert_eq!(
+                    selection_from_search_path("?product=sales", Some(&candidate), host),
+                    Selection::Product(Product::Sales),
+                    "{candidate}"
+                );
+                assert_eq!(
+                    selection_from_search_path("?product=marketing", Some(&candidate), host),
+                    Selection::Invalid("?product="),
+                    "{candidate}"
+                );
+                assert_eq!(
+                    selection_from_search_path("", Some(&candidate), host),
+                    Selection::None,
+                    "{candidate}"
+                );
+            }
+            let doubled = format!("{prefix}{prefix}/holdings/acme/customers-sales/marketing");
+            assert_eq!(
+                selection_from_search_path("", Some(&doubled), host),
+                Selection::None,
+                "{doubled}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "",
+                Some("/dombook/holdings/acme/customers-sales/marketing"),
+                host
+            ),
+            Selection::None
+        );
         for path in ["/", ""] {
             assert_eq!(
                 selection_from_search_path("?product=marketing", Some(path), host),

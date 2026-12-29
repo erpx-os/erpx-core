@@ -337,8 +337,43 @@ fn customers_sales_at(parts: &[&str]) -> Option<usize> {
     })
 }
 
+fn renderer_stripped_path(path: &str) -> &str {
+    match path
+        .strip_prefix("/dom")
+        .or_else(|| path.strip_prefix("/blitz"))
+    {
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    }
+}
+
+fn marketing_candidate_record_path(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    let Some(root) = customers_sales_at(&parts) else {
+        return false;
+    };
+    parts.get(root + 1) == Some(&"marketing")
+        && parts
+            .get(root + 2)
+            .is_some_and(|id| !id.is_empty())
+}
+
+fn marketing_candidate_record_shape(path: &str) -> bool {
+    let parts: Vec<&str> = path.split('/').collect();
+    parts.get(1) == Some(&"holdings")
+        && parts.windows(3).any(|window| {
+            window[0] == "customers-sales" && window[1] == "marketing" && !window[2].is_empty()
+        })
+}
+
 fn path_slug(raw: &str) -> Option<String> {
-    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let raw_path = raw.split(['?', '#']).next().unwrap_or_default();
+    let stripped = renderer_stripped_path(raw_path);
+    let path = if marketing_candidate_record_path(stripped) {
+        stripped
+    } else {
+        raw_path
+    };
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() >= 4 && parts[0].is_empty() && parts[1] == "holdings" && slug_ok(parts[2]) {
         if let Some(root) = customers_sales_at(&parts) {
@@ -708,6 +743,13 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return Entry::Unavailable;
         }
         return role_entry(slug, query);
+    }
+    let stripped = renderer_stripped_path(path);
+    if stripped != path && marketing_candidate_record_path(stripped) {
+        return entry_for_holding_marketing(stripped, slug, &raw[path.len()..]);
+    }
+    if stripped != path && marketing_candidate_record_shape(stripped) {
+        return Entry::Unavailable;
     }
     if path.starts_with("/holdings/") {
         let parts: Vec<&str> = path.split('/').collect();
@@ -8474,6 +8516,104 @@ mod tests {
         );
         assert_eq!(follow(&scoped, &bad), None);
         assert_eq!(follow(&Entry::Nav, &bad), None);
+    }
+
+    #[test]
+    fn renderer_prefixed_marketing_candidate_record_opens_and_fails_closed() {
+        let link = Entry::Link(Link::MarketingCandidate(
+            "cand-1".to_owned(),
+            "overview".to_owned(),
+        ));
+        for prefix in ["/dom", "/blitz"] {
+            for scope in [
+                "",
+                "/branches/main",
+                "/departments/sales",
+                "/branches/main/departments/sales",
+                "/@record",
+                "/branches/main/@record",
+            ] {
+                let raw = format!(
+                    "{prefix}/holdings/acme{scope}/customers-sales/marketing/cand-1/overview?product=sales"
+                );
+                assert_eq!(entry_for("acme", Some(raw.clone())), link, "{raw}");
+                assert_eq!(path_slug(&raw).as_deref(), Some("acme"), "{raw}");
+                assert_eq!(
+                    holding_slug("acme", Some(&raw)),
+                    Some("acme".to_owned()),
+                    "{raw}"
+                );
+                let bare = format!(
+                    "{prefix}/holdings/acme{scope}/customers-sales/marketing/cand-1?product=sales"
+                );
+                assert_eq!(entry_for("acme", Some(bare.clone())), link, "{bare}");
+            }
+        }
+        for raw in [
+            "/dom/holdings/other/customers-sales/marketing/cand-1/overview?product=sales",
+            "/blitz/holdings/other/branches/main/customers-sales/marketing/cand-1/overview",
+            "/dom/holdings/acme/customers-sales/marketing/cand%2D1/overview?product=sales",
+            "/dom/holdings/acme/customers-sales/marketing/has space/overview",
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/history?product=sales",
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/Overview",
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/overview/extra",
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?recordSection=overview",
+            "/blitz/holdings/acme/customers-sales/marketing/cand-1/overview?%72ecordSection=overview",
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/overview#recordSection=overview",
+            "/dom/holdings/acme/bogus/customers-sales/marketing/cand-1/overview",
+            "/blitz/holdings/acme/bogus/customers-sales/marketing/cand-1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for prefix in ["/dom", "/blitz"] {
+            let raw = format!(
+                "{prefix}/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/src-1/overview?source=web"
+            );
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Link(Link::CampaignSources(
+                    "src-1".to_owned(),
+                    "web".to_owned()
+                )),
+                "{raw}"
+            );
+            let denied = format!(
+                "{prefix}/holdings/acme/@record/customers-sales/marketing/records/marketing_campaign_sources/src-1/overview?source=web&recordSection=overview"
+            );
+            assert_eq!(
+                entry_for("acme", Some(denied.clone())),
+                Entry::Unavailable,
+                "{denied}"
+            );
+        }
+        assert_eq!(
+            holding_slug(
+                "acme",
+                Some("/dom/holdings/other/customers-sales/marketing/cand-1/overview")
+            ),
+            None
+        );
+        for raw in [
+            "/dom/dom/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales",
+            "/blitz/dom/holdings/acme/customers-sales/marketing/cand-1/overview",
+            "/dombook/holdings/acme/customers-sales/marketing/cand-1/overview",
+            "/dom/holdings/acme/customers-sales/marketing",
+            "/dom/holdings/acme/customers-sales/sales/documents/quote/q1/overview",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Nav,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            path_slug("/dom/holdings/acme/customers-sales/marketing"),
+            None
+        );
     }
 
     #[test]
