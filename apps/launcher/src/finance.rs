@@ -553,11 +553,21 @@ fn launch_entry_for(slug: &str, query: Option<&str>) -> Entry {
     Entry::Link(Link::Launch(role))
 }
 
+fn presented_path(path: &str) -> &str {
+    match path
+        .strip_prefix("/dom")
+        .or_else(|| path.strip_prefix("/blitz"))
+    {
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    }
+}
+
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
     };
-    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let path = presented_path(raw.split(['?', '#']).next().unwrap_or_default());
     let hash_at = raw.find('#');
     let query = match raw.find('?') {
         Some(at) if hash_at.map_or(true, |hash| at < hash) => {
@@ -4151,7 +4161,7 @@ fn AppView(port: Port, slug: String) -> Element {
     FinanceApp(port.0, slug)
 }
 
-const SCREEN_TAB_IDS: [&str; 72] = [
+const SCREEN_TAB_IDS: [&str; 74] = [
     "fx-fin-launcher-tab-0",
     "fx-fin-launcher-tab-1",
     "fx-fin-launcher-tab-2",
@@ -4224,6 +4234,8 @@ const SCREEN_TAB_IDS: [&str; 72] = [
     "fx-fin-launcher-tab-69",
     "fx-fin-launcher-tab-70",
     "fx-fin-launcher-tab-71",
+    "fx-fin-launcher-tab-72",
+    "fx-fin-launcher-tab-73",
 ];
 
 fn trap_next(current: usize, count: usize, reverse: bool) -> usize {
@@ -6333,7 +6345,7 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 72);
+        assert_eq!(all.len(), 74);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
@@ -10925,8 +10937,36 @@ mod screen_tests {
             "/holdings/acme/branches/bangkok/finance/accounting/records/finance_group_edition/ed-1/overview",
             "/holdings/acme/departments/sales/finance/accounting/records/finance_group_edition/ed-1/overview",
             "/holdings/acme/branches/bangkok/departments/sales/@record/finance/accounting/records/finance_group_edition/ed-1/overview",
+            "/dom/holdings/acme/finance/accounting/records/finance_group_edition/ed-1/overview",
+            "/dom/holdings/acme/@record/finance/accounting/records/finance_group_edition/ed-1/overview",
+            "/blitz/holdings/acme/finance/accounting/records/finance_group_edition/ed-1/overview",
+            "/blitz/holdings/acme/@record/finance/accounting/records/finance_group_edition/ed-1",
+            "/dom/holdings/acme/finance/reports/group-editions",
+            "/blitz/holdings/acme/finance/reports/group-editions",
         ] {
-            assert_eq!(entry_for("acme", Some(raw.to_owned())), edition, "{raw}");
+            let expected = if raw.contains("reports/group-editions") {
+                Entry::Section(Screen::GroupEditions)
+            } else {
+                edition.clone()
+            };
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), expected, "{raw}");
+        }
+        for raw in [
+            "/dom/holdings/other/finance/accounting/records/finance_group_edition/ed-1/overview",
+            "/blitz/holdings/acme/finance/accounting/records/finance_group_edition/ed-1/history",
+            "/dom/dom/holdings/acme/finance/accounting/records/finance_group_edition/ed-1/overview",
+            "/dombook/holdings/acme/finance/accounting/records/finance_group_edition/ed-1/overview",
+        ] {
+            let expected = if raw.starts_with("/dom/dom/") || raw.starts_with("/dombook/") {
+                Entry::Nav
+            } else {
+                Entry::Unavailable
+            };
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                expected,
+                "{raw}"
+            );
         }
         assert_eq!(
             follow(&Entry::Nav, &edition),

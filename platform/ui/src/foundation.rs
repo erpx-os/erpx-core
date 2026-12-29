@@ -909,6 +909,7 @@ enum FinanceRecord {
     StatementPackage(String),
     CollectionCase(String),
     BankProfile(String),
+    GroupEdition(String),
     Expense(String),
     SetupPolicy,
     Books,
@@ -1194,6 +1195,9 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
                     ("records", "accrual_run") => FinanceRecord::AccrualRun(id.to_string()),
                     ("records", "accrual_schedule") => {
                         FinanceRecord::AccrualSchedule(id.to_string())
+                    }
+                    ("records", "finance_group_edition") => {
+                        FinanceRecord::GroupEdition(id.to_string())
                     }
                     _ => return None,
                 };
@@ -4962,6 +4966,11 @@ fn BankProfileRecordView(port: FinPort, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn GroupEditionRecordView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::screens::GroupEditionRecordSection(port.0, slug, id, None)
+}
+
+#[component]
 fn ExpenseRecordView(port: FinPort, slug: String, id: String) -> Element {
     erpx_finance_product_ui::screens::ExpenseRecordSection(port.0, slug, id, None)
 }
@@ -5811,6 +5820,9 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 Some(FinanceRecord::BankProfile(id)) => rsx! {
                     BankProfileRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::GroupEdition(id)) => rsx! {
+                    GroupEditionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
                 },
                 Some(FinanceRecord::Expense(id)) => rsx! {
                     ExpenseRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
@@ -43638,7 +43650,10 @@ mod tests {
         assert_eq!(finance_record(&rows[9], "acme"), None);
         assert_eq!(finance_record(&rows[10], "acme"), None);
         assert_eq!(finance_record(&rows[11], "acme"), None);
-        assert_eq!(finance_record(&rows[12], "acme"), None);
+        assert_eq!(
+            finance_record(&rows[12], "acme"),
+            Some(FinanceRecord::GroupEdition("grp-1".to_owned()))
+        );
         assert_eq!(finance_record(&rows[13], "acme"), None);
         assert_eq!(finance_record(&rows[1], "other"), None);
         assert_eq!(finance_record(&rows[1], ""), None);
@@ -44209,6 +44224,103 @@ mod tests {
         assert!(source.contains("BankProfileRecordSection(port.0, slug, id, None)"));
         assert!(source.contains("Some(FinanceRecord::BankProfile(id)) => rsx! {"));
         assert!(source.contains("BankProfileRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
+    }
+
+    #[test]
+    fn finance_record_reads_group_edition_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                221,
+                "Group edition",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance_group_edition/grp-1"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                222,
+                "Group edition section",
+                "finance · group edition",
+                Some("/holdings/acme/@record/finance/accounting/records/finance_group_edition/grp-2/overview"),
+                Some("grp-2"),
+            ),
+            fin_item(
+                223,
+                "Group edition no source",
+                "finance · group edition",
+                Some("/holdings/acme/finance/accounting/records/finance_group_edition/grp-3/overview"),
+                None,
+            ),
+            fin_item(
+                224,
+                "Foreign edition",
+                "finance · group edition",
+                Some("/holdings/other/finance/accounting/records/finance_group_edition/grp-1/overview"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                225,
+                "Bad section",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance_group_edition/grp-1/history"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                226,
+                "Mismatch",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance_group_edition/grp-9/overview"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                227,
+                "Dot id",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance_group_edition/../overview"),
+                Some(".."),
+            ),
+            fin_item(
+                228,
+                "Hyphenated kind",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance-group-edition/grp-1/overview"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                229,
+                "Extra segment",
+                "finance · group edition",
+                Some("/finance/accounting/records/finance_group_edition/grp-1/overview/extra"),
+                Some("grp-1"),
+            ),
+            fin_item(
+                230,
+                "Bare record details",
+                "finance · group edition",
+                Some("record-details/finance_group_edition/grp-1"),
+                Some("grp-1"),
+            ),
+        ]);
+        assert_eq!(
+            finance_record(&rows[0], "acme"),
+            Some(FinanceRecord::GroupEdition("grp-1".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[1], "acme"),
+            Some(FinanceRecord::GroupEdition("grp-2".to_owned()))
+        );
+        assert_eq!(
+            finance_record(&rows[2], "acme"),
+            Some(FinanceRecord::GroupEdition("grp-3".to_owned()))
+        );
+        for row in &rows[3..] {
+            assert_eq!(finance_record(row, "acme"), None);
+        }
+        assert_eq!(finance_record(&rows[1], "other"), None);
+        assert_eq!(finance_record(&rows[1], ""), None);
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("GroupEditionRecordSection(port.0, slug, id, None)"));
+        assert!(source.contains("Some(FinanceRecord::GroupEdition(id)) => rsx! {"));
+        assert!(source.contains("GroupEditionRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }"));
     }
 
     #[test]
@@ -54292,6 +54404,8 @@ mod tests {
                             total_minor: 1200,
                             currency: "THB".into(),
                             state: "posted".into(),
+                            due_date: None,
+                            outstanding_minor: None,
                         },
                         version: 1,
                         kind: "receivable".into(),
