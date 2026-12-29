@@ -868,16 +868,22 @@ impl AssignmentChange {
                 change.attendance = Some(attendance);
                 change.score_bps = Some(score_bps);
                 change.evidence = Some(normalize_evidence(evidence)?);
-                change.certificate_valid_from = self
+                let valid_from = self
                     .certificate_valid_from
                     .as_deref()
                     .map(normalize_date)
                     .transpose()?;
-                change.certificate_expires_on = self
+                let expires_on = self
                     .certificate_expires_on
                     .as_deref()
                     .map(normalize_date)
                     .transpose()?;
+                if matches!((&valid_from, &expires_on), (Some(from), Some(until)) if until < from)
+                {
+                    return Err(certificate_dates_invalid());
+                }
+                change.certificate_valid_from = valid_from;
+                change.certificate_expires_on = expires_on;
                 change.attachment_set_ids = self.attachment_set_ids.clone();
             }
             AssignmentAction::Waive => {
@@ -1970,5 +1976,66 @@ mod tests {
         row.required_for = Some("code-1".to_owned());
         row.result_evidence = Some("😀".repeat(3_000));
         assert!(row.validate_source().is_ok());
+    }
+
+    fn complete_change() -> AssignmentChange {
+        AssignmentChange {
+            action: AssignmentAction::Complete,
+            expected_version: 2,
+            reason: "Course and assessment completed".to_owned(),
+            attendance: Some(Attendance::Attended),
+            score_bps: Some(9_050),
+            evidence: Some("Provider result and practical check".to_owned()),
+            certificate_valid_from: Some("2026-01-15".to_owned()),
+            certificate_expires_on: Some("2028-01-15".to_owned()),
+            attachment_set_ids: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn complete_validates_with_certificate_dates_in_order() {
+        let validated = complete_change().validate().expect("complete change");
+        assert_eq!(validated.action, AssignmentAction::Complete);
+        assert_eq!(validated.score_bps, Some(9_050));
+        assert_eq!(
+            validated.certificate_valid_from.as_deref(),
+            Some("2026-01-15")
+        );
+        assert_eq!(
+            validated.certificate_expires_on.as_deref(),
+            Some("2028-01-15")
+        );
+        let mut same_day = complete_change();
+        same_day.certificate_expires_on = Some("2026-01-15".to_owned());
+        assert!(same_day.validate().is_ok());
+        let mut undated = complete_change();
+        undated.certificate_valid_from = None;
+        undated.certificate_expires_on = None;
+        assert!(undated.validate().is_ok());
+    }
+
+    #[test]
+    fn complete_rejects_certificate_expires_before_valid_from() {
+        let mut reversed = complete_change();
+        reversed.certificate_valid_from = Some("2028-01-15".to_owned());
+        reversed.certificate_expires_on = Some("2026-01-15".to_owned());
+        let error = reversed.validate().expect_err("reversed certificate dates");
+        assert_eq!(error.code, "LEARNING_CERTIFICATE_DATES_INVALID");
+    }
+
+    #[test]
+    fn complete_requires_attendance_score_and_evidence() {
+        let mut missing = complete_change();
+        missing.attendance = None;
+        assert!(missing.validate().is_err());
+        let mut missing = complete_change();
+        missing.score_bps = None;
+        assert!(missing.validate().is_err());
+        let mut missing = complete_change();
+        missing.evidence = None;
+        assert!(missing.validate().is_err());
+        let mut missing = complete_change();
+        missing.score_bps = Some(10_001);
+        assert!(missing.validate().is_err());
     }
 }

@@ -40,6 +40,16 @@ impl LearningHttpBackend for Probe {
         Box::pin(async move {
             let seen = match &request.command {
                 LearningHttpCommand::Workspace { personal } => format!("workspace|{personal}"),
+                LearningHttpCommand::AssignmentQueue { personal, query } => format!(
+                    "queue|{personal}|{}|{}|{}|{}",
+                    query.search.as_deref().unwrap_or_default(),
+                    query.status.as_deref().unwrap_or_default(),
+                    query.limit,
+                    query.cursor.as_ref().map_or_else(
+                        || "-".to_owned(),
+                        |cursor| format!("{}:{}", cursor.updated_at, cursor.id),
+                    ),
+                ),
                 LearningHttpCommand::Detail { assignment_id } => {
                     format!("detail|{assignment_id}")
                 }
@@ -178,7 +188,21 @@ impl LearningHttpBackend for Probe {
                         source: Some(source),
                         ..
                     } => serde_json::json!({"rows": [], "page": source.page, "hasNext": false}),
-                    _ => serde_json::json!({
+                    LearningHttpCommand::AssignmentQueue { .. } => serde_json::json!({
+                        "courses": [],
+                        "assignments": [],
+                        "people": [],
+                        "canWrite": true,
+                        "canReview": true,
+                        "actorId": "reviewer",
+                        "assignmentQueue": {"next": null}
+                    }),
+                    LearningHttpCommand::CreateCourse { .. }
+                    | LearningHttpCommand::ChangeCourse { .. }
+                    | LearningHttpCommand::CreateAssignment { .. }
+                    | LearningHttpCommand::ChangeAssignment { .. }
+                    | LearningHttpCommand::RevokeCertificate { .. }
+                    | LearningHttpCommand::ConsumeBenefit { .. } => serde_json::json!({
                         "id": "learning-assignment-1",
                         "status": "assigned",
                         "version": 1
@@ -439,6 +463,19 @@ async fn actual_router_forwards_every_learning_command_and_bounded_read() {
     let (status, body, _) = http(
         addr,
         get(
+            "/api/v1/holdings/acme/learning/workspace?personal=false&q=learner&status=assigned&limit=2&after_updated_at=123&after_id=learning-assignment-1",
+            "acme.example.test",
+        ),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(body["data"]["assignments"], serde_json::json!([]));
+    assert_eq!(body["data"]["assignmentQueue"]["next"], serde_json::Value::Null);
+    assert_eq!(body["data"]["actorId"], "reviewer");
+
+    let (status, body, _) = http(
+        addr,
+        get(
             "/api/v1/holdings/acme/learning/assignments/learning-assignment-1",
             "acme.example.test",
         ),
@@ -557,6 +594,7 @@ async fn actual_router_forwards_every_learning_command_and_bounded_read() {
         seen,
         vec![
             "workspace|true",
+            "queue|false|learner|assigned|2|123:learning-assignment-1",
             "detail|learning-assignment-1",
             "course-detail|learning-course-1",
             "eligibility|person-learner|equipment_operator|2026-11-04",
