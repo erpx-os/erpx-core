@@ -1571,6 +1571,11 @@ fn finance_sales_receipt_id_ok(segment: &str) -> bool {
 fn finance_sales_receipt_decoded_shape(holding: &Holding, path: &str) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
     match segments.as_slice() {
+        ["", "holdings", slug, "finance", "documents", "sales", "receipts"]
+            if *slug == holding.slug =>
+        {
+            true
+        }
         [
             "",
             "holdings",
@@ -5140,7 +5145,6 @@ mod tests {
         );
         let long_id = "a".repeat(129);
         for candidate in [
-            "/holdings/acme/finance/documents/sales/receipts",
             "/holdings/acme/finance/documents/sales/receipts/",
             "/holdings/acme/finance/documents/sales/receipts/receipt-1/",
             "/holdings/acme/finance/documents/sales/receipts/receipt-1/export",
@@ -5204,6 +5208,77 @@ mod tests {
                 "sso {host}"
             );
         }
+    }
+
+    #[test]
+    fn finance_sales_receipt_company_list_requires_cookie_for_get_head_only() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        let path = "/holdings/acme/finance/documents/sales/receipts";
+        for candidate in [path, "/holdings/acme/finance/documents/sales/receipts?view=full"] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Native,
+                    "{method} {candidate}"
+                );
+            }
+        }
+        for method in [Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS]
+        {
+            assert_eq!(
+                select_route_with_identity(holding.host, &method, path, &authed, false),
+                Route::Fallback,
+                "{method}"
+            );
+        }
+        assert_eq!(select_route(holding.host, path, &cookie_headers(&[])), Route::Fallback);
+        assert_eq!(
+            finance_sales_receipt_sso_location(holding.host, &Method::GET, path, &authed),
+            None
+        );
+        assert_eq!(
+            finance_sales_receipt_sso_location(holding.host, &Method::GET, path, &cookie_headers(&[]))
+                .as_deref(),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Ffinance%2Fdocuments%2Fsales%2Freceipts"
+            )
+        );
+        for candidate in [
+            "/holdings/acme/finance/documents/sales/receipts/",
+            "/holdings/northstar/finance/documents/sales/receipts",
+            "/holdings/ACME/finance/documents/sales/receipts",
+            "/holdings/acme/branches/bkk/finance/documents/sales/receipts",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts",
+            "/holdings/acme/finance/documents/sales/%72eceipts",
+            "/holdings/%61cme/finance/documents/sales/receipts",
+            "/holdings/acme/finance/documents/sales/receipts/%2e%2e",
+        ] {
+            assert_eq!(
+                finance_sales_receipt_sso_location(
+                    holding.host,
+                    &Method::GET,
+                    candidate,
+                    &cookie_headers(&[]),
+                ),
+                None,
+                "sso {candidate}"
+            );
+            assert_ne!(
+                select_route(holding.host, candidate, &authed),
+                Route::Native,
+                "{candidate}"
+            );
+        }
+        assert_eq!(
+            finance_sales_receipt_sso_location(
+                "northstar.jesadakorn.com",
+                &Method::GET,
+                path,
+                &cookie_headers(&[]),
+            ),
+            None
+        );
     }
 
     #[test]
