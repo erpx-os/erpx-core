@@ -49052,8 +49052,10 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let eighth = port.clone();
     let periods_res = use_resource(move || {
         let p = eighth.clone();
-        async move { p.list_periods().await }
+        async move { p.list_periods_all().await.map(|page| page.items) }
     });
+    let mut period_fallback = use_signal(|| None::<PeriodRef>);
+    let mut periods_cache = use_signal(Vec::<PeriodRef>::new);
     let mut stmt_picked = use_signal(|| None::<String>);
     let mut closing_picked = use_signal(|| None::<String>);
     let mut plan_picked = use_signal(|| None::<String>);
@@ -49070,8 +49072,6 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         pl.restart();
         let mut t = tools_res;
         t.restart();
-        let mut pe = periods_res;
-        pe.restart();
     });
     let retry_charts = Callback::new(move |_: ()| {
         let mut r = charts_res;
@@ -49102,6 +49102,10 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         r.restart();
         let mut t = tools_res;
         t.restart();
+    });
+    let retry_periods = Callback::new(move |_: ()| {
+        let mut r = periods_res;
+        r.restart();
     });
     let done_stmt = Callback::new(move |_: ()| {
         let mut r = stmt_res;
@@ -49161,10 +49165,12 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let got_tools = tools_res.read();
     let planning_enabled = matches!((*got_tools).as_ref(), Some(Ok(true)));
     let got_periods = periods_res.read();
-    let periods_now = match view((*got_periods).as_ref()) {
-        View::Ready(list) => list.clone(),
-        View::Fail(_) | View::Wait => Vec::new(),
+    let (periods_now, periods_error) = match view((*got_periods).as_ref()) {
+        View::Ready(list) => (list.clone(), None),
+        View::Fail(err) => (Vec::new(), Some(err.clone())),
+        View::Wait => (Vec::new(), None),
     };
+    let periods_waiting = (*got_periods).is_none();
     let chart_now = chart_sel.read().clone();
     let period_now = period_in.read().clone();
     let start_now = start_in.read().clone();
@@ -49186,6 +49192,37 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     let stmt_pick = stmt_picked.read().clone();
     let closing_pick = closing_picked.read().clone();
     let plan_pick = plan_picked.read().clone();
+    let period_fallback_now = period_fallback.read().clone();
+    use_effect(move || {
+        let Some(Ok(list)) = (*periods_res.read()).clone() else {
+            return;
+        };
+        if *periods_cache.read() != list {
+            periods_cache.set(list.clone());
+        }
+        let want = period_in.read().clone();
+        if want.is_empty() {
+            return;
+        }
+        let Some(fresh) = list.iter().find(|period| period.id == want).cloned() else {
+            return;
+        };
+        if period_fallback.read().as_ref() != Some(&fresh) {
+            period_fallback.set(Some(fresh.clone()));
+        }
+        if start_in.read().as_str() != fresh.start_date {
+            start_in.set(fresh.start_date.clone());
+        }
+        if end_in.read().as_str() != fresh.end_date {
+            end_in.set(fresh.end_date);
+        }
+    });
+    let periods_display = if periods_error.is_some() || periods_waiting {
+        periods_cache.read().clone()
+    } else {
+        periods_now.clone()
+    };
+    let periods_for_select = periods_display.clone();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -49208,16 +49245,47 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                 }
                 div { class: "fin-form-row",
                     div {
-                        label { class: "fin-label", r#for: "fin-report-period", "Period ID" }
-                        input { id: "fin-report-period", class: "fin-input", value: "{period_now}", oninput: move |event| period_in.set(event.value()) }
+                        label { class: "fin-label", r#for: "fin-report-period", "Period" }
+                        select { id: "fin-report-period", class: "fin-select", value: "{period_now}",
+                            onchange: move |event| {
+                                let value = event.value();
+                                if value.is_empty() {
+                                    period_fallback.set(None);
+                                } else if let Some(period) = periods_for_select
+                                    .iter()
+                                    .find(|period| period.id == value)
+                                    .or_else(|| period_fallback_now.as_ref().filter(|period| period.id == value))
+                                {
+                                    start_in.set(period.start_date.clone());
+                                    end_in.set(period.end_date.clone());
+                                    period_fallback.set(Some(period.clone()));
+                                }
+                                period_in.set(value);
+                            },
+                            option { value: "", "Custom date range" }
+                            for period in periods_display.clone() {
+                                option { key: "{period.id}", value: "{period.id}", "{period.name} · {period.start_date} – {period.end_date}" }
+                            }
+                            if let Some(period) = &period_fallback_now {
+                                if !periods_display.iter().any(|item| item.id == period.id) {
+                                    option { key: "fallback-{period.id}", value: "{period.id}", "{period.name} · {period.start_date} – {period.end_date}" }
+                                }
+                            }
+                        }
+                        if periods_waiting {
+                            p { class: "fin-muted", "Loading…" }
+                        }
+                        if let Some(err) = &periods_error {
+                            {fail_block(err, retry_periods)}
+                        }
                     }
                     div {
                         label { class: "fin-label", r#for: "fin-report-start", "Start date" }
-                        input { id: "fin-report-start", class: "fin-input", value: "{start_now}", placeholder: "YYYY-MM-DD", oninput: move |event| start_in.set(event.value()) }
+                        input { id: "fin-report-start", class: "fin-input", r#type: "date", value: "{start_now}", disabled: !period_now.is_empty(), oninput: move |event| start_in.set(event.value()) }
                     }
                     div {
                         label { class: "fin-label", r#for: "fin-report-end", "End date" }
-                        input { id: "fin-report-end", class: "fin-input", value: "{end_now}", placeholder: "YYYY-MM-DD", oninput: move |event| end_in.set(event.value()) }
+                        input { id: "fin-report-end", class: "fin-input", r#type: "date", value: "{end_now}", disabled: !period_now.is_empty(), oninput: move |event| end_in.set(event.value()) }
                     }
                 }
                 div { class: "fin-void-actions",
