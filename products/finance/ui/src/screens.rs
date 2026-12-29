@@ -74992,11 +74992,7 @@ pub fn SalesWithTab(
     initial_tab: String,
     on_tab: Callback<String>,
 ) -> Element {
-    let scope = ctx_scope(
-        &holding_slug,
-        Arc::as_ptr(&port) as *const () as usize,
-        &initial_tab,
-    );
+    let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
     rsx! {
         div { key: "{scope}",
             SalesBodyView { port: AppPort(port), holding_slug: holding_slug, initial_tab: initial_tab, on_tab: on_tab }
@@ -75043,7 +75039,9 @@ fn SalesBody(
             }
         }
     }
-    let mut issue_attempt = use_signal(|| None::<(String, String)>);
+    let mut issue_attempt = use_signal(|| None::<SalesReceiptIssueAttempt>);
+    let mut issue_held = use_signal(|| None::<PreparedSalesReceiptIssue>);
+    let mut issue_receipt = use_signal(|| None::<SalesReceiptIssueReceipt>);
     let mut issue_tick = use_signal(|| 0u64);
     let mut issue_error = use_signal(|| None::<String>);
     let mut issue_done = use_signal(|| None::<String>);
@@ -75102,36 +75100,93 @@ fn SalesBody(
         async move {
             let _run = issue_tick.read();
             match issue_attempt.read().clone() {
-                Some((payment_id, key)) => Some((
-                    payment_id.clone(),
-                    p.issue_sales_receipt(&payment_id, &key).await,
+                Some(a) => Some((
+                    a.key.clone(),
+                    p.issue_sales_receipt(&a.input.payment_id, &a.key).await,
                 )),
                 None => None,
             }
         }
     });
     use_effect(move || {
-        let Some((payment_id, _key)) = issue_attempt.read().clone() else {
+        let Some(current) = issue_attempt.read().clone() else {
             return;
         };
         let outcome = (*issue_res.read()).clone().flatten();
-        let Some((came_id, result)) = outcome else {
+        let Some((came_key, result)) = outcome else {
             return;
         };
-        if came_id != payment_id {
+        if came_key != current.key {
             return;
         }
         issue_attempt.set(None);
         match result {
-            Ok(_) => {
+            Ok(issued) => {
+                issue_receipt.set(Some(SalesReceiptIssueReceipt {
+                    issued,
+                    input: current.input.clone(),
+                }));
                 issue_error.set(None);
-                issue_done.set(Some(payment_id));
-                let mut r = ws_res;
-                r.restart();
+                issue_done.set(None);
             }
             Err(error) => {
                 issue_done.set(None);
-                issue_error.set(Some(error_line(&error)));
+                let line = error_line(&error);
+                issue_error.set(Some(
+                    if matches!(error, FinanceError::Unavailable(_)) {
+                        format!(
+                            "{line} {}",
+                            uncertain_sales_receipt_issue_line(
+                                &PreparedSalesReceiptIssue {
+                                    input: current.input.clone(),
+                                    key: current.key.clone(),
+                                }
+                            )
+                        )
+                    } else {
+                        line
+                    },
+                ));
+            }
+        }
+    });
+    let receipt_port = port.clone();
+    let receipt_sig = issue_receipt;
+    let receipt_res = use_resource(move || {
+        let p = receipt_port.clone();
+        async move {
+            match receipt_sig.read().clone() {
+                Some(found) => Some((
+                    found.issued.id.clone(),
+                    p.get_sales_receipt(&found.issued.id).await,
+                )),
+                None => None,
+            }
+        }
+    });
+    let retry_receipt = Callback::new(move |_: ()| {
+        let mut r = receipt_res;
+        r.restart();
+    });
+    use_effect(move || {
+        let Some(current) = issue_receipt.read().clone() else {
+            return;
+        };
+        let outcome = (*receipt_res.read()).clone().flatten();
+        let Some((came_id, result)) = outcome else {
+            return;
+        };
+        if came_id != current.issued.id {
+            return;
+        }
+        if let Ok(Some(found)) = &result {
+            if confirm_sales_receipt_issue(&current.issued, &current.input, found).is_ok()
+                && issue_done.read().as_deref() != Some(current.input.payment_id.as_str())
+            {
+                issue_done.set(Some(current.input.payment_id.clone()));
+                issue_held.set(None);
+                let mut r = ws_res;
+                r.restart();
             }
         }
     });
@@ -75177,6 +75232,29 @@ fn SalesBody(
         let mut r = record;
         r.restart();
     });
+    let retry_issue = Callback::new(move |_: ()| {
+        if issue_attempt.read().is_some() || issue_receipt.read().is_some() {
+            return;
+        }
+        let tab_now_cb = tab_in.read().clone();
+        let live_ws = match (*ws_res.read()).clone() {
+            Some(Some((came_tab, Ok(data)))) if came_tab == tab_now_cb => Some(data),
+            _ => None,
+        };
+        if !matches!(live_ws, Some(ref ws) if ws.access.read && ws.access.write) {
+            return;
+        }
+        let Some(held) = issue_held.read().clone() else {
+            return;
+        };
+        issue_attempt.set(Some(SalesReceiptIssueAttempt {
+            key: held.key.clone(),
+            input: held.input.clone(),
+        }));
+        let next_tick = issue_tick.read().saturating_add(1);
+        issue_tick.set(next_tick);
+        issue_error.set(None);
+    });
     let list_got = list_res.read();
     let (list_data, list_error) = match view((*list_got).as_ref()) {
         View::Ready(data) => (Some(data.clone()), None),
@@ -75201,7 +75279,24 @@ fn SalesBody(
     let ws_permission_note = ws_data.as_ref().and_then(sales_workspace_permission_note);
     let issue_done_now = issue_done.read().clone();
     let issue_error_now = issue_error.read().clone();
-    let issue_busy = issue_attempt.read().is_some();
+    let issue_held_now = issue_held.read().clone();
+    let issue_receipt_now = issue_receipt.read().clone();
+    let issue_receipt_got = receipt_res.read().clone();
+    let receipt_view = match (&issue_receipt_now, &issue_receipt_got) {
+        (Some(current), Some(Some((came, result)))) if came == &current.issued.id => {
+            Some((current.clone(), result.clone()))
+        }
+        _ => None,
+    };
+    let receipt_confirmed = match (&issue_receipt_now, &receipt_view) {
+        (Some(current), Some((_, Ok(Some(found))))) => {
+            confirm_sales_receipt_issue(&current.issued, &current.input, found).is_ok()
+        }
+        _ => false,
+    };
+    let issue_busy =
+        issue_attempt.read().is_some() || (issue_receipt_now.is_some() && !receipt_confirmed);
+    let receipt_href_prefix = format!("/finance/{holding_slug}/documents/sales/receipts");
     let q_now = q_in.read().clone();
     let status_now = status_in.read().clone();
     let queue_now = queue_in.read().clone();
@@ -75224,14 +75319,24 @@ fn SalesBody(
                             key: "{tab}",
                             class: if tab_now == tab { "fin-btn" } else { "fin-btn fin-btn-ghost" },
                             aria_pressed: if tab_now == tab { "true" } else { "false" },
+                            disabled: issue_busy,
                             onclick: {
                                 let cb = on_tab.clone();
                                 move |_| {
+                                    if issue_attempt.read().is_some()
+                                        || (issue_receipt.read().is_some() && !receipt_confirmed)
+                                    {
+                                        return;
+                                    }
                                     tab_in.set(tab.to_owned());
                                     status_in.set(String::new());
                                     cursor_in.set(None);
-                                    issue_done.set(None);
-                                    issue_error.set(None);
+                                    if issue_held.read().is_none() {
+                                        issue_done.set(None);
+                                        issue_error.set(None);
+                                        issue_attempt.set(None);
+                                        issue_receipt.set(None);
+                                    }
                                     cb.call(tab.to_owned());
                                 }
                             },
@@ -75397,6 +75502,54 @@ fn SalesBody(
                     }
                     if let Some(message) = &issue_error_now {
                         p { class: "fin-error", role: "alert", "{message}" }
+                        if issue_held_now.is_some() && issue_receipt_now.is_none() && !issue_busy && ws_data.as_ref().is_some_and(|ws| ws.access.read && ws.access.write) {
+                            div { class: "fin-void-actions",
+                                button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_issue.call(()), "Try again" }
+                            }
+                        }
+                    }
+                    if let Some(current_receipt) = &issue_receipt_now {
+                        match &receipt_view {
+                            None => rsx! { p { class: "fin-muted", role: "status", aria_live: "polite", "Confirming against the receipt record…" } },
+                            Some((_, Err(error))) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "The receipt was issued, but the receipt record could not be re-read ({error_line(error)}). Try again re-reads the same receipt — reopen the receipt before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                            Some((_, Ok(None))) => rsx! {
+                                div { class: "fin-void-fail",
+                                    p { class: "fin-error", role: "alert", "The receipt was issued, but it could not be found on re-read. Try again re-reads the same receipt — reopen the receipt before doing anything else with it." }
+                                    div { class: "fin-void-actions",
+                                        button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                    }
+                                }
+                            },
+                            Some((_, Ok(Some(found)))) => match confirm_sales_receipt_issue(&current_receipt.issued, &current_receipt.input, found) {
+                                Ok(()) => rsx! {
+                                    p { class: "fin-balance-ok", role: "status", "Verified — the receipt record matches the issued receipt." }
+                                    p { class: "fin-muted", "{sales_receipt_issue_notice(&current_receipt.issued, &current_receipt.input)}" }
+                                    dl { class: "fin-fields",
+                                        div { class: "fin-field", dt { "Document" } dd { "{found.document_number}" } }
+                                        div { class: "fin-field", dt { "Status" } dd { "{found.status}" } }
+                                        div { class: "fin-field", dt { "SHA256" } dd { "{found.sha256}" } }
+                                    }
+                                    div { class: "fin-void-actions",
+                                        a { class: "fin-btn fin-btn-ghost", href: format!("{receipt_href_prefix}/{}", current_receipt.issued.id), "Open receipt" }
+                                    }
+                                },
+                                Err(message) => rsx! {
+                                    div { class: "fin-void-fail",
+                                        p { class: "fin-error", role: "alert", "{message} Try again re-reads the same receipt — reopen the receipt before doing anything else with it." }
+                                        div { class: "fin-void-actions",
+                                            button { class: "fin-btn fin-btn-ghost", onclick: move |_| retry_receipt.call(()), "Try again" }
+                                        }
+                                    }
+                                },
+                            },
+                        }
                     }
                     if let Some(ws) = &ws_data {
                         if ws_permission_note.is_none() {
@@ -75415,19 +75568,49 @@ fn SalesBody(
                                 for row in ws.items.clone() {
                                     div { key: "{row.id}", class: "fin-row",
                                         span { class: "fin-row-title", "{sales_document_row_line(&row)}" }
-                                        if tab_now == "receipts" && row.receipt_id.is_none() && row.status == "ready" && ws.access.write {
+                                        if tab_now == "receipts" && row.receipt_id.is_none() && row.status == "ready" && ws.access.read && ws.access.write {
                                             button {
                                                 class: "fin-btn fin-btn-ghost",
                                                 disabled: issue_busy,
                                                 onclick: {
-                                                    let payment_id = row.id.clone();
+                                                    let draft = SalesReceiptIssueDraft {
+                                                        payment_id: row.id.clone(),
+                                                        number: row.number.clone(),
+                                                        amount_minor: row.total_minor,
+                                                        currency: row.currency.clone(),
+                                                    };
                                                     move |_| {
-                                                        if issue_attempt.read().is_some() {
+                                                        if issue_attempt.read().is_some()
+                                                            || (issue_receipt.read().is_some() && !receipt_confirmed)
+                                                        {
                                                             return;
                                                         }
-                                                        match erpx_client::new_intent_nonce().and_then(|nonce| sales_receipt_issue_key(&nonce)) {
+                                                        let held_snapshot = { issue_held.read().clone() };
+                                                        if let Some(held) = &held_snapshot {
+                                                            if held.input != draft {
+                                                                issue_error.set(Some(format!("Another receipt issue is unresolved for payment {} and its reference is retained. Try again resends that issue under the same reference; reopen or reload that payment to reconcile whether it landed before issuing for a different payment.", held.input.number)));
+                                                                return;
+                                                            }
+                                                        }
+                                                        let key = match &held_snapshot {
+                                                            Some(held) if held.input.payment_id == draft.payment_id => Some(held.key.clone()),
+                                                            _ => erpx_client::new_intent_nonce()
+                                                                .and_then(|nonce| sales_receipt_issue_key(&nonce))
+                                                                .map(|key| {
+                                                                    issue_held.set(Some(PreparedSalesReceiptIssue {
+                                                                        input: draft.clone(),
+                                                                        key: key.clone(),
+                                                                    }));
+                                                                    key
+                                                                }),
+                                                        };
+                                                        match key {
                                                             Some(key) => {
-                                                                issue_attempt.set(Some((payment_id.clone(), key)));
+                                                                issue_receipt.set(None);
+                                                                issue_attempt.set(Some(SalesReceiptIssueAttempt {
+                                                                    input: draft.clone(),
+                                                                    key,
+                                                                }));
                                                                 let next_tick = issue_tick.read().saturating_add(1);
                                                                 issue_tick.set(next_tick);
                                                                 issue_error.set(None);
@@ -75440,6 +75623,17 @@ fn SalesBody(
                                                     }
                                                 },
                                                 "Issue receipt"
+                                            }
+                                        }
+                                        if tab_now == "receipts" && ws.access.read && !issue_busy {
+                                            if let Some(receipt_id) = &row.receipt_id {
+                                                if !receipt_id.trim().is_empty() && receipt_id.trim() == receipt_id.as_str() {
+                                                    a {
+                                                        class: "fin-btn fin-btn-ghost",
+                                                        href: format!("{receipt_href_prefix}/{receipt_id}"),
+                                                        "Open receipt"
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -76895,6 +77089,14 @@ mod sales_billing_tests {
         assert!(body.contains("w.restart();"));
         assert!(source.contains("initial_tab: initial_tab, on_tab: on_tab"));
         assert!(source.contains("SalesBody(port.0, holding_slug, initial_tab, on_tab)"));
+        let with_tab_at = source.find("pub fn SalesWithTab(").expect("sales with tab");
+        let with_tab = &source[with_tab_at..];
+        let with_tab = &with_tab[..with_tab.find("fn SalesBodyView").expect("sales body view")];
+        assert!(
+            !with_tab.contains("as *const () as usize, &initial_tab"),
+            "SalesWithTab remount scope must keep tenant and port only, never the tab"
+        );
+        assert!(with_tab.contains("as *const () as usize, \"\")"));
     }
 
     #[test]
@@ -83383,13 +83585,14 @@ mod sales_tab_click_tests {
     }
 
     fn sales_tab_root(props: SalesTabProps) -> Element {
+        let mut tab = use_signal(|| "invoices".to_owned());
+        let current = tab.read().clone();
+        let cb = Callback::new(move |next: String| {
+            tab.set(next);
+        });
         rsx! {
-            SalesBodyView {
-                port: AppPort(props.port.0.clone()),
-                holding_slug: "acme".to_owned(),
-                initial_tab: "invoices".to_owned(),
-                on_tab: Callback::new(move |_: String| {})
-            }
+            p { "parent-tab:{current}" }
+            { SalesWithTab(props.port.0.clone(), "acme".to_owned(), current, cb) }
         }
     }
 
@@ -83716,6 +83919,11 @@ mod sales_tab_click_tests {
             seen.lock().expect("seen lock")
         );
         assert!(!tree.text().contains("RCPT-77"), "text:\n{}", tree.text());
+        assert!(
+            tree.text().contains("parent-tab:invoices"),
+            "parent tab signal starts on invoices: {}",
+            tree.text()
+        );
         let id = tree.button_id("Receipts");
         let event = Event::new(
             Rc::new(dioxus::html::PlatformEventData::new(Box::new(DlClick))) as Rc<dyn Any>,
@@ -83733,5 +83941,15 @@ mod sales_tab_click_tests {
             seen.lock().expect("seen lock")
         );
         assert!(tree.text().contains("RCPT-77"), "text:\n{}", tree.text());
+        assert!(
+            tree.text().contains("parent-tab:receipts"),
+            "tab callback must set the parent signal: {}",
+            tree.text()
+        );
+        assert_eq!(
+            tree.button_id("Receipts"),
+            id,
+            "tab change must not remount SalesBodyView"
+        );
     }
 }
