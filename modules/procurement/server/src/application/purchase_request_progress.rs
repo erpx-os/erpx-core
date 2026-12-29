@@ -7,9 +7,18 @@ use std::{future::Future, pin::Pin};
 pub type ProgressFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BusinessError>> + Send + 'a>>;
 
 pub trait PurchaseProgressRepository: Send {
+    fn access<'a>(
+        &'a mut self,
+        actor: &'a ProgressActor,
+        id: &'a str,
+        now: TimestampMillis,
+    ) -> ProgressFuture<'a, ()>;
+
     fn request<'a>(
         &'a mut self,
         company_id: &'a CompanyId,
+        branch_id: Option<&'a str>,
+        department_id: Option<&'a str>,
         id: &'a str,
     ) -> ProgressFuture<'a, Option<ProgressRequest>>;
 
@@ -33,8 +42,14 @@ pub async fn purchase_request_progress(
             "Purchase progress needs a purchase request.",
         ));
     }
+    repository.access(actor, id, now).await?;
     let request = repository
-        .request(&actor.company_id, id)
+        .request(
+            &actor.company_id,
+            actor.branch_id.as_deref(),
+            actor.department_id.as_deref(),
+            id,
+        )
         .await?
         .ok_or_else(|| {
             BusinessError::new(

@@ -302,11 +302,11 @@ const READ_PROGRESS_REQUEST_RFQS: NativeReadStatement = NativeReadStatement {
 
 pub const RD_PROGRESS_REQUEST: &str = "procurement_rd_progress_request";
 const SQL_PROGRESS_REQUEST: &str =
-    "SELECT id,kind,state,blocked_reason,approval_json::text approval_json,items_json::text items_json,purchase_order_id FROM employee_requests WHERE id=? AND company_id=?";
+    "SELECT id,kind,state,blocked_reason,approval_json::text approval_json,items_json::text items_json,purchase_order_id FROM employee_requests WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?) AND (?::text IS NULL OR department_id=?)";
 const READ_PROGRESS_REQUEST: NativeReadStatement = NativeReadStatement {
     kind: RD_PROGRESS_REQUEST,
     sql: SQL_PROGRESS_REQUEST,
-    bind_count: 2,
+    bind_count: 6,
     scope: "holding",
 };
 
@@ -3403,6 +3403,20 @@ mod tests {
         assert_eq!(read.sql.matches('?').count(), 2);
         assert_eq!(read.scope, "holding");
         assert!(is_read(RD_PROGRESS_REQUEST_RFQS));
+        assert!(!is_read("procurement_stmt_1"));
+    }
+
+    #[test]
+    fn progress_request_plan_is_branch_and_department_scoped() {
+        let read = read_statement(RD_PROGRESS_REQUEST).expect("read kind");
+        assert_eq!(
+            read.sql,
+            "SELECT id,kind,state,blocked_reason,approval_json::text approval_json,items_json::text items_json,purchase_order_id FROM employee_requests WHERE id=? AND company_id=? AND (?::text IS NULL OR branch_id=?) AND (?::text IS NULL OR department_id=?)"
+        );
+        assert_eq!(read.bind_count, 6);
+        assert_eq!(read.sql.matches('?').count(), 6);
+        assert_eq!(read.scope, "holding");
+        assert!(is_read(RD_PROGRESS_REQUEST));
         assert!(!is_read("procurement_stmt_1"));
     }
 

@@ -7,6 +7,12 @@ pub struct ProgressActor {
     pub user_id: String,
     pub holding_slug: String,
     pub company_id: CompanyId,
+    pub branch_id: Option<String>,
+    pub department_id: Option<String>,
+    pub person_user_ids: Vec<String>,
+    pub role: String,
+    pub role_revision: i64,
+    pub assignment_id: String,
     pub permissions: Vec<String>,
     pub expires_at: i64,
 }
@@ -30,6 +36,17 @@ impl ProgressActor {
                 FailureKind::Forbidden,
                 "PURCHASE_REQUEST_PROGRESS_FORBIDDEN",
                 "Use the actor holding for purchase request progress.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn require_role_revision(&self, published: i64) -> Result<(), BusinessError> {
+        if published != self.role_revision {
+            return Err(BusinessError::new(
+                FailureKind::Conflict,
+                "WORK_CONTEXT_CHANGED",
+                "Your selected work context changed. Review the current workspace and role.",
             ));
         }
         Ok(())

@@ -264,7 +264,6 @@ impl PurchaseProgressHttpBackend for PgPurchaseProgressHttpBackend {
             let holding_slug = request.holding_slug.to_owned();
             let mut actor = self.actor_port.resolve(request).await?;
             actor.require_holding(&holding_slug)?;
-            let now = now_millis();
             self.unit
                 .run_with_context(
                     TransactionOptions::default(),
@@ -272,6 +271,7 @@ impl PurchaseProgressHttpBackend for PgPurchaseProgressHttpBackend {
                     move |connection, actor| {
                         let request_id = request_id.clone();
                         Box::pin(async move {
+                            let now = now_millis();
                             let mut repository = PgPurchaseProgress::new(connection);
                             let progress =
                                 crate::application::purchase_request_progress::purchase_request_progress(

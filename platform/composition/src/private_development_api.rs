@@ -24789,6 +24789,49 @@ finance_payment_export_stub_targets.push(
             }
         }
         {
+            let mut purchase_progress_targets = Vec::new();
+            for (i, holding) in config.holdings.iter().enumerate() {
+                let authorizer = Arc::new(
+                    HoldingWorkAuthorizer::new(
+                        pools[0].clone(),
+                        pools[i + 1].clone(),
+                        holding.registration.holding_id.clone(),
+                        (*config.policy).clone(),
+                        clock.clone(),
+                        config.holdings_registry.clone(),
+                    )
+                    .map_err(|_| "PRIVATE_API_PROCUREMENT_CONFIGURATION_INVALID")?,
+                );
+                purchase_progress_targets.push(
+                    erpx_procurement_server::public::purchase_request_progress::PurchaseProgressHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(
+                            erpx_procurement_server::public::purchase_request_progress::PgPurchaseProgressHttpBackend::new(
+                                PgUnitOfWork::new(pools[i + 1].clone()),
+                                Arc::new(crate::procurement_request_progress::ProcurementRequestProgressActorPort::new(
+                                    config.policy.clone(),
+                                    Arc::new(FinanceJournalReadScopeHeaders),
+                                    authorizer,
+                                    holding.registration.holding_id.clone(),
+                                    holding.registration.slug.clone(),
+                                )),
+                            ),
+                        ),
+                    },
+                );
+            }
+            if !purchase_progress_targets.is_empty() {
+                router = router.merge(
+                    erpx_procurement_server::public::purchase_request_progress::purchase_request_progress_router(
+                        purchase_progress_targets,
+                    )
+                    .map_err(|_| "PRIVATE_API_PROCUREMENT_CONFIGURATION_INVALID")?,
+                );
+            }
+        }
+        {
             let mut iam_console_read_targets: Vec<
                 erpx_identity_access_server::public::iam_console_http::IamConsoleHttpTarget,
             > = Vec::new();
