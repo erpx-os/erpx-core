@@ -20,6 +20,8 @@ Approved Foundation direction: one independent service and database per product;
 
 The active delivery track on `codex/erpx-dioxus-foundation` is [ERPX 1.5](status/foundation/README.md). Use the [Community Roadmap](https://github.com/orgs/erpx-os/projects/1) for live task state. The old queue and migration ledger are historical evidence. Migration completion and production acceptance remain unverified. The migration instructions below govern work on `codex/rust-backend-migration`.
 
+**v4.6 visual evidence gate:** Any interactive UI change must, before delivery and before GitHub issue closure, attach a reviewed, sanitized screenshot or GIF from an actual functional click-through of the changed interaction (synthetic fixtures only) via Git/GitHub linked to the issue, with the commit and focused checks linked and lead approval before publishing; never use mock or fabricated images or publish secrets, PII or raw logs, and create no parallel register (evidence lives on the issue and commit).
+
 <a id="rust-migration-current"></a>
 
 ## Migration-first execution — 2026-11-10
