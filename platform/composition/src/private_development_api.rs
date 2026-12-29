@@ -200,6 +200,10 @@ use std::{
 use tokio::sync::Semaphore;
 
 #[cfg(feature = "existing-business")]
+#[path = "finance_reports_page.rs"]
+mod finance_reports_page;
+
+#[cfg(feature = "existing-business")]
 use crate::http_scope::BusinessScopeSlugs;
 #[cfg(feature = "existing-business")]
 #[cfg(feature = "existing-business")]
@@ -24617,6 +24621,63 @@ finance_payment_export_stub_targets.push(
             );
         }
         if !finance_report_targets.is_empty() {
+            #[cfg(feature = "existing-business")]
+            if let Some(bundle_root) = config.web_bundle_dir() {
+                let page_targets = finance_report_targets
+                    .iter()
+                    .map(|target| finance_reports_page::FinanceReportsPageTarget {
+                        host: target.host.clone(),
+                        holding_slug: target.holding_slug.clone(),
+                        company_id: target.company_id.clone(),
+                        authority: Arc::new(
+                            finance_reports_page::FinanceReportPageAuthority {
+                                backend: target.backend.clone(),
+                                company_id: target.company_id.clone(),
+                            },
+                        ),
+                    })
+                    .collect();
+                let selection_targets = config
+                    .holdings
+                    .iter()
+                    .enumerate()
+                    .map(|(i, holding)| {
+                        Ok(finance_reports_page::FinanceReportsSelectionTarget {
+                            control: pools[0].clone(),
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            inspector: Arc::new(
+                                erpx_identity_access_server::public::work_context::HoldingWorkContextInspector::new(
+                                    pools[0].clone(),
+                                    pools[i + 1].clone(),
+                                    holding.registration.holding_id.clone(),
+                                    (*config.policy).clone(),
+                                    clock.clone(),
+                                    config.holdings_registry.clone(),
+                                )
+                                .map_err(|_| "PRIVATE_API_FINANCE_REPORTS_PAGE_INVALID")?,
+                            ),
+                            policy: config.policy.clone(),
+                            registry: config.holdings_registry.clone(),
+                            clock: Arc::new(SharedClock(clock.clone())),
+                        })
+                    })
+                    .collect::<Result<Vec<_>, &'static str>>()?;
+                let selection =
+                    finance_reports_page::PersistedFinanceReportsSelection::new(
+                        selection_targets,
+                    )?;
+                router = router.merge(
+                    finance_reports_page::finance_reports_page_router_with_selection(
+                        page_targets,
+                        bundle_root.join("dom"),
+                        Some(
+                            Arc::new(selection)
+                                as Arc<dyn finance_reports_page::FinanceReportsPageSelection>,
+                        ),
+                    )?,
+                );
+            }
             let origin_policy = if config.environment == "development" {
                 erpx_finance_server::public::finance_report_http::FinanceReportOriginPolicy::NonProduction
             } else {
