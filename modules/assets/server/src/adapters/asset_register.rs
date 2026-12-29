@@ -779,13 +779,17 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
 
     fn history<'a>(&'a mut self, id: &'a str) -> AssetFuture<'a, Vec<AssetEvent>, Error> {
         Box::pin(async move {
+            let (company, branch, department) = self.scope_args();
             let rows = sqlx::query(
                 "SELECT e.id,e.asset_id,e.version,e.action,e.actor_id,e.reason,e.condition,e.lifecycle_status,e.placement,e.custodian_id,e.created_at \
                  FROM operational_asset_events e JOIN operational_assets a ON a.id=e.asset_id AND a.company_id=$2 \
-                 WHERE e.asset_id=$1 ORDER BY e.version LIMIT $3",
+                 AND ($3::text IS NULL OR a.branch_id=$3) AND ($4::text IS NULL OR a.department_id=$4) \
+                 WHERE e.asset_id=$1 ORDER BY e.version LIMIT $5",
             )
             .bind(id)
-            .bind(self.actor.company_id.as_str())
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
             .bind(HISTORY_LIMIT + 1)
             .fetch_all(&mut *self.connection)
             .await?;
@@ -818,12 +822,16 @@ impl AssetRepository for PgAssetRegister<'_, '_> {
         id: &'a str,
     ) -> AssetFuture<'a, Vec<MaintenanceReference>, Error> {
         Box::pin(async move {
+            let (company, branch, department) = self.scope_args();
             let rows = sqlx::query(
                 "SELECT id,title,status,priority,owner_id,scheduled_at,version FROM maintenance_work_orders \
-                 WHERE asset_id=$1 AND company_id=$2 ORDER BY updated_at DESC,id LIMIT $3",
+                 WHERE asset_id=$1 AND company_id=$2 AND ($3::text IS NULL OR branch_id=$3) \
+                 AND ($4::text IS NULL OR department_id=$4) ORDER BY updated_at DESC,id LIMIT $5",
             )
             .bind(id)
-            .bind(self.actor.company_id.as_str())
+            .bind(&company)
+            .bind(&branch)
+            .bind(&department)
             .bind(HISTORY_LIMIT + 1)
             .fetch_all(&mut *self.connection)
             .await?;

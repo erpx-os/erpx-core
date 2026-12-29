@@ -233,6 +233,12 @@ async fn workspace_detail_history_and_maintenance_are_company_and_scope_bounded(
         .execute(pool.raw())
         .await
         .unwrap();
+        sqlx::query(
+            "UPDATE finance_assets SET activation_journal_id='journal-1' WHERE id IN ('finance-2','finance-foreign')",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
 
         let mut read = pool.raw().acquire().await.unwrap();
         let workspace = asset_workspace(
@@ -244,6 +250,14 @@ async fn workspace_detail_history_and_maintenance_are_company_and_scope_bounded(
         assert_eq!(workspace.items.len(), 2);
         assert!(workspace.items.iter().all(|item| item.company_id == "company"));
         assert_eq!(workspace.finance_assets.len(), 2);
+        assert_eq!(
+            workspace
+                .finance_assets
+                .iter()
+                .map(|item| item.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["finance-1", "finance-2"]
+        );
         assert!(workspace.can_create && workspace.can_link_finance);
         assert_eq!(workspace.people.len(), 2);
         drop(read);
@@ -295,6 +309,37 @@ async fn workspace_detail_history_and_maintenance_are_company_and_scope_bounded(
         assert_eq!(branch.items.len(), 1);
         assert_eq!(branch.items[0].id, "asset-b");
         assert_eq!(branch.finance_assets.len(), 2);
+
+        let mut own = PgAssetRegister::new(
+            &mut read,
+            actor("user-1", "company", Some("branch"), Some("department")),
+        );
+        assert_eq!(own.history("asset-a").await.unwrap().len(), 1);
+        assert_eq!(own.maintenance("asset-a").await.unwrap().len(), 1);
+        drop(own);
+        let mut other_branch = PgAssetRegister::new(
+            &mut read,
+            actor("user-1", "company", Some("branch-b"), None),
+        );
+        assert!(other_branch.history("asset-a").await.unwrap().is_empty());
+        assert!(other_branch.maintenance("asset-a").await.unwrap().is_empty());
+        drop(other_branch);
+        let mut other_department = PgAssetRegister::new(
+            &mut read,
+            actor(
+                "user-1",
+                "company",
+                Some("branch"),
+                Some("department-b"),
+            ),
+        );
+        assert!(other_department.history("asset-a").await.unwrap().is_empty());
+        assert!(other_department
+            .maintenance("asset-a")
+            .await
+            .unwrap()
+            .is_empty());
+        drop(other_department);
     })
     .await;
 }
