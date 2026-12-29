@@ -400,15 +400,20 @@ impl HttpError {
         matches!(self, HttpError::SessionExpired { .. })
     }
 
-    pub fn is_context_conflict(&self) -> bool {
+    pub fn is_company_required(&self) -> bool {
         matches!(
             self,
             HttpError::Status { status: 409, code, .. }
-                if matches!(
-                    code.as_str(),
-                    "WORK_CONTEXT_CHANGED" | "COMPANY_REQUIRED" | "COMPANY_CONTEXT_REQUIRED"
-                )
+                if matches!(code.as_str(), "COMPANY_REQUIRED" | "COMPANY_CONTEXT_REQUIRED")
         )
+    }
+
+    pub fn is_context_conflict(&self) -> bool {
+        self.is_company_required()
+            || matches!(
+                self,
+                HttpError::Status { status: 409, code, .. } if code == "WORK_CONTEXT_CHANGED"
+            )
     }
 }
 
@@ -1158,6 +1163,11 @@ impl<T: Transport> HttpInbox<T> {
     }
 
     fn recover(&mut self, stale: &HttpError) -> Result<WorkContext, HttpError> {
+        if stale.is_company_required() {
+            self.poison();
+            self.work_error = Some(stale.to_string());
+            return Err(stale.clone());
+        }
         self.poison();
         match self.bootstrap() {
             Ok(Some(work)) if work.valid() => Ok(work),
@@ -3443,6 +3453,57 @@ mod tests {
         assert_eq!(inbox.company_id(), Some("co-b"));
         assert_eq!(calls.borrow().len(), 6);
         assert!(!calls.borrow().iter().any(|url| url.contains("/state")));
+    }
+
+    #[test]
+    fn company_required_skips_redundant_bootstrap_retry_and_poisons() {
+        for code in ["COMPANY_REQUIRED", "COMPANY_CONTEXT_REQUIRED"] {
+            let typed = HttpError::Status {
+                status: 409,
+                code: code.to_owned(),
+                message: "choose".into(),
+            };
+            assert!(typed.is_company_required(), "{code}");
+            assert!(typed.is_context_conflict(), "{code}");
+            let changed = HttpError::Status {
+                status: 409,
+                code: "WORK_CONTEXT_CHANGED".into(),
+                message: "changed".into(),
+            };
+            assert!(!changed.is_company_required());
+            assert!(changed.is_context_conflict());
+            let other = HttpError::Status {
+                status: 409,
+                code: "REVISION_CONFLICT".into(),
+                message: "stale".into(),
+            };
+            assert!(!other.is_company_required());
+            assert!(!other.is_context_conflict());
+
+            let required = TransportResponse {
+                status: 409,
+                body: format!(
+                    "{{\"error\":{{\"code\":\"{code}\",\"message\":\"choose a company\"}}}}"
+                ),
+            };
+            let (seq, calls) = Seq::new(vec![ok(HEALTH), ok(CTX_A), required]);
+            let mut inbox = HttpInbox::new("https://acme.example.test", "acme", Vec::new(), seq);
+            inbox.bootstrap().unwrap().unwrap();
+            assert_eq!(inbox.company_id(), Some("co-a"));
+
+            let error = inbox.fetch_preference().unwrap_err();
+
+            assert!(error.is_company_required(), "{code}: {error}");
+            assert!(error.is_context_conflict(), "{code}: {error}");
+            assert!(error.to_string().contains(code), "{error}");
+            assert_eq!(calls.borrow().len(), 3, "{code}");
+            assert!(inbox.context_conflict(), "{code}");
+            assert_eq!(inbox.context(), None, "{code}");
+            assert_eq!(inbox.work_context(), None, "{code}");
+            assert_eq!(inbox.company_id(), None, "{code}");
+            assert!(inbox.save_preference(Some("inbox"), 1).is_err(), "{code}");
+            assert_eq!(calls.borrow().len(), 3, "{code}");
+        }
     }
 
     #[test]
