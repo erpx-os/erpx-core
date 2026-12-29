@@ -664,4 +664,45 @@ mod tests {
         assert_eq!(http(addr, other_host.to_owned()).await.0, 404);
         server.abort();
     }
+
+    #[tokio::test]
+    async fn router_enforces_command_key_and_decision_rules() {
+        let router = router_with_reader(vec![(target(), reader())], Arc::new(Backend)).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ =
+                erpx_platform_runtime_server::public::http_support::serve(listener, router).await;
+        });
+        let preview = "POST /api/v1/holdings/acme/leave-requests/preview HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{}";
+        let (code, _, body) = http(addr, preview.to_owned()).await;
+        assert_eq!(code, 200);
+        assert!(body.contains("\"data\":{}"));
+        let edit_no_key = "PATCH /api/v1/holdings/acme/leave-requests/leave-1 HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{}";
+        let (code, _, body) = http(addr, edit_no_key.to_owned()).await;
+        assert_eq!(code, 422);
+        assert!(body.contains("IDEMPOTENCY_KEY_REQUIRED"));
+        let review_bad = "POST /api/v1/holdings/acme/leave-requests/leave-1/cancellation-review HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nIdempotency-Key: k1\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{}";
+        let (code, _, body) = http(addr, review_bad.to_owned()).await;
+        assert_eq!(code, 422);
+        assert!(body.contains("VALIDATION_FAILED"));
+        let review_body = "{\"decision\":\"approve\"}";
+        let review_ok = format!(
+            "POST /api/v1/holdings/acme/leave-requests/leave-1/cancellation-review HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nIdempotency-Key: k1\r\nContent-Length: {}\r\nContent-Type: application/json\r\n\r\n{}",
+            review_body.len(),
+            review_body
+        );
+        let (code, _, body) = http(addr, review_ok).await;
+        assert_eq!(code, 200);
+        assert!(body.contains("\"decision\":\"approve\""));
+        let duplicate_key = "POST /api/v1/holdings/acme/leave-requests/leave-1/approve HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\nIdempotency-Key: k1\r\nIdempotency-Key: k2\r\nContent-Length: 2\r\nContent-Type: application/json\r\n\r\n{}";
+        let (code, _, body) = http(addr, duplicate_key.to_owned()).await;
+        assert_eq!(code, 422);
+        assert!(body.contains("VALIDATION_FAILED"));
+        let bad_id = "GET /api/v1/holdings/acme/leave-requests/bad!id HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\r\n";
+        let (code, _, body) = http(addr, bad_id.to_owned()).await;
+        assert_eq!(code, 422);
+        assert!(body.contains("VALIDATION_FAILED"));
+        server.abort();
+    }
 }
