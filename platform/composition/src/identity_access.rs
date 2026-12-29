@@ -101,6 +101,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 type Error = PgTransactionError<BusinessError>;
@@ -152,17 +153,60 @@ impl HoldingWorkSourcePreparation for IdentityAccessSources {
 #[derive(Clone)]
 pub struct IdentityAccessConfiguration {
     holding: HoldingId,
-    company: CompanyId,
+    companies: Arc<BTreeSet<CompanyId>>,
 }
 
 impl IdentityAccessConfiguration {
     pub fn new(holding: HoldingId, company: CompanyId) -> Self {
-        Self { holding, company }
+        Self {
+            holding,
+            companies: Arc::new(BTreeSet::from([company])),
+        }
     }
 
-    pub fn company(&self) -> &CompanyId {
-        &self.company
+    pub fn with_companies(holding: HoldingId, companies: BTreeSet<CompanyId>) -> Self {
+        Self {
+            holding,
+            companies: Arc::new(companies),
+        }
     }
+
+    pub fn holding(&self) -> &HoldingId {
+        &self.holding
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        &self.companies
+    }
+
+    pub fn company(&self) -> Option<&CompanyId> {
+        (self.companies.len() == 1)
+            .then(|| self.companies.first())
+            .flatten()
+    }
+
+    pub fn allows(&self, holding: &HoldingId, company: &CompanyId) -> bool {
+        &self.holding == holding && self.companies.contains(company)
+    }
+}
+
+fn context_company(
+    companies: &BTreeSet<CompanyId>,
+    headers: &HeaderMap,
+) -> Result<CompanyId, BusinessError> {
+    if companies.len() == 1 {
+        return Ok(companies.first().cloned().ok_or_else(scope)?);
+    }
+    if companies.is_empty() {
+        return Err(scope());
+    }
+    let value = unique_request_header(headers, "x-erpx-context-company")?
+        .ok_or_else(scope)?;
+    let company = CompanyId::new(value).map_err(|_| scope())?;
+    if !companies.contains(&company) {
+        return Err(scope());
+    }
+    Ok(company)
 }
 
 fn assignment_actor(current: &AuthorizedWorkContext) -> Result<AssignmentActor, BusinessError> {
@@ -660,8 +704,12 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         }
     }
 
-    pub fn company(&self) -> &CompanyId {
+    pub fn company(&self) -> Option<&CompanyId> {
         self.configuration.company()
+    }
+
+    pub fn companies(&self) -> &BTreeSet<CompanyId> {
+        self.configuration.companies()
     }
 
     fn access_read() -> WorkAuthorizationRequest {
@@ -690,10 +738,10 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
     where
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         move || {
             let mut request = input()?;
-            if request.company_id != company {
+            if !companies.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = mutation;
@@ -711,7 +759,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -722,11 +770,11 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -760,7 +808,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         self.authorizer
             .execute_with_sources_deferred(
@@ -771,14 +819,14 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let assignment_id = assignment_id.clone();
                     let revocation = revocation.clone();
                     let key = key.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -817,13 +865,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         let control = self.control.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -843,13 +891,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let control = control.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -916,13 +964,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         let control = self.control.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -942,13 +990,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let control = control.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -1002,7 +1050,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                 read_direct_invitation(
                                     connection,
                                     holding.as_str(),
-                                    company.as_str(),
+                                    current.selection().workspace().company_id.as_str(),
                                     invitation_id,
                                 )
                                 .await?,
@@ -1036,13 +1084,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let mutation = !matches!(command, UserManagementHttpCommand::Read);
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = mutation;
@@ -1058,12 +1106,12 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -1120,8 +1168,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                             }
                             UserManagementHttpCommand::Reconcile => {
                                 current.require_permission("iam.manage")?;
-                                reconcile_management(connection, company.as_str(), now).await?;
-                                serde_json::json!({"companyId": company.as_str(), "reconciled": true})
+                                reconcile_management(
+                                    connection,
+                                    current.selection().workspace().company_id.as_str(),
+                                    now,
+                                )
+                                .await?;
+                                serde_json::json!({"companyId": current.selection().workspace().company_id.as_str(), "reconciled": true})
                             }
                         };
                         Ok(UserManagementHttpResponse {
@@ -1145,10 +1198,10 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         let control = self.control.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let mutation = !matches!(
             command,
             TechnologyHttpCommand::Overview
@@ -1157,7 +1210,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         );
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = mutation;
@@ -1173,13 +1226,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let control = control.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -1398,13 +1451,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         let control = self.control.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = true;
@@ -1424,13 +1477,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let control = control.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -1451,7 +1504,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                             )));
                         }
                         let files = FilesProvisioningEvidenceFiles::new(
-                            company.as_str().to_owned(),
+                            current.selection().workspace().company_id.as_str().to_owned(),
                             current.user_id().as_str().to_owned(),
                             now,
                         );
@@ -1465,7 +1518,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                                     .map_err(PgTransactionError::Business)?;
                                 bind_provisioning_evidence(
                                     connection,
-                                    company.as_str(),
+                                    current.selection().workspace().company_id.as_str(),
                                     &operation_id,
                                     &input,
                                     key.as_str(),
@@ -1493,14 +1546,14 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         let control = self.control.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let mutation = !matches!(command, DirectoryOperationHttpCommand::Read);
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = mutation;
@@ -1516,13 +1569,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let control = control.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -1701,12 +1754,12 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
-        let expected = company.clone();
+        let expected = companies.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(BusinessError::new(
                     FailureKind::Forbidden,
                     "IDENTITY_SCOPE_REQUIRED",
@@ -1734,12 +1787,12 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(BusinessError::new(
                                 FailureKind::Forbidden,
@@ -1808,7 +1861,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
         Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
     {
         let holding = self.configuration.holding.clone();
-        let company = self.configuration.company.clone();
+        let companies = self.configuration.companies.clone();
         let clock = self.clock.clone();
         let control = self.control.clone();
         let write = matches!(
@@ -1819,10 +1872,10 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 | PositionGpoHttpCommand::RetryConfig { .. }
                 | PositionGpoHttpCommand::NotRequired { .. }
         );
-        let expected = company.clone();
+        let expected = companies.clone();
         let input = move || {
             let mut request = input()?;
-            if request.company_id != expected {
+            if !expected.contains(&request.company_id) {
                 return Err(scope());
             }
             request.mutation = write;
@@ -1848,13 +1901,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessService<C> {
                 IdentityAccessSources,
                 move |connection, current| {
                     let holding = holding.clone();
-                    let company = company.clone();
+                    let companies = companies.clone();
                     let clock = clock.clone();
                     let control = control.clone();
                     let command = command.clone();
                     Box::pin(async move {
                         if current.holding_id() != &holding
-                            || current.selection().workspace().company_id != company
+                            || !companies.contains(&current.selection().workspace().company_id)
                         {
                             return Err(scope().into());
                         }
@@ -2075,7 +2128,13 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
         company_id: &str,
         headers: &HeaderMap,
     ) -> Result<PositionGpoHttpResponse, Error> {
-        if !self.system_fixture_fallback && self.service.company().as_str() != company_id {
+        if !self.system_fixture_fallback
+            && !self
+                .service
+                .companies()
+                .iter()
+                .any(|company| company.as_str() == company_id)
+        {
             return Err(scope().into());
         }
         let header_company = unique_request_header(headers, "x-erpx-context-company")
@@ -2147,7 +2206,7 @@ impl<C: Clock + Send + Sync + 'static> IdentityAccessBackend<C> {
         Ok((
             inbound.into_proof(),
             HoldingWorkspaceRequest {
-                company_id: self.service.company().clone(),
+                company_id: context_company(self.service.companies(), headers)?,
                 branch_slug: branch,
                 department_slug: department,
                 expected: None,
@@ -2449,6 +2508,60 @@ mod tests {
             assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
             assert_eq!(error.kind, FailureKind::Conflict);
         }
+    }
+
+    fn company_headers(value: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        if let Some(value) = value {
+            headers.insert(
+                "x-erpx-context-company",
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    #[test]
+    fn context_company_single_company_pins_without_selector() {
+        let companies = BTreeSet::from([CompanyId::new("co-1").unwrap()]);
+        assert_eq!(
+            context_company(&companies, &company_headers(None)).unwrap(),
+            CompanyId::new("co-1").unwrap()
+        );
+        assert_eq!(
+            context_company(&companies, &company_headers(Some("co-1"))).unwrap(),
+            CompanyId::new("co-1").unwrap()
+        );
+    }
+
+    #[test]
+    fn context_company_multi_company_requires_registered_header() {
+        let companies = BTreeSet::from([
+            CompanyId::new("co-1").unwrap(),
+            CompanyId::new("co-2").unwrap(),
+        ]);
+        assert_eq!(
+            context_company(&companies, &company_headers(Some("co-2"))).unwrap(),
+            CompanyId::new("co-2").unwrap()
+        );
+        for value in [None, Some("co-9"), Some("")] {
+            let error = context_company(&companies, &company_headers(value)).unwrap_err();
+            assert_eq!(error.code, "IDENTITY_ACCESS_SCOPE_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        let mut duplicate = company_headers(Some("co-1"));
+        duplicate.append(
+            "x-erpx-context-company",
+            HeaderValue::from_str("co-2").unwrap(),
+        );
+        assert!(context_company(&companies, &duplicate).is_err());
+    }
+
+    #[test]
+    fn context_company_rejects_empty_set() {
+        let error =
+            context_company(&BTreeSet::new(), &company_headers(Some("co-1"))).unwrap_err();
+        assert_eq!(error.code, "IDENTITY_ACCESS_SCOPE_REQUIRED");
     }
 
     #[test]

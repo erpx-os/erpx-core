@@ -14014,6 +14014,10 @@ fn learning_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<Compa
     (!companies.is_empty()).then_some(companies)
 }
 
+fn identity_access_companies(companies: &BTreeSet<CompanyId>) -> Option<&BTreeSet<CompanyId>> {
+    (!companies.is_empty()).then_some(companies)
+}
+
 async fn assemble_checked(
     config: &DevelopmentApiConfiguration,
     pools: &[DatabasePool],
@@ -18516,6 +18520,165 @@ async fn assemble_checked(
                     },
                 );
             }
+            if let Some(authorized) = identity_access_companies(companies) {
+                let identity_backend =
+                    Arc::new(crate::identity_access::IdentityAccessBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(
+                            crate::identity_access::IdentityAccessService::new(
+                                authorizer.clone(),
+                                crate::identity_access::IdentityAccessConfiguration::with_companies(
+                                    holding.registration.holding_id.clone(),
+                                    authorized.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                                pools[0].clone(),
+                            ),
+                        ),
+                    ));
+                iam_roles_targets.push(
+                    erpx_identity_access_server::public::iam_roles_http::IamRolesReviewsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: identity_backend.clone(),
+                    },
+                );
+                identity_access_targets.push(
+                    erpx_identity_access_server::public::assignment_http::IamAssignmentHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: identity_backend.clone(),
+                    },
+                );
+                people_relationship_targets.push(
+                    erpx_identity_access_server::public::people_access_http::PeopleRelationshipsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: identity_backend.clone(),
+                    },
+                );
+                user_management_targets.push(
+                    erpx_identity_access_server::public::user_management::UserManagementHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: identity_backend.clone(),
+                    },
+                );
+                directory_operation_targets.push(
+                    erpx_identity_access_server::public::directory_operation::DirectoryOperationHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: identity_backend.clone(),
+                    },
+                );
+                let position_gpo_backend = Arc::new(
+                    crate::identity_access::IdentityAccessBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(
+                            crate::identity_access::IdentityAccessService::new(
+                                authorizer.clone(),
+                                crate::identity_access::IdentityAccessConfiguration::with_companies(
+                                    holding.registration.holding_id.clone(),
+                                    authorized.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                                pools[0].clone(),
+                            ),
+                        ),
+                    )
+                    .with_holding_pool(pools[i + 1].clone())
+                    .with_system_fixture_fallback(matches!(config.profile, Profile::Test)),
+                );
+                for system_company in authorized.iter() {
+                    position_gpo_system_targets
+                        .push((system_company.as_str().to_owned(), position_gpo_backend.clone()));
+                }
+                position_gpo_targets.push(
+                    erpx_identity_access_server::public::position_gpo_http::PositionGpoHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: position_gpo_backend,
+                    },
+                );
+                technology_targets.push(
+                    erpx_identity_access_server::public::technology_http::TechnologyHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::identity_access::IdentityAccessBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::identity_access::IdentityAccessService::new(
+                                    authorizer.clone(),
+                                    crate::identity_access::IdentityAccessConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        authorized.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                    pools[0].clone(),
+                                ),
+                            ),
+                        )),
+                    },
+                );
+                technology_evidence_targets.push(
+                    erpx_identity_access_server::public::technology_evidence_http::TechnologyEvidenceHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: Arc::new(crate::identity_access::IdentityAccessBackend::new(
+                            config.policy.clone(),
+                            Arc::new(FinanceJournalReadScopeHeaders),
+                            Arc::new(
+                                crate::identity_access::IdentityAccessService::new(
+                                    authorizer.clone(),
+                                    crate::identity_access::IdentityAccessConfiguration::with_companies(
+                                        holding.registration.holding_id.clone(),
+                                        authorized.clone(),
+                                    ),
+                                    Arc::new(SharedClock(clock.clone())),
+                                    pools[0].clone(),
+                                ),
+                            ),
+                        )),
+                    },
+                );
+                let people_grants_backend = Arc::new(
+                    crate::identity_access::IdentityAccessBackend::new(
+                        config.policy.clone(),
+                        Arc::new(FinanceJournalReadScopeHeaders),
+                        Arc::new(
+                            crate::identity_access::IdentityAccessService::new(
+                                authorizer.clone(),
+                                crate::identity_access::IdentityAccessConfiguration::with_companies(
+                                    holding.registration.holding_id.clone(),
+                                    authorized.clone(),
+                                ),
+                                Arc::new(SharedClock(clock.clone())),
+                                pools[0].clone(),
+                            ),
+                        ),
+                    )
+                    .with_delivery_databases(pools[0].clone(), pools[i + 1].clone()),
+                );
+                people_grants_targets.push(
+                    erpx_identity_access_server::public::people_grants_http::PeopleGrantsHttpTarget {
+                        host: holding.host.clone(),
+                        holding_slug: holding.registration.slug.clone(),
+                        origin: format!("https://{}", holding.host),
+                        backend: people_grants_backend,
+                    },
+                );
+            }
             for company in companies {
                 if !config
                     .finance_journal_reads
@@ -19475,163 +19638,6 @@ async fn assemble_checked(
                                 Arc::new(SharedClock(clock.clone())),
                             ),
                         ),
-                    },
-                );
-                let identity_backend =
-                    Arc::new(crate::identity_access::IdentityAccessBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(
-                            crate::identity_access::IdentityAccessService::new(
-                                authorizer.clone(),
-                                crate::identity_access::IdentityAccessConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                                pools[0].clone(),
-                            ),
-                        ),
-                    ));
-                iam_roles_targets.push(
-                    erpx_identity_access_server::public::iam_roles_http::IamRolesReviewsHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: identity_backend.clone(),
-                    },
-                );
-                identity_access_targets.push(
-                    erpx_identity_access_server::public::assignment_http::IamAssignmentHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: identity_backend.clone(),
-                    },
-                );
-                let position_gpo_backend = Arc::new(
-                    crate::identity_access::IdentityAccessBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(
-                            crate::identity_access::IdentityAccessService::new(
-                                authorizer.clone(),
-                                crate::identity_access::IdentityAccessConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                                pools[0].clone(),
-                            ),
-                        ),
-                    )
-                    .with_holding_pool(pools[i + 1].clone())
-                    .with_system_fixture_fallback(matches!(config.profile, Profile::Test)),
-                );
-                position_gpo_system_targets
-                    .push((company.as_str().to_owned(), position_gpo_backend.clone()));
-                position_gpo_targets.push(
-                    erpx_identity_access_server::public::position_gpo_http::PositionGpoHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: position_gpo_backend,
-                    },
-                );
-                people_relationship_targets.push(
-                    erpx_identity_access_server::public::people_access_http::PeopleRelationshipsHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: identity_backend.clone(),
-                    },
-                );
-                user_management_targets.push(
-                    erpx_identity_access_server::public::user_management::UserManagementHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: identity_backend.clone(),
-                    },
-                );
-                directory_operation_targets.push(
-                    erpx_identity_access_server::public::directory_operation::DirectoryOperationHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: identity_backend.clone(),
-                    },
-                );
-                technology_targets.push(
-                    erpx_identity_access_server::public::technology_http::TechnologyHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::identity_access::IdentityAccessBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(
-                                crate::identity_access::IdentityAccessService::new(
-                                    authorizer.clone(),
-                                    crate::identity_access::IdentityAccessConfiguration::new(
-                                        holding.registration.holding_id.clone(),
-                                        company.clone(),
-                                    ),
-                                    Arc::new(SharedClock(clock.clone())),
-                                    pools[0].clone(),
-                                ),
-                            ),
-                        )),
-                    },
-                );
-                technology_evidence_targets.push(
-                    erpx_identity_access_server::public::technology_evidence_http::TechnologyEvidenceHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(crate::identity_access::IdentityAccessBackend::new(
-                            config.policy.clone(),
-                            Arc::new(FinanceJournalReadScopeHeaders),
-                            Arc::new(
-                                crate::identity_access::IdentityAccessService::new(
-                                    authorizer.clone(),
-                                    crate::identity_access::IdentityAccessConfiguration::new(
-                                        holding.registration.holding_id.clone(),
-                                        company.clone(),
-                                    ),
-                                    Arc::new(SharedClock(clock.clone())),
-                                    pools[0].clone(),
-                                ),
-                            ),
-                        )),
-                    },
-                );
-                // Reviewed People access command family. The staging pools are
-                // only used after the Holding unit commits.
-                let people_grants_backend = Arc::new(
-                    crate::identity_access::IdentityAccessBackend::new(
-                        config.policy.clone(),
-                        Arc::new(FinanceJournalReadScopeHeaders),
-                        Arc::new(
-                            crate::identity_access::IdentityAccessService::new(
-                                authorizer.clone(),
-                                crate::identity_access::IdentityAccessConfiguration::new(
-                                    holding.registration.holding_id.clone(),
-                                    company.clone(),
-                                ),
-                                Arc::new(SharedClock(clock.clone())),
-                                pools[0].clone(),
-                            ),
-                        ),
-                    )
-                    .with_delivery_databases(pools[0].clone(), pools[i + 1].clone()),
-                );
-                people_grants_targets.push(
-                    erpx_identity_access_server::public::people_grants_http::PeopleGrantsHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: people_grants_backend,
                     },
                 );
                 #[cfg(feature = "existing-business")]
@@ -50888,6 +50894,46 @@ mod learning_companies_tests {
     #[test]
     fn learning_companies_rejects_empty_set() {
         assert_eq!(learning_companies(&BTreeSet::new()), None);
+    }
+}
+#[cfg(test)]
+mod identity_access_companies_tests {
+    use super::*;
+
+    #[test]
+    fn identity_access_companies_accepts_every_authorized_company_per_holding() {
+        let many: BTreeSet<CompanyId> = (0..257)
+            .map(|i| CompanyId::new(format!("local-co-{i}")).unwrap())
+            .collect();
+        let accepted = identity_access_companies(&many).unwrap();
+        assert_eq!(accepted.len(), 257);
+        assert!(accepted.contains(&CompanyId::new("local-co-0").unwrap()));
+        assert!(accepted.contains(&CompanyId::new("local-co-256").unwrap()));
+        let holding = HoldingId::new("h001").unwrap();
+        let configuration =
+            crate::identity_access::IdentityAccessConfiguration::with_companies(
+                holding.clone(),
+                accepted.clone(),
+            );
+        assert_eq!(configuration.companies().len(), 257);
+        assert_eq!(configuration.company(), None);
+        assert!(configuration.allows(&holding, &CompanyId::new("local-co-256").unwrap()));
+        assert!(!configuration.allows(&holding, &CompanyId::new("local-co-257").unwrap()));
+        assert!(!configuration.allows(
+            &HoldingId::new("h002").unwrap(),
+            &CompanyId::new("local-co-0").unwrap()
+        ));
+        let sole = crate::identity_access::IdentityAccessConfiguration::new(
+            holding.clone(),
+            CompanyId::new("local-co-0").unwrap(),
+        );
+        assert_eq!(sole.company().map(CompanyId::as_str), Some("local-co-0"));
+        assert_eq!(sole.companies().len(), 1);
+    }
+
+    #[test]
+    fn identity_access_companies_rejects_empty_set() {
+        assert_eq!(identity_access_companies(&BTreeSet::new()), None);
     }
 }
 #[cfg(test)]
