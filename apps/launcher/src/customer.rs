@@ -227,6 +227,7 @@ enum Entry {
     Public(PublicRoute),
     PortalHome(String),
     Notes(String),
+    Duplicate(String),
     Unavailable,
 }
 
@@ -296,9 +297,19 @@ pub(crate) fn customer_notes_entry_path(path: &str) -> bool {
     )
 }
 
+pub(crate) fn customer_duplicate_entry_path(path: &str) -> bool {
+    matches!(
+        duplicate_deep_link(None, strip_base(path)),
+        Some(Entry::Duplicate(_))
+    )
+}
+
 pub(crate) fn customer_entry_path(path: &str) -> bool {
     let stripped = strip_base(path);
     if customer_notes_entry_path(stripped) {
+        return true;
+    }
+    if customer_duplicate_entry_path(stripped) {
         return true;
     }
     if matches!(
@@ -710,6 +721,65 @@ fn notes_deep_link(permitted: Option<&str>, stripped: &str) -> Option<Entry> {
     Some(Entry::Notes(id.clone()))
 }
 
+fn duplicate_deep_link(permitted: Option<&str>, stripped: &str) -> Option<Entry> {
+    let path = stripped.split(['?', '#']).next().unwrap_or_default();
+    let raw_segments: Vec<&str> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+    if raw_segments.first() == Some(&"customer-duplicates") {
+        if raw_segments.iter().any(|seg| seg.contains('%'))
+            || stripped.contains('?')
+            || stripped.contains('#')
+            || raw_segments.len() != 2
+            || !notes_id_ok(raw_segments.get(1).copied().unwrap_or_default())
+        {
+            return Some(Entry::Unavailable);
+        }
+        return Some(Entry::Duplicate(raw_segments[1].to_owned()));
+    }
+    if raw_segments.first() != Some(&"holdings") || raw_segments.len() < 4 {
+        return None;
+    }
+    let segments: Vec<String> = raw_segments.iter().map(|seg| decoded_segment(seg)).collect();
+    let slug = &segments[1];
+    let mut rest = &segments[2..];
+    if rest.first().map(String::as_str) == Some("branches") {
+        match rest.get(1) {
+            Some(branch) if erpx_client::slug(branch) => rest = &rest[2..],
+            _ => return None,
+        }
+        if rest.first().map(String::as_str) == Some("departments") {
+            match rest.get(1) {
+                Some(department) if erpx_client::slug(department) => rest = &rest[2..],
+                _ => return None,
+            }
+        }
+    } else if rest.first().map(String::as_str) == Some("departments") {
+        match rest.get(1) {
+            Some(department) if erpx_client::slug(department) => rest = &rest[2..],
+            _ => return None,
+        }
+    }
+    if rest.first().map(String::as_str) == Some("@record") {
+        rest = &rest[1..];
+    }
+    if rest.first().map(String::as_str) != Some("customer-duplicates") {
+        return None;
+    }
+    if rest.len() != 2 {
+        return Some(Entry::Unavailable);
+    }
+    let id = &rest[1];
+    if raw_segments.iter().any(|seg| seg.contains('%'))
+        || !erpx_client::slug(slug)
+        || permitted.is_some_and(|permitted| permitted != slug.as_str())
+        || !notes_id_ok(id)
+        || stripped.contains('?')
+        || stripped.contains('#')
+    {
+        return Some(Entry::Unavailable);
+    }
+    Some(Entry::Duplicate(id.clone()))
+}
+
 fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
     let Some(raw) = raw else {
         return Entry::Nav;
@@ -722,6 +792,9 @@ fn entry_for(stand: &crate::select::Stand, raw: Option<String>) -> Entry {
         return entry;
     }
     if let Some(entry) = notes_deep_link(Some(&stand.slug), stripped) {
+        return entry;
+    }
+    if let Some(entry) = duplicate_deep_link(Some(&stand.slug), stripped) {
         return entry;
     }
     match PublicRoute::parse(stripped) {
@@ -1032,6 +1105,7 @@ pub fn CustomerStandalone() -> Element {
     let nav_entry = matches!(&entry, Entry::Nav);
     let portal_entry = matches!(&entry, Entry::PortalHome(_));
     let notes_entry = matches!(&entry, Entry::Notes(_));
+    let duplicate_entry = matches!(&entry, Entry::Duplicate(_));
     let boot_base = stand.base.clone();
     let boot_slug = stand.slug.clone();
     let boot_headers = stand.headers.clone();
@@ -1098,6 +1172,8 @@ pub fn CustomerStandalone() -> Element {
     let dup_text = use_signal(String::new);
     let dup_id = use_signal(|| None::<String>);
     let dup_epoch = use_signal(|| 0u32);
+    let dup_entry_memo = use_signal(|| None::<String>);
+    let dup_dismissed = use_signal(|| None::<String>);
     let portal_text = use_signal(String::new);
     let portal_token = use_signal(|| None::<String>);
     let share_text = use_signal(String::new);
@@ -1114,7 +1190,9 @@ pub fn CustomerStandalone() -> Element {
         let key = port_key_now.clone();
         move || key
     });
-    if (nav_entry || portal_entry || notes_entry) && matches!(&decided_value, Gate::SignInRequired) {
+    if (nav_entry || portal_entry || notes_entry || duplicate_entry)
+        && matches!(&decided_value, Gate::SignInRequired)
+    {
         return rsx! {
             div { class: "cus-root",
                 section { class: "cus-card", aria_label: "Customer sign in required",
@@ -1262,6 +1340,32 @@ pub fn CustomerStandalone() -> Element {
             let mut cleared_text = notes_text;
             cleared_text.set(id.clone());
             let mut cleared_id = notes_id;
+            cleared_id.set(Some(id.clone()));
+        }
+    }
+    let deep_dup = match &entry {
+        Entry::Duplicate(id) => Some(id.clone()),
+        _ => None,
+    };
+    let mut dup_entry_memo = dup_entry_memo;
+    if let Some(id) = &deep_dup {
+        let want = format!("{port_key_now}\u{1f}{id}");
+        if notes_reset {
+            let mut restored_text = dup_text;
+            restored_text.set(id.clone());
+            let mut restored_id = dup_id;
+            restored_id.set(Some(id.clone()));
+        }
+        if dup_dismissed.read().as_deref() == Some(id.as_str()) {
+            if dup_entry_memo.read().as_deref() != Some(want.as_str()) {
+                dup_entry_memo.set(Some(want));
+            }
+        } else if dup_entry_memo.read().as_deref() != Some(want.as_str()) {
+            dup_entry_memo.set(Some(want));
+            screen.set(Screen::DuplicateReview);
+            let mut cleared_text = dup_text;
+            cleared_text.set(id.clone());
+            let mut cleared_id = dup_id;
             cleared_id.set(Some(id.clone()));
         }
     }
@@ -1533,7 +1637,7 @@ pub fn CustomerStandalone() -> Element {
                 }
             }
         }
-        Entry::Nav | Entry::Notes(_) => rsx! {
+        Entry::Nav | Entry::Notes(_) | Entry::Duplicate(_) => rsx! {
             nav { class: "cus-nav", aria_label: "Customer screens",
                 ul { class: "cus-nav-list",
                     for tab in tabs {
@@ -1550,6 +1654,15 @@ pub fn CustomerStandalone() -> Element {
                                     } else if *screen.read() == Screen::Notes {
                                         if let Some(open) = notes_id.read().clone() {
                                             let mut dismissed = notes_dismissed;
+                                            dismissed.set(Some(open));
+                                        }
+                                    }
+                                    if tab == Screen::DuplicateReview {
+                                        let mut dismissed = dup_dismissed;
+                                        dismissed.set(None);
+                                    } else if *screen.read() == Screen::DuplicateReview {
+                                        if let Some(open) = dup_id.read().clone() {
+                                            let mut dismissed = dup_dismissed;
                                             dismissed.set(Some(open));
                                         }
                                     }
@@ -2096,6 +2209,89 @@ mod screen_tests {
         assert!(source.contains("let dup_stamp = view.0.scope_stamp();"));
         assert!(source.contains("cus-duplicates-{dup_stamp}"));
         assert!(!source.contains("key: \"{Screen::Duplicates.key()}\""));
+    }
+
+    #[test]
+    fn duplicate_detail_deep_link_opens_review_for_scoped_and_emitted_urls() {
+        let stand = stand("acme");
+        for raw in [
+            "/customer-duplicates/dup-1",
+            "/holdings/acme/customer-duplicates/dup-1",
+            "/holdings/acme/@record/customer-duplicates/dup-1",
+            "/holdings/acme/branches/main/customer-duplicates/dup-1",
+            "/holdings/acme/departments/sales/customer-duplicates/dup-1",
+            "/holdings/acme/branches/main/departments/sales/customer-duplicates/dup-1",
+            "/holdings/acme/branches/main/departments/sales/@record/customer-duplicates/dup-1",
+            "/dom/holdings/acme/customer-duplicates/dup-1",
+            "/blitz/customer-duplicates/dup-1",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Duplicate("dup-1".to_owned()),
+                "{raw}"
+            );
+            assert!(customer_entry_path(raw), "{raw}");
+            assert!(super::customer_duplicate_entry_path(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn duplicate_detail_deep_link_rejects_wrong_scope_and_injection() {
+        let stand = stand("acme");
+        for raw in [
+            "/holdings/other/customer-duplicates/dup-1",
+            "/holdings/ACME/customer-duplicates/dup-1",
+            "/holdings/acme/customer-duplicates/dup%2D1",
+            "/holdings/acme/customer-duplicates/dup 1",
+            "/holdings/acme/customer-duplicates/dup-1/",
+            "/holdings/acme/customer-duplicates/dup-1/extra",
+            "/holdings/acme/customer-duplicates/",
+            "/holdings/acme/customer-duplicates/..",
+            "/holdings/acme/customer-duplicates/dup-1?x=1",
+            "/holdings/acme/customer-duplicates/dup-1#frag",
+            "/customer-duplicates/",
+            "/customer-duplicates/dup-1/extra",
+            "/customer-duplicates/dup%2F1",
+            "/customer-duplicates/dup-1?x=1",
+            "/customer-duplicates/dup-1#frag",
+            "/dom/customer-duplicates/dup-1/extra",
+        ] {
+            assert_eq!(
+                entry_for(&stand, Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert!(!super::customer_duplicate_entry_path(
+            "/holdings/acme/branches//customer-duplicates/dup-1"
+        ));
+        assert!(!super::customer_duplicate_entry_path(
+            "/holdings/acme/customer-duplicates/dup%2D1"
+        ));
+        assert!(!super::customer_duplicate_entry_path(
+            "/customer-duplicates/dup-1/extra"
+        ));
+        assert_eq!(
+            entry_for(
+                &stand,
+                Some("/holdings/acme/customer-duplicates".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for(&stand, Some("/holdings/acme/customers".to_owned())),
+            Entry::Nav
+        );
+    }
+
+    #[test]
+    fn duplicate_detail_preselects_once_per_scope() {
+        let source = include_str!("customer.rs");
+        assert!(source.contains("let mut dup_entry_memo = dup_entry_memo;"));
+        assert!(source.contains("dup_dismissed.read().as_deref() == Some(id.as_str())"));
+        assert!(source.contains("screen.set(Screen::DuplicateReview)"));
+        assert!(source.contains("Entry::Nav | Entry::Notes(_) | Entry::Duplicate(_)"));
+        assert!(source.contains("cus-duplicate-review-{id}-{dup_epoch_value}"));
     }
 
     #[test]
