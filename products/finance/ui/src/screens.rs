@@ -76725,13 +76725,23 @@ fn local_supplier_batches(page: &SupplierBatchPage) -> Vec<SupplierBatch> {
         .collect()
 }
 
-fn supplier_batch_detail(batch: &SupplierBatch) -> Element {
+fn supplier_batch_record_detail(detail: &crate::port::SupplierBatchDetail) -> Element {
+    let batch = &detail.batch;
     rsx! {
         dl { class: "fin-fields",
             div { class: "fin-field", dt { "Planned date" } dd { "{batch.planned_date}" } }
             div { class: "fin-field", dt { "Currency" } dd { "{batch.currency}" } }
             div { class: "fin-field", dt { "State" } dd { "{batch.status}" } }
-            div { class: "fin-field", dt { "Instructions" } dd { "{supplier_batch_pending_line(batch)}" } }
+            div { class: "fin-field", dt { "Pending" } dd { "{batch.pending_count}" } }
+            div { class: "fin-field", dt { "Failed" } dd { "{batch.failed_count}" } }
+            div { class: "fin-field", dt { "Uncertain" } dd { "{batch.unknown_count}" } }
+        }
+        h3 { class: "fin-h2", "Instructions" }
+        if detail.items.is_empty() {
+            p { class: "fin-muted", "No instructions returned for this batch." }
+        }
+        for item in &detail.items {
+            p { class: "fin-muted", key: "{item.id}", "{item.invoice_number} · {money(item.amount_minor, &item.currency)} · {item.status}" }
         }
     }
 }
@@ -77283,6 +77293,20 @@ fn SupplierBatchesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elem
         let p = batches_port.clone();
         async move { p.list_supplier_batches().await }
     });
+    let detail_port = port.clone();
+    let detail_res = use_resource(move || {
+        let p = detail_port.clone();
+        async move {
+            match picked.read().clone() {
+                Some(id) => Some((id.clone(), p.get_supplier_batch_detail(&id).await)),
+                None => None,
+            }
+        }
+    });
+    let retry_detail = Callback::new(move |_: ()| {
+        let mut r = detail_res;
+        r.restart();
+    });
     let retry = Callback::new(move |_: ()| {
         let mut r = access_res;
         r.restart();
@@ -77312,10 +77336,7 @@ fn SupplierBatchesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elem
     let waiting = (*got).is_none() || (*batches_got).is_none();
     let want = picked.read().clone();
     let creating_now = *creating.read();
-    let picked_batch = batches
-        .iter()
-        .find(|batch| want.as_ref() == Some(&batch.id))
-        .cloned();
+    let got_detail = detail_res.read();
     rsx! {
         div { class: "fin-root",
             style { "{CSS}" }
@@ -77393,10 +77414,27 @@ fn SupplierBatchesBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Elem
                             }
                         }
                     }
-                    if let Some(batch) = &picked_batch {
+                    if let Some(id) = &want {
                         section { class: "fin-card", aria_label: "Supplier payment batch",
                             h2 { class: "fin-h2", "Supplier payment batch" }
-                            div { { supplier_batch_detail(batch) } }
+                            match (*got_detail).as_ref().and_then(|came| fresh(came, id)) {
+                                None => rsx! { p { class: "fin-muted", "Loading…" } },
+                                Some(Err(error)) => fail_block(error, retry_detail),
+                                Some(Ok(None)) => not_found("Supplier payment batch not found"),
+                                Some(Ok(Some(detail))) => rsx! {
+                                    match (detail.batch.id == *id, supplier_batch_denied_note(&detail.access)) {
+                                        (false, _) => rsx! {
+                                            p { class: "fin-muted", role: "status", aria_live: "polite", "Loading…" }
+                                        },
+                                        (true, Some(note)) => rsx! {
+                                            p { class: "fin-error", role: "alert", "{note}" }
+                                        },
+                                        (true, None) => rsx! {
+                                            div { key: "{detail.batch.id}", { supplier_batch_record_detail(detail) } }
+                                        },
+                                    }
+                                },
+                            }
                         }
                     }
                 }
