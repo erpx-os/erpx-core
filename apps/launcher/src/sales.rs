@@ -21,6 +21,8 @@ use erpx_sales_product_ui::screens::{
     SalesMarketingCandidateRecord, SalesPipelineRecord,
 };
 
+use erpx_crm_product_ui::{CrmPort, HttpCrmPort, MarketingReportsPanel};
+
 use crate::role_choice::{
     HttpRolePort, RoleEntry, RoleError, RoleList, RolePort, RoleWrap, role_query, roles_revoked,
     visible_options,
@@ -37,11 +39,32 @@ impl PartialEq for Port {
 }
 
 #[derive(Clone)]
-struct EngagementWrap(Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>);
+struct EngagementWrap {
+    engagement: Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>,
+    campaign: Arc<dyn erpx_marketing_product_ui::MarketingCampaignCreatePort>,
+    reports: Option<Arc<dyn CrmPort>>,
+}
+
+impl EngagementWrap {
+    fn from_http<T: erpx_client::Transport + Send + Sync + 'static>(
+        http: Arc<erpx_marketing_product_ui::HttpMarketingEngagementPort<T>>,
+    ) -> Self {
+        Self {
+            engagement: http.clone(),
+            campaign: http.clone(),
+            reports: None,
+        }
+    }
+}
 
 impl PartialEq for EngagementWrap {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.engagement, &other.engagement)
+            && match (&self.reports, &other.reports) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
     }
 }
 
@@ -703,20 +726,30 @@ fn launch_entry(slug: &str, query: Option<&str>) -> Entry {
     if rest.is_empty() {
         return Entry::Unavailable;
     }
+    let launch_branch = (rest.first() == Some(&"branches"))
+        .then(|| rest.get(1).copied())
+        .flatten();
     let at = usize::from(rest.first() == Some(&"@record"));
     let dest = &rest[at..];
     let sales_dest = dest.len() >= 2
         && dest[0] == "customers-sales"
         && matches!(dest[1], "sales" | "ecommerce" | "customers" | "marketing");
+    let marketing_dest = dest.first() == Some(&"marketing")
+        && !dest.iter().any(|segment| segment.contains('%'));
     let product_entry = dest.len() == 1 && dest[0] == "product-entry";
     let root_dest = dest.len() == 1 && dest[0] == "customers-sales";
     let role_dest = dest.len() == 1 && dest[0] == "choose-work-role";
-    if !sales_dest && !product_entry && !role_dest && !root_dest {
+    if !sales_dest && !marketing_dest && !product_entry && !role_dest && !root_dest {
+        return Entry::Unavailable;
+    }
+    if (marketing_dest || (sales_dest && dest[1] == "marketing"))
+        && branch_id_disagrees(launch_branch, suffix)
+    {
         return Entry::Unavailable;
     }
     let normalized = format!("/holdings/{slug}/{}{suffix}", rest.join("/"));
     match entry_for(slug, Some(normalized)) {
-        Entry::Nav if sales_dest || product_entry || root_dest => Entry::Nav,
+        Entry::Nav if sales_dest || marketing_dest || product_entry || root_dest => Entry::Nav,
         Entry::Nav => Entry::Unavailable,
         other => other,
     }
@@ -809,6 +842,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             if parts.get(root + 1) == Some(&"marketing") {
                 return entry_for_holding_marketing(path, slug, &raw[path.len()..]);
             }
+        }
+        if let Some(entry) = bare_marketing_entry(path, slug, &raw[path.len()..]) {
+            return entry;
         }
         if let Some(root) = customers_sales_at(&parts) {
             if parts.get(root + 1) == Some(&"sales")
@@ -1398,6 +1434,51 @@ fn marketing_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
     None
 }
 
+fn branch_id_disagrees(branch: Option<&str>, rest: &str) -> bool {
+    let Some(branch) = branch else {
+        return false;
+    };
+    let Some(slots) = preset_pairs(rest, &["branchId"]) else {
+        return true;
+    };
+    match &slots[0] {
+        None => false,
+        Some(value) if value.trim().is_empty() => false,
+        Some(value) => clean_id(value).is_none_or(|id| id != branch),
+    }
+}
+
+fn bare_marketing_entry(path: &str, slug: &str, rest: &str) -> Option<Entry> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.len() < 4
+        || parts[0] != ""
+        || parts[1] != "holdings"
+        || parts.contains(&"customers-sales")
+    {
+        return None;
+    }
+    let Some(at) = (3..parts.len())
+        .find(|&index| parts[index] == "marketing" && scope_ok(&parts[3..index]))
+    else {
+        return (3..parts.len())
+            .any(|index| parts[index] == "marketing")
+            .then_some(Entry::Unavailable);
+    };
+    if parts[2] != slug || !slug_ok(slug) {
+        return Some(Entry::Unavailable);
+    }
+    let scope = &parts[3..at];
+    let branch = (scope.first() == Some(&"branches"))
+        .then(|| scope.get(1).copied())
+        .flatten();
+    if branch_id_disagrees(branch, rest) {
+        return Some(Entry::Unavailable);
+    }
+    let mut owned: Vec<&str> = parts.clone();
+    owned.insert(at, "customers-sales");
+    Some(entry_for_holding_marketing(&owned.join("/"), slug, rest))
+}
+
 fn customer_authority_product_route(slug: &str, raw: Option<&str>) -> Option<String> {
     if !slug_ok(slug) {
         return None;
@@ -1630,6 +1711,13 @@ fn entry_for_holding_marketing(path: &str, slug: &str, rest: &str) -> Entry {
     }
     if parts[root_at] != "marketing" {
         return Entry::Nav;
+    }
+    let scope = &parts[3..root];
+    let branch = (scope.first() == Some(&"branches"))
+        .then(|| scope.get(1).copied())
+        .flatten();
+    if branch_id_disagrees(branch, rest) {
+        return Entry::Unavailable;
     }
     if parts.len() == root_at + 1 {
         if section_key_ambiguous(rest) {
@@ -2453,8 +2541,56 @@ fn CampaignSourcesRecordView(port: Port, slug: String, id: String, source: Strin
 }
 
 #[component]
-fn MarketingView(port: Port, slug: String) -> Element {
-    SalesMarketing(port.0, slug)
+fn MarketingView(
+    port: Port,
+    engagement: EngagementWrap,
+    engagement_access: erpx_marketing_product_ui::EngagementAccess,
+    engagement_revoked: bool,
+    slug: String,
+) -> Element {
+    let reports = engagement.reports.clone();
+    let reports_allowed = !engagement_revoked && engagement_access.can_read;
+    let can_write = !engagement_revoked && engagement_access.can_write;
+    let create_allowed = reports_allowed && can_write;
+    let reports_view = match reports {
+        Some(held) if reports_allowed => rsx! {
+            { MarketingReportsPanel(held, slug.clone()) }
+        },
+        _ => rsx! {
+            section { class: "sal-card", aria_label: "Marketing reports",
+                h2 { class: "sal-h2", "Marketing reports" }
+                p { class: "sal-muted", role: "alert", "Marketing reports are unavailable in this workspace." }
+            }
+        },
+    };
+    let mut marketing_revision = use_signal(|| 0u64);
+    let marketing_list_revision = *marketing_revision.read();
+    let on_created = EventHandler::new(move |_: ()| {
+        let mut held = marketing_revision;
+        let next = held.read().wrapping_add(1);
+        held.set(next);
+    });
+    let campaign_slug = slug.clone();
+    let campaign = SalesMarketing(port.0, slug);
+    let campaign_create_view = if create_allowed {
+        rsx! {
+            { erpx_marketing_product_ui::MarketingCampaignCreatePanel(engagement.campaign.clone(), campaign_slug, Some(on_created)) }
+        }
+    } else {
+        rsx! {
+            section { class: "sal-card", aria_label: "Create marketing campaign",
+                h2 { class: "sal-h2", "Create marketing campaign" }
+                p { class: "sal-muted", role: "alert", "Marketing campaign creation is unavailable in this workspace." }
+            }
+        }
+    };
+    rsx! {
+        div { key: "marketing-list-{marketing_list_revision}",
+            {campaign}
+        }
+        {campaign_create_view}
+        {reports_view}
+    }
 }
 
 #[component]
@@ -2472,7 +2608,7 @@ fn MarketingCandidateRecordView(
         {record}
         erpx_marketing_product_ui::EngagementReportEntry {
             port: erpx_marketing_product_ui::feature_engagement::EngagementPort(
-                engagement.0.clone(),
+                engagement.engagement.clone(),
             ),
             access: engagement_access,
             journey: erpx_marketing_product_ui::EngagementJourney::MarketingPanel,
@@ -2710,12 +2846,7 @@ pub fn SalesStandalone() -> Element {
     });
     let mut engagement_memo = use_signal({
         let scoped = scoped.clone();
-        move || {
-            (
-                scoped,
-                None::<Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>>,
-            )
-        }
+        move || (scoped, None::<EngagementWrap>)
     });
     let mut work_memo = use_signal({
         let scoped = scoped.clone();
@@ -2775,7 +2906,7 @@ pub fn SalesStandalone() -> Element {
     let role_port: Arc<dyn RolePort> = role_memo.read().clone().1.expect("memoized role port");
     let engagement_current = engagement_memo.read().clone();
     if engagement_current.0.as_ref() != Some(&scope) || engagement_current.1.is_none() {
-        let built: Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort> = Arc::new(
+        let mut built = EngagementWrap::from_http(Arc::new(
             erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                 scope.base.clone(),
                 scope.slug.clone(),
@@ -2783,15 +2914,26 @@ pub fn SalesStandalone() -> Element {
                 erpx_ui::live_transport(),
             )
             .with_context(scope.context.clone()),
-        );
+        ));
+        let mut crm_port = HttpCrmPort::new(
+            scope.base.clone(),
+            scope.slug.clone(),
+            scope.headers.clone(),
+            erpx_ui::live_transport(),
+        )
+        .with_context(scope.context.clone());
+        if let Some(user_id) = &scope.user {
+            crm_port = crm_port.with_context_user(user_id.clone());
+            crm_port = crm_port.with_user_scope(user_id, &[scope.context.company().to_owned()]);
+        }
+        built.reports = Some(Arc::new(crm_port));
         engagement_memo.set((Some(scope.clone()), Some(built)));
     }
-    let engagement_port: Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort> =
-        engagement_memo
-            .read()
-            .clone()
-            .1
-            .expect("memoized marketing engagement port");
+    let engagement_port = engagement_memo
+        .read()
+        .clone()
+        .1
+        .expect("memoized marketing engagement port");
     let work_current = work_memo.read().clone();
     if work_current.0.as_ref() != Some(&scope) || work_current.1.is_none() {
         let (_, work, _) =
@@ -2820,7 +2962,7 @@ pub fn SalesStandalone() -> Element {
         _ => entry,
     };
     rsx! {
-        SalesBody { key: "{tenant}", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned(), engagement: EngagementWrap(engagement_port), engagement_access: engagement_access, engagement_revoked: engagement_revoked }
+        SalesBody { key: "{tenant}", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned(), engagement: engagement_port, engagement_access: engagement_access, engagement_revoked: engagement_revoked }
     }
 }
 
@@ -3352,7 +3494,7 @@ fn SalesBody(
         },
         Screen::Marketing => rsx! {
             div { key: "{active.key()}",
-                MarketingView { port: view.clone(), slug: slug.clone() }
+                MarketingView { port: view.clone(), engagement: engagement.clone(), engagement_access: engagement_access.clone(), engagement_revoked: engagement_revoked, slug: slug.clone() }
             }
         },
         Screen::EcommerceListing => rsx! {
@@ -3489,6 +3631,24 @@ mod tests {
             entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fcustomers-sales%2Fsales".to_owned())),
             Entry::Nav
         );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fmarketing".to_owned())),
+            Entry::List(Screen::Marketing)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fdepartments%2Fops%2F%40record%2Fmarketing%2Fcand-1%2Foverview".to_owned())),
+            Entry::Link(Link::MarketingCandidate("cand-1".to_owned(), "overview".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2F%40record%2Fmarketing".to_owned())),
+            Entry::Nav
+        );
+        for raw in [
+            "/launch?companyId=co-acme&next=%2Fholdings%2Fother%2Fmarketing",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fmarketing%2Fcand%252D1%2Foverview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Unavailable, "{raw}");
+        }
         assert_eq!(
             entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fproduct-entry".to_owned())),
             Entry::Nav
@@ -5117,7 +5277,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 second_window_root,
                 SecondWindowProps {
-                    engagement: EngagementWrap(Arc::new(
+                    engagement: EngagementWrap::from_http(Arc::new(
                         erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                             "https://api.example.test",
                             "northstar",
@@ -7922,6 +8082,101 @@ mod tests {
     }
 
     #[test]
+    fn bare_scope_marketing_alias_opens_landing_and_candidate_and_fails_closed() {
+        for raw in [
+            "/holdings/acme/marketing",
+            "/holdings/acme/branches/main/marketing",
+            "/holdings/acme/departments/ops/marketing",
+            "/holdings/acme/branches/main/departments/ops/marketing",
+            "/holdings/acme/marketing?product=marketing",
+            "/holdings/acme/branches/main/marketing?from=2026-01-01&to=2026-01-31",
+            "/holdings/acme/branches/main/marketing?branchId=main",
+            "/holdings/acme/branches/main/departments/ops/marketing?branchId=main",
+            "/holdings/acme/departments/ops/marketing?branchId=west",
+            "/holdings/acme/marketing?branchId=west",
+            "/holdings/acme/branches/main/customers-sales/marketing?branchId=main",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::List(Screen::Marketing),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/branches/marketing/departments/marketing/marketing".to_owned())
+            ),
+            Entry::List(Screen::Marketing)
+        );
+        for raw in [
+            "/holdings/acme/@record/marketing",
+            "/holdings/acme/branches/main/@record/marketing",
+            "/holdings/acme/departments/ops/@record/marketing",
+            "/holdings/acme/branches/main/departments/ops/@record/marketing",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), Entry::Nav, "{raw}");
+        }
+        let link = Entry::Link(Link::MarketingCandidate(
+            "cand-1".to_owned(),
+            "overview".to_owned(),
+        ));
+        for raw in [
+            "/holdings/acme/marketing/cand-1",
+            "/holdings/acme/marketing/cand-1/overview",
+            "/holdings/acme/branches/main/marketing/cand-1/overview?product=sales",
+            "/holdings/acme/departments/ops/@record/marketing/cand-1?from=2026-01-01",
+            "/holdings/acme/branches/main/departments/ops/marketing/cand-1/overview",
+        ] {
+            assert_eq!(entry_for("acme", Some(raw.to_owned())), link, "{raw}");
+        }
+        for raw in [
+            "/holdings/other/marketing",
+            "/holdings/other/branches/main/marketing/cand-1/overview",
+            "/holdings/acme/bogus/marketing",
+            "/holdings/acme/bogus/marketing/cand-1/overview",
+            "/holdings/acme/branches//marketing",
+            "/holdings/acme/marketing/cand%2D1/overview",
+            "/holdings/acme/marketing/has space/overview",
+            "/holdings/acme/marketing/cand-1/history",
+            "/holdings/acme/marketing/cand-1/overview/extra",
+            "/holdings/acme/marketing/cand-1/overview?recordSection=overview",
+            "/holdings/acme/marketing/records",
+            "/holdings/acme/marketing/",
+            "/holdings/acme/branches/main/marketing?branchId=east",
+            "/holdings/acme/branches/main/marketing?branchId=main&branchId=east",
+            "/holdings/acme/branches/main/marketing?branchId=%zz",
+            "/holdings/acme/branches/main/marketing/cand-1/overview?branchId=east",
+            "/holdings/acme/branches/main/@record/marketing?branchId=east",
+            "/holdings/acme/branches/main/customers-sales/marketing?branchId=east",
+            "/holdings/acme/branches/main/customers-sales/marketing/cand-1/overview?branchId=east",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fmarketing%3FbranchId%3Deast",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fcustomers-sales%2Fmarketing%3FbranchId%3Deast",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for("ACME", Some("/holdings/ACME/marketing".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fmarketing%3FbranchId%3Dmain".to_owned())),
+            Entry::List(Screen::Marketing)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/marketing/records/marketing_campaign_sources/camp-1/overview?source=web".to_owned())
+            ),
+            Entry::Link(Link::CampaignSources("camp-1".to_owned(), "web".to_owned()))
+        );
+    }
+
+    #[test]
     fn standalone_mounts_marketing_landing_behind_the_gate() {
         let source = include_str!("sales.rs");
         let start = source.find("pub fn SalesStandalone").expect("mount");
@@ -8061,7 +8316,8 @@ mod tests {
             .expect("engagement port");
         assert!(gate_at < port_at, "engagement port must build behind the gate");
         assert!(mount.contains("live_window_context(&scope.base, &scope.slug, &scope.headers)"));
-        assert!(mount.contains("EngagementWrap(engagement_port)"));
+        assert!(mount.contains("EngagementWrap::from_http(Arc::new("));
+        assert!(mount.contains("erpx_ui::live_transport()"));
         let view_start = source.find("fn MarketingCandidateRecordView").expect("view");
         let view_rest = &source[view_start..];
         let view_end = view_rest.find("#[component]").expect("next view");
@@ -8077,6 +8333,32 @@ mod tests {
         assert!(source.contains("work.company_id() == Some(company_id)"));
         assert!(source.contains("fn marketing_engagement_revoked("));
         assert!(view.contains("revoked: engagement_revoked"));
+    }
+
+    #[test]
+    fn standalone_mounts_crm_marketing_reports_behind_the_gate_on_the_marketing_screen() {
+        let source = include_str!("sales.rs");
+        let start = source.find("pub fn SalesStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        let gate_at = mount.find("Gate::Open").expect("gate");
+        let port_at = mount.find("HttpCrmPort::new").expect("crm port");
+        assert!(gate_at < port_at, "crm port must build behind the gate");
+        assert!(mount.contains("built.reports = Some(Arc::new(crm_port));"));
+        assert!(mount.contains("crm_port = crm_port.with_context_user(user_id.clone())"));
+        assert!(mount.contains("crm_port = crm_port.with_user_scope(user_id, &[scope.context.company().to_owned()]);"));
+        assert!(source.contains("reports: None"));
+        let view_start = source.find("fn MarketingView").expect("view");
+        let view_rest = &source[view_start..];
+        let view_end = view_rest.find("#[component]").expect("next view");
+        let view = &view_rest[..view_end];
+        assert!(view.contains("SalesMarketing(port.0, slug)"));
+        assert!(view.contains("engagement.reports.clone()"));
+        assert!(view.contains("let reports_allowed = !engagement_revoked && engagement_access.can_read;"));
+        assert!(view.contains("Some(held) if reports_allowed"));
+        assert!(view.contains("MarketingReportsPanel(held, slug.clone())"));
+        assert!(mount.contains("MarketingView { port: view.clone(), engagement: engagement.clone(), engagement_access: engagement_access.clone(), engagement_revoked: engagement_revoked, slug: slug.clone() }"));
     }
 
     #[test]
@@ -9169,7 +9451,7 @@ mod tests {
         assert_eq!(mount.matches("let mut memo = use_signal").count(), 1);
         assert!(mount.contains("current.0.as_ref() != Some(&scope) || current.1.is_none()"));
         assert!(mount.contains("let built: Arc<dyn SalesPort> = Arc::new(http);"));
-        assert!(mount.contains("SalesBody { key: \"{tenant}\", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned(), engagement: EngagementWrap(engagement_port), engagement_access: engagement_access, engagement_revoked: engagement_revoked }"));
+        assert!(mount.contains("SalesBody { key: \"{tenant}\", port: Port(port), slug: slug, entry: entry, role: RoleWrap(role_port), company: context.company().to_owned(), engagement: engagement_port, engagement_access: engagement_access, engagement_revoked: engagement_revoked }"));
         assert!(mount.contains("stamp(&mut tenant, scope.user.as_deref().unwrap_or_default());"));
         assert!(mount.contains("stamp(&mut tenant, &slug);"));
         let helper = source.find("fn tenant_key").expect("tenant helper");
@@ -9540,7 +9822,7 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             second_window_root,
             SecondWindowProps {
-                engagement: EngagementWrap(Arc::new(
+                engagement: EngagementWrap::from_http(Arc::new(
                     erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                         "https://api.example.test",
                         "northstar",
@@ -9613,7 +9895,7 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             second_window_root,
             SecondWindowProps {
-                engagement: EngagementWrap(Arc::new(
+                engagement: EngagementWrap::from_http(Arc::new(
                     erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                         "https://api.example.test",
                         "acme",
@@ -9695,7 +9977,7 @@ mod tests {
             let mut dom = VirtualDom::new_with_props(
                 second_window_root,
                 SecondWindowProps {
-                    engagement: EngagementWrap(Arc::new(
+                    engagement: EngagementWrap::from_http(Arc::new(
                         erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                             "https://api.example.test",
                             "northstar",
@@ -9763,7 +10045,7 @@ mod tests {
         let mut dom = VirtualDom::new_with_props(
             second_window_root,
             SecondWindowProps {
-                engagement: EngagementWrap(Arc::new(
+                engagement: EngagementWrap::from_http(Arc::new(
                     erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                         "https://api.example.test",
                         "northstar",
@@ -9890,7 +10172,7 @@ mod tests {
                 initial: Entry::Link(Link::Order("o1".to_owned())),
                 role: RoleWrap(Arc::new(UnusedRolePort)),
                 company: "co-northstar".to_owned(),
-                engagement: EngagementWrap(Arc::new(
+                engagement: EngagementWrap::from_http(Arc::new(
                     erpx_marketing_product_ui::HttpMarketingEngagementPort::new(
                         "https://api.example.test",
                         "northstar",
