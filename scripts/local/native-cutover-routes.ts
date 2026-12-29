@@ -316,23 +316,35 @@ export function financeReportsCompanyPagePath(url: string): boolean {
   return url.split('?', 1)[0] === '/holdings/acme/finance/reports/company';
 }
 
-export function financeSalesReceiptPagePath(url: string): boolean {
+function financeSalesReceipt(url: string): { slug: string; detail: boolean } | null {
   const path = url.split('?', 1)[0]!;
   let decoded: string;
   try {
     decoded = decodeURIComponent(path);
   } catch {
-    return false;
+    return null;
   }
-  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return false;
-  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return false;
+  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return null;
+  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return null;
   const segments = path.split('/');
-  if (segments.length !== 8) return false;
+  if (segments.length !== 7 && segments.length !== 8) return null;
   const [empty, holdings, slug, finance, documents, sales, receipts, id] = segments;
-  if (empty !== '' || holdings !== 'holdings' || slug !== 'acme' || finance !== 'finance' ||
-      documents !== 'documents' || sales !== 'sales' || receipts !== 'receipts') return false;
-  if (!id || id.length > 128 || id === '.' || id === '..') return false;
-  return /^[A-Za-z0-9\-_.:]+$/.test(id);
+  if (empty !== '' || holdings !== 'holdings' || finance !== 'finance' ||
+      documents !== 'documents' || sales !== 'sales' || receipts !== 'receipts') return null;
+  if (!slug || !/^[a-z0-9_-]{1,128}$/.test(slug)) return null;
+  if (segments.length === 7) return { slug, detail: false };
+  if (!id || id.length > 128 || id === '.' || id === '..') return null;
+  if (!/^[A-Za-z0-9\-_.:]+$/.test(id)) return null;
+  return { slug, detail: true };
+}
+
+export function financeSalesReceiptPagePath(url: string): boolean {
+  const receipt = financeSalesReceipt(url);
+  return !!receipt?.detail && receipt.slug === 'acme';
+}
+
+export function financeSalesReceiptSlug(url: string): string | null {
+  return financeSalesReceipt(url)?.slug ?? null;
 }
 
 export function marketingLandingPageSlug(url: string): string | null {
