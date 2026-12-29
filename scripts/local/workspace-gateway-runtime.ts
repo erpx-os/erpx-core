@@ -19,7 +19,7 @@ import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-
 import { edgeSsoBase, edgeSsoDelegated, proxyEdgeSso } from "./edge-sso-proxy";
 import { proxyOperatorReadiness, readinessPath } from "./native-api-proxy";
 import { isPlatformBillingForecastPath, isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, marketingPublicRoute, nativeApiBase, nativeApiError, nativeApiPath, nativeBrandingBrowserUnavailable, nativeGuidedIntakeUnavailable, nativeHandoverAckUnavailable, nativeHoldingRouteUnavailable, nativeMemberProfileUnavailable, nativePortalTicketUnavailable, nativeQualityUnavailable, nativeRequestPreviewUnavailable, nativeSupplierBillPolicyUnavailable, proxyNativeApi, proxyNativeMarketingPublic, proxyShellBundle, pmsRecordPathSlug, respondToShellBundleMethod, supportPathSlug, assetsRegisterPathSlug, legalRecordPathSlug, customerPortalPathSlug, isAssetsRegisterShellPath, isLegalRecordShellPath, isCustomerPortalShellPath, projectsPagePathSlug, isProjectsPageShellPath } from "./native-api-proxy";
-import { holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
+import { financeReportsCompanyPagePath, holdingBrandingBrowserRoute, respondToBrandingBrowserMethod, holdingSharedWriteAppAllowed, directHoldingResourceRoute, directHoldingResourceAppAllowed, respondToDirectHoldingResourceMethod, holdingNativeCutoverPath, isHoldingAssignmentSelectionPath, isHoldingCompanySelectionPath, isHoldingGuidedIntakePath, isHoldingHandoverAckPath, isHoldingMemberProfilePath, isHoldingQualityPath, isHoldingRequestPreviewPath, isHoldingSocialActionPath, isHoldingSupplierBillPolicyPath, normalizeHoldingNativePath, portalTicketAcknowledgementSlug, portalTicketFilePreviewSlug, respondToPostOnlyMethod, respondToHoldingQualityMethod, respondToHoldingWriteMethod, respondToShellPreferenceMethod, respondToSupplierBillPolicyMethod, shellPreferenceRoute, supplierBillPolicyUsesLegacyMethods } from "./native-cutover-routes";
 
 /** Optional local budget; isolated fixtures always retain their declared cap. */
 export function developmentApplicationBudget(configured:number,override:string|undefined){
@@ -56,6 +56,15 @@ if (![3100,3104].includes(options.port)) throw new Error("OWNED_GATEWAY_PORT_REQ
 settings();
 const edgeBase = environment.ERPX_DEV_EDGE_SSO === "enabled" ? edgeSsoBase(environment) : undefined;
 if (environment.ERPX_DEV_EDGE_SSO === "enabled" && !edgeBase) throw new Error("INVALID_DEV_EDGE_SSO_UPSTREAM");
+const financeReportsEdgeBase = ((): URL | undefined => {
+  if (environment.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY !== "enabled") return undefined;
+  const raw = environment.ERPX_DEV_FINANCE_REPORTS_EDGE;
+  if (raw === undefined || raw === "") return undefined;
+  let base: URL;
+  try { base = new URL(raw); } catch { throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE"); }
+  if (base.protocol !== "http:" || !["127.0.0.1", "localhost"].includes(base.hostname) || base.pathname !== "/" || base.search !== "" || base.hash !== "" || base.username !== "" || base.password !== "") throw new Error("INVALID_DEV_FINANCE_REPORTS_EDGE");
+  return base;
+})();
 const assignedPorts = new Map(options.appPorts ?? appDefinitions.map(app=>[app.id,app.port] as [string,number]));
 const observedPorts = new Set<number>();
 for (const [id,port] of assignedPorts) {
@@ -387,6 +396,7 @@ const server = createServer(async (req, res) => {
   const legalBridgeEnabled = environment.ERPX_DEV_BRIDGE_LEGAL === "enabled";
   const customerPortalBridgeEnabled = environment.ERPX_DEV_BRIDGE_CUSTOMER_PORTAL === "enabled";
   const projectsBridgeEnabled = environment.ERPX_DEV_BRIDGE_PROJECTS === "enabled";
+  const financeReportsCompanyBridgeEnabled = environment.ERPX_DEV_BRIDGE_FINANCE_REPORTS_COMPANY === "enabled";
   const requestUrl = req.url ?? "/";
   if (nativeBase && readinessPath(requestUrl)) {
     try { target(req); } catch (error) { failed(res, error); return; }
@@ -435,6 +445,15 @@ const server = createServer(async (req, res) => {
   }
   if (edgeSsoDelegated(environment, req.headers.host, req.method, requestUrl)) {
     await proxyEdgeSso({ base: edgeBase, req, res }).catch(error => failed(res, error));
+    return;
+  }
+  if (financeReportsCompanyBridgeEnabled && financeReportsCompanyPagePath(requestUrl)) {
+    if (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== 'acme') {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!financeReportsEdgeBase) { nativeApiError(res, 503, "NATIVE_FINANCE_REPORTS_COMPANY_UNAVAILABLE", "The native finance reports company page is unavailable."); return; }
+    await proxyShellBundle({ base: financeReportsEdgeBase, req, res, url: requestUrl }).catch(error => failed(res, error));
     return;
   }
   const accountRoute = accountGatewayRoute(requestUrl, environment);

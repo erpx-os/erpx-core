@@ -312,6 +312,10 @@ export function isHoldingRequestPreviewPath(url: string, holdingSlug: string): b
   return url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/requests/preview`;
 }
 
+export function financeReportsCompanyPagePath(url: string): boolean {
+  return url.split('?', 1)[0] === '/holdings/acme/finance/reports/company';
+}
+
 export function isHoldingMemberProfilePath(url: string, holdingSlug: string): boolean {
   return url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/profiles/me`;
 }
