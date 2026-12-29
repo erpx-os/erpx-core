@@ -33,17 +33,41 @@ use erpx_identity_access_server::public::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::HoldingWorkspaceRequest,
+    work_context::{ExpectedWorkSelection, HoldingWorkspaceRequest},
 };
+use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
-    BusinessError, Clock, CompanyId, FailureKind, HoldingId,
+    AssignmentId, BusinessError, Clock, CompanyId, FailureKind, HoldingId,
 };
 use sqlx::PgConnection;
 use std::sync::Arc;
 
 fn not_found() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn expected(headers: &HeaderMap) -> Result<ExpectedWorkSelection, BusinessError> {
+    let revision = unique_request_header(headers, "x-erpx-context-revision")?
+        .ok_or_else(not_found)?
+        .parse()
+        .map_err(|_| {
+            BusinessError::invalid("VALIDATION_FAILED", "Use the current work revision.")
+        })?;
+    let assignment_version = unique_request_header(headers, "x-erpx-context-assignment-version")?
+        .ok_or_else(not_found)?
+        .parse()
+        .map_err(|_| {
+            BusinessError::invalid("VALIDATION_FAILED", "Use the current assignment version.")
+        })?;
+    let assignment_id = AssignmentId::new(
+        unique_request_header(headers, "x-erpx-context-assignment")?.ok_or_else(not_found)?,
+    )?;
+    Ok(ExpectedWorkSelection {
+        revision,
+        assignment_id,
+        assignment_version,
+    })
 }
 
 fn scope() -> BusinessError {
@@ -151,6 +175,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
             let clock = self.clock.clone();
             let mode = self.purchase_mode;
             let command_key = request.key.clone();
+            let expected_selection = expected(request.headers)?;
             let input = request.input.clone();
             self.authorizer
                 .execute_with_sources_deferred(
@@ -166,7 +191,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                             company_id: input_company.clone(),
                             branch_slug: input_branch.clone(),
                             department_slug: input_department.clone(),
-                            expected: None,
+                            expected: Some(expected_selection),
                             mutation: true,
                         })
                     },
@@ -282,6 +307,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
             let command_key = request.key.clone();
             let contract_id = request.contract_id.to_owned();
             let action = request.action;
+            let expected_selection = expected(request.headers)?;
             let input = request.input.clone();
             self.authorizer
                 .execute_with_sources_deferred(
@@ -297,7 +323,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                             company_id: input_company.clone(),
                             branch_slug: input_branch.clone(),
                             department_slug: input_department.clone(),
-                            expected: None,
+                            expected: Some(expected_selection),
                             mutation: true,
                         })
                     },
@@ -425,6 +451,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
             let mode = self.purchase_mode;
             let command_key = request.key.clone();
             let contract_id = request.contract_id.to_owned();
+            let expected_selection = expected(request.headers)?;
             let input = request.input.clone();
             self.authorizer
                 .execute_with_sources_deferred(
@@ -440,7 +467,7 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                             company_id: input_company.clone(),
                             branch_slug: input_branch.clone(),
                             department_slug: input_department.clone(),
-                            expected: None,
+                            expected: Some(expected_selection),
                             mutation: true,
                         })
                     },
@@ -530,5 +557,87 @@ impl erpx_finance_server::public::finance_business_contract_command_http::Financ
                 .await
                 .map_err(business_contract)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expected;
+    use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderValue};
+
+    fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(*name, HeaderValue::from_str(value).unwrap());
+        }
+        headers
+    }
+
+    fn stamped() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ])
+    }
+
+    #[test]
+    fn expected_reads_current_stamps() {
+        let selected = expected(&stamped()).unwrap();
+        assert_eq!(selected.revision, 7);
+        assert_eq!(selected.assignment_version, 3);
+        assert_eq!(selected.assignment_id.as_str(), "assignment-1");
+    }
+
+    #[test]
+    fn expected_rejects_missing_revision() {
+        let error = expected(&headers(&[
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn expected_rejects_non_numeric_revision() {
+        let error = expected(&headers(&[
+            ("x-erpx-context-revision", "seven"),
+            ("x-erpx-context-assignment-version", "3"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
+    }
+
+    #[test]
+    fn expected_rejects_missing_assignment() {
+        let error = expected(&headers(&[
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment-version", "3"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn expected_rejects_missing_assignment_version() {
+        let error = expected(&headers(&[
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code, "NOT_FOUND");
+    }
+
+    #[test]
+    fn expected_rejects_non_numeric_assignment_version() {
+        let error = expected(&headers(&[
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment-version", "three"),
+            ("x-erpx-context-assignment", "assignment-1"),
+        ]))
+        .unwrap_err();
+        assert_eq!(error.code, "VALIDATION_FAILED");
     }
 }

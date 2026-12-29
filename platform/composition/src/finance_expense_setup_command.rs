@@ -27,7 +27,9 @@ use erpx_finance_server::public::finance_expense_setup_command_http::{
 use erpx_finance_server::public::native_finance_lock_sql::lock_statement as finance_lock_statement;
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     command_metadata::project_command_iam,
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
@@ -35,7 +37,7 @@ use erpx_identity_access_server::public::{
     },
     queued_command_lock::lock_queued_command_authority,
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -681,7 +683,7 @@ impl FinanceExpenseSetupCommandBackend {
     fn session(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, Option<String>, Option<String>, CompanyId), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation, CompanyId), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -690,10 +692,10 @@ impl FinanceExpenseSetupCommandBackend {
         let company = unique_request_header(headers, "x-erpx-context-company")?
             .filter(|value| !value.is_empty() && value.len() <= 200)
             .ok_or_else(scope)?;
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
         Ok((
             inbound.into_proof(),
-            branch,
-            department,
+            captured,
             CompanyId::new(company)?,
         ))
     }
@@ -704,6 +706,7 @@ impl FinanceExpenseSetupCommandBackend {
         headers: &HeaderMap,
         permission: &str,
         destination: &str,
+        mutation: bool,
         action: F,
     ) -> Result<T, BusinessError>
     where
@@ -717,11 +720,8 @@ impl FinanceExpenseSetupCommandBackend {
             + Sync
             + 'static,
     {
-        let (proof, branch, department, company) = self.session(headers)?;
-        let held_headers = headers.clone();
+        let (proof, captured, company) = self.session(headers)?;
         let input_company = company.clone();
-        let input_branch = branch.clone();
-        let input_department = department.clone();
         let holding = self.holding.clone();
         let clock = self.clock.clone();
         let permission = permission.to_owned();
@@ -731,18 +731,15 @@ impl FinanceExpenseSetupCommandBackend {
                 host,
                 proof,
                 move || {
-                    if unique_request_header(&held_headers, "x-erpx-context-company")?
-                        .is_some_and(|value| value != input_company.as_str())
-                    {
+                    let request = if mutation {
+                        captured.resolve()?
+                    } else {
+                        captured.resolve_read(input_company.clone())?
+                    };
+                    if request.company_id != input_company {
                         return Err(scope());
                     }
-                    Ok(HoldingWorkspaceRequest {
-                        company_id: input_company.clone(),
-                        branch_slug: input_branch.clone(),
-                        department_slug: input_department.clone(),
-                        expected: None,
-                        mutation: true,
-                    })
+                    Ok(request)
                 },
                 WorkAuthorizationRequest {
                     permission: permission.into(),
@@ -836,6 +833,7 @@ impl FinanceExpenseSetupCommandHttpBackend for FinanceExpenseSetupCommandBackend
                 request.headers,
                 "finance.read",
                 "finance/expense-setup",
+                false,
                 move |c, current| {
                     let holding = holding.clone();
                     let catalogue = catalogue.clone();
@@ -911,6 +909,7 @@ impl FinanceExpenseSetupCommandHttpBackend for FinanceExpenseSetupCommandBackend
                 request.headers,
                 permission,
                 destination,
+                true,
                 move |c, current| {
                     let holding = holding.clone();
                     let catalogue = catalogue.clone();
@@ -985,6 +984,7 @@ impl FinanceExpenseSetupCommandHttpBackend for FinanceExpenseSetupCommandBackend
                 request.headers,
                 permission,
                 "finance/expense-setup/confirmations",
+                true,
                 move |c, current| {
                     let holding = holding.clone();
                     let catalogue = catalogue.clone();
@@ -1051,6 +1051,7 @@ impl FinanceExpenseMappingCommandHttpBackend for FinanceExpenseSetupCommandBacke
                 request.headers,
                 "finance.read",
                 "finance/expense-setup/mapping",
+                false,
                 move |c, current| {
                     let holding = holding.clone();
                     let catalogue = catalogue.clone();
@@ -1091,6 +1092,7 @@ impl FinanceExpenseMappingCommandHttpBackend for FinanceExpenseSetupCommandBacke
                 request.headers,
                 "finance.write",
                 "finance/expense-setup/mapping",
+                true,
                 move |c, current| {
                     let holding = holding.clone();
                     let catalogue = catalogue.clone();
@@ -1115,6 +1117,90 @@ impl FinanceExpenseMappingCommandHttpBackend for FinanceExpenseSetupCommandBacke
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    #[test]
+    fn view_resolves_non_mutating_with_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve_read(CompanyId::new("co-a").unwrap())
+            .unwrap();
+        assert!(!request.mutation);
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn view_company_only_without_selection_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve_read(CompanyId::new("co-a").unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        let unstamped = CapturedHoldingMutation::capture(&HeaderMap::new(), None, None)
+            .resolve_read(CompanyId::new("co-a").unwrap())
+            .unwrap();
+        assert!(!unstamped.mutation);
+        assert!(unstamped.expected.is_none());
+    }
+
+    #[test]
+    fn view_with_partial_selection_stamps_fails_closed() {
+        let partial = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = CapturedHoldingMutation::capture(&partial, None, None)
+            .resolve_read(CompanyId::new("co-a").unwrap())
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_resolves_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve()
+            .unwrap();
+        assert!(request.mutation);
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_without_selection_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }
 

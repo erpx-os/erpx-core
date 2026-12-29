@@ -27,12 +27,13 @@ use erpx_finance_server::public::finance_statement_package::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
-    work_context::HoldingWorkspaceRequest,
 };
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
 use erpx_platform_shared_server::public::{
@@ -138,10 +139,8 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -153,18 +152,11 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                     request.host,
                     inbound.into_proof(),
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let workspace = captured.resolve()?;
+                        if workspace.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(workspace)
                     },
                     WorkAuthorizationRequest {
                         permission: "finance.write".into(),
@@ -272,10 +264,8 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                 .filter(|value| !value.is_empty() && value.len() <= 200)
                 .ok_or_else(scope)?;
             let company = CompanyId::new(company)?;
-            let headers = request.headers.clone();
+            let captured = CapturedHoldingMutation::capture(request.headers, branch, department);
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -294,18 +284,11 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                     request.host,
                     inbound.into_proof(),
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let workspace = captured.resolve()?;
+                        if workspace.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(workspace)
                     },
                     WorkAuthorizationRequest {
                         permission: permission_text.into(),
@@ -399,5 +382,66 @@ impl erpx_finance_server::public::finance_statement_package_http::FinanceStateme
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    #[test]
+    fn mutation_resolves_complete_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve()
+            .unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.company_id.as_str(), "co-a");
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_without_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_with_partial_stamps_fails_closed() {
+        let partial = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = CapturedHoldingMutation::capture(&partial, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }

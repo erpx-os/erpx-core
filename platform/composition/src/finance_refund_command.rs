@@ -34,13 +34,15 @@ use erpx_finance_server::public::finance_refund_command::{
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
-    account_inbound_http::{parse_inbound_account_request, unique_request_header},
+    account_inbound_http::{
+        CapturedHoldingMutation, parse_inbound_account_request, unique_request_header,
+    },
     effective_authority::{
         AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
         WorkAuthorizationRequest,
     },
     selected_command_authority::require_selected_actor_current,
-    work_context::{HoldingWorkspaceRequest, WorkScopeKind},
+    work_context::WorkScopeKind,
 };
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
@@ -200,7 +202,7 @@ impl FinanceRefundCommandBackend {
     fn session(
         &self,
         headers: &HeaderMap,
-    ) -> Result<(DeviceProof, Option<String>, Option<String>, CompanyId), BusinessError> {
+    ) -> Result<(DeviceProof, CapturedHoldingMutation, CompanyId), BusinessError> {
         let inbound = parse_inbound_account_request(&self.policy, headers)?;
         if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
             return Err(not_found());
@@ -209,10 +211,10 @@ impl FinanceRefundCommandBackend {
         let company = unique_request_header(headers, "x-erpx-context-company")?
             .filter(|value| !value.is_empty() && value.len() <= 200)
             .ok_or_else(scope)?;
+        let captured = CapturedHoldingMutation::capture(headers, branch, department);
         Ok((
             inbound.into_proof(),
-            branch,
-            department,
+            captured,
             CompanyId::new(company)?,
         ))
     }
@@ -226,11 +228,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundApproveRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundApproveResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -243,18 +242,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.approve").into(),
@@ -354,11 +346,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundPrepareRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundPrepareResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -371,18 +360,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -482,11 +464,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundExportRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundExportResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -498,18 +477,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -607,11 +579,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundBankEvidenceRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, serde_json::Value>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -626,18 +595,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -763,11 +725,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundConfirmRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundConfirmResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -782,18 +741,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.pay").into(),
@@ -919,11 +871,8 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
         request: erpx_finance_server::public::finance_refund_command_http::FinanceRefundExceptionRequest<'a>,
     ) -> erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpFuture<'a, erpx_finance_server::public::finance_refund_command::RefundExceptionResult>{
         Box::pin(async move {
-            let (proof, branch, department, company) = self.session(request.headers)?;
-            let headers = request.headers.clone();
+            let (proof, captured, company) = self.session(request.headers)?;
             let input_company = company.clone();
-            let input_branch = branch.clone();
-            let input_department = department.clone();
             let holding = self.holding.clone();
             let catalogue = self.catalogue.clone();
             let clock = self.clock.clone();
@@ -936,18 +885,11 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                     request.host,
                     proof,
                     move || {
-                        if unique_request_header(&headers, "x-erpx-context-company")?
-                            .is_some_and(|value| value != input_company.as_str())
-                        {
+                        let request = captured.resolve()?;
+                        if request.company_id != input_company {
                             return Err(scope());
                         }
-                        Ok(HoldingWorkspaceRequest {
-                            company_id: input_company.clone(),
-                            branch_slug: input_branch.clone(),
-                            department_slug: input_department.clone(),
-                            expected: None,
-                            mutation: true,
-                        })
+                        Ok(request)
                     },
                     WorkAuthorizationRequest {
                         permission: ("finance.read").into(),
@@ -1041,5 +983,66 @@ impl erpx_finance_server::public::finance_refund_command_http::FinanceRefundComm
                 .await
                 .map_err(business_refund)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderName, HeaderValue};
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in pairs {
+            headers.insert(
+                HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                HeaderValue::from_str(value).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn complete() -> HeaderMap {
+        headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+            ("x-erpx-context-assignment-version", "3"),
+        ])
+    }
+
+    #[test]
+    fn mutation_resolves_complete_expected_selection() {
+        let request = CapturedHoldingMutation::capture(&complete(), None, None)
+            .resolve()
+            .unwrap();
+        assert!(request.mutation);
+        assert_eq!(request.company_id.as_str(), "co-a");
+        let expected = request.expected.unwrap();
+        assert_eq!(expected.revision, 7);
+        assert_eq!(expected.assignment_id.as_str(), "grant-1");
+        assert_eq!(expected.assignment_version, 3);
+    }
+
+    #[test]
+    fn mutation_without_selection_stamps_fails_closed() {
+        let bare = headers(&[("x-erpx-context-company", "co-a")]);
+        let error = CapturedHoldingMutation::capture(&bare, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn mutation_with_partial_selection_stamps_fails_closed() {
+        let partial = headers(&[
+            ("x-erpx-context-company", "co-a"),
+            ("x-erpx-context-revision", "7"),
+            ("x-erpx-context-assignment", "grant-1"),
+        ]);
+        let error = CapturedHoldingMutation::capture(&partial, None, None)
+            .resolve()
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
     }
 }
