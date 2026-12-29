@@ -13,9 +13,9 @@ use crate::adapters::beta_catchall::application::{
 };
 use crate::adapters::beta_catchall::domain::{
     assemble_settings, billing_link_port_unavailable, billing_port_unavailable, branch_capacity,
-    branch_unavailable, files_port_unavailable, invitation_iam_port_unavailable,
-    invitation_mail_port_unavailable, legacy_checkout_disabled, member_capacity, member_exists,
-    reports_port_unavailable, unavailable, validate_billing_link,
+    branch_unavailable, company_authority_required, files_port_unavailable,
+    invitation_iam_port_unavailable, invitation_mail_port_unavailable, legacy_checkout_disabled,
+    member_capacity, member_exists, reports_port_unavailable, unavailable, validate_billing_link,
 };
 use crate::adapters::beta_settings::postgres::PgBetaSettingsQuery;
 use crate::adapters::native_lane_34::application::{load as load_feedback, load_invitations};
@@ -57,6 +57,7 @@ const BRANCH_EXISTS_SQL: &str = "SELECT 1 FROM organization_nodes WHERE id=$1 AN
 const FILES_STORAGE_SQL: &str = "SELECT (COALESCE(SUM(a.bytes),0)+COALESCE((SELECT SUM(bytes) FROM attachment_derivatives WHERE company_id=$1),0))::bigint bytes FROM attachments a WHERE a.revoked_at IS NULL AND (\n               (a.owner_type='social_draft' AND EXISTS(SELECT 1 FROM social_post_drafts p WHERE p.id=a.owner_id AND p.company_id=$2)) OR\n               (a.owner_type='staff_task' AND EXISTS(SELECT 1 FROM staff_tasks t WHERE t.id=a.owner_id AND t.company_id=$3)) OR\n               (a.owner_type='expense_claim' AND EXISTS(SELECT 1 FROM finance_expenses e WHERE e.id=a.owner_id AND e.company_id=$4)) OR\n               (a.owner_type='expense_payment' AND EXISTS(SELECT 1 FROM expense_payment_drafts e WHERE e.id=a.owner_id AND e.company_id=$5)) OR\n               (a.owner_type='leave_request' AND EXISTS(SELECT 1 FROM leave_requests l WHERE l.id=a.owner_id AND l.company_id=$6)))";
 const REPORTS_SQL: &str = "SELECT r.id,r.reason,r.post_id,p.state FROM social_reports r JOIN social_posts p ON p.id=r.post_id WHERE p.company_id=$1 ORDER BY r.created_at DESC LIMIT 100";
 const BILLING_STATUS_SQL: &str = "SELECT status FROM beta_billing WHERE holding_id=$1";
+const OWNER_GUARD_SQL: &str = "SELECT 1 FROM assignments WHERE user_id=$1 AND company_id=$2 AND role='holding_owner' AND scope_kind='holding' AND revoked_at IS NULL AND iam_assignment_active(id,$3) LIMIT 1";
 
 /// Translate the registry `?` placeholder form to positional `$N`.
 /// Registry literals carry no `?` inside string literals.
@@ -319,6 +320,39 @@ impl PgBetaCatchallBackend {
 }
 
 impl BetaCatchallBackend for PgBetaCatchallBackend {
+    fn ensure_holding_owner<'a>(
+        &'a self,
+        company: &'a str,
+        user: &'a str,
+        now_ms: i64,
+    ) -> BetaCatchallFuture<'a, ()> {
+        let unit = PgUnitOfWork::new(self.pool.clone());
+        let company = company.to_owned();
+        let user = user.to_owned();
+        Box::pin(async move {
+            tx_result(
+                unit.run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let company = company.clone();
+                    let user = user.clone();
+                    Box::pin(async move {
+                        let row = sqlx::query(OWNER_GUARD_SQL)
+                            .bind(user.as_str())
+                            .bind(company.as_str())
+                            .bind(now_ms)
+                            .fetch_optional(&mut *connection)
+                            .await
+                            .map_err(|_| unavailable())?;
+                        if row.is_none() {
+                            return Err(company_authority_required().into());
+                        }
+                        Ok(())
+                    })
+                })
+                .await,
+            )
+        })
+    }
+
     fn settings<'a>(
         &'a self,
         company: &'a str,
@@ -692,8 +726,8 @@ impl BetaCatchallBackend for PgBetaCatchallBackend {
 mod tests {
     use super::dollar_form;
     use super::{
-        BILLING_STATUS_SQL, FILES_STORAGE_SQL, REPORTS_SQL, billing_value, files_value,
-        reports_value,
+        BILLING_STATUS_SQL, FILES_STORAGE_SQL, OWNER_GUARD_SQL, REPORTS_SQL, billing_value,
+        files_value, reports_value,
     };
     use crate::adapters::beta_catchall::domain::unavailable;
     use crate::adapters::native_owner_guard_sql::{ME_GD_BETA_BRANCH_CAPACITY, guard_statement};
@@ -779,5 +813,14 @@ mod tests {
             json!({"status": "free_beta"})
         );
         assert_eq!(billing_value(Some(String::new())).unwrap_err(), unavailable());
+    }
+
+    #[test]
+    fn owner_guard_sql_binds_user_company_and_now_only() {
+        assert_eq!(
+            OWNER_GUARD_SQL,
+            "SELECT 1 FROM assignments WHERE user_id=$1 AND company_id=$2 AND role='holding_owner' AND scope_kind='holding' AND revoked_at IS NULL AND iam_assignment_active(id,$3) LIMIT 1"
+        );
+        assert!(!OWNER_GUARD_SQL.contains('?'));
     }
 }

@@ -179,6 +179,14 @@ pub fn self_revoke() -> BusinessError {
     BusinessError::invalid("SELF_REVOKE", "Another owner must manage your own access.")
 }
 
+pub fn company_authority_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "COMPANY_AUTHORITY_REQUIRED",
+        "A company-authorized HR administrator or owner is required.",
+    )
+}
+
 pub fn invitation_iam_port_unavailable() -> BusinessError {
     port_unavailable(
         "BETA_INVITATION_IAM_PORT_UNAVAILABLE",

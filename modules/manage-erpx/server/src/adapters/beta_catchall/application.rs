@@ -125,6 +125,12 @@ pub struct BetaInvitationRequest<'a> {
 /// `create_branch` / `create_invitation` / `revoke_member` return the
 /// TS command results verbatim (`{id}`, review + `invitationId`, `{id}`).
 pub trait BetaCatchallBackend: Send + Sync {
+    fn ensure_holding_owner<'a>(
+        &'a self,
+        company: &'a str,
+        user: &'a str,
+        now_ms: i64,
+    ) -> BetaCatchallFuture<'a, ()>;
     fn settings<'a>(
         &'a self,
         company: &'a str,

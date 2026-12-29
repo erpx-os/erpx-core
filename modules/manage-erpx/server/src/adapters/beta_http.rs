@@ -225,6 +225,17 @@ fn query_pairs(request: &Request) -> Vec<(String, String)> {
 }
 
 pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError> {
+    beta_http_router_with_home(targets, true)
+}
+
+pub fn beta_http_router_no_home(targets: Vec<BetaHttpTarget>) -> Result<Router, BusinessError> {
+    beta_http_router_with_home(targets, false)
+}
+
+fn beta_http_router_with_home(
+    targets: Vec<BetaHttpTarget>,
+    home: bool,
+) -> Result<Router, BusinessError> {
     let mut configured = BTreeMap::new();
     for target in targets {
         if target.host.is_empty()
@@ -237,8 +248,7 @@ pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, Business
             return Err(configuration_invalid());
         }
     }
-    Ok(Router::new()
-        .route("/api/v1/holdings/{holding_slug}/beta/home", get(read_home))
+    let mut router = Router::new()
         .route("/api/v1/holdings/{holding_slug}/beta/meta", get(read_meta))
         .route(
             "/api/v1/holdings/{holding_slug}/beta/suggestions",
@@ -247,10 +257,13 @@ pub fn beta_http_router(targets: Vec<BetaHttpTarget>) -> Result<Router, Business
         .route(
             "/api/v1/holdings/{holding_slug}/beta/agent-replies/{id}",
             post(command_agent_reply),
-        )
-        .with_state(Arc::new(BetaHttpState {
-            targets: configured,
-        })))
+        );
+    if home {
+        router = router.route("/api/v1/holdings/{holding_slug}/beta/home", get(read_home));
+    }
+    Ok(router.with_state(Arc::new(BetaHttpState {
+        targets: configured,
+    })))
 }
 
 async fn execute(

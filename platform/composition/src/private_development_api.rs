@@ -16483,6 +16483,18 @@ async fn assemble_checked(
             erpx_collaboration_server::public::beta_drafts_http::BetaDraftsTarget,
         > = Vec::new();
         #[cfg(feature = "existing-business")]
+        let mut beta_catchall_targets: Vec<
+            erpx_manage_erpx_server::public::beta_catchall::BetaCatchallTarget,
+        > = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut manage_beta_targets: Vec<
+            erpx_manage_erpx_server::public::beta_http::BetaHttpTarget,
+        > = Vec::new();
+        #[cfg(feature = "existing-business")]
+        let mut manage_uploads_targets: Vec<
+            erpx_manage_erpx_server::public::beta_uploads::BetaUploadsTarget,
+        > = Vec::new();
+        #[cfg(feature = "existing-business")]
         let mut messaging_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_inbox_targets = Vec::new();
@@ -19084,6 +19096,16 @@ async fn assemble_checked(
                         format!("https://{}", holding.host),
                         social_backend.clone(),
                     ));
+                    manage_uploads_targets.push(
+                        erpx_manage_erpx_server::public::beta_uploads::BetaUploadsTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            holding_id: holding.registration.holding_id.as_str().to_owned(),
+                            backend: Some(Arc::new(crate::beta_uploads::beta_uploads_backend(
+                                social_backend.clone(),
+                            ))),
+                        },
+                    );
                     beta_drafts_targets.push(
                         erpx_collaboration_server::public::beta_drafts_http::BetaDraftsTarget {
                             host: holding.host.clone(),
@@ -19099,6 +19121,32 @@ async fn assemble_checked(
                             origin: format!("https://{}", holding.host),
                             backend: Arc::new(
                                 erpx_collaboration_server::public::beta_http::PgBetaBackend::new(
+                                    pools[i + 1].clone(),
+                                ),
+                            ),
+                        },
+                    );
+                    beta_catchall_targets.push(
+                        erpx_manage_erpx_server::public::beta_catchall::BetaCatchallTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            holding_id: holding.registration.holding_id.as_str().to_owned(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(
+                                erpx_manage_erpx_server::public::beta_catchall::PgBetaCatchallBackend::new(
+                                    pools[i + 1].clone(),
+                                )
+                                .with_control_pool(pools[0].clone()),
+                            ),
+                        },
+                    );
+                    manage_beta_targets.push(
+                        erpx_manage_erpx_server::public::beta_http::BetaHttpTarget {
+                            host: holding.host.clone(),
+                            holding_slug: holding.registration.slug.clone(),
+                            origin: format!("https://{}", holding.host),
+                            backend: Arc::new(
+                                erpx_manage_erpx_server::public::beta_http_backend::PgBetaHttpBackend::with_owner_ports(
                                     pools[i + 1].clone(),
                                 ),
                             ),
@@ -28047,6 +28095,33 @@ if !finance_payment_export_stub_targets.is_empty() {
                     beta_drafts_targets,
                 )
                 .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !beta_catchall_targets.is_empty() {
+            router = router.merge(
+                erpx_manage_erpx_server::public::beta_catchall::beta_catchall_router(
+                    beta_catchall_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANAGE_ERPX_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !manage_beta_targets.is_empty() {
+            router = router.merge(
+                erpx_manage_erpx_server::public::beta_http::beta_http_router_no_home(
+                    manage_beta_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANAGE_ERPX_CONFIGURATION_INVALID")?,
+            );
+        }
+        #[cfg(feature = "existing-business")]
+        if !manage_uploads_targets.is_empty() {
+            router = router.merge(
+                erpx_manage_erpx_server::public::beta_uploads::beta_uploads_router(
+                    manage_uploads_targets,
+                )
+                .map_err(|_| "PRIVATE_API_MANAGE_ERPX_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]
