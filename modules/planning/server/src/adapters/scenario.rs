@@ -18,10 +18,11 @@ use crate::domain::planning::{
 };
 use crate::domain::scenario::{
     APPROVE_OPERATION, CALCULATE_OPERATION, CANCEL_OPERATION, CalculatePlan, CalculateResult,
-    CancelPlan, CancelResult, ComparisonRow, DemandSourceRow, IncomingRow, REJECT_OPERATION,
-    ReceiptSnapshot, RecommendationRow, ReviewPlan, ReviewResult, ScenarioRow,
-    SpecificationLineRow, SpecificationSource, StockRow, WarehouseSource, idempotency_conflict,
-    manufacturing_port_unavailable, readback_invalid, scenario_released, source_changed,
+    CancelPlan, CancelResult, ComparisonGuard, ComparisonRow, DemandSourceRow, IncomingRow,
+    REJECT_OPERATION, ReceiptSnapshot, RecommendationRow, ReviewPlan, ReviewResult, ScenarioRow,
+    SpecificationLineRow, SpecificationSource, StockRow, WarehouseSource, comparison_guard_error,
+    idempotency_conflict, manufacturing_port_unavailable, readback_invalid, scenario_released,
+    source_changed,
 };
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::BusinessError;
@@ -39,6 +40,36 @@ const SELECT_RECOMMENDATION: &str = "SELECT r.id,s.company_id,s.branch_id,r.scen
  r.recommended_quantity_milli,r.required_minutes,r.feasible_date,r.status,r.created_by,\
  r.reviewed_by,r.version,s.context_json \
  FROM planning_recommendations r JOIN planning_scenarios s ON s.id=r.scenario_id";
+
+fn comparison_visible(
+    actor: &PlanningActor,
+    company_id: &str,
+    branch_id: &str,
+    version: i64,
+) -> Option<i64> {
+    (company_id == actor.company_id.as_str()
+        && actor
+            .branch_id
+            .as_ref()
+            .is_none_or(|branch| branch.as_str() == branch_id))
+    .then_some(version)
+}
+
+fn fresh_visible(
+    actor: &PlanningActor,
+    company_id: &str,
+    warehouse_branch_id: &str,
+    branch_id: &str,
+    version: i64,
+) -> Option<i64> {
+    (company_id == actor.company_id.as_str()
+        && branch_id == warehouse_branch_id
+        && actor
+            .branch_id
+            .as_ref()
+            .is_none_or(|branch| branch.as_str() == warehouse_branch_id))
+    .then_some(version)
+}
 
 pub struct PgPlanningScenarios<'c> {
     connection: &'c mut PgConnection,
@@ -224,6 +255,8 @@ impl<'c> PgPlanningScenarios<'c> {
         &mut self,
         actor: &PlanningActor,
         context: &PlanningContext,
+        mode: ComparisonGuard,
+        warehouse_branch_id: Option<&str>,
     ) -> Result<(), Error> {
         let mut sources: Vec<(&str, i64)> = Vec::new();
         if let Some(source) = context.demand_source.as_ref() {
@@ -286,7 +319,71 @@ impl<'c> PgPlanningScenarios<'c> {
                 return Err(crate::domain::capacity::resource_changed().into());
             }
         }
+        let candidate = context
+            .comparison
+            .as_ref()
+            .map(|comparison| comparison.scenario_id.as_str())
+            .or(context.comparison_scenario_id.as_deref());
+        let mut visible_version = None;
+        if let Some(id) = candidate {
+            let row = sqlx::query(
+                "SELECT company_id,branch_id,version FROM planning_scenarios WHERE id=$1 FOR UPDATE",
+            )
+            .bind(id)
+            .fetch_optional(&mut *self.connection)
+            .await?;
+            if let Some(row) = row {
+                let company_id: String = row.try_get("company_id")?;
+                let branch_id: String = row.try_get("branch_id")?;
+                let version: i64 = row.try_get("version")?;
+                visible_version = match mode {
+                    ComparisonGuard::Stored => {
+                        comparison_visible(actor, &company_id, &branch_id, version)
+                    }
+                    ComparisonGuard::Current => warehouse_branch_id.and_then(|branch| {
+                        fresh_visible(actor, &company_id, branch, &branch_id, version)
+                    }),
+                };
+            }
+        }
+        if let Some(error) = comparison_guard_error(context, mode, visible_version) {
+            return Err(error.into());
+        }
         Ok(())
+    }
+
+    async fn comparison_branch(
+        &mut self,
+        actor: &PlanningActor,
+        scenario_id: &str,
+        specification_id: &str,
+        branch_id: &str,
+    ) -> Result<Option<ComparisonRow>, Error> {
+        self.ready().await?;
+        let actor_branch = actor.branch_id.as_ref().map(|value| value.as_str());
+        let row = sqlx::query(
+            "SELECT s.id,s.version,s.shortages_json,r.required_minutes,r.feasible_date \
+             FROM planning_scenarios s JOIN planning_recommendations r ON r.scenario_id=s.id \
+             WHERE s.id=$1 AND s.company_id=$2 AND s.branch_id=$3 \
+             AND ($4::text IS NULL OR $4=$3) AND s.specification_id=$5",
+        )
+        .bind(scenario_id)
+        .bind(actor.company_id.as_str())
+        .bind(branch_id)
+        .bind(actor_branch)
+        .bind(specification_id)
+        .fetch_optional(&mut *self.connection)
+        .await?;
+        row.map(|row| {
+            Ok::<_, Error>(ComparisonRow {
+                id: row.try_get("id")?,
+                version: row.try_get("version")?,
+                shortages_json: row.try_get("shortages_json")?,
+                required_minutes: row.try_get("required_minutes")?,
+                feasible_date: row.try_get("feasible_date")?,
+            })
+        })
+        .transpose()
     }
 
     async fn readback_scenario(&mut self, plan: &CalculatePlan) -> Result<(), Error> {
@@ -577,29 +674,29 @@ impl PlanningScenarioCommandRepository for PgPlanningScenarios<'_> {
         specification_id: &'a str,
     ) -> ScenarioFuture<'a, Option<ComparisonRow>, Self::Error> {
         Box::pin(async move {
-            self.ready().await?;
-            let branch = actor.branch_id.as_ref().map(|value| value.as_str());
-            let row = sqlx::query(
-                "SELECT s.id,s.version,s.shortages_json,r.required_minutes,r.feasible_date \
-                 FROM planning_scenarios s JOIN planning_recommendations r ON r.scenario_id=s.id \
-                 WHERE s.id=$1 AND s.company_id=$2 AND s.branch_id=$3 AND s.specification_id=$4",
-            )
-            .bind(scenario_id)
-            .bind(actor.company_id.as_str())
-            .bind(branch)
-            .bind(specification_id)
-            .fetch_optional(&mut *self.connection)
-            .await?;
-            row.map(|row| {
-                Ok::<_, Error>(ComparisonRow {
-                    id: row.try_get("id")?,
-                    version: row.try_get("version")?,
-                    shortages_json: row.try_get("shortages_json")?,
-                    required_minutes: row.try_get("required_minutes")?,
-                    feasible_date: row.try_get("feasible_date")?,
-                })
-            })
-            .transpose()
+            match actor.branch_id.as_ref() {
+                Some(branch) => {
+                    self.comparison_branch(actor, scenario_id, specification_id, branch.as_str())
+                        .await
+                }
+                None => {
+                    self.ready().await?;
+                    Ok(None)
+                }
+            }
+        })
+    }
+
+    fn comparison_in_branch<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        scenario_id: &'a str,
+        specification_id: &'a str,
+        branch_id: &'a str,
+    ) -> ScenarioFuture<'a, Option<ComparisonRow>, Self::Error> {
+        Box::pin(async move {
+            self.comparison_branch(actor, scenario_id, specification_id, branch_id)
+                .await
         })
     }
 
@@ -609,7 +706,40 @@ impl PlanningScenarioCommandRepository for PgPlanningScenarios<'_> {
         _key: &'a str,
         context: &'a PlanningContext,
     ) -> ScenarioFuture<'a, (), Self::Error> {
-        Box::pin(async move { self.guard_context(actor, context).await })
+        Box::pin(async move {
+            self.guard_context(actor, context, ComparisonGuard::Current, None)
+                .await
+        })
+    }
+
+    fn guard_context_in_branch<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        _key: &'a str,
+        context: &'a PlanningContext,
+        branch_id: &'a str,
+    ) -> ScenarioFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            self.guard_context(
+                actor,
+                context,
+                ComparisonGuard::Current,
+                Some(branch_id),
+            )
+            .await
+        })
+    }
+
+    fn guard_context_stored<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        _key: &'a str,
+        context: &'a PlanningContext,
+    ) -> ScenarioFuture<'a, (), Self::Error> {
+        Box::pin(async move {
+            self.guard_context(actor, context, ComparisonGuard::Stored, None)
+                .await
+        })
     }
 
     fn commit_calculate<'a>(
@@ -1131,5 +1261,80 @@ impl PlanningCapacityRepository for PgPlanningScenarios<'_> {
                 crate::adapters::capacity::PgPlanningCapacity::new(&mut *self.connection);
             capacity.allocated_minutes(resource_id, work_date).await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{comparison_visible, fresh_visible};
+    use crate::domain::planning::PlanningActor;
+    use erpx_platform_shared_server::public::{CompanyId, RecordId};
+
+    fn actor(branch_id: Option<&str>) -> PlanningActor {
+        PlanningActor {
+            user_id: "user-1".to_owned(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: branch_id.map(|value| RecordId::new(value).unwrap()),
+            department_id: None,
+            permissions: Vec::new(),
+            modules: Vec::new(),
+            expires_at: 100,
+        }
+    }
+
+    #[test]
+    fn comparison_visible_matches_scoped_recommendation() {
+        let company_wide = actor(None);
+        assert_eq!(
+            comparison_visible(&company_wide, "company-1", "branch-2", 3),
+            Some(3)
+        );
+        assert_eq!(
+            comparison_visible(&company_wide, "company-2", "branch-1", 3),
+            None
+        );
+        let scoped = actor(Some("branch-1"));
+        assert_eq!(
+            comparison_visible(&scoped, "company-1", "branch-1", 2),
+            Some(2)
+        );
+        assert_eq!(
+            comparison_visible(&scoped, "company-1", "branch-2", 2),
+            None
+        );
+        assert_eq!(
+            comparison_visible(&scoped, "company-2", "branch-1", 2),
+            None
+        );
+    }
+
+    #[test]
+    fn fresh_visible_preserves_warehouse_branch() {
+        let company_wide = actor(None);
+        assert_eq!(
+            fresh_visible(&company_wide, "company-1", "branch-1", "branch-1", 3),
+            Some(3)
+        );
+        assert_eq!(
+            fresh_visible(&company_wide, "company-1", "branch-1", "branch-2", 3),
+            None
+        );
+        assert_eq!(
+            fresh_visible(&company_wide, "company-2", "branch-1", "branch-1", 3),
+            None
+        );
+        let scoped = actor(Some("branch-1"));
+        assert_eq!(
+            fresh_visible(&scoped, "company-1", "branch-1", "branch-1", 2),
+            Some(2)
+        );
+        assert_eq!(
+            fresh_visible(&scoped, "company-1", "branch-2", "branch-2", 2),
+            None
+        );
+        assert_eq!(
+            fresh_visible(&scoped, "company-1", "branch-1", "branch-2", 2),
+            None
+        );
     }
 }

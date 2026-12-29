@@ -465,6 +465,10 @@ fn valid_context(context: &PlanningContext) -> bool {
             .comparison_scenario_id
             .as_deref()
             .is_none_or(identifier)
+        && match (&context.comparison_scenario_id, &context.comparison) {
+            (Some(id), Some(comparison)) => id == &comparison.scenario_id,
+            _ => true,
+        }
         && context.comparison.as_ref().is_none_or(|comparison| {
             identifier(&comparison.scenario_id)
                 && positive(comparison.source_version)
@@ -701,6 +705,46 @@ mod tests {
         assert!(!text("Assembly\u{0007}cell", 160));
         assert!(text(&"ก".repeat(1_000), 3_000));
         assert!(!text(&"ก".repeat(1_001), 3_000));
+    }
+
+    #[test]
+    fn context_comparison_ids_must_agree() {
+        let comparison = PlanningComparison {
+            scenario_id: "plan-1".to_owned(),
+            source_version: 1,
+            shortage_delta_milli: 0,
+            required_minutes_delta: 0,
+            feasible_date: "2026-11-20".to_owned(),
+            current_feasible_date: "2026-11-22".to_owned(),
+        };
+        let agreed = PlanningContext {
+            comparison_scenario_id: Some("plan-1".to_owned()),
+            comparison: Some(comparison.clone()),
+            ..PlanningContext::default()
+        };
+        assert!(valid_context(&agreed));
+        let mismatched = PlanningContext {
+            comparison_scenario_id: Some("plan-2".to_owned()),
+            ..agreed.clone()
+        };
+        assert!(!valid_context(&mismatched));
+        assert!(valid_context(&PlanningContext::default()));
+        assert!(valid_context(&PlanningContext {
+            comparison: Some(comparison.clone()),
+            ..PlanningContext::default()
+        }));
+        assert!(valid_context(&PlanningContext {
+            comparison_scenario_id: Some("plan-1".to_owned()),
+            ..PlanningContext::default()
+        }));
+        let legacy_invalid = PlanningContext {
+            comparison: Some(PlanningComparison {
+                source_version: 0,
+                ..comparison
+            }),
+            ..PlanningContext::default()
+        };
+        assert!(!valid_context(&legacy_invalid));
     }
 
     #[test]

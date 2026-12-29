@@ -71,6 +71,56 @@ pub fn comparison_not_found() -> BusinessError {
     )
 }
 
+pub fn comparison_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "PLANNING_COMPARISON_CHANGED",
+        "The compared scenario changed since this scenario was calculated.",
+    )
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ComparisonGuard {
+    Current,
+    Stored,
+}
+
+pub fn comparison_guard_error(
+    context: &PlanningContext,
+    mode: ComparisonGuard,
+    visible_version: Option<i64>,
+) -> Option<BusinessError> {
+    let comparison = match (&context.comparison_scenario_id, &context.comparison, mode) {
+        (None, None, _) => return None,
+        (Some(id), Some(comparison), _)
+            if id == &comparison.scenario_id
+                && identifier(&comparison.scenario_id)
+                && positive(comparison.source_version) =>
+        {
+            comparison
+        }
+        (None, Some(comparison), ComparisonGuard::Stored)
+            if identifier(&comparison.scenario_id) && positive(comparison.source_version) =>
+        {
+            comparison
+        }
+        _ => return Some(comparison_not_found()),
+    };
+    let version = match visible_version {
+        Some(version) => version,
+        None => return Some(comparison_not_found()),
+    };
+    match mode {
+        ComparisonGuard::Current if version != comparison.source_version => {
+            Some(comparison_not_found())
+        }
+        ComparisonGuard::Stored if version < comparison.source_version => {
+            Some(comparison_changed())
+        }
+        _ => None,
+    }
+}
+
 pub fn scenario_not_found() -> BusinessError {
     BusinessError::new(
         FailureKind::NotFound,
@@ -414,9 +464,18 @@ pub fn feasible_date(
     crate::domain::capacity::add_days(due_date, days).ok_or_else(request_invalid)
 }
 
-pub fn shortage_delta(current: &[PlanningShortage], previous: &[PlanningShortage]) -> i64 {
-    current.iter().map(|row| row.shortage_milli).sum::<i64>()
-        - previous.iter().map(|row| row.shortage_milli).sum::<i64>()
+pub fn shortage_delta(
+    current: &[PlanningShortage],
+    previous: &[PlanningShortage],
+) -> Result<i64, BusinessError> {
+    let total = |rows: &[PlanningShortage]| -> Result<i64, BusinessError> {
+        rows.iter()
+            .try_fold(0i64, |sum, row| sum.checked_add(row.shortage_milli))
+            .ok_or_else(source_unavailable)
+    };
+    total(current)?
+        .checked_sub(total(previous)?)
+        .ok_or_else(source_unavailable)
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -666,6 +725,126 @@ mod tests {
         assert!(validated_reason(&"😀".repeat(3_000)).is_ok());
         assert!(validated_reason("bad\u{0007}reason").is_err());
         assert_eq!(validated_reason("  abc  ").unwrap(), "abc");
+    }
+
+    #[test]
+    fn shortage_delta_is_checked() {
+        let row = |shortage_milli| PlanningShortage {
+            product_id: "prod-1".to_owned(),
+            required_milli: shortage_milli,
+            available_milli: 0,
+            incoming_milli: 0,
+            shortage_milli,
+        };
+        assert_eq!(shortage_delta(&[row(10), row(5)], &[row(3)]).unwrap(), 12);
+        assert_eq!(shortage_delta(&[row(3)], &[row(10)]).unwrap(), -7);
+        assert!(shortage_delta(&[row(i64::MAX), row(1)], &[row(0)]).is_err());
+        assert!(shortage_delta(&[row(0)], &[row(i64::MAX), row(1)]).is_err());
+    }
+
+    #[test]
+    fn comparison_guard_distinguishes_fresh_and_stored_versions() {
+        use crate::domain::planning::PlanningComparison;
+        use ComparisonGuard::{Current, Stored};
+        let context = |source_version: i64| PlanningContext {
+            comparison_scenario_id: Some("plan-1".to_owned()),
+            comparison: Some(PlanningComparison {
+                scenario_id: "plan-1".to_owned(),
+                source_version,
+                shortage_delta_milli: 0,
+                required_minutes_delta: 0,
+                feasible_date: "2026-11-20".to_owned(),
+                current_feasible_date: "2026-11-22".to_owned(),
+            }),
+            ..PlanningContext::default()
+        };
+        let code = |error: Option<BusinessError>| error.map(|value| value.code);
+        let paired = context(2);
+        assert_eq!(comparison_guard_error(&paired, Current, Some(2)), None);
+        assert_eq!(
+            code(comparison_guard_error(&paired, Current, Some(3))),
+            Some("PLANNING_COMPARISON_NOT_FOUND")
+        );
+        assert_eq!(comparison_guard_error(&paired, Stored, Some(2)), None);
+        assert_eq!(comparison_guard_error(&paired, Stored, Some(3)), None);
+        let stale = comparison_guard_error(&paired, Stored, Some(1)).unwrap();
+        assert_eq!(stale.code, "PLANNING_COMPARISON_CHANGED");
+        assert_eq!(stale.kind, FailureKind::Conflict);
+        for mode in [Current, Stored] {
+            assert_eq!(
+                code(comparison_guard_error(&paired, mode, None)),
+                Some("PLANNING_COMPARISON_NOT_FOUND")
+            );
+            assert_eq!(
+                comparison_guard_error(&PlanningContext::default(), mode, None),
+                None
+            );
+        }
+        let unpaired_id = PlanningContext {
+            comparison_scenario_id: Some("plan-1".to_owned()),
+            ..PlanningContext::default()
+        };
+        let unpaired_comparison = PlanningContext {
+            comparison: Some(context(2).comparison.unwrap()),
+            ..PlanningContext::default()
+        };
+        let mismatched = PlanningContext {
+            comparison_scenario_id: Some("plan-2".to_owned()),
+            ..paired.clone()
+        };
+        for broken in [unpaired_id, mismatched] {
+            for mode in [Current, Stored] {
+                assert_eq!(
+                    code(comparison_guard_error(&broken, mode, Some(2))),
+                    Some("PLANNING_COMPARISON_NOT_FOUND")
+                );
+            }
+        }
+        assert_eq!(
+            code(comparison_guard_error(
+                &unpaired_comparison,
+                Current,
+                Some(2)
+            )),
+            Some("PLANNING_COMPARISON_NOT_FOUND")
+        );
+        assert_eq!(
+            comparison_guard_error(&unpaired_comparison, Stored, Some(2)),
+            None
+        );
+        assert_eq!(
+            comparison_guard_error(&unpaired_comparison, Stored, Some(3)),
+            None
+        );
+        assert_eq!(
+            code(comparison_guard_error(
+                &unpaired_comparison,
+                Stored,
+                Some(1)
+            )),
+            Some("PLANNING_COMPARISON_CHANGED")
+        );
+        assert_eq!(
+            code(comparison_guard_error(&unpaired_comparison, Stored, None)),
+            Some("PLANNING_COMPARISON_NOT_FOUND")
+        );
+        let legacy_invalid = |scenario_id: &str, source_version: i64| PlanningContext {
+            comparison: Some(PlanningComparison {
+                scenario_id: scenario_id.to_owned(),
+                source_version,
+                shortage_delta_milli: 0,
+                required_minutes_delta: 0,
+                feasible_date: "2026-11-20".to_owned(),
+                current_feasible_date: "2026-11-22".to_owned(),
+            }),
+            ..PlanningContext::default()
+        };
+        for broken in [legacy_invalid("", 2), legacy_invalid("plan-1", 0)] {
+            assert_eq!(
+                code(comparison_guard_error(&broken, Stored, Some(2))),
+                Some("PLANNING_COMPARISON_NOT_FOUND")
+            );
+        }
     }
 
     #[test]

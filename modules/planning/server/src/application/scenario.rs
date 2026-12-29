@@ -95,12 +95,38 @@ pub trait PlanningScenarioCommandRepository: Send {
         scenario_id: &'a str,
         specification_id: &'a str,
     ) -> ScenarioFuture<'a, Option<ComparisonRow>, Self::Error>;
+    fn comparison_in_branch<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        scenario_id: &'a str,
+        specification_id: &'a str,
+        _branch_id: &'a str,
+    ) -> ScenarioFuture<'a, Option<ComparisonRow>, Self::Error> {
+        self.comparison(actor, scenario_id, specification_id)
+    }
     fn guard_context<'a>(
         &'a mut self,
         actor: &'a PlanningActor,
         key: &'a str,
         context: &'a PlanningContext,
     ) -> ScenarioFuture<'a, (), Self::Error>;
+    fn guard_context_stored<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        key: &'a str,
+        context: &'a PlanningContext,
+    ) -> ScenarioFuture<'a, (), Self::Error> {
+        self.guard_context(actor, key, context)
+    }
+    fn guard_context_in_branch<'a>(
+        &'a mut self,
+        actor: &'a PlanningActor,
+        key: &'a str,
+        context: &'a PlanningContext,
+        _branch_id: &'a str,
+    ) -> ScenarioFuture<'a, (), Self::Error> {
+        self.guard_context(actor, key, context)
+    }
     fn commit_calculate<'a>(
         &'a mut self,
         plan: CalculatePlan,
@@ -347,14 +373,20 @@ pub async fn calculate_scenario<R: PlanningScenarioCommands>(
 
     if let Some(comparison_scenario_id) = input.comparison_scenario_id.as_deref() {
         let comparison = repository
-            .comparison(actor, comparison_scenario_id, &input.specification_id)
+            .comparison_in_branch(
+                actor,
+                comparison_scenario_id,
+                &input.specification_id,
+                &warehouse.branch_id,
+            )
             .await?
             .ok_or_else(crate::domain::scenario::comparison_not_found)?;
         let previous = parse_stored_shortages(&comparison.shortages_json)?;
+        let shortage_delta_milli = shortage_delta(&shortages, &previous)?;
         context.comparison = Some(PlanningComparison {
             scenario_id: comparison.id,
             source_version: comparison.version,
-            shortage_delta_milli: shortage_delta(&shortages, &previous),
+            shortage_delta_milli,
             required_minutes_delta: required_minutes
                 .checked_sub(comparison.required_minutes)
                 .ok_or_else(source_unavailable)?,
@@ -364,7 +396,7 @@ pub async fn calculate_scenario<R: PlanningScenarioCommands>(
     }
 
     repository
-        .guard_context(actor, key.as_str(), &context)
+        .guard_context_in_branch(actor, key.as_str(), &context, &warehouse.branch_id)
         .await?;
     let plan = CalculatePlan {
         key: key.as_str().to_owned(),
@@ -467,7 +499,7 @@ pub async fn review_recommendation<R: PlanningScenarioCommandRepository>(
         let context: PlanningContext =
             serde_json::from_str(&row.context_json).map_err(|_| source_unavailable())?;
         repository
-            .guard_context(actor, key.as_str(), &context)
+            .guard_context_stored(actor, key.as_str(), &context)
             .await?;
         if !repository
             .recommendation_specification_current(

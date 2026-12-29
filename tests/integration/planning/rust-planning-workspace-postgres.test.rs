@@ -3,22 +3,29 @@
 //! transaction guards, rollback and persisted-source readback. They do not
 //! prove a planning command, capacity reservation, recommendation release,
 //! cross-owner Manufacturing/Inventory/Finance/Projects effect or browser
-//! journey.
+//! journey. The comparison-guard legs additionally prove the real
+//! Current/Stored comparison guard on PgPlanningScenarios rows and the
+//! stored-comparison approval leg through review_recommendation.
 #![allow(dead_code)]
 #[path = "../../support/rust-postgres.rs"]
 mod fixture;
 
 use erpx_planning_server::public::planning::{
-    PgPlanningWorkspaceRead, PlanningActor, PlanningWorkspace, planning_workspace,
+    PgPlanningWorkspaceRead, PlanningActor, PlanningComparison, PlanningContext,
+    PlanningWorkspace, planning_workspace,
+};
+use erpx_planning_server::public::scenario::{
+    ManufacturingOrderPlan, PgPlanningScenarios, PlanningReleaseFactory, PlanningReleasePort,
+    PlanningScenarioCommandRepository, ReleaseFuture, ReviewRequest, review_recommendation,
 };
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, PgUnitOfWork, TransactionOptions,
     load_migrations, migrate_database,
 };
 use erpx_platform_shared_server::public::{
-    BusinessError, CompanyId, FailureKind, RecordId, TimestampMillis,
+    BusinessError, CommandKey, CompanyId, FailureKind, RecordId, TimestampMillis,
 };
-use sqlx::Connection;
+use sqlx::{Connection, PgConnection};
 
 const NOW: TimestampMillis = TimestampMillis::new(1_800_000_000_000);
 
@@ -31,6 +38,40 @@ fn actor(company: &str, branch: Option<&str>) -> PlanningActor {
         permissions: vec!["records.read".into()],
         modules: vec!["planning".into()],
         expires_at: NOW.get() + 60_000,
+    }
+}
+
+fn command_actor(user: &str, company: &str, branch: Option<&str>) -> PlanningActor {
+    PlanningActor {
+        user_id: user.into(),
+        company_id: CompanyId::new(company).unwrap(),
+        branch_id: branch.map(|value| RecordId::new(value).unwrap()),
+        department_id: None,
+        permissions: vec![
+            "records.read".into(),
+            "records.write".into(),
+            "records.review".into(),
+        ],
+        modules: vec!["planning".into()],
+        expires_at: NOW.get() + 60_000,
+    }
+}
+
+fn comparison_context(
+    comparison_scenario_id: Option<&str>,
+    comparison: Option<(&str, i64)>,
+) -> PlanningContext {
+    PlanningContext {
+        comparison_scenario_id: comparison_scenario_id.map(str::to_owned),
+        comparison: comparison.map(|(scenario_id, source_version)| PlanningComparison {
+            scenario_id: scenario_id.to_owned(),
+            source_version,
+            shortage_delta_milli: 0,
+            required_minutes_delta: 0,
+            feasible_date: "2026-10-04".to_owned(),
+            current_feasible_date: "2026-10-04".to_owned(),
+        }),
+        ..PlanningContext::default()
     }
 }
 
@@ -49,6 +90,14 @@ async fn setup(pool: &DatabasePool) {
          ('branch-b','branch','branch-b','Branch B',NULL,'company',NULL,'active',1),\
          ('foreign','company','foreign','Foreign',NULL,'foreign',NULL,'active',1),\
          ('foreign-branch','branch','foreign-branch','Foreign branch',NULL,'foreign',NULL,'active',1);\
+         INSERT INTO iam_members(company_id,user_id,principal_id,status,login_policy,version) VALUES \
+         ('company','planner','local:planner','active','local',1),\
+         ('company','reviewer','local:reviewer','active','local',1),\
+         ('foreign','foreign-reviewer','local:foreign-reviewer','active','local',1);\
+         INSERT INTO assignments(id,user_id,role,modules_json,company_id,branch_id,valid_from,valid_until,revoked_at,scope_kind,scope_node_id,source) VALUES \
+         ('assignment-planner','planner','holding_owner','[]','company','branch',0,9000000000000,NULL,'holding','company','manual'),\
+         ('assignment-reviewer','reviewer','holding_owner','[]','company','branch',0,9000000000000,NULL,'holding','company','manual'),\
+         ('assignment-foreign-reviewer','foreign-reviewer','holding_owner','[]','foreign','foreign-branch',0,9000000000000,NULL,'holding','foreign','manual');\
          INSERT INTO commerce_products(id,company_id,sku,name,unit,price_minor,tax_bps,status,version) VALUES \
          ('output','company','OUT','Bounded output','each',1000,0,'active',1),\
          ('material','company','MAT','Material','each',100,0,'active',1),\
@@ -330,6 +379,474 @@ async fn policy_and_rollback_leave_only_persisted_source_rows() {
         assert_eq!(readback.scenarios.len(), 1);
         assert_eq!(readback.scenarios[0].id, "scenario");
         assert_eq!(readback.allocations.len(), 1);
+    })
+    .await;
+}
+
+async fn guard(
+    pool: &DatabasePool,
+    actor: PlanningActor,
+    stored: bool,
+    context: PlanningContext,
+    warehouse_branch: &str,
+) -> Result<(), String> {
+    let warehouse_branch = warehouse_branch.to_owned();
+    let result = PgUnitOfWork::new(pool.clone())
+        .run::<(), BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let context = context.clone();
+            let warehouse_branch = warehouse_branch.clone();
+            Box::pin(async move {
+                let mut repository = PgPlanningScenarios::new(connection);
+                if stored {
+                    repository
+                        .guard_context_stored(&actor, "guard-key", &context)
+                        .await
+                } else {
+                    repository
+                        .guard_context_in_branch(
+                            &actor,
+                            "guard-key",
+                            &context,
+                            &warehouse_branch,
+                        )
+                        .await
+                }
+            })
+        })
+        .await;
+    match result {
+        Ok(()) => Ok(()),
+        Err(PgTransactionError::Business(error)) => Err(error.code.to_owned()),
+        Err(other) => panic!("expected a business guard error, got {other:?}"),
+    }
+}
+
+async fn comparison_version(
+    pool: &DatabasePool,
+    actor: PlanningActor,
+    scenario_id: &str,
+    specification_id: &str,
+    warehouse_branch: &str,
+) -> Option<i64> {
+    let scenario_id = scenario_id.to_owned();
+    let specification_id = specification_id.to_owned();
+    let warehouse_branch = warehouse_branch.to_owned();
+    let result = PgUnitOfWork::new(pool.clone())
+        .run::<Option<i64>, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let scenario_id = scenario_id.clone();
+            let specification_id = specification_id.clone();
+            let warehouse_branch = warehouse_branch.clone();
+            Box::pin(async move {
+                let mut repository = PgPlanningScenarios::new(connection);
+                repository
+                    .comparison_in_branch(
+                        &actor,
+                        &scenario_id,
+                        &specification_id,
+                        &warehouse_branch,
+                    )
+                    .await
+                    .map(|row| row.map(|row| row.version))
+            })
+        })
+        .await;
+    match result {
+        Ok(version) => version,
+        Err(other) => panic!("expected a comparison read, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn comparison_guard_modes_on_real_pg_rows() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        let branch_actor = command_actor("planner", "company", Some("branch"));
+        let paired = comparison_context(Some("scenario"), Some(("scenario", 1)));
+
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), false, paired.clone(), "branch").await,
+            Ok(())
+        );
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), true, paired.clone(), "branch").await,
+            Ok(())
+        );
+        assert_eq!(
+            guard(
+                &pool,
+                branch_actor.clone(),
+                false,
+                PlanningContext::default(),
+                "branch"
+            )
+            .await,
+            Ok(())
+        );
+        assert_eq!(
+            comparison_version(&pool, branch_actor.clone(), "scenario", "specification", "branch")
+                .await,
+            Some(1)
+        );
+        assert_eq!(
+            comparison_version(
+                &pool,
+                command_actor("reviewer", "company", None),
+                "scenario",
+                "specification",
+                "branch"
+            )
+            .await,
+            Some(1)
+        );
+        assert_eq!(
+            comparison_version(
+                &pool,
+                branch_actor.clone(),
+                "scenario",
+                "specification",
+                "branch-b"
+            )
+            .await,
+            None
+        );
+        assert_eq!(
+            comparison_version(
+                &pool,
+                command_actor("foreign-reviewer", "foreign", Some("foreign-branch")),
+                "scenario",
+                "specification",
+                "branch"
+            )
+            .await,
+            None
+        );
+
+        sqlx::query("UPDATE planning_scenarios SET version=2 WHERE id='scenario'")
+            .execute(pool.raw())
+            .await
+            .unwrap();
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), false, paired.clone(), "branch").await,
+            Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+        );
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), true, paired.clone(), "branch").await,
+            Ok(())
+        );
+
+        let immutable = sqlx::query(
+            "UPDATE planning_scenarios SET context_json='{}' WHERE id='scenario'",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap_err();
+        match immutable {
+            sqlx::Error::Database(error) => {
+                assert!(error.message().contains("PLANNING_CONTEXT_IMMUTABLE"))
+            }
+            other => panic!("expected the immutability trigger, got {other:?}"),
+        }
+        let version: i64 =
+            sqlx::query_scalar("SELECT version FROM planning_scenarios WHERE id='scenario'")
+                .fetch_one(pool.raw())
+                .await
+                .unwrap();
+        assert_eq!(version, 2);
+
+        let paired_current = comparison_context(Some("scenario"), Some(("scenario", 2)));
+        let behind = comparison_context(Some("scenario"), Some(("scenario", 3)));
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), true, behind, "branch").await,
+            Err("PLANNING_COMPARISON_CHANGED".to_owned())
+        );
+
+        let mismatched = command_actor("planner", "company", Some("branch-b"));
+        for stored in [false, true] {
+            assert_eq!(
+                guard(&pool, mismatched.clone(), stored, paired.clone(), "branch").await,
+                Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+            );
+        }
+        assert_eq!(
+            guard(
+                &pool,
+                branch_actor.clone(),
+                false,
+                paired_current.clone(),
+                "branch-b"
+            )
+            .await,
+            Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+        );
+        assert_eq!(
+            guard(
+                &pool,
+                command_actor("reviewer", "company", None),
+                false,
+                paired_current.clone(),
+                "branch-b"
+            )
+            .await,
+            Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+        );
+
+        let foreign_actor = command_actor("foreign-reviewer", "foreign", Some("foreign-branch"));
+        for stored in [false, true] {
+            assert_eq!(
+                guard(&pool, foreign_actor.clone(), stored, paired.clone(), "branch").await,
+                Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+            );
+        }
+        let foreign_comparison =
+            comparison_context(Some("scenario-f"), Some(("scenario-f", 1)));
+        for stored in [false, true] {
+            assert_eq!(
+                guard(
+                    &pool,
+                    branch_actor.clone(),
+                    stored,
+                    foreign_comparison.clone(),
+                    "branch"
+                )
+                .await,
+                Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+            );
+        }
+
+        let company_wide = command_actor("reviewer", "company", None);
+        assert_eq!(
+            guard(
+                &pool,
+                company_wide.clone(),
+                false,
+                paired_current.clone(),
+                "branch"
+            )
+            .await,
+            Ok(())
+        );
+        assert_eq!(
+            guard(&pool, company_wide.clone(), true, paired.clone(), "branch").await,
+            Ok(())
+        );
+
+        let comparison_only = comparison_context(None, Some(("scenario", 1)));
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), false, comparison_only.clone(), "branch").await,
+            Err("PLANNING_COMPARISON_NOT_FOUND".to_owned())
+        );
+        assert_eq!(
+            guard(&pool, branch_actor.clone(), true, comparison_only, "branch").await,
+            Ok(())
+        );
+    })
+    .await;
+}
+
+struct TestRelease;
+
+static RELEASE: TestRelease = TestRelease;
+
+struct TestPort<'a> {
+    connection: &'a mut PgConnection,
+}
+
+impl PlanningReleasePort for TestPort<'_> {
+    fn release<'a>(&'a mut self, plan: &'a ManufacturingOrderPlan) -> ReleaseFuture<'a, ()> {
+        Box::pin(async move {
+            sqlx::query(
+                "INSERT INTO manufacturing_orders\
+                 (id,company_id,branch_id,warehouse_id,recommendation_id,specification_id,\
+                 specification_version,planned_quantity_milli,status,created_by,created_at,updated_at) \
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,'planned',$9,$10,$10)",
+            )
+            .bind(&plan.order_id)
+            .bind(&plan.company_id)
+            .bind(&plan.branch_id)
+            .bind(&plan.warehouse_id)
+            .bind(&plan.recommendation_id)
+            .bind(&plan.specification_id)
+            .bind(plan.specification_version)
+            .bind(plan.planned_quantity_milli)
+            .bind(&plan.user_id)
+            .bind(plan.now)
+            .execute(&mut *self.connection)
+            .await?;
+            sqlx::query(
+                "INSERT INTO manufacturing_order_events\
+                 (id,order_id,version,action,actor_id,reason,status,details_json,created_at) \
+                 VALUES($1,$2,1,'release',$3,$4,'planned','{}',$5)",
+            )
+            .bind(&plan.event_id)
+            .bind(&plan.order_id)
+            .bind(&plan.user_id)
+            .bind(&plan.reason)
+            .bind(plan.now)
+            .execute(&mut *self.connection)
+            .await?;
+            Ok(())
+        })
+    }
+}
+
+impl PlanningReleaseFactory for TestRelease {
+    fn create<'a>(&'a self, connection: &'a mut PgConnection) -> Box<dyn PlanningReleasePort + 'a> {
+        Box::new(TestPort { connection })
+    }
+}
+
+async fn approve(
+    pool: &DatabasePool,
+    actor: PlanningActor,
+    key_value: &str,
+    recommendation_id: &str,
+) -> Result<serde_json::Value, String> {
+    let key = CommandKey::new(key_value).unwrap();
+    let approve: ReviewRequest = serde_json::from_value(serde_json::json!({
+        "action": "approve",
+        "expectedVersion": 1,
+        "reason": "Independent capacity review"
+    }))
+    .unwrap();
+    let recommendation_id = recommendation_id.to_owned();
+    let result = PgUnitOfWork::new(pool.clone())
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let key = key.clone();
+            let approve = approve.clone();
+            let recommendation_id = recommendation_id.clone();
+            Box::pin(async move {
+                let mut repository = PgPlanningScenarios::with_release(connection, &RELEASE);
+                review_recommendation(
+                    &mut repository,
+                    &actor,
+                    &key,
+                    &recommendation_id,
+                    approve,
+                    NOW,
+                )
+                .await
+            })
+        })
+        .await;
+    match result {
+        Ok(value) => Ok(value),
+        Err(PgTransactionError::Business(error)) => Err(error.code.to_owned()),
+        Err(other) => panic!("expected a business review error, got {other:?}"),
+    }
+}
+
+async fn approved_readback(pool: &DatabasePool, recommendation_id: &str, scenario_id: &str) {
+    let stored: (String, i64, Option<String>) = sqlx::query_as(
+        "SELECT status,version,reviewed_by FROM planning_recommendations WHERE id=$1",
+    )
+    .bind(recommendation_id)
+    .fetch_one(pool.raw())
+    .await
+    .unwrap();
+    assert_eq!(stored, ("approved".to_owned(), 2, Some("reviewer".to_owned())));
+    let scenario_state: (String, i64) =
+        sqlx::query_as("SELECT status,version FROM planning_scenarios WHERE id=$1")
+            .bind(scenario_id)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap();
+    assert_eq!(scenario_state, ("released".to_owned(), 2));
+}
+
+#[tokio::test]
+async fn stored_comparison_approval_and_company_wide_reviewer_on_real_pg_rows() {
+    fixture::with_database(2, |pool| async move {
+        setup(&pool).await;
+        sqlx::raw_sql(
+            "INSERT INTO planning_scenarios(id,company_id,branch_id,warehouse_id,specification_id,specification_version,demand_quantity_milli,due_date,capacity_minutes,shortages_json,status,created_by,version,created_at,updated_at,context_json) VALUES \
+             ('scenario-cmp','company','branch','warehouse','specification',2,2000,'2026-10-04',120,'[]','calculated','planner',2,100,200,'{}'),\
+             ('scenario-stored','company','branch','warehouse','specification',2,2000,'2026-10-04',120,\
+              '[{\"productId\":\"material\",\"requiredMilli\":4000,\"availableMilli\":1000,\"incomingMilli\":2000,\"shortageMilli\":1000}]',\
+              'calculated','planner',1,100,300,\
+              '{\"capacityBasis\":\"approved_routing_resource_calendar\",\"comparisonScenarioId\":\"scenario-cmp\",\"comparison\":{\"scenarioId\":\"scenario-cmp\",\"sourceVersion\":1,\"shortageDeltaMilli\":0,\"requiredMinutesDelta\":0,\"feasibleDate\":\"2026-10-04\",\"currentFeasibleDate\":\"2026-10-04\"}}'),\
+             ('scenario-stored-wide','company','branch','warehouse','specification',2,2000,'2026-10-04',120,\
+              '[{\"productId\":\"material\",\"requiredMilli\":4000,\"availableMilli\":1000,\"incomingMilli\":2000,\"shortageMilli\":1000}]',\
+              'calculated','planner',1,100,300,\
+              '{\"capacityBasis\":\"approved_routing_resource_calendar\",\"comparisonScenarioId\":\"scenario-cmp\",\"comparison\":{\"scenarioId\":\"scenario-cmp\",\"sourceVersion\":1,\"shortageDeltaMilli\":0,\"requiredMinutesDelta\":0,\"feasibleDate\":\"2026-10-04\",\"currentFeasibleDate\":\"2026-10-04\"}}'),\
+             ('scenario-legacy','company','branch','warehouse','specification',2,2000,'2026-10-04',120,\
+              '[{\"productId\":\"material\",\"requiredMilli\":4000,\"availableMilli\":1000,\"incomingMilli\":2000,\"shortageMilli\":1000}]',\
+              'calculated','planner',1,100,300,\
+              '{\"capacityBasis\":\"approved_routing_resource_calendar\",\"comparison\":{\"scenarioId\":\"scenario-cmp\",\"sourceVersion\":1,\"shortageDeltaMilli\":0,\"requiredMinutesDelta\":0,\"feasibleDate\":\"2026-10-04\",\"currentFeasibleDate\":\"2026-10-04\"}}');\
+             INSERT INTO planning_recommendations(id,scenario_id,scenario_version,recommended_quantity_milli,required_minutes,feasible_date,status,created_by,reviewed_by,version,created_at,updated_at) VALUES \
+             ('recommendation-stored','scenario-stored',1,2000,60,'2026-10-04','proposed','planner',NULL,1,100,300),\
+             ('recommendation-stored-wide','scenario-stored-wide',1,2000,60,'2026-10-04','proposed','planner',NULL,1,100,300),\
+             ('recommendation-legacy','scenario-legacy',1,2000,60,'2026-10-04','proposed','planner',NULL,1,100,300);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+
+        assert_eq!(
+            approve(
+                &pool,
+                command_actor("reviewer", "company", Some("branch-b")),
+                "guard-review-branch",
+                "recommendation-stored"
+            )
+            .await,
+            Err("PLANNING_RECOMMENDATION_NOT_FOUND".to_owned())
+        );
+        assert_eq!(
+            approve(
+                &pool,
+                command_actor("foreign-reviewer", "foreign", Some("foreign-branch")),
+                "guard-review-foreign",
+                "recommendation-stored"
+            )
+            .await,
+            Err("PLANNING_RECOMMENDATION_NOT_FOUND".to_owned())
+        );
+        let still_proposed: String = sqlx::query_scalar(
+            "SELECT status FROM planning_recommendations WHERE id='recommendation-stored'",
+        )
+        .fetch_one(pool.raw())
+        .await
+        .unwrap();
+        assert_eq!(still_proposed, "proposed");
+
+        let approved = approve(
+            &pool,
+            command_actor("reviewer", "company", Some("branch")),
+            "guard-review-branch-ok",
+            "recommendation-stored",
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved["status"], "approved");
+        assert_eq!(approved["version"], 2);
+        approved_readback(&pool, "recommendation-stored", "scenario-stored").await;
+
+        let approved_wide = approve(
+            &pool,
+            command_actor("reviewer", "company", None),
+            "guard-review-cwide",
+            "recommendation-stored-wide",
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved_wide["status"], "approved");
+        assert_eq!(approved_wide["version"], 2);
+        approved_readback(&pool, "recommendation-stored-wide", "scenario-stored-wide").await;
+
+        let approved_legacy = approve(
+            &pool,
+            command_actor("reviewer", "company", Some("branch")),
+            "guard-review-legacy",
+            "recommendation-legacy",
+        )
+        .await
+        .unwrap();
+        assert_eq!(approved_legacy["status"], "approved");
+        assert_eq!(approved_legacy["version"], 2);
+        approved_readback(&pool, "recommendation-legacy", "scenario-legacy").await;
     })
     .await;
 }
