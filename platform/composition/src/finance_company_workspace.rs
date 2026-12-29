@@ -19,6 +19,7 @@ use erpx_commercial_server::public::purchases::{
 };
 use erpx_finance_server::public::downstream_reads::ReadFacts;
 use erpx_finance_server::public::finance_company_workspace::FinanceCompanyReadFacts;
+use erpx_finance_server::public::finance_company_workspace_http::FinanceReportingWorkspaceHttpResponse;
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
     account_inbound_http::{
@@ -35,6 +36,7 @@ use erpx_platform_shared_server::public::{
 };
 use serde_json::Value;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn not_found() -> BusinessError {
@@ -61,6 +63,34 @@ fn business(
             "The Finance workspace read is unavailable.",
         ),
     }
+}
+
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_COMPANY_WORKSPACE_CONTEXT_INVALID",
+        "The Finance company workspace context is unavailable.",
+    )
+}
+
+fn effective(
+    mut rendered: crate::finance_journal_detail::FinanceRenderedWorkContext,
+    permissions: &BTreeSet<String>,
+) -> crate::finance_journal_detail::FinanceRenderedWorkContext {
+    rendered.permissions = permissions.iter().cloned().collect();
+    rendered
+}
+
+fn context(current: &AuthorizedWorkContext) -> Result<Value, BusinessError> {
+    let rendered = effective(
+        crate::finance_journal_detail::rendered(current)?,
+        current.permissions(),
+    );
+    serde_json::to_value(rendered).map_err(|_| context_invalid())
+}
+
+fn response(data: Value, context: Value) -> FinanceReportingWorkspaceHttpResponse {
+    FinanceReportingWorkspaceHttpResponse { data, context }
 }
 
 fn company_scope(current: &AuthorizedWorkContext) -> bool {
@@ -112,6 +142,62 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+    }
+
+    #[test]
+    fn reporting_response_keeps_context_out_of_data() {
+        let out = response(
+            serde_json::json!({"packages": [], "closings": [], "accounts": []}),
+            serde_json::json!({
+                "userId": "user-9",
+                "companyId": "co-1",
+                "role": "accountant",
+                "permissions": ["finance.read", "finance.write"]
+            }),
+        );
+        assert!(out.data.get("packages").is_some());
+        assert!(out.data.get("context").is_none());
+        assert_eq!(out.context["userId"], "user-9");
+        assert_eq!(out.context["companyId"], "co-1");
+        assert_eq!(out.context["permissions"][1], "finance.write");
+    }
+
+    #[test]
+    fn context_permissions_drop_raw_only_write_and_approve() {
+        use erpx_finance_server::public::journal_detail::FinanceReadInteger;
+        use std::collections::BTreeSet;
+        let rendered = effective(
+            crate::finance_journal_detail::FinanceRenderedWorkContext {
+                user_id: "user-9".into(),
+                holding_id: "holding-1".into(),
+                company_id: "co-1".into(),
+                branch_id: None,
+                department_id: None,
+                branch_slug: None,
+                department_slug: None,
+                assignment_id: "grant-1".into(),
+                assignment_version: FinanceReadInteger::new(3).unwrap(),
+                revision: FinanceReadInteger::new(7).unwrap(),
+                role: "accountant".into(),
+                assignment_scope_kind: "holding".into(),
+                modules: vec!["finance".into()],
+                permissions: vec![
+                    "finance.read".into(),
+                    "finance.write".into(),
+                    "finance.approve".into(),
+                ],
+                expires_at: FinanceReadInteger::new(9_999).unwrap(),
+            },
+            &BTreeSet::from(["finance.read".to_owned()]),
+        );
+        let out = response(
+            serde_json::json!({"packages": [], "closings": [], "accounts": []}),
+            serde_json::to_value(rendered).unwrap(),
+        );
+        assert_eq!(out.context["permissions"], serde_json::json!(["finance.read"]));
+        let permissions = out.context["permissions"].as_array().unwrap();
+        assert!(!permissions.iter().any(|p| p.as_str() == Some("finance.write")));
+        assert!(!permissions.iter().any(|p| p.as_str() == Some("finance.approve")));
     }
 }
 
@@ -383,7 +469,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
         &'a self,
         request: erpx_finance_server::public::finance_company_workspace_http::FinanceCompanyWorkspaceHttpRequest<'a>,
         chart_id: String,
-    ) -> erpx_finance_server::public::finance_company_workspace_http::FinanceCompanyWorkspaceHttpFuture<'a, Value>{
+    ) -> erpx_finance_server::public::finance_company_workspace_http::FinanceCompanyWorkspaceHttpFuture<'a, FinanceReportingWorkspaceHttpResponse>{
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -488,7 +574,7 @@ impl erpx_finance_server::public::finance_company_workspace_http::FinanceCompany
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(response(rows, context(current)?))
                         })
                     },
                 )

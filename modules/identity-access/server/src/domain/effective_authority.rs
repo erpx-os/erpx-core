@@ -239,6 +239,9 @@ impl AuthorizedWorkContext {
     pub fn has_permission(&self, permission: &str) -> bool {
         self.permissions.contains(permission)
     }
+    pub fn permissions(&self) -> &BTreeSet<String> {
+        &self.permissions
+    }
     pub fn same_person_user(&self, user: &UserId) -> bool {
         self.person_user_ids.contains(user)
     }

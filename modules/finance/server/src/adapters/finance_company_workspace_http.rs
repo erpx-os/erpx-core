@@ -35,6 +35,11 @@ pub struct FinanceCompanyWorkspaceHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct FinanceReportingWorkspaceHttpResponse {
+    pub data: Value,
+    pub context: Value,
+}
+
 /// Composition-owned session, authority and owner-unit adapter. Each
 /// method resolves the full selected WorkContext (including
 /// `finance.read`, the applicable purchased-read gate and, for the
@@ -56,7 +61,7 @@ pub trait FinanceCompanyWorkspaceHttpBackend: Send + Sync {
         &'a self,
         request: FinanceCompanyWorkspaceHttpRequest<'a>,
         chart_id: String,
-    ) -> FinanceCompanyWorkspaceHttpFuture<'a, Value>;
+    ) -> FinanceCompanyWorkspaceHttpFuture<'a, FinanceReportingWorkspaceHttpResponse>;
     fn finance_statement_package_detail<'a>(
         &'a self,
         request: FinanceCompanyWorkspaceHttpRequest<'a>,
@@ -217,6 +222,78 @@ fn error_response(error: BusinessError) -> Response {
         .into_response()
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_COMPANY_WORKSPACE_CONTEXT_INVALID",
+        "The Finance company workspace context is unavailable.",
+    )
+}
+
+fn authorized_context(context: &Value) -> Result<(), BusinessError> {
+    let context = context.as_object().ok_or_else(context_invalid)?;
+    let permissions = context
+        .get("permissions")
+        .and_then(Value::as_array)
+        .ok_or_else(context_invalid)?;
+    if permissions
+        .iter()
+        .any(|permission| permission.as_str().is_none_or(|value| value.is_empty()))
+    {
+        return Err(context_invalid());
+    }
+    if !permissions
+        .iter()
+        .any(|permission| permission.as_str() == Some("finance.read"))
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "FINANCE_PERMISSION_REQUIRED",
+            "Finance read permission is required.",
+        ));
+    }
+    for key in ["companyId", "role", "userId"] {
+        if context
+            .get(key)
+            .and_then(Value::as_str)
+            .is_none_or(|value| value.is_empty())
+        {
+            return Err(context_invalid());
+        }
+    }
+    Ok(())
+}
+
+fn scoped_rows(data: &Value, company_id: &str) -> Result<(), BusinessError> {
+    for key in ["packages", "closings", "accounts"] {
+        let Some(rows) = data.get(key) else {
+            continue;
+        };
+        let rows = rows.as_array().ok_or_else(context_invalid)?;
+        for row in rows {
+            match row.get("company_id") {
+                None | Some(Value::Null) => {}
+                Some(Value::String(owner)) if !owner.is_empty() && owner == company_id => {}
+                _ => return Err(context_invalid()),
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reporting_envelope(
+    response: FinanceReportingWorkspaceHttpResponse,
+) -> Result<Value, BusinessError> {
+    authorized_context(&response.context)?;
+    let company_id = response
+        .context
+        .get("companyId")
+        .and_then(Value::as_str)
+        .ok_or_else(context_invalid)?;
+    scoped_rows(&response.data, company_id)?;
+    Ok(serde_json::json!({"data": response.data, "context": response.context}))
+}
+
 fn bounded(body: impl serde::Serialize) -> Response {
     let mut response = (StatusCode::OK, Json(body)).into_response();
     for (name, value) in [
@@ -367,7 +444,7 @@ impl FinanceCompanyWorkspaceHttpState {
         query_raw: Option<&str>,
     ) -> Response {
         match self.reporting_inner(headers, holding_slug, query_raw).await {
-            Ok(data) => bounded(serde_json::json!({"data": data})),
+            Ok(envelope) => bounded(envelope),
             Err(error) => error_response(error),
         }
     }
@@ -380,11 +457,12 @@ impl FinanceCompanyWorkspaceHttpState {
     ) -> Result<Value, BusinessError> {
         let parsed = self.target(headers, holding_slug)?;
         let chart_id = parse_chart_query(query_raw)?;
-        parsed
+        let response = parsed
             .target
             .backend
             .finance_reporting_workspace(Self::request(&parsed, headers), chart_id)
-            .await
+            .await?;
+        reporting_envelope(response)
     }
 
     /// Exact `GET statement-packages/{id}` handler.
@@ -605,6 +683,17 @@ mod tests {
 
     struct FakeBackend {
         error: Option<(FailureKind, &'static str, &'static str)>,
+        context: Option<Value>,
+        reporting_data: Option<Value>,
+    }
+
+    fn fake_authorized_context() -> Value {
+        serde_json::json!({
+            "companyId": "company-1",
+            "role": "accountant",
+            "userId": "user-1",
+            "permissions": ["finance.read", "finance.write"],
+        })
     }
 
     impl FakeBackend {
@@ -637,8 +726,22 @@ mod tests {
             &'a self,
             _request: FinanceCompanyWorkspaceHttpRequest<'a>,
             chart_id: String,
-        ) -> FinanceCompanyWorkspaceHttpFuture<'a, Value> {
-            self.finish(serde_json::json!({"chartId": chart_id, "packages": []}))
+        ) -> FinanceCompanyWorkspaceHttpFuture<'a, FinanceReportingWorkspaceHttpResponse> {
+            match self.error {
+                Some((kind, code, message)) => {
+                    Box::pin(async move { Err(BusinessError::new(kind, code, message)) })
+                }
+                None => {
+                    let context = self.context.clone().unwrap_or_else(fake_authorized_context);
+                    let data = self
+                        .reporting_data
+                        .clone()
+                        .unwrap_or_else(|| serde_json::json!({"chartId": chart_id, "packages": []}));
+                    Box::pin(async move {
+                        Ok(FinanceReportingWorkspaceHttpResponse { data, context })
+                    })
+                }
+            }
         }
         fn finance_statement_package_detail<'a>(
             &'a self,
@@ -665,11 +768,19 @@ mod tests {
     fn fake_state(
         error: Option<(FailureKind, &'static str, &'static str)>,
     ) -> FinanceCompanyWorkspaceHttpState {
+        fake_backend_state(FakeBackend {
+            error,
+            context: None,
+            reporting_data: None,
+        })
+    }
+
+    fn fake_backend_state(backend: FakeBackend) -> FinanceCompanyWorkspaceHttpState {
         FinanceCompanyWorkspaceHttpState::new(vec![FinanceCompanyWorkspaceHttpTarget {
             host: "acme.jesadakorn.com".to_owned(),
             holding_slug: "acme".to_owned(),
             origin: "https://acme.jesadakorn.com".to_owned(),
-            backend: Arc::new(FakeBackend { error }),
+            backend: Arc::new(backend),
         }])
         .unwrap()
     }
@@ -720,7 +831,69 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(body, "{\"data\":{\"chartId\":\"\",\"packages\":[]}}");
+        assert_eq!(
+            body,
+            "{\"context\":{\"companyId\":\"company-1\",\"permissions\":[\"finance.read\",\"finance.write\"],\"role\":\"accountant\",\"userId\":\"user-1\"},\"data\":{\"chartId\":\"\",\"packages\":[]}}"
+        );
+    }
+
+    #[tokio::test]
+    async fn reporting_context_is_fail_closed() {
+        let no_read = fake_backend_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-1",
+                "role": "accountant",
+                "userId": "user-1",
+                "permissions": ["finance.write"],
+            })),
+            reporting_data: None,
+        });
+        let (status, body) = body_text(
+            no_read
+                .finance_reporting_workspace(&headers(), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(body.contains("FINANCE_PERMISSION_REQUIRED"), "{body}");
+
+        let blank_permission = fake_backend_state(FakeBackend {
+            error: None,
+            context: Some(serde_json::json!({
+                "companyId": "company-1",
+                "role": "accountant",
+                "userId": "user-1",
+                "permissions": ["finance.read", ""],
+            })),
+            reporting_data: None,
+        });
+        let (status, body) = body_text(
+            blank_permission
+                .finance_reporting_workspace(&headers(), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("FINANCE_COMPANY_WORKSPACE_CONTEXT_INVALID"), "{body}");
+
+        let foreign_row = fake_backend_state(FakeBackend {
+            error: None,
+            context: None,
+            reporting_data: Some(serde_json::json!({
+                "packages": [{"id": "pkg-1", "company_id": "company-2"}],
+                "closings": [],
+                "accounts": [],
+            })),
+        });
+        let (status, body) = body_text(
+            foreign_row
+                .finance_reporting_workspace(&headers(), "acme", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(body.contains("FINANCE_COMPANY_WORKSPACE_CONTEXT_INVALID"), "{body}");
     }
 
     #[tokio::test]
