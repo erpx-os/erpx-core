@@ -3,7 +3,8 @@ use std::sync::Arc;
 use dioxus::prelude::*;
 use erpx_learn_product_ui::{
     record_section, AssignmentList, AssignmentRecordPaneSection, AssignmentRecordSection,
-    BytesTransport, CourseList, CourseRecordSection, HttpLearnPort, LearnGuard, LearnIndex,
+    BytesTransport, CourseList, CourseRecordPaneSection, CourseRecordSection, HttpLearnPort,
+    LearnGuard, LearnIndex,
     LearnPort, LearnerRecord,
     LearnerSettings, MineList,
 };
@@ -299,6 +300,14 @@ fn path_slug(raw: &str) -> Option<String> {
     {
         return slug_ok(parts[2]).then(|| parts[2].to_owned());
     }
+    if parts.len() == 5
+        && parts[0].is_empty()
+        && parts[1] == "holdings"
+        && parts[3] == "knowledge"
+        && parts[4] == "learning"
+    {
+        return slug_ok(parts[2]).then(|| parts[2].to_owned());
+    }
     if parts.len() >= 6
         && parts[0].is_empty()
         && parts[1] == "holdings"
@@ -372,6 +381,7 @@ fn holding_slug(mounted: &str, raw: Option<&str>) -> Option<String> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Link {
     Course(String, &'static str),
+    CoursePane(String, &'static str),
     Assignment(String, &'static str),
     AssignmentPane(String, &'static str),
     Learner(String),
@@ -385,7 +395,7 @@ fn assignment_section(section: &str) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Entry {
     Nav,
-    Tab(Screen),
+    Tab(Screen, Option<String>),
     Link(Link),
     Unavailable,
 }
@@ -459,10 +469,69 @@ fn learner_query_ok(query: Option<&str>, id: &str) -> bool {
     }
 }
 
+fn bare_tab(query: Option<&str>) -> Screen {
+    let mut views = 0;
+    let mut mine = false;
+    for pair in query.unwrap_or_default().split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        if pct(key).unwrap_or_default() == "view" {
+            views += 1;
+            mine = pct(value).unwrap_or_default() == "mine";
+        }
+    }
+    if views == 1 && mine {
+        Screen::Mine
+    } else {
+        Screen::Courses
+    }
+}
+
+fn preserved_query(query: Option<&str>) -> Option<String> {
+    let kept: Vec<&str> = query
+        .unwrap_or_default()
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .filter(|pair| {
+            let key = pair.split('=').next().unwrap_or_default();
+            let key = pct(key).unwrap_or_default();
+            key != "view" && key != "section"
+        })
+        .collect();
+    (!kept.is_empty()).then(|| kept.join("&"))
+}
+
+fn tab_search(query: Option<&str>) -> Option<String> {
+    let mut found: Option<String> = None;
+    let mut seen = false;
+    for pair in query.unwrap_or_default().split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, value),
+            None => (pair, ""),
+        };
+        if pct(key).unwrap_or_default() == "q" {
+            if seen {
+                return None;
+            }
+            seen = true;
+            found = Some(pct(value)?);
+        }
+    }
+    found
+}
+
 fn settings_entry(query: Option<&str>) -> Entry {
     match learner_sel(query) {
         Some(Some(id)) => Entry::Link(Link::Learner(id)),
-        Some(None) => Entry::Tab(Screen::Settings),
+        Some(None) => Entry::Tab(Screen::Settings, preserved_query(query)),
         None => Entry::Unavailable,
     }
 }
@@ -501,7 +570,11 @@ fn entry_for_holding_course(slug: &str, raw: &str) -> Entry {
             None => return Entry::Unavailable,
         }
     };
-    Entry::Link(Link::Course(id.to_owned(), section))
+    if at == 1 {
+        Entry::Link(Link::CoursePane(id.to_owned(), section))
+    } else {
+        Entry::Link(Link::Course(id.to_owned(), section))
+    }
 }
 
 fn entry_for_holding_assignment(slug: &str, raw: &str) -> Entry {
@@ -874,6 +947,22 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         {
             return entry_for_holding_learner_settings(slug, &raw);
         }
+        if parts.len() == 5 + at
+            && parts[1] == "holdings"
+            && parts[3 + at] == "knowledge"
+            && parts[4 + at] == "learning"
+        {
+            if parts[2] != slug {
+                return Entry::Unavailable;
+            }
+            if at == 1 {
+                return Entry::Nav;
+            }
+            if !erpx_ui::valid_return_path(&raw) {
+                return Entry::Unavailable;
+            }
+            return Entry::Tab(bare_tab(query), preserved_query(query));
+        }
         if parts.len() == 6 + at
             && parts[1] == "holdings"
             && parts[3 + at] == "knowledge"
@@ -892,7 +981,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
                 if !erpx_ui::valid_return_path(&raw) {
                     return Entry::Unavailable;
                 }
-                return Entry::Tab(tab);
+                return Entry::Tab(tab, preserved_query(query));
             }
         }
         return Entry::Nav;
@@ -906,14 +995,14 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     let section_query_ok = crate::select::record_section_query_ok(&raw, &["overview"]);
     let parts: Vec<&str> = path.split('/').collect();
     if parts.len() == 3 && parts[1] == "learn" && parts[2] == slug {
-        return Entry::Nav;
+        return Entry::Tab(bare_tab(query), preserved_query(query));
     }
     if parts.len() == 4 && parts[1] == "learn" && parts[2] == slug {
         return match parts[3] {
             "product-entry" => Entry::Nav,
-            "courses" => Entry::Tab(Screen::Courses),
-            "assignments" => Entry::Tab(Screen::Assignments),
-            "mine" => Entry::Tab(Screen::Mine),
+            "courses" => Entry::Tab(Screen::Courses, preserved_query(query)),
+            "assignments" => Entry::Tab(Screen::Assignments, preserved_query(query)),
+            "mine" => Entry::Tab(Screen::Mine, preserved_query(query)),
             "settings" if section_query_ok => settings_entry(query),
             _ => Entry::Unavailable,
         };
@@ -995,11 +1084,11 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
     }
     match next {
         Entry::Nav => Some((Screen::Home, None)),
-        Entry::Tab(tab) => Some((*tab, None)),
+        Entry::Tab(tab, _) => Some((*tab, None)),
         Entry::Unavailable => None,
         Entry::Link(link) => Some((
             match link {
-                Link::Course(..) => Screen::Course,
+                Link::Course(..) | Link::CoursePane(..) => Screen::Course,
                 Link::Assignment(..) | Link::AssignmentPane(..) => Screen::Assignment,
                 Link::Learner(_) => Screen::Learner,
                 Link::RoleChoice(_) => Screen::RoleChoice,
@@ -1041,6 +1130,7 @@ fn apply_link(
     mut course_text: Signal<String>,
     mut course_id: Signal<Option<String>>,
     mut course_section: Signal<&'static str>,
+    mut course_pane: Signal<bool>,
     mut assignment_text: Signal<String>,
     mut assignment_id: Signal<Option<String>>,
     mut assignment_section: Signal<&'static str>,
@@ -1053,6 +1143,13 @@ fn apply_link(
             course_text.set(id.clone());
             course_id.set(Some(id));
             course_section.set(section);
+            course_pane.set(false);
+        }
+        Some(Link::CoursePane(id, section)) => {
+            course_text.set(id.clone());
+            course_id.set(Some(id));
+            course_section.set(section);
+            course_pane.set(true);
         }
         Some(Link::Assignment(id, section)) => {
             assignment_text.set(id.clone());
@@ -1218,13 +1315,18 @@ fn HomeView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn CoursesView(port: Port, slug: String) -> Element {
-    CourseList(port.0, slug)
+fn CoursesView(port: Port, slug: String, initial_search: Option<String>) -> Element {
+    CourseList(port.0, slug, initial_search)
 }
 
 #[component]
 fn CourseView(port: Port, slug: String, id: String, section: &'static str) -> Element {
     CourseRecordSection(port.0, slug, id, Some(section.to_owned()))
+}
+
+#[component]
+fn CoursePaneView(port: Port, slug: String, id: String, section: &'static str) -> Element {
+    CourseRecordPaneSection(port.0, slug, id, Some(section.to_owned()))
 }
 
 #[component]
@@ -1243,8 +1345,13 @@ fn AssignmentPaneView(port: Port, slug: String, id: String, section: &'static st
 }
 
 #[component]
-fn MineView(port: Port, slug: String) -> Element {
-    MineList(port.0, slug)
+fn MineView(
+    port: Port,
+    slug: String,
+    initial_search: Option<String>,
+    initial_status: Option<String>,
+) -> Element {
+    MineList(port.0, slug, initial_search, initial_status)
 }
 
 #[component]
@@ -1550,23 +1657,28 @@ pub fn LearnStandalone() -> Element {
         },
     };
     let linked_screen = match &entry {
-        Entry::Link(Link::Course(..)) => Screen::Course,
+        Entry::Link(Link::Course(..)) | Entry::Link(Link::CoursePane(..)) => Screen::Course,
         Entry::Link(Link::Assignment(..)) | Entry::Link(Link::AssignmentPane(..)) => {
             Screen::Assignment
         }
         Entry::Link(Link::Learner(_)) => Screen::Learner,
         Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
-        Entry::Tab(tab) => *tab,
+        Entry::Tab(tab, _) => *tab,
         Entry::Nav | Entry::Unavailable => Screen::Home,
     };
     let linked_course = match &entry {
-        Entry::Link(Link::Course(id, _)) => Some(id.clone()),
+        Entry::Link(Link::Course(id, _)) | Entry::Link(Link::CoursePane(id, _)) => {
+            Some(id.clone())
+        }
         _ => None,
     };
     let linked_course_section = match &entry {
-        Entry::Link(Link::Course(_, section)) => *section,
+        Entry::Link(Link::Course(_, section)) | Entry::Link(Link::CoursePane(_, section)) => {
+            *section
+        }
         _ => "overview",
     };
+    let linked_course_pane = matches!(&entry, Entry::Link(Link::CoursePane(_, _)));
     let linked_assignment = match &entry {
         Entry::Link(Link::Assignment(id, _)) | Entry::Link(Link::AssignmentPane(id, _)) => {
             Some(id.clone())
@@ -1584,6 +1696,10 @@ pub fn LearnStandalone() -> Element {
         Entry::Link(Link::Learner(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_tab_query = match &entry {
+        Entry::Tab(_, query) => query.clone(),
+        _ => None,
+    };
     let role_now = match &entry {
         Entry::Link(Link::RoleChoice(role)) => Some(role.clone()),
         _ => None,
@@ -1592,12 +1708,14 @@ pub fn LearnStandalone() -> Element {
     let mut course_text = use_signal(|| linked_course.clone().unwrap_or_default());
     let mut course_id = use_signal(|| linked_course.clone());
     let mut course_section = use_signal(|| linked_course_section);
+    let mut course_pane = use_signal(|| linked_course_pane);
     let mut assignment_text = use_signal(|| linked_assignment.clone().unwrap_or_default());
     let mut assignment_id = use_signal(|| linked_assignment.clone());
     let mut assignment_section = use_signal(|| linked_assignment_section);
     let mut assignment_pane = use_signal(|| linked_assignment_pane);
     let mut learner_text = use_signal(|| linked_learner.clone().unwrap_or_default());
     let mut learner_id = use_signal(|| linked_learner.clone());
+    let mut tab_query = use_signal(|| linked_tab_query.clone());
     let mut seen_entry = use_signal(|| entry.clone());
     let _seen_route = route_tick;
     let learn_dirty = use_signal(|| false);
@@ -1621,22 +1739,31 @@ pub fn LearnStandalone() -> Element {
         course_text.set(linked_course.clone().unwrap_or_default());
         course_id.set(linked_course.clone());
         course_section.set(linked_course_section);
+        course_pane.set(linked_course_pane);
         assignment_text.set(linked_assignment.clone().unwrap_or_default());
         assignment_id.set(linked_assignment.clone());
         assignment_section.set(linked_assignment_section);
         assignment_pane.set(linked_assignment_pane);
         learner_text.set(linked_learner.clone().unwrap_or_default());
         learner_id.set(linked_learner.clone());
+        tab_query.set(linked_tab_query.clone());
     }
     let prev_entry = seen_entry.peek().clone();
     if prev_entry != entry {
         seen_entry.set(entry.clone());
+        tab_query.set(match &entry {
+            Entry::Tab(_, query) => query.clone(),
+            _ => None,
+        });
         let current = *screen.peek();
         let current_link = match current {
-            Screen::Course => course_id
-                .peek()
-                .clone()
-                .map(|id| Link::Course(id, *course_section.peek())),
+            Screen::Course => course_id.peek().clone().map(|id| {
+                if *course_pane.peek() {
+                    Link::CoursePane(id, *course_section.peek())
+                } else {
+                    Link::Course(id, *course_section.peek())
+                }
+            }),
             Screen::Assignment => assignment_id.peek().clone().map(|id| {
                 if *assignment_pane.peek() {
                     Link::AssignmentPane(id, *assignment_section.peek())
@@ -1666,6 +1793,7 @@ pub fn LearnStandalone() -> Element {
                     course_text,
                     course_id,
                     course_section,
+                    course_pane,
                     assignment_text,
                     assignment_id,
                     assignment_section,
@@ -1685,12 +1813,19 @@ pub fn LearnStandalone() -> Element {
         let prev = seen_entry.read().clone();
         if prev != effect_entry {
             seen_entry.set(effect_entry.clone());
+            tab_query.set(match &effect_entry {
+                Entry::Tab(_, query) => query.clone(),
+                _ => None,
+            });
             let current = *screen.peek();
             let current_link = match current {
-                Screen::Course => course_id
-                    .peek()
-                    .clone()
-                    .map(|id| Link::Course(id, *course_section.peek())),
+                Screen::Course => course_id.peek().clone().map(|id| {
+                    if *course_pane.peek() {
+                        Link::CoursePane(id, *course_section.peek())
+                    } else {
+                        Link::Course(id, *course_section.peek())
+                    }
+                }),
                 Screen::Assignment => assignment_id.peek().clone().map(|id| {
                     if *assignment_pane.peek() {
                         Link::AssignmentPane(id, *assignment_section.peek())
@@ -1720,6 +1855,7 @@ pub fn LearnStandalone() -> Element {
                         course_text,
                         course_id,
                         course_section,
+                        course_pane,
                         assignment_text,
                         assignment_id,
                         assignment_section,
@@ -1752,6 +1888,7 @@ pub fn LearnStandalone() -> Element {
                     course_text,
                     course_id,
                     course_section,
+                    course_pane,
                     assignment_text,
                     assignment_id,
                     assignment_section,
@@ -1766,6 +1903,7 @@ pub fn LearnStandalone() -> Element {
     let course_value = course_text.read().clone();
     let open_course = course_id.read().clone();
     let open_course_section = *course_section.read();
+    let open_course_pane = *course_pane.read();
     let assignment_value = assignment_text.read().clone();
     let open_assignment = assignment_id.read().clone();
     let open_assignment_section = *assignment_section.read();
@@ -1773,11 +1911,23 @@ pub fn LearnStandalone() -> Element {
     let learner_value = learner_text.read().clone();
     let open_learner = learner_id.read().clone();
     let view = Port(port.clone());
+    let tab_query_now = tab_query.read().clone();
+    let tab_search_now = tab_search(tab_query_now.as_deref());
     let home_key = view_key(Screen::Home, &slug, &key_context, None);
-    let courses_key = view_key(Screen::Courses, &slug, &key_context, None);
+    let courses_key = view_key(
+        Screen::Courses,
+        &slug,
+        &key_context,
+        tab_query_now.as_deref(),
+    );
     let course_key = view_key(Screen::Course, &slug, &key_context, None);
     let course_record_key = view_key(Screen::Course, &slug, &key_context, open_course.as_deref());
-    let assignments_key = view_key(Screen::Assignments, &slug, &key_context, None);
+    let assignments_key = view_key(
+        Screen::Assignments,
+        &slug,
+        &key_context,
+        tab_query_now.as_deref(),
+    );
     let assignment_key = view_key(Screen::Assignment, &slug, &key_context, None);
     let assignment_record_key = view_key(
         Screen::Assignment,
@@ -1785,8 +1935,13 @@ pub fn LearnStandalone() -> Element {
         &key_context,
         open_assignment.as_deref(),
     );
-    let mine_key = view_key(Screen::Mine, &slug, &key_context, None);
-    let settings_key = view_key(Screen::Settings, &slug, &key_context, None);
+    let mine_key = view_key(Screen::Mine, &slug, &key_context, tab_query_now.as_deref());
+    let settings_key = view_key(
+        Screen::Settings,
+        &slug,
+        &key_context,
+        tab_query_now.as_deref(),
+    );
     let learner_key = view_key(Screen::Learner, &slug, &key_context, None);
     let learner_record_key = view_key(
         Screen::Learner,
@@ -1813,7 +1968,7 @@ pub fn LearnStandalone() -> Element {
         },
         Screen::Courses => rsx! {
             div { key: "{courses_key}",
-                CoursesView { port: view.clone(), slug: slug.clone() }
+                CoursesView { port: view.clone(), slug: slug.clone(), initial_search: tab_search_now.clone() }
             }
         },
         Screen::Course => rsx! {
@@ -1835,6 +1990,7 @@ pub fn LearnStandalone() -> Element {
                                     if let Some(query) = clean_id(&course_text.read()) {
                                         course_id.set(Some(query));
                                         course_section.set("overview");
+                                        course_pane.set(false);
                                     }
                                 }
                             },
@@ -1847,6 +2003,7 @@ pub fn LearnStandalone() -> Element {
                                 if let Some(query) = clean_id(&course_text.read()) {
                                     course_id.set(Some(query));
                                     course_section.set("overview");
+                                    course_pane.set(false);
                                 }
                             },
                             "Open course"
@@ -1855,8 +2012,12 @@ pub fn LearnStandalone() -> Element {
                 }
             }
             if let Some(id) = &open_course {
-                div { key: "{course_record_key}-{open_course_section}",
-                    CourseView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_course_section }
+                div { key: "{course_record_key}-{open_course_section}-{open_course_pane}",
+                    if open_course_pane {
+                        CoursePaneView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_course_section }
+                    } else {
+                        CourseView { port: view.clone(), slug: slug.clone(), id: id.clone(), section: open_course_section }
+                    }
                 }
             }
         },
@@ -1917,7 +2078,7 @@ pub fn LearnStandalone() -> Element {
         },
         Screen::Mine => rsx! {
             div { key: "{mine_key}",
-                MineView { port: view.clone(), slug: slug.clone() }
+                MineView { port: view.clone(), slug: slug.clone(), initial_search: tab_search_now.clone(), initial_status: None::<String> }
             }
         },
         Screen::Settings => rsx! {
@@ -2062,7 +2223,8 @@ mod tests {
         assignment_section, clean_id, entry_for, follow, gate, holding_slug, launch_company,
         launch_params, launch_recovery, learn_bytes, learn_upload_ok, login_path, path_slug,
         port_key, role_choice_key,
-        role_row_key, route_action, slug_ok, slug_switched, view_key, Entry, Gate, Link,
+        role_row_key, route_action, slug_ok, slug_switched, tab_search, view_key, Entry, Gate,
+        Link,
         RoleEntry, RouteAction, Screen,
     };
 
@@ -2129,7 +2291,7 @@ mod tests {
         assert_eq!(entry_for("acme", Some("/".to_owned())), Entry::Nav);
         assert_eq!(
             entry_for("acme", Some("/learn/acme".to_owned())),
-            Entry::Nav
+            Entry::Tab(Screen::Courses, None)
         );
         assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
     }
@@ -2512,7 +2674,7 @@ mod tests {
             Some((Screen::Learner, Some(Link::Learner("p1".to_owned()))))
         );
         let root = entry_for("acme", Some("/learn/acme".to_owned()));
-        assert_eq!(follow(&second, &root), Some((Screen::Home, None)));
+        assert_eq!(follow(&second, &root), Some((Screen::Courses, None)));
         assert_eq!(follow(&first, &first), None);
         assert_eq!(follow(&Entry::Nav, &Entry::Nav), None);
         let foreign = entry_for("acme", Some("/learn/other/course/c1".to_owned()));
@@ -2662,11 +2824,11 @@ mod tests {
         let current = Some(Link::Course("c1".to_owned(), "overview"));
         assert_eq!(
             route_action(Screen::Course, current.as_ref(), true, &course, &root),
-            RouteAction::Defer(Screen::Home, None)
+            RouteAction::Defer(Screen::Courses, None)
         );
         assert_eq!(
             route_action(Screen::Course, current.as_ref(), false, &course, &root),
-            RouteAction::Apply(Screen::Home, None)
+            RouteAction::Apply(Screen::Courses, None)
         );
         assert_eq!(
             route_action(Screen::Course, current.as_ref(), true, &course, &assignment),
@@ -2770,27 +2932,27 @@ mod tests {
     fn legacy_list_and_section_deep_links_open_tabs_and_records() {
         assert_eq!(
             entry_for("acme", Some("/learn/acme/courses".to_owned())),
-            Entry::Tab(Screen::Courses)
+            Entry::Tab(Screen::Courses, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/assignments".to_owned())),
-            Entry::Tab(Screen::Assignments)
+            Entry::Tab(Screen::Assignments, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/mine".to_owned())),
-            Entry::Tab(Screen::Mine)
+            Entry::Tab(Screen::Mine, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/settings".to_owned())),
-            Entry::Tab(Screen::Settings)
+            Entry::Tab(Screen::Settings, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/settings/learners".to_owned())),
-            Entry::Tab(Screen::Settings)
+            Entry::Tab(Screen::Settings, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/courses?x=1".to_owned())),
-            Entry::Tab(Screen::Courses)
+            Entry::Tab(Screen::Courses, Some("x=1".to_owned()))
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/course/c1/overview".to_owned())),
@@ -2850,7 +3012,7 @@ mod tests {
         ] {
             assert_eq!(
                 entry_for("acme", Some(legacy.to_owned())),
-                Entry::Tab(tab),
+                Entry::Tab(tab, None),
                 "{legacy}"
             );
             assert_eq!(
@@ -2860,12 +3022,12 @@ mod tests {
             );
             assert_eq!(
                 entry_for("acme", Some(format!("{legacy}?x=1"))),
-                Entry::Tab(tab),
+                Entry::Tab(tab, Some("x=1".to_owned())),
                 "{legacy}"
             );
             assert_eq!(
                 entry_for("acme", Some(format!("{legacy}#details"))),
-                Entry::Tab(tab),
+                Entry::Tab(tab, None),
                 "{legacy}"
             );
             assert_eq!(path_slug(legacy).as_deref(), Some("acme"), "{legacy}");
@@ -2884,15 +3046,49 @@ mod tests {
                 None,
                 "{legacy}"
             );
-            assert_eq!(
-                follow(
-                    &entry_for("acme", Some("/learn/acme".to_owned())),
-                    &entry_for("acme", Some(legacy.to_owned()))
-                ),
-                Some((tab, None)),
-                "{legacy}"
-            );
+            let root = entry_for("acme", Some("/learn/acme".to_owned()));
+            assert_eq!(root, Entry::Tab(Screen::Courses, None), "{legacy}");
+            if tab == Screen::Courses {
+                assert_eq!(
+                    follow(&root, &entry_for("acme", Some(legacy.to_owned()))),
+                    None,
+                    "{legacy}"
+                );
+            } else {
+                assert_eq!(
+                    follow(&root, &entry_for("acme", Some(legacy.to_owned()))),
+                    Some((tab, None)),
+                    "{legacy}"
+                );
+            }
         }
+        assert_eq!(
+            follow(
+                &entry_for("acme", Some("/learn/acme".to_owned())),
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/knowledge/learning/assignments".to_owned())
+                )
+            ),
+            Some((Screen::Assignments, None))
+        );
+        assert_eq!(
+            follow(
+                &entry_for("acme", Some("/learn/acme".to_owned())),
+                &entry_for(
+                    "acme",
+                    Some("/holdings/acme/knowledge/learning/mine".to_owned())
+                )
+            ),
+            Some((Screen::Mine, None))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Tab(Screen::Courses, None),
+                &Entry::Tab(Screen::Courses, None)
+            ),
+            None
+        );
         assert_eq!(
             holding_slug("", Some("/holdings/ACME/knowledge/learning/mine")),
             None
@@ -2932,6 +3128,185 @@ mod tests {
             ),
             Entry::Nav
         );
+    }
+
+    #[test]
+    fn bare_learning_opens_courses_or_mine_in_scope_and_fails_closed_outside_it() {
+        let bare = "/holdings/acme/knowledge/learning";
+        for (raw, tab, preserved) in [
+            (bare.to_owned(), Screen::Courses, None),
+            (format!("{bare}?view=courses"), Screen::Courses, None),
+            (format!("{bare}?view=Mine"), Screen::Courses, None),
+            (format!("{bare}?view="), Screen::Courses, None),
+            (format!("{bare}?view=mine&view=mine"), Screen::Courses, None),
+            (format!("{bare}?view=mine"), Screen::Mine, None),
+            (format!("{bare}?%76iew=mine"), Screen::Mine, None),
+            (format!("{bare}?view=%6dine"), Screen::Mine, None),
+            (
+                format!("{bare}?filter=a&filter=b&view=mine"),
+                Screen::Mine,
+                Some("filter=a&filter=b"),
+            ),
+            (
+                format!("{bare}?filter=a&filter=b"),
+                Screen::Courses,
+                Some("filter=a&filter=b"),
+            ),
+            (format!("{bare}?x=1#details"), Screen::Courses, Some("x=1")),
+            (format!("{bare}?section=assignments"), Screen::Courses, None),
+            (
+                format!("{bare}?view=mine&section=courses"),
+                Screen::Mine,
+                None,
+            ),
+            (
+                "/holdings/acme/branches/main/knowledge/learning".to_owned(),
+                Screen::Courses,
+                None,
+            ),
+            (
+                "/holdings/acme/departments/ops/knowledge/learning?view=mine".to_owned(),
+                Screen::Mine,
+                None,
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/knowledge/learning?view=mine&filter=a&filter=b"
+                    .to_owned(),
+                Screen::Mine,
+                Some("filter=a&filter=b"),
+            ),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Tab(tab, preserved.map(str::to_owned)),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/knowledge/learning/mine?filter=a&filter=b&q=safety&cursor=c1&detailKind=course"
+                        .to_owned()
+                )
+            ),
+            Entry::Tab(
+                Screen::Mine,
+                Some(
+                    "filter=a&filter=b&q=safety&cursor=c1&detailKind=course".to_owned()
+                )
+            )
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/learn/acme/courses?filter=a&filter=b".to_owned())
+            ),
+            Entry::Tab(Screen::Courses, Some("filter=a&filter=b".to_owned()))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Tab(Screen::Courses, Some("filter=a".to_owned())),
+                &Entry::Tab(Screen::Mine, Some("filter=a".to_owned()))
+            ),
+            Some((Screen::Mine, None))
+        );
+        assert_eq!(
+            follow(
+                &Entry::Tab(Screen::Courses, None),
+                &Entry::Tab(Screen::Courses, Some("filter=a".to_owned()))
+            ),
+            Some((Screen::Courses, None))
+        );
+        assert_eq!(
+            entry_for("acme", Some(bare.to_owned())),
+            entry_for(
+                "acme",
+                Some("/holdings/acme/knowledge/learning/courses".to_owned())
+            )
+        );
+        assert_eq!(
+            entry_for("acme", Some(format!("{bare}?view=mine"))),
+            entry_for(
+                "acme",
+                Some("/holdings/acme/knowledge/learning/mine".to_owned())
+            )
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme?view=mine".to_owned())),
+            Entry::Tab(Screen::Mine, None)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme".to_owned())),
+            Entry::Tab(Screen::Courses, None)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/learn/acme?filter=a".to_owned())),
+            Entry::Tab(Screen::Courses, Some("filter=a".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/knowledge/learning".to_owned())
+            ),
+            Entry::Nav
+        );
+        assert_eq!(
+            entry_for("acme", Some(format!("{bare}/"))),
+            Entry::Nav
+        );
+        for raw in [
+            "/holdings/other/knowledge/learning",
+            "/holdings/other/knowledge/learning?view=mine",
+            "/holdings/other/@record/knowledge/learning",
+            "/holdings/other/branches/main/knowledge/learning?view=mine",
+            "/holdings/ACME/knowledge/learning?view=mine",
+            "/learn/other?view=mine",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        for raw in [
+            format!("{bare}?x=a b"),
+            format!("{bare}?view=mine&x=%zz"),
+            format!("{bare}?view=mine x"),
+            format!("{bare}?view=mine&x=a\\b"),
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.clone())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(path_slug(bare), Some("acme".to_owned()));
+        assert_eq!(holding_slug("", Some(bare)), Some("acme".to_owned()));
+        assert_eq!(holding_slug("acme", Some(bare)), Some("acme".to_owned()));
+        assert_eq!(
+            holding_slug("acme", Some("/holdings/other/knowledge/learning")),
+            None
+        );
+        assert_eq!(
+            holding_slug("", Some("/holdings/ACME/knowledge/learning")),
+            None
+        );
+        let course = entry_for("acme", Some("/learn/acme/course/c1".to_owned()));
+        assert_eq!(
+            follow(&course, &entry_for("acme", Some(format!("{bare}?view=mine")))),
+            Some((Screen::Mine, None))
+        );
+        assert_eq!(
+            follow(&course, &entry_for("acme", Some(bare.to_owned()))),
+            Some((Screen::Courses, None))
+        );
+        let source = include_str!("learn.rs");
+        let start = source.find("pub fn LearnStandalone").expect("mount");
+        let rest = &source[start..];
+        let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
+        assert!(mount.find("Gate::Open").expect("gate") < mount.find("Screen::Mine =>").expect("mine tab"));
+        assert!(mount.find("Gate::Open").expect("gate") < mount.find("Screen::Courses =>").expect("courses tab"));
     }
 
     #[test]
@@ -3017,7 +3392,7 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/knowledge/learning/courses".to_owned())
             ),
-            Entry::Tab(Screen::Courses)
+            Entry::Tab(Screen::Courses, None)
         );
         assert_eq!(
             entry_for(
@@ -3027,7 +3402,7 @@ mod tests {
                         .to_owned()
                 )
             ),
-            Entry::Link(Link::Course("c1".to_owned(), "overview"))
+            Entry::Link(Link::CoursePane("c1".to_owned(), "overview"))
         );
     }
 
@@ -3119,7 +3494,7 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/knowledge/learning/assignments".to_owned())
             ),
-            Entry::Tab(Screen::Assignments)
+            Entry::Tab(Screen::Assignments, None)
         );
     }
 
@@ -3135,11 +3510,11 @@ mod tests {
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.clone())),
-                Entry::Link(Link::Course("c1".to_owned(), "overview")),
+                Entry::Link(Link::CoursePane("c1".to_owned(), "overview")),
                 "{raw}"
             );
         }
-        assert_eq!(
+        assert_ne!(
             entry_for("acme", Some(course.to_owned())),
             entry_for(
                 "acme",
@@ -3152,7 +3527,10 @@ mod tests {
         let shallow = entry_for("acme", Some("/learn/acme".to_owned()));
         assert_eq!(
             follow(&shallow, &entry_for("acme", Some(course.to_owned()))),
-            Some((Screen::Course, Some(Link::Course("c1".to_owned(), "overview"))))
+            Some((
+                Screen::Course,
+                Some(Link::CoursePane("c1".to_owned(), "overview"))
+            ))
         );
         let assignment = "/holdings/acme/@record/knowledge/learning/assignments/a1";
         for raw in [
@@ -3319,10 +3697,10 @@ mod tests {
             RouteAction::Apply(Screen::Assignment, Some(standalone_link.clone()))
         );
         let root = entry_for("acme", Some("/learn/acme".to_owned()));
-        assert_eq!(follow(&pane, &root), Some((Screen::Home, None)));
+        assert_eq!(follow(&pane, &root), Some((Screen::Courses, None)));
         assert_eq!(
             route_action(Screen::Assignment, Some(&pane_link), true, &pane, &root),
-            RouteAction::Defer(Screen::Home, None)
+            RouteAction::Defer(Screen::Courses, None)
         );
         assert_eq!(
             follow(&root, &pane),
@@ -3509,13 +3887,15 @@ mod tests {
         assert!(mount.contains("course_section.set(\"overview\")"));
         assert!(mount.contains("section: open_course_section"));
         assert!(mount.contains("Link::Course(id, _)"));
+        assert!(mount.contains("Link::CoursePane(id, _)"));
         assert!(mount.contains("CourseView"));
+        assert!(mount.contains("CoursePaneView"));
+        assert!(prod.contains("CourseRecordPaneSection(port.0, slug, id, Some(section.to_owned()))"));
         for raw in [
             "/learn/acme/course/c1",
             "/learn/acme/course/c1/overview",
             "/holdings/acme/knowledge/learning/records/learning_course/c1",
             "/holdings/acme/knowledge/learning/records/learning_course/c1/overview",
-            "/holdings/acme/@record/knowledge/learning/records/learning_course/c1/overview",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -3523,10 +3903,101 @@ mod tests {
                 "{raw}"
             );
         }
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/@record/knowledge/learning/records/learning_course/c1/overview".to_owned())
+            ),
+            Entry::Link(Link::CoursePane("c1".to_owned(), "overview"))
+        );
         for raw in [
             "/learn/acme/course/c1/history",
             "/holdings/acme/knowledge/learning/records/learning_course/c1/history",
             "/holdings/acme/knowledge/learning/records/learning_course/c1/",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(raw.to_owned())),
+                Entry::Unavailable,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn holding_record_course_pane_binds_typed_entry_and_defers_when_dirty() {
+        let pane = "/holdings/acme/@record/knowledge/learning/records/learning_course/c1";
+        let full = "/holdings/acme/knowledge/learning/records/learning_course/c1";
+        let pane_entry = entry_for("acme", Some(pane.to_owned()));
+        let full_entry = entry_for("acme", Some(full.to_owned()));
+        assert_eq!(
+            pane_entry,
+            Entry::Link(Link::CoursePane("c1".to_owned(), "overview"))
+        );
+        assert_eq!(
+            full_entry,
+            Entry::Link(Link::Course("c1".to_owned(), "overview"))
+        );
+        assert_ne!(pane_entry, full_entry);
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(
+                    "/holdings/acme/branches/main/@record/knowledge/learning/records/learning_course/c1/overview"
+                        .to_owned()
+                )
+            ),
+            pane_entry
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fknowledge%2Flearning%2Frecords%2Flearning_course%2Fc1".to_owned())
+            ),
+            full_entry
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2F%40record%2Fknowledge%2Flearning%2Frecords%2Flearning_course%2Fc1".to_owned())
+            ),
+            pane_entry
+        );
+        let shallow = entry_for("acme", Some("/learn/acme".to_owned()));
+        assert_eq!(
+            follow(&shallow, &pane_entry),
+            Some((
+                Screen::Course,
+                Some(Link::CoursePane("c1".to_owned(), "overview"))
+            ))
+        );
+        let pane_link = Link::CoursePane("c1".to_owned(), "overview");
+        let full_link = Link::Course("c1".to_owned(), "overview");
+        assert_eq!(
+            route_action(Screen::Course, Some(&pane_link), true, &pane_entry, &full_entry),
+            RouteAction::Defer(Screen::Course, Some(full_link.clone()))
+        );
+        assert_eq!(
+            route_action(
+                Screen::Course,
+                Some(&pane_link),
+                false,
+                &pane_entry,
+                &full_entry
+            ),
+            RouteAction::Apply(Screen::Course, Some(full_link.clone()))
+        );
+        assert_eq!(
+            route_action(Screen::Course, Some(&full_link), true, &full_entry, &pane_entry),
+            RouteAction::Defer(Screen::Course, Some(pane_link.clone()))
+        );
+        assert_eq!(
+            route_action(Screen::Course, Some(&full_link), true, &full_entry, &full_entry),
+            RouteAction::Stay
+        );
+        for raw in [
+            "/holdings/acme/@record/knowledge/learning/records/learning_course/c1/overview/extra",
+            "/holdings/acme/@record/knowledge/learning/records/learning_course/c1?recordSection=overview&recordSection=overview",
+            "/holdings/other/@record/knowledge/learning/records/learning_course/c1/overview",
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
@@ -3554,7 +4025,7 @@ mod tests {
         );
         let mine = entry_for("acme", Some("/learn/acme/mine".to_owned()));
         let root = entry_for("acme", Some("/learn/acme".to_owned()));
-        assert_eq!(follow(&mine, &root), Some((Screen::Home, None)));
+        assert_eq!(follow(&mine, &root), Some((Screen::Courses, None)));
         assert_eq!(follow(&courses, &courses), None);
         let foreign = entry_for("acme", Some("/learn/other/courses".to_owned()));
         assert_eq!(follow(&course, &foreign), None);
@@ -3803,10 +4274,9 @@ mod tests {
 
     #[test]
     fn bare_nav_mounts_learn_index_and_non_bare_routes_stay() {
-        let raws: [Option<String>; 4] = [
+        let raws: [Option<String>; 3] = [
             None,
             Some("/".to_owned()),
-            Some("/learn/acme".to_owned()),
             Some("/nowhere".to_owned()),
         ];
         for raw in raws {
@@ -3814,27 +4284,28 @@ mod tests {
         }
         let course = entry_for("acme", Some("/learn/acme/course/c1".to_owned()));
         let root = entry_for("acme", Some("/learn/acme".to_owned()));
+        assert_eq!(root, Entry::Tab(Screen::Courses, None));
         assert_eq!(follow(&Entry::Nav, &Entry::Nav), None);
-        assert_eq!(follow(&course, &root), Some((Screen::Home, None)));
+        assert_eq!(follow(&course, &root), Some((Screen::Courses, None)));
         assert_eq!(
             follow(&root, &course),
             Some((Screen::Course, Some(Link::Course("c1".to_owned(), "overview"))))
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/courses".to_owned())),
-            Entry::Tab(Screen::Courses)
+            Entry::Tab(Screen::Courses, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/assignments".to_owned())),
-            Entry::Tab(Screen::Assignments)
+            Entry::Tab(Screen::Assignments, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/mine".to_owned())),
-            Entry::Tab(Screen::Mine)
+            Entry::Tab(Screen::Mine, None)
         );
         assert_eq!(
             entry_for("acme", Some("/learn/acme/settings".to_owned())),
-            Entry::Tab(Screen::Settings)
+            Entry::Tab(Screen::Settings, None)
         );
         assert_eq!(course, Entry::Link(Link::Course("c1".to_owned(), "overview")));
         assert_eq!(
@@ -3856,12 +4327,34 @@ mod tests {
         assert!(prod.contains("BytesTransport"));
         assert!(prod.contains("LearnIndex(port.0, slug)"));
         assert!(!prod.contains("LearnHome(port.0, slug)"));
-        assert!(prod.contains("CourseList(port.0, slug)"));
+        assert!(prod.contains("CourseList(port.0, slug, initial_search)"));
         let start = source.find("pub fn LearnStandalone").expect("mount");
         let rest = &source[start..];
         let mount = &rest[..rest.find("#[cfg(test)]").expect("tests")];
         assert!(mount.contains("Screen::Home =>"));
         assert!(mount.find("Gate::Open").expect("gate") < mount.find("HomeView").expect("view"));
+    }
+
+    #[test]
+    fn tab_search_reads_single_q_only() {
+        assert_eq!(tab_search(None), None);
+        assert_eq!(tab_search(Some("")), None);
+        assert_eq!(tab_search(Some("filter=a&filter=b")), None);
+        assert_eq!(tab_search(Some("q=safety")), Some("safety".to_owned()));
+        assert_eq!(
+            tab_search(Some("filter=a&filter=b&q=safety%20basics")),
+            Some("safety basics".to_owned())
+        );
+        assert_eq!(
+            tab_search(Some(
+                "q=%E0%B8%AA%E0%B8%A7%E0%B8%B1%E0%B8%AA%E0%B8%94%E0%B8%B5"
+            )),
+            Some("สวัสดี".to_owned())
+        );
+        assert_eq!(tab_search(Some("q=one&q=two")), None);
+        assert_eq!(tab_search(Some("q")), Some(String::new()));
+        assert_eq!(tab_search(Some("q=%zz")), None);
+        assert_eq!(tab_search(Some("q=a&q=%zz")), None);
     }
 
     #[test]
@@ -3881,10 +4374,6 @@ mod tests {
                 "{raw}"
             );
         }
-        assert_eq!(
-            entry_for("acme", Some("/learn/acme/product-entry".to_owned())),
-            entry_for("acme", Some("/learn/acme".to_owned()))
-        );
         assert_eq!(
             entry_for("acme", Some("/product-entry".to_owned())),
             entry_for("acme", Some("/".to_owned()))
@@ -4156,17 +4645,32 @@ mod tests {
                 "{raw}"
             );
         }
-        for raw in [
-            "/holdings/acme/knowledge/learning/settings",
-            "/holdings/acme/knowledge/learning/settings/learners",
-            "/holdings/acme/knowledge/learning/settings/learners?accountId=a1",
-            "/learn/acme/settings/learners?accountId=a1",
-            "/learn/acme/settings/learners?recordSection=overview",
-            "/learn/acme/settings?recordSection=overview",
+        for (raw, preserved) in [
+            ("/holdings/acme/knowledge/learning/settings", None),
+            (
+                "/holdings/acme/knowledge/learning/settings/learners",
+                None,
+            ),
+            (
+                "/holdings/acme/knowledge/learning/settings/learners?accountId=a1",
+                Some("accountId=a1"),
+            ),
+            (
+                "/learn/acme/settings/learners?accountId=a1",
+                Some("accountId=a1"),
+            ),
+            (
+                "/learn/acme/settings/learners?recordSection=overview",
+                Some("recordSection=overview"),
+            ),
+            (
+                "/learn/acme/settings?recordSection=overview",
+                Some("recordSection=overview"),
+            ),
         ] {
             assert_eq!(
                 entry_for("acme", Some(raw.to_owned())),
-                Entry::Tab(Screen::Settings),
+                Entry::Tab(Screen::Settings, preserved.map(str::to_owned)),
                 "{raw}"
             );
         }
@@ -4254,7 +4758,7 @@ mod tests {
                 "acme",
                 Some("/holdings/acme/@record/knowledge/learning/settings/learners".to_owned())
             ),
-            Entry::Tab(Screen::Settings)
+            Entry::Tab(Screen::Settings, None)
         );
         assert_eq!(path_slug(record_detail).as_deref(), Some("acme"));
         assert_eq!(
@@ -4268,7 +4772,7 @@ mod tests {
         let record_settings_root = "/holdings/acme/@record/knowledge/learning/settings";
         assert_eq!(
             entry_for("acme", Some(record_settings_root.to_owned())),
-            Entry::Tab(Screen::Settings)
+            Entry::Tab(Screen::Settings, None)
         );
         assert_eq!(path_slug(record_settings_root).as_deref(), Some("acme"));
         assert_eq!(
@@ -4415,11 +4919,15 @@ mod tests {
         );
         assert_eq!(
             entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fknowledge%2Flearning%2Fsettings".to_owned())),
-            Entry::Tab(Screen::Settings)
+            Entry::Tab(Screen::Settings, None)
         );
         assert_eq!(
             entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fknowledge%2Flearning".to_owned())),
-            Entry::Nav
+            Entry::Tab(Screen::Courses, None)
+        );
+        assert_eq!(
+            entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fknowledge%2Flearning%3Fview%3Dmine".to_owned())),
+            Entry::Tab(Screen::Mine, None)
         );
         assert_eq!(
             entry_for("acme", Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fproduct-entry".to_owned())),
@@ -4561,7 +5069,19 @@ mod tests {
                     "/holdings/acme/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fknowledge%2Flearning"
                 ))
             ),
-            Entry::Nav
+            Entry::Tab(Screen::Courses, None)
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some(format!(
+                    "/holdings/acme/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fknowledge%2Flearning"
+                ))
+            ),
+            entry_for(
+                "acme",
+                Some("/holdings/acme/knowledge/learning".to_owned())
+            )
         );
         assert_eq!(path_slug(&held).as_deref(), Some("acme"));
         assert_eq!(holding_slug("", Some(&held)), Some("acme".to_owned()));
@@ -4636,7 +5156,7 @@ mod tests {
                 "acme",
                 Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fdepartments%2Fops%2Fknowledge%2Flearning".to_owned())
             ),
-            Entry::Nav
+            Entry::Tab(Screen::Courses, None)
         );
     }
 
@@ -4700,7 +5220,7 @@ mod tests {
         );
         let held = "/holdings/acme/launch?companyId=co-other&next=%2Fholdings%2Facme%2Fknowledge%2Flearning";
         let held_entry = entry_for("acme", Some(held.to_owned()));
-        assert_eq!(held_entry, Entry::Nav);
+        assert_eq!(held_entry, Entry::Tab(Screen::Courses, None));
         assert_eq!(
             launch_recovery("acme", Some(held), "co-acme", &held_entry),
             Some(RoleEntry {
@@ -4746,7 +5266,10 @@ mod tests {
             );
         }
         let branch_launch = "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Flaunch%2Fknowledge%2Flearning";
-        assert_eq!(entry_for("acme", Some(branch_launch.to_owned())), Entry::Nav);
+        assert_eq!(
+            entry_for("acme", Some(branch_launch.to_owned())),
+            Entry::Tab(Screen::Courses, None)
+        );
         assert_eq!(
             entry_for("acme", Some(branch_launch.to_owned())),
             entry_for(
@@ -4759,7 +5282,7 @@ mod tests {
                 "acme",
                 Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fdepartments%2Flaunch%2Fknowledge%2Flearning".to_owned())
             ),
-            Entry::Nav
+            Entry::Tab(Screen::Courses, None)
         );
         assert_eq!(
             entry_for(

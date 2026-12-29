@@ -4333,7 +4333,7 @@ fn not_found(title: &str) -> Element {
 
 #[allow(non_snake_case)]
 pub fn LearnIndex(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
-    CourseList(port, holding_slug)
+    CourseList(port, holding_slug, None)
 }
 
 #[allow(non_snake_case)]
@@ -5131,7 +5131,11 @@ pub fn LearnHome(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
-pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+pub fn CourseList(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    initial_search: Option<String>,
+) -> Element {
     let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, ""));
     let scope_now = learn_scope(&port, &holding_slug, "");
     let first = port.clone();
@@ -5144,7 +5148,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         }
     });
     let mut picked = use_signal(|| None::<String>);
-    let mut search = use_signal(String::new);
+    let mut search = use_signal(move || initial_search.clone().unwrap_or_default());
     let mut enroll_learner = use_signal(String::new);
     let mut enroll_due = use_signal(String::new);
     let mut enroll_reason = use_signal(String::new);
@@ -9355,7 +9359,12 @@ pub fn AssignmentRecordPaneSection(
 }
 
 #[allow(non_snake_case)]
-pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
+pub fn MineList(
+    port: Arc<dyn LearnPort>,
+    holding_slug: String,
+    initial_search: Option<String>,
+    initial_status: Option<String>,
+) -> Element {
     let mut scope_sig = use_signal(|| learn_scope(&port, &holding_slug, ""));
     let scope_now = learn_scope(&port, &holding_slug, "");
     let first = port.clone();
@@ -9368,8 +9377,8 @@ pub fn MineList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         }
     });
     let mut picked = use_signal(|| None::<String>);
-    let mut filter = use_signal(|| None::<String>);
-    let mut search = use_signal(String::new);
+    let mut filter = use_signal(move || initial_status.clone());
+    let mut search = use_signal(move || initial_search.clone().unwrap_or_default());
     let mut queue_cursor = use_signal(|| None::<AssignmentQueueCursor>);
     let mut queue_seen = use_signal(Vec::<Assignment>::new);
     let mut queue_seen_key = use_signal(String::new);
@@ -13260,7 +13269,7 @@ mod tests {
     }
 
     fn mine_root(props: SectionProps) -> Element {
-        MineList(props.port.0, props.holding_slug)
+        MineList(props.port.0, props.holding_slug, None, None)
     }
 
     fn assignment_list_root(props: SectionProps) -> Element {

@@ -26639,7 +26639,7 @@ fn LrnIndexView(port: LearnPort, slug: String) -> Element {
 
 #[component]
 fn LrnListView(port: LearnPort, slug: String) -> Element {
-    erpx_learn_product_ui::CourseList(port.0, slug)
+    erpx_learn_product_ui::CourseList(port.0, slug, None)
 }
 
 #[component]
@@ -26659,7 +26659,7 @@ fn LrnAssignmentView(port: LearnPort, slug: String, id: String, section: Option<
 
 #[component]
 fn LrnMineView(port: LearnPort, slug: String) -> Element {
-    erpx_learn_product_ui::MineList(port.0, slug)
+    erpx_learn_product_ui::MineList(port.0, slug, None, None)
 }
 
 #[component]

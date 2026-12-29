@@ -51,7 +51,15 @@ fn home_root(props: RootProps) -> Element {
 }
 
 fn course_list_root(props: RootProps) -> Element {
-    CourseList(props.port.0, props.holding_slug)
+    CourseList(props.port.0, props.holding_slug, None)
+}
+
+fn course_search_root(props: RootProps) -> Element {
+    CourseList(
+        props.port.0,
+        props.holding_slug,
+        Some("Priv".to_owned()),
+    )
 }
 
 fn course_record_root(props: RootProps) -> Element {
@@ -85,7 +93,16 @@ fn assignment_record_root(props: RootProps) -> Element {
 }
 
 fn mine_root(props: RootProps) -> Element {
-    MineList(props.port.0, props.holding_slug)
+    MineList(props.port.0, props.holding_slug, None, None)
+}
+
+fn mine_search_root(props: RootProps) -> Element {
+    MineList(
+        props.port.0,
+        props.holding_slug,
+        Some("Privacy".to_owned()),
+        None,
+    )
 }
 
 fn settings_root(props: RootProps) -> Element {
@@ -937,6 +954,13 @@ fn course_list_renders_rows() {
 }
 
 #[test]
+fn course_list_initial_search_filters_rows() {
+    let rendered = render(course_search_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "Privacy");
+    assert_lacks(&rendered, "Safety basics");
+}
+
+#[test]
 fn course_list_empty_shows_empty_state() {
     let rendered = render(course_list_root, props(Fake::empty(), ""));
     assert_has(&rendered, "No courses yet");
@@ -1318,6 +1342,14 @@ fn mine_list_renders_personal_rows_only() {
     assert_has(&rendered, "Niran · completed");
     assert_has(&rendered, "80%");
     assert_lacks(&rendered, "Mali");
+}
+
+#[test]
+fn mine_list_initial_search_filters_rows() {
+    let rendered = render(mine_search_root, props(Fake::sample(), ""));
+    assert_has(&rendered, "No enrollments match your search.");
+    assert_lacks(&rendered, "Niran · in_progress");
+    assert_lacks(&rendered, "Niran · completed");
 }
 
 #[test]
@@ -2112,9 +2144,9 @@ fn assignment_switch_root(props: SwitchProps) -> Element {
 
 fn course_switch_root(props: SwitchProps) -> Element {
     if props.gate.load(Ordering::Relaxed) {
-        CourseList(props.second.0, "other".to_owned())
+        CourseList(props.second.0, "other".to_owned(), None)
     } else {
-        CourseList(props.first.0, "acme".to_owned())
+        CourseList(props.first.0, "acme".to_owned(), None)
     }
 }
 
@@ -2147,9 +2179,9 @@ fn assignment_pane_unknown_switch_root(props: SwitchProps) -> Element {
 
 fn mine_switch_root(props: SwitchProps) -> Element {
     if props.gate.load(Ordering::Relaxed) {
-        MineList(props.second.0, "other".to_owned())
+        MineList(props.second.0, "other".to_owned(), None, None)
     } else {
-        MineList(props.first.0, "acme".to_owned())
+        MineList(props.first.0, "acme".to_owned(), None, None)
     }
 }
 
