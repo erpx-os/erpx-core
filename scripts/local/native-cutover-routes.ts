@@ -335,6 +335,32 @@ export function financeSalesReceiptPagePath(url: string): boolean {
   return /^[A-Za-z0-9\-_.:]+$/.test(id);
 }
 
+export function marketingLandingPageSlug(url: string): string | null {
+  const path = url.split('?', 1)[0]!;
+  if (path.includes('%') || path.includes('\\') || /[\x00-\x1f\x7f]/.test(path)) return null;
+  const parts = path.split('/');
+  if (parts.some(segment => segment === '.' || segment === '..')) return null;
+  const valid = (segment: string | undefined): segment is string => !!segment && /^[a-z0-9_-]{1,128}$/.test(segment);
+  if (parts[0] !== '' || parts[1] !== 'holdings' || !valid(parts[2])) return null;
+  let index = 3;
+  if (parts[index] === 'branches') {
+    if (!valid(parts[index + 1])) return null;
+    index += 2;
+    if (parts[index] === 'departments') {
+      if (!valid(parts[index + 1])) return null;
+      index += 2;
+    }
+  } else if (parts[index] === 'departments') {
+    if (!valid(parts[index + 1])) return null;
+    index += 2;
+  }
+  if (parts[index] === '@record') index += 1;
+  const tail = parts.slice(index);
+  if (tail.length === 1 && tail[0] === 'marketing') return parts[2]!;
+  if (tail.length === 2 && tail[0] === 'customers-sales' && tail[1] === 'marketing') return parts[2]!;
+  return null;
+}
+
 export function isHoldingMemberProfilePath(url: string, holdingSlug: string): boolean {
   return url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/profiles/me`;
 }
