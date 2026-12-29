@@ -614,7 +614,10 @@ fn submit_authority() -> PosPairSubmitAuthority {
             selection_revision: 1,
             hr_appointment_version: None,
             emergency_until: None,
-            expires_at: 2_000_000_000,
+            expires_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as i64 + 3_600_000)
+                .unwrap_or(0),
         }),
     }
 }
