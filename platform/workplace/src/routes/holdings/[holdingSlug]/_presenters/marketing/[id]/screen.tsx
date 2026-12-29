@@ -24,7 +24,30 @@ export default async function Page({
       if (failure) throw new ApiError(failure.status, failure.code, failure.message);
       return pageError(e, holdingSlug);
     }),
-    x = data.candidate;
+    x = data.candidate,
+    cid = String(x.id ?? "");
+  let seg = cid;
+  try {
+    for (let n = 0; n < 3; n++) {
+      const d = decodeURIComponent(seg);
+      if (d === seg) break;
+      seg = d;
+    }
+  } catch {
+    seg = "";
+  }
+  const ok =
+    [...cid].length > 0 &&
+    [...cid].length <= 200 &&
+    seg.length > 0 &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(cid) &&
+    !/[\u0000-\u001f\u007f-\u009f]/.test(seg) &&
+    cid !== "." &&
+    cid !== ".." &&
+    seg !== "." &&
+    seg !== ".." &&
+    !seg.includes("/") &&
+    !seg.includes("\\");
   return (
     <PageContent as="div" className="ui-page-content">
       <Link href={canonicalUiHref(`${base}/marketing`)}>Marketing</Link>
@@ -42,6 +65,7 @@ export default async function Page({
           </p>
         ))}
       </Card>
+      {ok && (<a href={`/dom${canonicalUiHref(`${base}/customers-sales/marketing/${encodeURIComponent(cid)}/overview?product=sales`)}`}>Record engagement</a>)}
       {x.crm_lead_id && (
         <Link href={canonicalUiHref(`${base}/crm/${x.crm_lead_id}`)}>Open CRM lead</Link>
       )}

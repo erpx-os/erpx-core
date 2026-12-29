@@ -5101,6 +5101,52 @@ fn local_web_bundle_router(
             hosts: forms_hosts.to_vec(),
         }));
     router = router.merge(pms);
+    let marketing_candidate = Router::new()
+        .route(
+            "/dom/holdings/{slug}/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_file)
+                .head(local_web_bundle_marketing_candidate_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/@record/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_file)
+                .head(local_web_bundle_marketing_candidate_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/branches/{branch}/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_branch_file)
+                .head(local_web_bundle_marketing_candidate_branch_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/branches/{branch}/@record/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_branch_file)
+                .head(local_web_bundle_marketing_candidate_branch_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/departments/{department}/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_department_file)
+                .head(local_web_bundle_marketing_candidate_department_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/departments/{department}/@record/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_department_file)
+                .head(local_web_bundle_marketing_candidate_department_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/branches/{branch}/departments/{department}/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_scope_file)
+                .head(local_web_bundle_marketing_candidate_scope_file),
+        )
+        .route(
+            "/dom/holdings/{slug}/branches/{branch}/departments/{department}/@record/customers-sales/marketing/{id}/overview",
+            axum::routing::get(local_web_bundle_marketing_candidate_scope_file)
+                .head(local_web_bundle_marketing_candidate_scope_file),
+        )
+        .with_state(Arc::new(LocalWebBundleFormsState {
+            dir: (*dom_dir).clone(),
+            hosts: forms_hosts.to_vec(),
+        }));
+    router = router.merge(marketing_candidate);
     router = router.merge(crate::sales_order_page::sales_order_page_router(
         root.join("dom"),
         forms_hosts.to_vec(),
@@ -5296,6 +5342,120 @@ pub(crate) async fn local_web_bundle_page_serve(
     } else {
         (StatusCode::NOT_FOUND, "Not Found").into_response()
     }
+}
+
+fn local_web_bundle_marketing_candidate_id(id: &str) -> bool {
+    id.trim() == id
+        && !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id.chars().count() <= 200
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains('%')
+        && !id.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+}
+
+async fn local_web_bundle_marketing_candidate_page(
+    state: &Arc<LocalWebBundleFormsState>,
+    headers: &axum::http::HeaderMap,
+    uri: &axum::http::Uri,
+    raw_query: Option<&str>,
+    slug: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+    id: &str,
+) -> Response {
+    let valid = raw_query == Some("product=sales")
+        && !uri.path().contains('%')
+        && id != "records"
+        && local_web_bundle_marketing_candidate_id(id);
+    local_web_bundle_page_serve(state, headers, slug, branch, department, valid).await
+}
+
+async fn local_web_bundle_marketing_candidate_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    axum::extract::Path((slug, id)): axum::extract::Path<(String, String)>,
+) -> Response {
+    local_web_bundle_marketing_candidate_page(
+        &state,
+        &headers,
+        &uri,
+        raw_query.as_deref(),
+        &slug,
+        None,
+        None,
+        &id,
+    )
+    .await
+}
+
+async fn local_web_bundle_marketing_candidate_branch_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    axum::extract::Path((slug, branch, id)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    local_web_bundle_marketing_candidate_page(
+        &state,
+        &headers,
+        &uri,
+        raw_query.as_deref(),
+        &slug,
+        Some(&branch),
+        None,
+        &id,
+    )
+    .await
+}
+
+async fn local_web_bundle_marketing_candidate_department_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    axum::extract::Path((slug, department, id)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    local_web_bundle_marketing_candidate_page(
+        &state,
+        &headers,
+        &uri,
+        raw_query.as_deref(),
+        &slug,
+        None,
+        Some(&department),
+        &id,
+    )
+    .await
+}
+
+async fn local_web_bundle_marketing_candidate_scope_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::RawQuery(raw_query): axum::extract::RawQuery,
+    axum::extract::Path((slug, branch, department, id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    local_web_bundle_marketing_candidate_page(
+        &state,
+        &headers,
+        &uri,
+        raw_query.as_deref(),
+        &slug,
+        Some(&branch),
+        Some(&department),
+        &id,
+    )
+    .await
 }
 
 fn local_web_bundle_pms_segment(segment: &str) -> bool {
@@ -48361,6 +48521,216 @@ mod local_web_bundle_tests {
                 axum::http::Request::builder()
                     .method("POST")
                     .uri("/support/acme")
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn local_web_bundle_serves_dom_marketing_candidate_overview_only_on_exact_registered_host() {
+        let root = bundle_root();
+        let hosts: Vec<(String, String)> = [
+            ("acme.jesadakorn.com", "acme"),
+            ("northstar.jesadakorn.com", "northstar"),
+            ("amb.example.test", "acme"),
+            ("amb.example.test", "northstar"),
+        ]
+        .iter()
+        .map(|(host, slug)| (host.to_string(), slug.to_string()))
+        .collect();
+        let router = local_web_bundle_router(root.clone(), &hosts).unwrap();
+        assert!(local_web_bundle_marketing_candidate_id("cand-1"));
+        assert!(local_web_bundle_marketing_candidate_id(&"x".repeat(200)));
+        assert!(!local_web_bundle_marketing_candidate_id(""));
+        assert!(!local_web_bundle_marketing_candidate_id("."));
+        assert!(!local_web_bundle_marketing_candidate_id(".."));
+        assert!(!local_web_bundle_marketing_candidate_id(" cand-1"));
+        assert!(!local_web_bundle_marketing_candidate_id("cand 1"));
+        assert!(!local_web_bundle_marketing_candidate_id("cand\\1"));
+        assert!(!local_web_bundle_marketing_candidate_id("cand%2D1"));
+        assert!(!local_web_bundle_marketing_candidate_id(&"x".repeat(201)));
+        for uri in [
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/@record/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/branches/main/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/branches/main/@record/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/departments/sales/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/departments/sales/@record/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/branches/main/departments/sales/customers-sales/marketing/cand-1/overview?product=sales",
+            "/dom/holdings/acme/branches/main/departments/sales/@record/customers-sales/marketing/cand-1/overview?product=sales",
+        ] {
+            let (status, content_type, body) =
+                get_with_hosts(&router, uri, &["acme.jesadakorn.com"]).await;
+            assert_eq!(status, StatusCode::OK, "{uri}");
+            assert!(content_type.starts_with("text/html"), "{uri} {content_type}");
+            assert!(body.contains("dom index"), "{uri} {body}");
+        }
+        let (status, _, body) = get_with_hosts(
+            &router,
+            "/dom/holdings/northstar/customers-sales/marketing/cand-1/overview?product=sales",
+            &["northstar.jesadakorn.com"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("dom index"), "{body}");
+        let record =
+            "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales";
+        let branched = "/dom/holdings/acme/branches/main/customers-sales/marketing/cand-1/overview?product=sales";
+        let overlong = format!(
+            "/dom/holdings/acme/customers-sales/marketing/{}/overview?product=sales",
+            "x".repeat(201)
+        );
+        for (uri, present) in [
+            (record.to_owned(), vec![]),
+            (record.to_owned(), vec!["northstar.jesadakorn.com"]),
+            (record.to_owned(), vec!["unknown.example.test"]),
+            (record.to_owned(), vec!["ACME.jesadakorn.com"]),
+            (record.to_owned(), vec!["acme.jesadakorn.com:443"]),
+            (
+                record.to_owned(),
+                vec!["acme.jesadakorn.com", "northstar.jesadakorn.com"],
+            ),
+            (record.to_owned(), vec!["amb.example.test"]),
+            (
+                "/dom/holdings/northstar/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/other/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/Acme/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?product=marketing"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales&recordSection=overview"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?recordSection=overview"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales&product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand%2D1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/has%20space/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/%2e%2e/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing//overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/records/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (overlong, vec!["acme.jesadakorn.com"]),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/history?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/Overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview/extra?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1/overview/?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/customers-sales/marketing/cand-1?product=sales".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/dom/holdings/acme/bogus/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (branched.to_owned(), vec!["northstar.jesadakorn.com"]),
+            (
+                "/dom/holdings/acme/branches/BKK/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/blitz/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/customers-sales/marketing/cand-1/overview?product=sales"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+        ] {
+            let (status, _, _) = get_with_hosts(&router, &uri, &present).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {present:?}");
+        }
+        let unscoped = local_web_bundle_router(root.clone(), &[]).unwrap();
+        let (status, _, _) = get_with_hosts(&unscoped, record, &["acme.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("HEAD")
+                    .uri(record)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = router
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(record)
                     .header("host", "acme.jesadakorn.com")
                     .body(axum::body::Body::empty())
                     .unwrap(),
