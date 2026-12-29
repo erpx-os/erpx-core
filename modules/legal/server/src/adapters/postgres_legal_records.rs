@@ -6,8 +6,8 @@
 //! state in that same unit.
 use crate::{
     adapters::legal_records_use_cases::{
-        LegalRecordsError, LegalRecordsFuture, LegalRecordsPorts, legal_command, legal_detail,
-        legal_export, legal_register,
+        LegalHoldSelection, LegalRecordsError, LegalRecordsFuture, LegalRecordsPorts,
+        legal_command, legal_detail, legal_export, legal_register,
     },
     domain::legal_records::*,
 };
@@ -150,12 +150,14 @@ impl<'c> PgLegalRecords<'c> {
         &mut self,
         actor: &LegalRecordsActor,
         item: &str,
+        requested: Option<&str>,
     ) -> Result<Vec<LegalHoldSource>, LegalRecordsError> {
         let rows = sqlx::query(
             "SELECT id,state,created_by,release_requested_by FROM legal_holds \
-             WHERE item_id=$1 ORDER BY created_at,id LIMIT $2",
+             WHERE item_id=$1 AND ($2::text IS NULL OR id=$2) ORDER BY CASE state WHEN 'release_requested' THEN 0 WHEN 'active' THEN 1 ELSE 2 END,created_at,id LIMIT $3",
         )
         .bind(item)
+        .bind(requested)
         .bind(HOLD_LIMIT as i64)
         .fetch_all(&mut *self.connection)
         .await?;
@@ -2389,6 +2391,15 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
         actor: &'a LegalRecordsActor,
         id: &'a str,
     ) -> LegalRecordsFuture<'a, LegalCommandSource> {
+        self.source_selected(actor, id, LegalHoldSelection::All)
+    }
+
+    fn source_selected<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        id: &'a str,
+        selection: LegalHoldSelection,
+    ) -> LegalRecordsFuture<'a, LegalCommandSource> {
         Box::pin(async move {
             self.transaction()?;
             let row = sqlx::query(
@@ -2415,7 +2426,7 @@ impl LegalRecordsPorts for PgLegalRecords<'_> {
             let enabled = self.enabled(actor.company_id.as_str()).await?;
             let editor = self.editor(id, actor.user_id.as_str()).await?;
             let frozen = self.frozen(id).await?;
-            let holds = self.hold_sources(actor, id).await?;
+            let holds = self.hold_sources(actor, id, selection.id()).await?;
             let documents = sqlx::query_scalar(
                 "SELECT id FROM legal_documents WHERE item_id=$1 ORDER BY version DESC LIMIT $2",
             )

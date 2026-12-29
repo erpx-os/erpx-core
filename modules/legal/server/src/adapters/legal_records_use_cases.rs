@@ -12,6 +12,30 @@ pub type LegalRecordsFuture<'a, T> =
 /// The caller supplies one serializable Legal owner transaction. Reads apply
 /// current Company/branch/department/membership visibility; `source` locks the
 /// record; `commit` re-checks the version and persists receipt/audit/outbox.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum LegalHoldSelection {
+    All,
+    Exact(String),
+}
+
+impl LegalHoldSelection {
+    pub fn from_command(command: &LegalCommand) -> Self {
+        match command {
+            LegalCommand::RequestHoldRelease { hold_id, .. }
+            | LegalCommand::ReleaseHold { hold_id, .. }
+            | LegalCommand::AcknowledgeNotice { hold_id, .. } => Self::Exact(hold_id.clone()),
+            _ => Self::All,
+        }
+    }
+
+    pub fn id(&self) -> Option<&str> {
+        match self {
+            Self::All => None,
+            Self::Exact(id) => Some(id.as_str()),
+        }
+    }
+}
+
 pub trait LegalRecordsPorts {
     fn register<'a>(
         &'a mut self,
@@ -41,6 +65,14 @@ pub trait LegalRecordsPorts {
         actor: &'a LegalRecordsActor,
         id: &'a str,
     ) -> LegalRecordsFuture<'a, LegalCommandSource>;
+    fn source_selected<'a>(
+        &'a mut self,
+        actor: &'a LegalRecordsActor,
+        id: &'a str,
+        _selection: LegalHoldSelection,
+    ) -> LegalRecordsFuture<'a, LegalCommandSource> {
+        self.source(actor, id)
+    }
     fn commit<'a>(
         &'a mut self,
         actor: &'a LegalRecordsActor,
@@ -139,7 +171,10 @@ pub async fn legal_command<P: LegalRecordsPorts>(
         return Ok(prior);
     }
     let command = parse_command(raw, &envelope)?;
-    let source = ports.source(actor, &envelope.id).await?;
+    let selection = LegalHoldSelection::from_command(&command);
+    let source = ports
+        .source_selected(actor, &envelope.id, selection)
+        .await?;
     let plan = plan_command(actor, &source, &envelope, &command, key.as_str())?;
     ports.commit(actor, key.as_str(), request_hash, &plan).await
 }
@@ -162,6 +197,7 @@ mod tests {
         replay_args: Vec<(String, String, String, String)>,
         source: Option<LegalCommandSource>,
         committed: Vec<LegalCommandPlan>,
+        selection: Option<LegalHoldSelection>,
         reads: Vec<&'static str>,
         fail_source: bool,
     }
@@ -297,6 +333,16 @@ mod tests {
                     .into()
                 })
             })
+        }
+
+        fn source_selected<'a>(
+            &'a mut self,
+            actor: &'a LegalRecordsActor,
+            id: &'a str,
+            selection: LegalHoldSelection,
+        ) -> LegalRecordsFuture<'a, LegalCommandSource> {
+            self.selection = Some(selection);
+            self.source(actor, id)
         }
 
         fn commit<'a>(
@@ -618,6 +664,111 @@ mod tests {
         assert_eq!(fake.committed.len(), 1);
         assert_eq!(fake.committed[0].new_state, "approved");
         assert_eq!(fake.committed[0].result.state, "approved");
+    }
+
+    #[test]
+    fn exact_hold_past_the_first_fifty_reaches_planning() {
+        let mut current = source("draft", true);
+        current.holds = (0..60)
+            .map(|i| LegalHoldSource {
+                id: format!("hold-{i:02}"),
+                state: if i == 55 {
+                    "release_requested".into()
+                } else {
+                    "active".into()
+                },
+                created_by: "other".into(),
+                release_requested_by: Some("other".into()),
+                same_person_creator: false,
+                same_person_release_requester: false,
+            })
+            .collect();
+        let mut fake = Fake {
+            source: Some(current),
+            ..Default::default()
+        };
+        let raw = json!({"action":"hold.release","id":"item","expectedVersion":1,"holdId":"hold-55","reason":"Independent release"});
+        let result = block_on(legal_command(
+            &mut fake,
+            &actor(&["legal.hold.release"]),
+            &key(),
+            "hash",
+            &raw,
+        ))
+        .unwrap();
+        assert_eq!(
+            fake.selection,
+            Some(LegalHoldSelection::Exact("hold-55".into()))
+        );
+        assert_eq!(fake.reads, vec!["replay", "source", "commit"]);
+        assert_eq!(fake.committed.len(), 1);
+        assert!(matches!(
+            &fake.committed[0].effect,
+            LegalCommandEffect::ReleaseHold { hold_id } if hold_id == "hold-55"
+        ));
+        assert_eq!(result["holdId"], "hold-55");
+    }
+
+    #[test]
+    fn hold_selection_comes_from_the_authoritative_parse() {
+        let mut fake = Fake {
+            source: Some(source("draft", true)),
+            ..Default::default()
+        };
+        let create = json!({"action":"hold.create","id":"item","expectedVersion":1,"reason":"Preserve evidence"});
+        block_on(legal_command(
+            &mut fake,
+            &actor(&["legal.hold"]),
+            &key(),
+            "hash",
+            &create,
+        ))
+        .unwrap();
+        assert_eq!(fake.selection, Some(LegalHoldSelection::All));
+
+        let mut fake = Fake {
+            source: Some(source("draft", true)),
+            ..Default::default()
+        };
+        let acknowledge = json!({"action":"hold.acknowledge","id":"item","expectedVersion":1,"holdId":"hold-55","reason":"Acknowledged the obligation."});
+        block_on(legal_command(
+            &mut fake,
+            &actor(&["legal.read"]),
+            &key(),
+            "hash",
+            &acknowledge,
+        ))
+        .unwrap();
+        assert_eq!(
+            fake.selection,
+            Some(LegalHoldSelection::Exact("hold-55".into()))
+        );
+
+        for raw in [
+            json!({"action":"hold.release","id":"item","expectedVersion":1,"holdId":51,"reason":"Independent release"}),
+            json!({"action":"hold.release","id":"item","expectedVersion":1,"holdId":"","reason":"Independent release"}),
+            json!({"action":"hold.release","id":"item","expectedVersion":1,"reason":"Independent release"}),
+        ] {
+            let mut fake = Fake {
+                source: Some(source("draft", true)),
+                ..Default::default()
+            };
+            assert_eq!(
+                code(
+                    block_on(legal_command(
+                        &mut fake,
+                        &actor(&["legal.hold.release"]),
+                        &key(),
+                        "hash",
+                        &raw
+                    ))
+                    .unwrap_err()
+                ),
+                Some("LEGAL_HOLD_REQUIRED")
+            );
+            assert_eq!(fake.reads, vec!["replay"]);
+            assert!(fake.committed.is_empty());
+        }
     }
 
     fn code(error: LegalRecordsError) -> Option<&'static str> {
