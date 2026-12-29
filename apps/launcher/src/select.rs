@@ -833,6 +833,54 @@ fn forms_entry_path(path: &str, host: Option<&str>) -> bool {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+fn finance_receipt_entry_path(path: &str, raw: &str, host: Option<&str>) -> bool {
+    if !path.starts_with("/dom/") && !path.starts_with("/blitz/") {
+        return false;
+    }
+    let stripped = booking_stripped_path(path);
+    let parts: Vec<&str> = stripped.split('/').collect();
+    if parts.first() != Some(&"")
+        || parts.get(1) != Some(&"holdings")
+        || !parts.get(2).is_some_and(|slug| holding_slug_ok(slug))
+        || host.and_then(slug_for_host) != parts.get(2).copied()
+    {
+        return false;
+    }
+    let holding = parts[2];
+    if parts.get(3) != Some(&"finance") {
+        return false;
+    }
+    crate::finance::is_sales_receipt_entry(stripped, holding)
+        && record_section_query_ok(raw, &["overview"])
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn finance_receipt_scoped_entry_path(path: &str, raw: &str, host: Option<&str>) -> bool {
+    if !path.starts_with("/dom/") && !path.starts_with("/blitz/") {
+        return false;
+    }
+    let stripped = booking_stripped_path(path);
+    let parts: Vec<&str> = stripped.split('/').collect();
+    if parts.first() != Some(&"")
+        || parts.get(1) != Some(&"holdings")
+        || !parts.get(2).is_some_and(|slug| holding_slug_ok(slug))
+        || host.and_then(slug_for_host) != parts.get(2).copied()
+    {
+        return false;
+    }
+    let holding = parts[2];
+    if !(4..parts.len()).any(|index| {
+        parts[index] == "finance"
+            && !parts[3..index].contains(&"@record")
+            && holding_scope_ok(&parts[3..index], false)
+    }) {
+        return false;
+    }
+    crate::finance::is_sales_receipt_entry(stripped, holding)
+        && record_section_query_ok(raw, &["overview"])
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn sales_marketing_entry_path(path: &str, raw: &str) -> bool {
     let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
     if parts.len() < 4 || parts[0] != "" || parts[1] != "holdings" || !holding_slug_ok(parts[2])
@@ -1262,6 +1310,11 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
         })
     }) {
         Some(Product::Assets)
+    } else if path.is_some_and(|path| {
+        raw.as_deref()
+            .is_some_and(|raw| finance_receipt_entry_path(path, raw, host))
+    }) {
+        Some(Product::Finance)
     } else if path.is_some_and(admin_manage_erpx_entry_path) {
         Some(Product::Admin)
     } else {
@@ -1354,6 +1407,14 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
     if section_from_search(search).as_deref() == Some("operations")
         && !matches!(path, Some("" | "/" | "/product-entry"))
         && !path.is_some_and(admin_manage_erpx_operations_entry_path)
+    {
+        return Selection::Invalid("?product=");
+    }
+    if search_has_product(search)
+        && path.is_some_and(|path| {
+            raw.as_deref()
+                .is_some_and(|raw| finance_receipt_scoped_entry_path(path, raw, host))
+        })
     {
         return Selection::Invalid("?product=");
     }
@@ -4483,6 +4544,120 @@ mod tests {
                 selection_from_search_path(search, Some(path), host),
                 Selection::None,
                 "{search} {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn mounted_holdings_sales_receipt_links_select_finance_owner() {
+        let host = Some("acme.jesadakorn.com");
+        let foreign = Some("evil.example");
+        for path in [
+            "/dom/holdings/acme/finance/documents/sales/receipts",
+            "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::Product(Product::Finance),
+                "{path}"
+            );
+            assert_eq!(
+                selection_from_search_path("?product=finance", Some(path), host),
+                Selection::Product(Product::Finance),
+                "{path}"
+            );
+            for search in [
+                "?product=sales",
+                "?product=bogus",
+                "?product=finance&product=finance",
+            ] {
+                assert_eq!(
+                    selection_from_search_path(search, Some(path), host),
+                    Selection::Invalid("?product="),
+                    "{search} {path}"
+                );
+            }
+            assert_eq!(
+                selection_from_search_path("", Some(path), foreign),
+                Selection::None,
+                "{path}"
+            );
+            assert_eq!(
+                selection_from_search_path("", Some(path), Some("northstar.jesadakorn.com")),
+                Selection::None,
+                "{path}"
+            );
+            assert_eq!(
+                selection_from_search_path("", Some(path), None),
+                Selection::None,
+                "{path}"
+            );
+        }
+        for path in [
+            "/dom/holdings/acme/branches/bangkok/finance/documents/sales/receipts",
+            "/dom/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
+            "/blitz/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
+            "/dom/holdings/acme/departments/ops/finance/documents/sales/receipts",
+            "/dom/holdings/acme/departments/ops/finance/documents/sales/receipts/rcpt-1",
+            "/dom/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts/rcpt-1",
+            "/blitz/holdings/acme/branches/bangkok/departments/ops/finance/documents/sales/receipts",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path}"
+            );
+            assert_eq!(
+                selection_from_search_path("?recordSection=overview", Some(path), host),
+                Selection::None,
+                "{path}"
+            );
+            for search in ["?product=finance", "?product=sales", "?product=bogus"] {
+                assert_eq!(
+                    selection_from_search_path(search, Some(path), host),
+                    Selection::Invalid("?product="),
+                    "{search} {path}"
+                );
+            }
+            assert_eq!(
+                selection_from_search_path("", Some(path), foreign),
+                Selection::None,
+                "{path}"
+            );
+            assert_eq!(
+                selection_from_search_path("", Some(path), None),
+                Selection::None,
+                "{path}"
+            );
+        }
+        let detail = "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1";
+        assert_eq!(
+            selection_from_search_path("?recordSection=overview", Some(detail), host),
+            Selection::Product(Product::Finance)
+        );
+        for search in [
+            "?recordSection=bogus",
+            "?recordSection=overview&recordSection=overview",
+        ] {
+            assert_eq!(
+                selection_from_search_path(search, Some(detail), host),
+                Selection::None,
+                "{search}"
+            );
+        }
+        for path in [
+            "/holdings/acme/finance/documents/sales/receipts",
+            "/dom/holdings/ACME/finance/documents/sales/receipts",
+            "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1/extra",
+            "/dom/holdings/acme/finance/documents/sales/receipts/",
+            "/dom/holdings/acme/finance/documents/sales/orders",
+            "/dom/holdings/acme/foo/finance/documents/sales/receipts",
+            "/dom/holdings/acme/branches/finance/documents/sales/receipts",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path}"
             );
         }
     }

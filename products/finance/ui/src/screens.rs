@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use dioxus::html::{ModifiersInteraction, PointerInteraction};
 use dioxus::prelude::*;
 
 use crate::port::{
@@ -74975,6 +74976,61 @@ fn BillingCorrectionDecideForm(
     }
 }
 
+fn sales_receipt_id_ok(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && id.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':')
+        })
+}
+
+fn sales_receipt_href(holding_slug: &str, id: &str) -> Option<String> {
+    if sales_receipt_id_ok(id) {
+        Some(format!(
+            "/holdings/{holding_slug}/finance/documents/sales/receipts/{id}"
+        ))
+    } else {
+        None
+    }
+}
+
+fn sales_receipts_href(holding_slug: &str) -> Option<String> {
+    sales_receipt_id_ok(holding_slug).then(|| {
+        format!("/holdings/{holding_slug}/finance/documents/sales/receipts")
+    })
+}
+
+fn sales_receipt_invoice_href(holding_slug: &str, id: &str) -> Option<String> {
+    (sales_receipt_id_ok(holding_slug) && sales_receipt_id_ok(id)).then(|| {
+        format!("/holdings/{holding_slug}/finance/documents/invoices/{id}")
+    })
+}
+
+fn sales_receipt_payment_href(holding_slug: &str, id: &str) -> Option<String> {
+    (sales_receipt_id_ok(holding_slug) && sales_receipt_id_ok(id)).then(|| {
+        format!("/holdings/{holding_slug}/finance/cash/payments/{id}")
+    })
+}
+
+fn sales_receipt_journal_href(holding_slug: &str, id: &str) -> Option<String> {
+    (sales_receipt_id_ok(holding_slug) && sales_receipt_id_ok(id)).then(|| {
+        format!("/holdings/{holding_slug}/finance/accounting/journals/{id}")
+    })
+}
+
+fn plain_activation(
+    modifiers: dioxus::html::Modifiers,
+    trigger: Option<dioxus::html::input_data::MouseButton>,
+) -> bool {
+    modifiers.is_empty()
+        && matches!(
+            trigger,
+            None | Some(dioxus::html::input_data::MouseButton::Primary)
+        )
+}
+
 #[allow(non_snake_case)]
 pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
     SalesWithTab(
@@ -74982,6 +75038,7 @@ pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
         holding_slug,
         "invoices".to_owned(),
         Callback::new(move |_: String| {}),
+        None,
     )
 }
 
@@ -74991,11 +75048,12 @@ pub fn SalesWithTab(
     holding_slug: String,
     initial_tab: String,
     on_tab: Callback<String>,
+    on_receipt: Option<Callback<String>>,
 ) -> Element {
     let scope = ctx_scope(&holding_slug, Arc::as_ptr(&port) as *const () as usize, "");
     rsx! {
         div { key: "{scope}",
-            SalesBodyView { port: AppPort(port), holding_slug: holding_slug, initial_tab: initial_tab, on_tab: on_tab }
+            SalesBodyView { port: AppPort(port), holding_slug: holding_slug, initial_tab: initial_tab, on_tab: on_tab, on_receipt: on_receipt }
         }
     }
 }
@@ -75006,8 +75064,9 @@ fn SalesBodyView(
     holding_slug: String,
     initial_tab: String,
     on_tab: Callback<String>,
+    on_receipt: Option<Callback<String>>,
 ) -> Element {
-    SalesBody(port.0, holding_slug, initial_tab, on_tab)
+    SalesBody(port.0, holding_slug, initial_tab, on_tab, on_receipt)
 }
 
 #[allow(non_snake_case)]
@@ -75016,6 +75075,7 @@ fn SalesBody(
     holding_slug: String,
     initial_tab: String,
     on_tab: Callback<String>,
+    on_receipt: Option<Callback<String>>,
 ) -> Element {
     let mut q_in = use_signal(String::new);
     let mut status_in = use_signal(String::new);
@@ -75296,7 +75356,6 @@ fn SalesBody(
     };
     let issue_busy =
         issue_attempt.read().is_some() || (issue_receipt_now.is_some() && !receipt_confirmed);
-    let receipt_href_prefix = format!("/finance/{holding_slug}/documents/sales/receipts");
     let q_now = q_in.read().clone();
     let status_now = status_in.read().clone();
     let queue_now = queue_in.read().clone();
@@ -75536,8 +75595,23 @@ fn SalesBody(
                                         div { class: "fin-field", dt { "Status" } dd { "{found.status}" } }
                                         div { class: "fin-field", dt { "SHA256" } dd { "{found.sha256}" } }
                                     }
-                                    div { class: "fin-void-actions",
-                                        a { class: "fin-btn fin-btn-ghost", href: format!("{receipt_href_prefix}/{}", current_receipt.issued.id), "Open receipt" }
+                                    if let Some(receipt_href) = sales_receipt_href(&holding_slug, &current_receipt.issued.id) {
+                                        div { class: "fin-void-actions",
+                                            a { class: "fin-btn fin-btn-ghost", href: "{receipt_href}",
+                                                onclick: {
+                                                    let cb = on_receipt.clone();
+                                                    let receipt_id = current_receipt.issued.id.clone();
+                                                    move |event| {
+                                                        if let Some(cb) = &cb {
+                                                            if plain_activation(event.modifiers(), event.trigger_button()) {
+                                                                event.prevent_default();
+                                                                cb.call(receipt_id.clone());
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                "Open receipt" }
+                                        }
                                     }
                                 },
                                 Err(message) => rsx! {
@@ -75627,10 +75701,22 @@ fn SalesBody(
                                         }
                                         if tab_now == "receipts" && ws.access.read && !issue_busy {
                                             if let Some(receipt_id) = &row.receipt_id {
-                                                if !receipt_id.trim().is_empty() && receipt_id.trim() == receipt_id.as_str() {
+                                                if let Some(receipt_href) = sales_receipt_href(&holding_slug, receipt_id) {
                                                     a {
                                                         class: "fin-btn fin-btn-ghost",
-                                                        href: format!("{receipt_href_prefix}/{receipt_id}"),
+                                                        href: "{receipt_href}",
+                                                        onclick: {
+                                                            let cb = on_receipt.clone();
+                                                            let receipt_id = receipt_id.clone();
+                                                            move |event| {
+                                                                if let Some(cb) = &cb {
+                                                                    if plain_activation(event.modifiers(), event.trigger_button()) {
+                                                                        event.prevent_default();
+                                                                        cb.call(receipt_id.clone());
+                                                                    }
+                                                                }
+                                                            }
+                                                        },
                                                         "Open receipt"
                                                     }
                                                 }
@@ -76887,6 +76973,127 @@ fn sales_receipt_export_blocked(
     want_export && !matches!(got, Some(Err(_)))
 }
 
+pub const SALES_RECEIPT_EXPORT_UNAVAILABLE: &str = "The retained receipt copy cannot be downloaded or printed on this connection. Open this receipt from the workspace app, then try again.";
+
+fn sales_receipt_html_escape(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+pub fn sales_receipt_export_filename(document_number: &str) -> Option<String> {
+    if document_number.is_empty()
+        || document_number == "."
+        || document_number == ".."
+        || document_number
+            .chars()
+            .any(|ch| ch == '/' || ch == '\\' || ch.is_control())
+    {
+        return None;
+    }
+    let filename = format!("{document_number}.html");
+    if filename.len() > 255 {
+        return None;
+    }
+    Some(filename)
+}
+
+pub fn sales_receipt_export_matches(
+    detail: &SalesReceiptDetail,
+    export: &SalesReceiptExportData,
+) -> bool {
+    !detail.document_number.is_empty()
+        && export.document_number == detail.document_number
+        && detail.sha256 == export.sha256
+        && erpx_client::visit_download::verified(
+            export.content.as_bytes(),
+            export.content.len(),
+            &export.sha256,
+        )
+        && !export.content.is_empty()
+        && export.content.len() <= 10 * 1024 * 1024
+        && export.content.trim_start().starts_with('<')
+        && export
+            .content
+            .contains(&sales_receipt_html_escape(&detail.document_number))
+        && sales_receipt_export_filename(&detail.document_number).is_some()
+}
+
+pub fn sales_receipt_download_script(export: &SalesReceiptExportData) -> Option<String> {
+    let filename = sales_receipt_export_filename(&export.document_number)?;
+    let text = serde_json::to_string(&export.content).ok()?;
+    let filename = serde_json::to_string(&filename).ok()?;
+    Some(format!(
+        "(() => {{ const blob = new Blob([{text}], {{ type: \"text/html;charset=utf-8\" }}); const url = URL.createObjectURL(blob); const anchor = document.createElement(\"a\"); anchor.href = url; anchor.download = {filename}; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }})();"
+    ))
+}
+
+pub const SALES_RECEIPT_PRINT_CSP: &str = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'";
+
+fn sales_receipt_print_html(content: &str) -> String {
+    let meta = format!(
+        "<meta http-equiv=\"Content-Security-Policy\" content=\"{SALES_RECEIPT_PRINT_CSP}\">"
+    );
+    let lowered = content.to_ascii_lowercase();
+    for tag in ["<head", "<html"] {
+        let mut from = 0;
+        while let Some(found) = lowered[from..].find(tag) {
+            let start = from + found;
+            let after = start + tag.len();
+            let boundary = lowered.as_bytes().get(after);
+            if !matches!(boundary, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+                from = after;
+                continue;
+            }
+            match content[start..].find('>') {
+                Some(end) => {
+                    let at = start + end + 1;
+                    return format!("{}{meta}{}", &content[..at], &content[at..]);
+                }
+                None => break,
+            }
+        }
+    }
+    format!("{meta}{content}")
+}
+
+pub fn sales_receipt_print_script(export: &SalesReceiptExportData) -> Option<String> {
+    let text = serde_json::to_string(&sales_receipt_print_html(&export.content)).ok()?;
+    Some(format!(
+        "await new Promise((resolve) => {{ const frame = document.createElement(\"iframe\"); frame.setAttribute(\"sandbox\", \"allow-same-origin allow-modals\"); frame.srcdoc = {text}; frame.setAttribute(\"aria-hidden\", \"true\"); frame.style.cssText = \"position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none\"; let done = false; let win = null; let safety = null; const onAfterPrint = () => finish(true); const finish = (ok) => {{ if (done) return; done = true; if (safety !== null) clearTimeout(safety); try {{ win?.removeEventListener(\"afterprint\", onAfterPrint); }} catch {{}} window.removeEventListener(\"afterprint\", onAfterPrint); frame.remove(); resolve(ok); }}; frame.addEventListener(\"error\", () => finish(false), {{ once: true }}); frame.addEventListener(\"load\", () => {{ try {{ win = frame.contentWindow; if (!win || typeof win.print !== \"function\" || win.document == null) throw new Error(\"unavailable\"); win.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); }} catch {{ finish(false); return; }} window.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); safety = setTimeout(() => finish(false), 120000); try {{ win.print(); }} catch {{ finish(false); }} }}, {{ once: true }}); try {{ document.body.appendChild(frame); }} catch {{ finish(false); }} }});"
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_sales_receipt_download(export: &SalesReceiptExportData) -> bool {
+    let Some(script) = sales_receipt_download_script(export) else {
+        return false;
+    };
+    document::eval(&script);
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn save_sales_receipt_download(_export: &SalesReceiptExportData) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn print_sales_receipt(export: &SalesReceiptExportData) -> bool {
+    let Some(script) = sales_receipt_print_script(export) else {
+        return false;
+    };
+    matches!(document::eval(&script).join::<bool>().await, Ok(true))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn print_sales_receipt(_export: &SalesReceiptExportData) -> bool {
+    false
+}
+
 #[allow(non_snake_case)]
 pub fn SalesReceiptRecord(
     port: Arc<dyn FinancePort>,
@@ -76926,6 +77133,8 @@ fn SalesReceiptRecordBody(
         }
     });
     let mut want_export = use_signal(|| false);
+    let mut export_action_error = use_signal(|| None::<String>);
+    let mut export_action_note = use_signal(|| None::<String>);
     let export_sig = want_export;
     let second = port.clone();
     let export_id = id.clone();
@@ -76948,6 +77157,8 @@ fn SalesReceiptRecordBody(
         if sales_receipt_export_blocked(*want_export.read(), &export_res.read().clone()) {
             return;
         }
+        export_action_error.set(None);
+        export_action_note.set(None);
         want_export.set(true);
         let mut r = export_res;
         r.restart();
@@ -76962,19 +77173,54 @@ fn SalesReceiptRecordBody(
                     View::Fail(err) => (None, Some(err.clone())),
                     View::Wait => (None, None),
                 };
-                let export_lines = export_data
+                let validated_export = export_data
                     .as_ref()
-                    .map(|export| {
-                        export
-                            .content
-                            .lines()
-                            .take(5)
-                            .collect::<Vec<_>>()
-                            .join("\n")
-                    })
-                    .unwrap_or_default();
+                    .filter(|export| sales_receipt_export_matches(&detail, export))
+                    .cloned();
+                let export_mismatch = export_data.is_some() && validated_export.is_none();
+                let export_missing = *want_export.read()
+                    && export_error.is_none()
+                    && matches!((*export_got).as_ref(), Some(Ok(None)));
                 let export_blocked =
                     sales_receipt_export_blocked(*want_export.read(), &(*export_got).clone());
+                let download_export = validated_export.clone();
+                let download = Callback::new(move |_: ()| {
+                    let Some(export) = download_export.clone() else {
+                        return;
+                    };
+                    export_action_error.set(None);
+                    export_action_note.set(None);
+                    if save_sales_receipt_download(&export) {
+                        export_action_note.set(Some("Retained HTML downloaded.".to_owned()));
+                    } else {
+                        export_action_error
+                            .set(Some(SALES_RECEIPT_EXPORT_UNAVAILABLE.to_owned()));
+                    }
+                });
+                let print_export = validated_export.clone();
+                let print = Callback::new(move |_: ()| {
+                    let Some(export) = print_export.clone() else {
+                        return;
+                    };
+                    export_action_error.set(None);
+                    export_action_note
+                        .set(Some("Opening the print dialog…".to_owned()));
+                    spawn(async move {
+                        if print_sales_receipt(&export).await {
+                            export_action_note
+                                .set(Some("Retained copy sent to print.".to_owned()));
+                        } else {
+                            export_action_note.set(None);
+                            export_action_error
+                                .set(Some(SALES_RECEIPT_EXPORT_UNAVAILABLE.to_owned()));
+                        }
+                    });
+                });
+                let action_error_now = export_action_error.read().clone();
+                let action_note_now = export_action_note.read().clone();
+                let receipts_href = sales_receipts_href(&holding_slug);
+                let payment_href = sales_receipt_payment_href(&holding_slug, &detail.payment_id);
+                let journal_href = sales_receipt_journal_href(&holding_slug, &detail.journal_id);
                 rsx! {
                     div { class: "fin-root",
                         style { "{CSS}" }
@@ -76983,13 +77229,25 @@ fn SalesReceiptRecordBody(
                             if detail.status == "cancelled" {
                                 p { class: "fin-error", role: "alert", "Cancelled — the source customer payment was reversed. This original issued receipt is retained for the audit history." }
                             }
+                            if let Some(receipts_href) = &receipts_href {
+                                p { class: "fin-muted",
+                                    a { href: "{receipts_href}", "Back to receipts" }
+                                }
+                            }
                             h2 { class: "fin-h2", "{detail.company_name}" }
                             p { class: "fin-muted", "Received from {detail.customer_name} ({detail.customer_code})" }
                             h3 { class: "fin-h2", "Receipt {detail.document_number}" }
                             p { class: "fin-muted", "{detail.snapshot_date} · {detail.status}" }
                             h4 { class: "fin-h2", "Allocations" }
                             for allocation in detail.allocations.clone() {
-                                p { class: "fin-muted", key: "{allocation.invoice_id}", "{sales_receipt_allocation_line(&allocation, &detail.currency)}" }
+                                p { class: "fin-muted", key: "{allocation.invoice_id}",
+                                    if let Some(invoice_href) = sales_receipt_invoice_href(&holding_slug, &allocation.invoice_id) {
+                                        a { href: "{invoice_href}", "{sales_receipt_allocation_line(&allocation, &detail.currency)}" }
+                                    }
+                                    if sales_receipt_invoice_href(&holding_slug, &allocation.invoice_id).is_none() {
+                                        "{sales_receipt_allocation_line(&allocation, &detail.currency)}"
+                                    }
+                                }
                             }
                             if let Some(line) = sales_receipt_unapplied_line(&detail) {
                                 p { class: "fin-muted", "{line}" }
@@ -76999,19 +77257,50 @@ fn SalesReceiptRecordBody(
                             p { class: "fin-muted", "VAT documents are issued separately from this receipt." }
                             details {
                                 summary { class: "fin-muted", "Accounting & audit details" }
-                                p { class: "fin-muted", "Source payment {detail.payment_id} · Posted journal {detail.journal_id}" }
+                                p { class: "fin-muted",
+                                    "Source payment "
+                                    if let Some(payment_href) = &payment_href {
+                                        a { href: "{payment_href}", "{detail.payment_id}" }
+                                    }
+                                    if payment_href.is_none() {
+                                        "{detail.payment_id}"
+                                    }
+                                    " · Posted journal "
+                                    if let Some(journal_href) = &journal_href {
+                                        a { href: "{journal_href}", "{detail.journal_id}" }
+                                    }
+                                    if journal_href.is_none() {
+                                        "{detail.journal_id}"
+                                    }
+                                }
                                 p { class: "fin-muted", "Issued payment version {detail.payment_version} · Export SHA256 {detail.sha256}" }
                                 p { class: "fin-muted", "Issued by {detail.issued_by} · Receipt date {detail.receipt_date}" }
                             }
-                            div { class: "fin-void-actions",
-                                button { class: "fin-btn fin-btn-ghost", disabled: export_blocked, onclick: move |_| load_export.call(()), "Open retained issued copy" }
+                            if let Some(export) = &validated_export {
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn", onclick: move |_| download.call(()), "Download retained HTML" }
+                                    button { class: "fin-btn fin-btn-ghost", onclick: move |_| print.call(()), "Print retained copy" }
+                                }
+                                p { class: "fin-muted", "{export.document_number} · SHA256 {export.sha256} · {export.content.len()} bytes" }
+                            } else {
+                                div { class: "fin-void-actions",
+                                    button { class: "fin-btn fin-btn-ghost", disabled: export_blocked, onclick: move |_| load_export.call(()), "Open retained issued copy" }
+                                }
+                            }
+                            if let Some(message) = &action_error_now {
+                                p { class: "fin-error", role: "alert", "{message}" }
+                            }
+                            if let Some(message) = &action_note_now {
+                                p { class: "fin-balance-ok", role: "status", "{message}" }
                             }
                             if let Some(error) = &export_error {
                                 p { class: "fin-error", role: "alert", "{error_line(error)}" }
                             }
-                            if let Some(export) = &export_data {
-                                p { class: "fin-muted", "{export.document_number} · SHA256 {export.sha256}" }
-                                p { class: "fin-muted", "{export_lines}" }
+                            if export_mismatch {
+                                p { class: "fin-error", role: "alert", "The retained copy does not match this receipt. Refresh the receipt, then open the retained copy again." }
+                            }
+                            if export_missing {
+                                p { class: "fin-error", role: "alert", "No retained issued copy is available for this receipt." }
                             }
                         }
                     }
@@ -77078,6 +77367,207 @@ mod sales_billing_tests {
     }
 
     #[test]
+    fn sales_receipt_href_and_plain_activation() {
+        use dioxus::html::input_data::MouseButton;
+        assert_eq!(
+            sales_receipt_href("acme", "receipt-1").as_deref(),
+            Some("/holdings/acme/finance/documents/sales/receipts/receipt-1")
+        );
+        assert_eq!(
+            sales_receipt_href("acme", "a:b_c.d-1").as_deref(),
+            Some("/holdings/acme/finance/documents/sales/receipts/a:b_c.d-1")
+        );
+        for bad in ["", "a/b", "a b", ".", "..", "a%2fb", "a+b", " receipt-1", "receipt-1 "] {
+            assert!(sales_receipt_href("acme", bad).is_none(), "{bad}");
+        }
+        assert!(sales_receipt_href("acme", &"a".repeat(129)).is_none());
+        assert!(sales_receipt_href("acme", &"a".repeat(128)).is_some());
+        let empty = dioxus::html::Modifiers::empty();
+        assert!(plain_activation(empty, None));
+        assert!(plain_activation(empty, Some(MouseButton::Primary)));
+        assert!(!plain_activation(empty, Some(MouseButton::Secondary)));
+        assert!(!plain_activation(
+            dioxus::html::Modifiers::SHIFT,
+            Some(MouseButton::Primary)
+        ));
+    }
+
+    #[test]
+    fn sales_receipt_record_links_use_verified_holdings_routes() {
+        assert_eq!(
+            sales_receipts_href("acme").as_deref(),
+            Some("/holdings/acme/finance/documents/sales/receipts")
+        );
+        assert_eq!(
+            sales_receipt_invoice_href("acme", "inv-1").as_deref(),
+            Some("/holdings/acme/finance/documents/invoices/inv-1")
+        );
+        assert_eq!(
+            sales_receipt_payment_href("acme", "pay-1").as_deref(),
+            Some("/holdings/acme/finance/cash/payments/pay-1")
+        );
+        assert_eq!(
+            sales_receipt_journal_href("acme", "journal-1").as_deref(),
+            Some("/holdings/acme/finance/accounting/journals/journal-1")
+        );
+        for bad_slug in ["", "a/b", "a b", ".", "..", " acme", "acme "] {
+            assert!(sales_receipts_href(bad_slug).is_none(), "{bad_slug}");
+            assert!(sales_receipt_invoice_href(bad_slug, "inv-1").is_none(), "{bad_slug}");
+            assert!(sales_receipt_payment_href(bad_slug, "pay-1").is_none(), "{bad_slug}");
+            assert!(sales_receipt_journal_href(bad_slug, "journal-1").is_none(), "{bad_slug}");
+        }
+        assert!(sales_receipts_href(&"a".repeat(129)).is_none());
+        assert!(sales_receipts_href(&"a".repeat(128)).is_some());
+        for bad_id in ["", "a/b", "a b", ".", "..", " inv-1", "inv-1 "] {
+            assert!(sales_receipt_invoice_href("acme", bad_id).is_none(), "{bad_id}");
+            assert!(sales_receipt_payment_href("acme", bad_id).is_none(), "{bad_id}");
+            assert!(sales_receipt_journal_href("acme", bad_id).is_none(), "{bad_id}");
+        }
+        let source = include_str!("screens.rs");
+        let start = source.find("fn SalesReceiptRecordBody(").expect("receipt record body");
+        let body = &source[start..];
+        let body = &body[..body.find("#[cfg(test)]").expect("sales billing tests")];
+        assert!(body.contains("\"Back to receipts\""));
+        assert!(body.contains("sales_receipts_href(&holding_slug)"));
+        assert!(body.contains("sales_receipt_invoice_href(&holding_slug, &allocation.invoice_id)"));
+        assert!(body.contains("sales_receipt_payment_href(&holding_slug, &detail.payment_id)"));
+        assert!(body.contains("sales_receipt_journal_href(&holding_slug, &detail.journal_id)"));
+    }
+
+    #[test]
+    fn sales_receipt_export_matches_detail_hash_and_safe_scripts() {
+        assert!(!erpx_client::visit_download::verified(
+            b"",
+            0,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        ));
+        assert!(erpx_client::visit_download::verified(
+            b"abc",
+            3,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ));
+        assert!(!erpx_client::visit_download::verified(
+            b"abc",
+            2,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        ));
+        let content = "<!doctype html><html><head><title>Receipt RCP-1</title></head><body>Received 107.01</body></html>".to_owned();
+        let sha256 = "d549e8acdb9cd8a00a2b64517d4dada472b29689eb04761601ae10fc65afd9ee".to_owned();
+        let detail = SalesReceiptDetail {
+            id: "receipt-1".to_owned(),
+            payment_id: "pay-1".to_owned(),
+            document_number: "RCP-1".to_owned(),
+            receipt_date: "2026-09-20".to_owned(),
+            currency: "THB".to_owned(),
+            amount_minor: 10701,
+            issued_by: "user-1".to_owned(),
+            payment_version: 3,
+            sha256: sha256.clone(),
+            status: "issued".to_owned(),
+            company_name: "Acme Co".to_owned(),
+            customer_name: "Customer".to_owned(),
+            customer_code: "C-1".to_owned(),
+            snapshot_date: "2026-09-20".to_owned(),
+            bank_reference: "PAY-1".to_owned(),
+            journal_id: "journal-1".to_owned(),
+            allocations: Vec::new(),
+        };
+        let export = SalesReceiptExportData {
+            content: content.clone(),
+            sha256: sha256.clone(),
+            document_number: "RCP-1".to_owned(),
+        };
+        assert!(sales_receipt_export_matches(&detail, &export));
+        assert!(!sales_receipt_export_matches(
+            &detail,
+            &SalesReceiptExportData {
+                document_number: "RCP-2".to_owned(),
+                ..export.clone()
+            }
+        ));
+        assert!(!sales_receipt_export_matches(
+            &detail,
+            &SalesReceiptExportData {
+                document_number: " RCP-1 ".to_owned(),
+                ..export.clone()
+            }
+        ));
+        assert!(!sales_receipt_export_matches(
+            &detail,
+            &SalesReceiptExportData {
+                sha256: "0".repeat(64),
+                ..export.clone()
+            }
+        ));
+        assert!(!sales_receipt_export_matches(
+            &detail,
+            &SalesReceiptExportData {
+                content: format!("{content} "),
+                ..export.clone()
+            }
+        ));
+        assert!(!sales_receipt_export_matches(
+            &SalesReceiptDetail {
+                sha256: "0".repeat(64),
+                ..detail.clone()
+            },
+            &export
+        ));
+        let script = sales_receipt_download_script(&export).expect("download script");
+        assert!(script.contains("new Blob([\"<!doctype html>"));
+        assert!(script.contains("URL.createObjectURL(blob)"));
+        assert!(script.contains("URL.revokeObjectURL(url)"));
+        assert!(script.contains("anchor.download = \"RCP-1.html\""));
+        assert!(!script.contains("innerHTML"));
+        assert!(!script.contains("data:"));
+        let print_script = sales_receipt_print_script(&export).expect("print script");
+        assert!(print_script.contains(
+            "frame.setAttribute(\"sandbox\", \"allow-same-origin allow-modals\")"
+        ));
+        assert!(print_script.contains(
+            "frame.srcdoc = \"<!doctype html><html><head><meta http-equiv=\\\"Content-Security-Policy\\\""
+        ));
+        assert!(print_script.contains("default-src 'none'"));
+        assert!(print_script.contains("script-src 'none'"));
+        assert!(print_script.contains("connect-src 'none'"));
+        assert!(print_script.contains("win.print()"));
+        assert!(print_script.contains("\"afterprint\""));
+        assert!(print_script.contains("finish(false)"));
+        assert!(!print_script.contains("width:0;height:0"));
+        assert!(!print_script.contains("visibility:hidden"));
+        assert!(!print_script.contains("frame.remove(), 1000"));
+        assert!(!print_script.contains("innerHTML"));
+        assert!(!print_script.contains("allow-scripts"));
+        let headed = sales_receipt_print_html("<html lang=\"en\"><head><title>x</title>");
+        assert!(headed.starts_with("<html lang=\"en\"><head><meta http-equiv=\"Content-Security-Policy\""));
+        assert!(headed.ends_with("<title>x</title>"));
+        let headed_attr = sales_receipt_print_html("<html><head data-x=\"1\">y");
+        assert!(headed_attr.contains("<head data-x=\"1\"><meta http-equiv="));
+        let unheaded = sales_receipt_print_html("<html>y");
+        assert!(unheaded.starts_with("<html><meta http-equiv="));
+        let header_only = sales_receipt_print_html("<header>y</header>");
+        assert!(header_only.starts_with("<meta http-equiv="));
+        let truncated = sales_receipt_print_html("<head");
+        assert!(truncated.starts_with("<meta http-equiv="));
+        let plain = sales_receipt_print_html("y");
+        assert!(plain.starts_with("<meta http-equiv="));
+        assert_eq!(
+            sales_receipt_export_filename("RCP-1").as_deref(),
+            Some("RCP-1.html")
+        );
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\nb"] {
+            assert!(sales_receipt_export_filename(bad).is_none(), "{bad}");
+        }
+        assert!(sales_receipt_export_filename(&"a".repeat(251)).is_none());
+        assert!(sales_receipt_export_filename(&"a".repeat(250)).is_some());
+        let evil = SalesReceiptExportData {
+            document_number: "../evil".to_owned(),
+            ..export
+        };
+        assert!(sales_receipt_download_script(&evil).is_none());
+    }
+
+    #[test]
     fn sales_tab_click_reports_to_launcher_and_restarts_workspace() {
         let source = include_str!("screens.rs");
         let start = source.find("fn SalesBody(").expect("sales body");
@@ -77088,7 +77578,13 @@ mod sales_billing_tests {
         assert!(body.contains("let mut w = ws_res;"));
         assert!(body.contains("w.restart();"));
         assert!(source.contains("initial_tab: initial_tab, on_tab: on_tab"));
-        assert!(source.contains("SalesBody(port.0, holding_slug, initial_tab, on_tab)"));
+        assert!(source.contains("SalesBody(port.0, holding_slug, initial_tab, on_tab, on_receipt)"));
+        assert!(source.contains("on_receipt: Option<Callback<String>>"));
+        assert!(source.contains("/holdings/{holding_slug}/finance/documents/sales/receipts/{id}"));
+        assert!(source.contains("sales_receipt_href(&holding_slug, &current_receipt.issued.id)"));
+        assert!(source.contains("sales_receipt_href(&holding_slug, receipt_id)"));
+        assert!(body.contains("event.prevent_default()"));
+        assert!(body.contains("plain_activation(event.modifiers(), event.trigger_button())"));
         let with_tab_at = source.find("pub fn SalesWithTab(").expect("sales with tab");
         let with_tab = &source[with_tab_at..];
         let with_tab = &with_tab[..with_tab.find("fn SalesBodyView").expect("sales body view")];
@@ -83592,7 +84088,7 @@ mod sales_tab_click_tests {
         });
         rsx! {
             p { "parent-tab:{current}" }
-            { SalesWithTab(props.port.0.clone(), "acme".to_owned(), current, cb) }
+            { SalesWithTab(props.port.0.clone(), "acme".to_owned(), current, cb, None) }
         }
     }
 

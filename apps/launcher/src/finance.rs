@@ -1951,7 +1951,42 @@ fn sales_tab_route(current: &str, slug: &str, tab: &str) -> Option<String> {
         other => other,
     };
     let path = current.split(['?', '#']).next().unwrap_or_default();
-    let parts: Vec<&str> = path.split('/').collect();
+    let raw: Vec<&str> = path.split('/').collect();
+    let (base, parts): (&str, Vec<&str>) = match raw.get(1).copied() {
+        Some("dom") | Some("blitz") => {
+            if matches!(raw.get(2).copied(), Some("dom") | Some("blitz")) {
+                return None;
+            }
+            (
+                if raw[1] == "dom" { "/dom" } else { "/blitz" },
+                path[1 + raw[1].len()..].split('/').collect(),
+            )
+        }
+        _ => ("", raw),
+    };
+    let query = current
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split_once('?')
+        .map(|(_, rest)| rest)
+        .unwrap_or_default();
+    let mut product_count = 0;
+    let mut product_finance = false;
+    for pair in query.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (key, value) = match pair.split_once('=') {
+            Some((key, value)) => (key, Some(value)),
+            None => (pair, None),
+        };
+        if pct_decode(key).as_deref() == Some("product") {
+            product_count += 1;
+            product_finance = value.is_some_and(|value| pct_decode(value).as_deref() == Some("finance"));
+        }
+    }
+    let product = (product_count == 1 && product_finance).then_some("&product=finance").unwrap_or_default();
     if parts.first() == Some(&"") && parts.get(1) == Some(&"holdings") {
         let finance_at = holdings_finance_at(&parts, false)?;
         if parts.get(2) != Some(&slug) || !seg_ok(slug) {
@@ -1967,7 +2002,7 @@ fn sales_tab_route(current: &str, slug: &str, tab: &str) -> Option<String> {
         if !on_sales {
             return None;
         }
-        return Some(format!("{}/sales/{tail}", parts[..=finance_at].join("/")));
+        return Some(format!("{base}{}/sales/{tail}", parts[..=finance_at].join("/")));
     }
     if parts.first() == Some(&"")
         && parts.get(1) == Some(&"finance")
@@ -1975,16 +2010,59 @@ fn sales_tab_route(current: &str, slug: &str, tab: &str) -> Option<String> {
         && seg_ok(slug)
     {
         if parts.len() == 4 && parts[3] == "sales" {
-            return Some(format!("/finance/{slug}/sales?tab={tab}"));
+            return Some(format!("{base}/finance/{slug}/sales?tab={tab}{product}"));
         }
         if parts.len() == 6 && parts[3] == "documents" && parts[4] == "sales" {
             if tab == "orders" {
-                return Some(format!("/finance/{slug}/documents/sales/sales?tab={tab}"));
+                return Some(format!("{base}/finance/{slug}/documents/sales/sales?tab={tab}{product}"));
             }
-            return Some(format!("/finance/{slug}/documents/sales/{tail}"));
+            let tail_product = if product.is_empty() { "" } else { "?product=finance" };
+            return Some(format!("{base}/finance/{slug}/documents/sales/{tail}{tail_product}"));
         }
     }
     None
+}
+
+pub(crate) fn is_sales_receipt_entry(path: &str, holding: &str) -> bool {
+    if !seg_ok(holding) {
+        return false;
+    }
+    match entry_for(holding, Some(path.to_owned())) {
+        Entry::Link(Link::SalesReceipt(_)) => true,
+        Entry::Link(Link::SalesTab(tab)) => tab == "receipts",
+        _ => false,
+    }
+}
+
+fn sales_receipt_route(current: &str, slug: &str, id: &str) -> Option<String> {
+    if !seg_ok(slug) {
+        return None;
+    }
+    let id = clean_id(id)?;
+    let path = current.split(['?', '#']).next().unwrap_or_default();
+    let raw: Vec<&str> = path.split('/').collect();
+    let base = match raw.get(1).copied() {
+        Some("dom") | Some("blitz") => {
+            if matches!(raw.get(2).copied(), Some("dom") | Some("blitz")) {
+                return None;
+            }
+            if raw[1] == "dom" { "/dom" } else { "/blitz" }
+        }
+        _ => "",
+    };
+    if !current.is_empty()
+        && !matches!(
+            entry_for(slug, Some(current.to_owned())),
+            Entry::Section(Screen::Sales)
+                | Entry::Link(Link::SalesTab(_))
+                | Entry::Link(Link::SalesReceipt(_))
+        )
+    {
+        return None;
+    }
+    Some(format!(
+        "{base}/holdings/{slug}/finance/documents/sales/receipts/{id}"
+    ))
 }
 
 fn sync_sales_tab_route(current: &str, slug: &str, tab: &str) {
@@ -4274,8 +4352,14 @@ fn ReportsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn SalesView(port: Port, slug: String, tab: String, on_tab: Callback<String>) -> Element {
-    SalesWithTab(port.0, slug, tab, on_tab)
+fn SalesView(
+    port: Port,
+    slug: String,
+    tab: String,
+    on_tab: Callback<String>,
+    on_receipt: Option<Callback<String>>,
+) -> Element {
+    SalesWithTab(port.0, slug, tab, on_tab, on_receipt)
 }
 
 #[component]
@@ -5567,6 +5651,20 @@ pub fn FinanceStandalone() -> Element {
             sync_sales_tab_route(&current, &sales_slug, &tab);
         }
     });
+    let sales_receipt_slug = slug.clone();
+    let sales_receipt_cb = Callback::new(move |id: String| {
+        let Some(id) = clean_id(&id) else {
+            return;
+        };
+        let current = raw_route(&sales_receipt_slug).unwrap_or_default();
+        let Some(route) = sales_receipt_route(&current, &sales_receipt_slug, &id) else {
+            return;
+        };
+        sales_receipt_text.set(id.clone());
+        sales_receipt_id.set(Some(id));
+        screen.set(Screen::SalesReceipt);
+        push_route(&route);
+    });
     let open_cash_forecast = cash_forecast_id.read().clone();
     let open_cash_forecast_chart = cash_forecast_chart.read().clone();
     let open_cash_forecast_as_of = cash_forecast_as_of.read().clone();
@@ -6211,7 +6309,7 @@ pub fn FinanceStandalone() -> Element {
         },
         Screen::Sales => rsx! {
             div { key: "{Screen::Sales.key()}-{stamp}",
-                SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone(), on_tab: sales_tab_cb }
+                SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone(), on_tab: sales_tab_cb, on_receipt: Some(sales_receipt_cb) }
             }
         },
         Screen::SalesSettings => rsx! {
@@ -9331,7 +9429,7 @@ mod screen_tests {
         let sales_at = source.find("fn SalesView").expect("sales view");
         let sales_view = &source[sales_at..];
         let sales_end = sales_view.find("fn SalesSettingsView").expect("sales settings view");
-        assert!(sales_view[..sales_end].contains("SalesWithTab(port.0, slug, tab, on_tab)"));
+        assert!(sales_view[..sales_end].contains("SalesWithTab(port.0, slug, tab, on_tab, on_receipt)"));
         let settings_at = source.find("fn SalesSettingsView").expect("sales settings view");
         let settings_view = &source[settings_at..];
         let settings_end = settings_view.find("#[cfg(test)]").expect("tests");
@@ -9344,7 +9442,7 @@ mod screen_tests {
         let mount = &mount[..mount_end];
         assert!(mount.contains("Screen::Sales =>"));
         assert!(mount.contains("Screen::SalesSettings =>"));
-        assert!(mount.contains("SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone(), on_tab: sales_tab_cb }"));
+        assert!(mount.contains("SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone(), on_tab: sales_tab_cb, on_receipt: Some(sales_receipt_cb) }"));
         assert!(mount.contains("{Screen::Sales.key()}-{stamp}"));
         assert!(!mount.contains("{Screen::Sales.key()}-{stamp}-{open_sales_tab}"));
         assert!(mount.contains("SalesSettingsView { port: view.clone(), slug: slug.clone() }"));
@@ -9447,6 +9545,90 @@ mod screen_tests {
         assert_eq!(
             super::entry_for("acme", super::sales_tab_route("/holdings/acme/finance/sales/receipts", "acme", "invoices")),
             Entry::Section(Screen::Sales)
+        );
+        assert_eq!(
+            super::sales_tab_route("/dom/holdings/acme/finance/sales", "acme", "receipts"),
+            Some("/dom/holdings/acme/finance/sales/receipts".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/blitz/holdings/acme/finance/sales/receipts", "acme", "invoices"),
+            Some("/blitz/holdings/acme/finance/sales/invoices".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/dom/finance/acme/sales?tab=receipts", "acme", "orders"),
+            Some("/dom/finance/acme/sales?tab=orders".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/blitz/finance/acme/documents/sales/receipts", "acme", "quotations"),
+            Some("/blitz/finance/acme/documents/sales/quote".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/dom/finance/acme/sales?product=finance", "acme", "orders"),
+            Some("/dom/finance/acme/sales?tab=orders&product=finance".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales?tab=receipts&product=finance", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders&product=finance".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/documents/sales/sales?product=finance", "acme", "orders"),
+            Some("/finance/acme/documents/sales/sales?tab=orders&product=finance".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/blitz/finance/acme/documents/sales/receipts?product=finance", "acme", "quotations"),
+            Some("/blitz/finance/acme/documents/sales/quote?product=finance".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/holdings/acme/finance/sales?product=finance", "acme", "receipts"),
+            Some("/holdings/acme/finance/sales/receipts".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales?product=bogus", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales?product=finance&product=sales", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales?product&product=finance", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales?prod%75ct=finance", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders&product=finance".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales?product=%66inance", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders&product=finance".to_owned())
+        );
+        assert_eq!(
+            super::sales_tab_route("/finance/acme/sales#product=finance", "acme", "orders"),
+            Some("/finance/acme/sales?tab=orders".to_owned())
+        );
+        for raw in [
+            "/dom/dom/holdings/acme/finance/sales",
+            "/dom/blitz/holdings/acme/finance/sales",
+            "/blitz/dom/finance/acme/sales",
+            "/blitz/blitz/finance/acme/sales",
+            "/dombook/holdings/acme/finance/sales",
+            "/dom/holdings/other/finance/sales",
+            "/dom/holdings/acme/finance/sales/settings",
+            "/dom/finance/acme/documents/sales/receipts/rcpt-1",
+        ] {
+            assert_eq!(super::sales_tab_route(raw, "acme", "orders"), None, "{raw}");
+        }
+        assert_eq!(
+            super::sales_tab_route("/dom/holdings/acme/finance/sales", "acme", "bogus"),
+            None
+        );
+        assert_eq!(
+            super::entry_for("acme", super::sales_tab_route("/dom/holdings/acme/finance/sales", "acme", "orders")),
+            Entry::Link(Link::SalesTab("orders".to_owned()))
+        );
+        assert_eq!(
+            super::entry_for("acme", super::sales_tab_route("/blitz/finance/acme/sales?product=finance", "acme", "receipts")),
+            Entry::Link(Link::SalesTab("receipts".to_owned()))
         );
     }
 
@@ -10029,10 +10211,165 @@ mod screen_tests {
             follow(&Entry::Nav, &link),
             Some((Screen::SalesReceipt, Some(Link::SalesReceipt("rcpt-1".to_owned()))))
         );
+        assert_eq!(
+            super::sales_receipt_route("", "acme", "rcpt-1"),
+            Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+        );
+        assert_eq!(super::sales_receipt_route("", "acme", "has space"), None);
+        assert_eq!(super::sales_receipt_route("", "acme", ""), None);
+        assert_eq!(super::sales_receipt_route("", "has space", "rcpt-1"), None);
+        assert_eq!(super::sales_receipt_route("", "", "rcpt-1"), None);
+        for (current, expected) in [
+            (
+                "/dom/finance/acme/documents/sales/receipts?tab=receipts&access_token=synthetic#detail",
+                "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            ),
+            (
+                "/blitz/holdings/acme/branches/bangkok/finance/documents/sales/receipts?access_token=synthetic",
+                "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            ),
+            (
+                "/dom/holdings/acme/finance/sales/receipts",
+                "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            ),
+            (
+                "/finance/acme/documents/sales/receipts?tab=receipts&access_token=synthetic",
+                "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            ),
+            (
+                "/holdings/acme/finance/documents/sales/receipts?access_token=synthetic",
+                "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            ),
+        ] {
+            let route = super::sales_receipt_route(current, "acme", "rcpt-1");
+            assert_eq!(route.as_deref(), Some(expected), "{current}");
+            assert!(!route.as_deref().unwrap_or_default().contains("synthetic"), "{current}");
+            assert_eq!(
+                super::entry_for("acme", route.clone()),
+                Entry::Link(Link::SalesReceipt("rcpt-1".to_owned())),
+                "{current}"
+            );
+            assert!(super::is_sales_receipt_entry(expected, "acme"), "{current}");
+        }
+        for current in [
+            "/dom/dom/finance/acme/documents/sales/receipts",
+            "/dom/blitz/holdings/acme/finance/sales/receipts",
+            "/blitz/blitz/finance/acme/documents/sales/receipts",
+            "/dombook/holdings/acme/finance/sales/receipts",
+            "/dom",
+            "/dom/holdings/other/finance/sales/receipts",
+            "/dom/holdings/acme/finance/sales/settings",
+            "/dom/holdings/acme/finance",
+            "/holdings/acme/finance/documents/sales/receipts/rcpt-1/extra",
+        ] {
+            assert_eq!(super::sales_receipt_route(current, "acme", "rcpt-1"), None, "{current}");
+        }
         let source = include_str!("finance.rs");
         assert!(source.contains("fn SalesReceiptView"));
         assert!(source.contains("SalesReceiptRecord(port.0, slug, id)"));
         assert!(source.contains("Screen::SalesReceipt =>"));
+        assert!(source.contains("sales_receipt_cb = Callback::new(move |id: String|"));
+        assert!(source.contains("let Some(id) = clean_id(&id)"));
+        assert!(source.contains("let current = raw_route(&sales_receipt_slug).unwrap_or_default();"));
+        assert!(source.contains("sales_receipt_route(&current, &sales_receipt_slug, &id)"));
+        assert!(source.contains("sales_receipt_id.set(Some(id))"));
+        assert!(source.contains("screen.set(Screen::SalesReceipt)"));
+        assert!(source.contains("push_route(&route)"));
+        assert!(source.contains("on_receipt: Some(sales_receipt_cb)"));
+    }
+
+    #[test]
+    fn sales_receipt_entry_accepts_only_receipts_list_and_detail_for_exact_holding() {
+        for path in [
+            "/holdings/acme/finance/documents/sales/receipts",
+            "/holdings/acme/branches/bangkok/finance/documents/sales/receipts",
+            "/holdings/acme/departments/sales/finance/documents/sales/receipts",
+            "/holdings/acme/branches/bangkok/departments/sales/finance/documents/sales/receipts",
+            "/holdings/acme/finance/sales/receipts",
+            "/finance/acme/documents/sales/receipts",
+            "/finance/acme/documents/sales/receipts?tab=receipts",
+            "/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/branches/bangkok/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/departments/sales/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/branches/bangkok/departments/sales/finance/documents/sales/receipts/rcpt-1",
+            "/finance/acme/documents/sales/receipts/rcpt-1",
+            "/finance/acme/documents/sales/receipts/rcpt-1?tab=receipts#detail",
+            "/dom/holdings/acme/finance/documents/sales/receipts",
+            "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "/dom/finance/acme/documents/sales/receipts/rcpt-1",
+            "/blitz/holdings/acme/finance/documents/sales/receipts",
+            "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "/blitz/finance/acme/documents/sales/receipts",
+        ] {
+            assert!(super::is_sales_receipt_entry(path, "acme"), "{path}");
+        }
+        for holding in ["", "has space", " acme", "acme ", ".", "..", "ac/me"] {
+            assert!(
+                !super::is_sales_receipt_entry(
+                    "/finance/acme/documents/sales/receipts/rcpt-1",
+                    holding
+                ),
+                "{holding:?}"
+            );
+        }
+        for path in [
+            "",
+            "/holdings/other/finance/documents/sales/receipts/rcpt-1",
+            "/finance/other/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/finance/documents/sales/receipts/",
+            "/holdings/acme/finance/documents/sales/receipts/has space",
+            "/holdings/acme/finance/documents/sales/receipts/rcpt-1/extra",
+            "/finance/acme/documents/sales/receipts/",
+            "/finance/acme/documents/sales/receipts/rcpt-1/extra",
+            "/holdings/acme/finance/documents/sales/invoices",
+            "/holdings/acme/finance/documents/sales/quote",
+            "/holdings/acme/finance/documents/sales/settings",
+            "/holdings/acme/finance/documents/sales/new",
+            "/holdings/acme/finance/sales",
+            "/holdings/acme/finance/sales/settings",
+            "/finance/acme/documents/sales/invoices",
+            "/finance/acme/documents/sales/settings",
+            "/finance/acme/sales",
+            "/holdings/acme/branches/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/unknown/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/branches/bangkok/extra/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/@record/finance/documents/sales/receipts/rcpt-1",
+            "/holdings/acme/branches/bangkok/@record/finance/documents/sales/receipts",
+            "/dom/dom/finance/acme/documents/sales/receipts/rcpt-1",
+            "/blitz/blitz/finance/acme/documents/sales/receipts/rcpt-1",
+            "/domx/finance/acme/documents/sales/receipts/rcpt-1",
+            "finance/acme/documents/sales/receipts/rcpt-1",
+        ] {
+            assert!(!super::is_sales_receipt_entry(path, "acme"), "{path}");
+        }
+        assert_eq!(
+            super::sales_receipt_route("", "acme", "rcpt-1"),
+            Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+        );
+        assert_eq!(
+            super::sales_receipt_route(
+                "/dom/finance/acme/documents/sales/receipts?access_token=synthetic",
+                "acme",
+                "rcpt-1"
+            ),
+            Some("/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+        );
+        assert_eq!(
+            super::sales_receipt_route(
+                "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-9",
+                "acme",
+                "rcpt-1"
+            ),
+            Some("/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1".to_owned())
+        );
+        assert!(super::is_sales_receipt_entry(
+            "/dom/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "acme"
+        ));
+        assert!(super::is_sales_receipt_entry(
+            "/blitz/holdings/acme/finance/documents/sales/receipts/rcpt-1",
+            "acme"
+        ));
     }
 
     #[test]
