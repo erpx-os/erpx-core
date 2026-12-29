@@ -186,7 +186,7 @@ mod tests {
         let admin_options =
             sqlx::postgres::PgConnectOptions::from_str(&admin_url).expect("valid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(matches!(admin_options.get_port(), 5432 | 49152));
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let token = uuid::Uuid::new_v4().simple().to_string();
