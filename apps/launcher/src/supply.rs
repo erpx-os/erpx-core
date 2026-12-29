@@ -2251,6 +2251,9 @@ fn role_choice_key(port_key: &str, role: &RoleEntry) -> String {
 }
 
 fn launch_selection_valid(list: &crate::role_choice::RoleList, company: &str) -> bool {
+    if roles_revoked(list, company) {
+        return false;
+    }
     let Some(selected) = list.selected.as_deref() else {
         return false;
     };
@@ -6739,6 +6742,28 @@ mod screen_tests {
             .find("role.company == context.company()")
             .expect("role gate");
         assert!(gate_at < role_at);
+    }
+
+    #[test]
+    fn launch_selection_rejects_revoked_list_with_matching_option() {
+        let option = crate::role_choice::RoleOption {
+            id: "as-1".to_owned(),
+            version: 2,
+            label: "Owner".to_owned(),
+            href: "/holdings/acme/home".to_owned(),
+        };
+        let list = |valid: bool| crate::role_choice::RoleList {
+            options: vec![option.clone()],
+            revision: 1,
+            selected: Some("as-1".to_owned()),
+            selected_version: 2,
+            valid,
+            company: "co-acme".to_owned(),
+        };
+        assert!(super::launch_selection_valid(&list(true), "co-acme"));
+        let revoked = list(false);
+        assert!(crate::role_choice::roles_revoked(&revoked, "co-acme"));
+        assert!(!super::launch_selection_valid(&revoked, "co-acme"));
     }
 
     #[test]

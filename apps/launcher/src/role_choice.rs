@@ -895,12 +895,16 @@ pub fn roles_revoked(list: &RoleList, company: &str) -> bool {
         || list.company != company
 }
 
+fn company_scope_ok(list: &RoleList, company: &str) -> bool {
+    company_ok(&list.company) && company_ok(company) && list.company == company
+}
+
 fn scoped_options(
     list: &RoleList,
     company: &str,
     branch: Option<Option<&str>>,
 ) -> Vec<RoleOption> {
-    if roles_revoked(list, company) {
+    if !company_scope_ok(list, company) {
         return Vec::new();
     }
     stamp_options(list.options.clone())
@@ -952,6 +956,71 @@ pub fn pick_still_valid_in_scope(
     pick_in(&visible_options_in_scope(list, company, branch), pick)
 }
 
+pub fn select_validated(
+    port: &dyn RolePort,
+    company: &str,
+    pick: &RoleOption,
+) -> Result<Selected, RoleError> {
+    let fresh = port.list()?;
+    if !pick_still_valid(&fresh, company, Some(pick)) {
+        return Err(RoleError::Conflict(CHANGED.to_owned()));
+    }
+    let selected = port.select(&pick.id, pick.version, fresh.revision)?;
+    if selected.id != pick.id {
+        return Err(RoleError::Malformed(
+            "selected assignment mismatch".into(),
+        ));
+    }
+    if !erpx_ui::safe_nav_href(&selected.href) || param_denied(&selected.href) {
+        return Err(RoleError::Malformed("selected href is unsafe".into()));
+    }
+    Ok(selected)
+}
+
+fn selector_storage_ready() -> Result<(), RoleError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = web_sys::window()
+            .and_then(|window| window.session_storage().ok().flatten())
+            .ok_or_else(|| RoleError::Malformed("company storage is unavailable".into()))?;
+        storage
+            .get_item("erpx:standalone-company")
+            .map_err(|_| RoleError::Malformed("company storage is unavailable".into()))?;
+    }
+    Ok(())
+}
+
+fn store_selector(company: &str) -> Result<(), RoleError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let storage = web_sys::window()
+            .and_then(|window| window.session_storage().ok().flatten())
+            .ok_or_else(|| RoleError::Malformed("company storage is unavailable".into()))?;
+        storage
+            .set_item("erpx:standalone-company", company)
+            .map_err(|_| RoleError::Malformed("company storage failed".into()))?;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = company;
+    }
+    Ok(())
+}
+
+pub fn select_and_store_validated(
+    port: &dyn RolePort,
+    company: &str,
+    pick: &RoleOption,
+) -> Result<Selected, RoleError> {
+    if !crate::select::valid_company_selector(company) {
+        return Err(RoleError::Malformed("company selector is invalid".into()));
+    }
+    selector_storage_ready()?;
+    let selected = select_validated(port, company, pick)?;
+    store_selector(company)?;
+    Ok(selected)
+}
+
 fn current_in(options: Vec<RoleOption>, list: &RoleList) -> Option<RoleOption> {
     let selected = list.selected.as_deref()?;
     options
@@ -960,6 +1029,9 @@ fn current_in(options: Vec<RoleOption>, list: &RoleList) -> Option<RoleOption> {
 }
 
 pub fn current_option(list: &RoleList, company: &str) -> Option<RoleOption> {
+    if roles_revoked(list, company) {
+        return None;
+    }
     current_in(visible_options(list, company), list)
 }
 
@@ -968,6 +1040,9 @@ pub fn current_option_in_scope(
     company: &str,
     branch: Option<&str>,
 ) -> Option<RoleOption> {
+    if roles_revoked(list, company) {
+        return None;
+    }
     current_in(visible_options_in_scope(list, company, branch), list)
 }
 
@@ -1037,7 +1112,8 @@ mod tests {
         HttpRolePort, RoleError, RoleList, RoleOption, RolePort, Selected, current_option,
         current_option_in_scope, go_target_ok, is_current, landing_path, launch_path,
         pick_still_valid, pick_still_valid_in_scope, reentry_path, role_query, roles_revoked,
-        selected_still_valid, selected_still_valid_in_scope, visible_options,
+        select_and_store_validated, select_validated, selected_still_valid,
+        selected_still_valid_in_scope, visible_options,
         visible_options_in_scope,
     };
     use erpx_client::{Transport, TransportResponse};
@@ -1169,6 +1245,23 @@ mod tests {
         let list = port.list().expect("list");
         assert!(list.options.is_empty());
         assert_eq!(list.selected, None);
+    }
+
+    #[test]
+    fn fresh_holding_owner_without_selection_is_selectable_but_not_current() {
+        let (port, _) = port(Fake::reply(
+            200,
+            r#"{"data":{"valid":false,"revision":0,"assignmentId":null,"assignmentVersion":null,"companyId":"co-acme","userId":"u-1","options":[{"id":"as-owner","version":1,"role":"holding_owner","companyId":"co-acme","branchId":null,"modules":["customer_360.read"],"scopeKind":"holding","scopeNodeId":null,"label":"holding owner","validUntil":9999999999,"branchSlug":null,"departmentSlug":null,"href":"/holdings/acme/home"}]}}"#,
+        ));
+        let list = port.list().expect("list");
+        let shown = visible_options(&list, "co-acme");
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].id, "as-owner");
+        assert!(pick_still_valid(&list, "co-acme", Some(&shown[0])));
+        assert_eq!(current_option(&list, "co-acme"), None);
+        assert!(!selected_still_valid(&list, "co-acme"));
+        assert!(roles_revoked(&list, "co-acme"));
+        assert!(visible_options(&list, "co-other").is_empty());
     }
 
     #[test]
@@ -1443,7 +1536,8 @@ mod tests {
         let shown = visible_options(&list(true, "co-acme", rows()), "co-acme");
         assert_eq!(shown.len(), 1);
         assert_eq!(shown[0].id, "as-1");
-        assert!(visible_options(&list(false, "co-acme", rows()), "co-acme").is_empty());
+        assert_eq!(visible_options(&list(false, "co-acme", rows()), "co-acme").len(), 1);
+        assert_eq!(current_option(&list(false, "co-acme", rows()), "co-acme"), None);
         assert!(visible_options(&list(true, "co-other", rows()), "co-acme").is_empty());
         assert!(visible_options(&list(true, "", rows()), "co-acme").is_empty());
         assert!(visible_options(&list(true, "co-acme", rows()), "").is_empty());
@@ -1559,7 +1653,8 @@ mod tests {
         assert!(!pick_still_valid(&bumped, "co-acme", Some(&pick)));
         assert!(!pick_still_valid(&current, "co-other", Some(&pick)));
         let invalid = list(false, "co-acme", vec![pick.clone()]);
-        assert!(!pick_still_valid(&invalid, "co-acme", Some(&pick)));
+        assert!(pick_still_valid(&invalid, "co-acme", Some(&pick)));
+        assert!(!selected_still_valid(&invalid, "co-acme"));
         assert!(!pick_still_valid(&current, "co-acme", None));
         let no_company = list(true, "", vec![pick.clone()]);
         assert!(!pick_still_valid(&no_company, "co-acme", Some(&pick)));
@@ -2208,6 +2303,216 @@ mod tests {
                 "/holdings/acme/branches/main%2Fevil/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
             ),
             home
+        );
+    }
+
+    struct SeqPort {
+        fresh: RoleList,
+        picked: Selected,
+        calls: Arc<Mutex<Vec<(String, i64, i64)>>>,
+    }
+
+    impl RolePort for SeqPort {
+        fn list(&self) -> Result<RoleList, RoleError> {
+            Ok(self.fresh.clone())
+        }
+
+        fn select(&self, id: &str, version: i64, revision: i64) -> Result<Selected, RoleError> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((id.to_owned(), version, revision));
+            Ok(self.picked.clone())
+        }
+    }
+
+    fn seq(
+        fresh: RoleList,
+        picked: Selected,
+    ) -> (SeqPort, Arc<Mutex<Vec<(String, i64, i64)>>>) {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        (
+            SeqPort {
+                fresh,
+                picked,
+                calls: calls.clone(),
+            },
+            calls,
+        )
+    }
+
+    #[test]
+    fn select_validated_stamps_fresh_revision_and_confirms_id() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let mut fresh = list(false, "co-acme", vec![pick.clone()]);
+        fresh.revision = 9;
+        let (port, calls) = seq(
+            fresh,
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        let selected = select_validated(&port, "co-acme", &pick).expect("confirmed");
+        assert_eq!(selected.id, "as-1");
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            vec![("as-1".to_owned(), 2, 9)]
+        );
+    }
+
+    #[test]
+    fn select_validated_rejects_stale_pick_without_selecting() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let fresh = list(
+            true,
+            "co-acme",
+            vec![option("as-1", 3, "/holdings/acme/home")],
+        );
+        let (port, calls) = seq(
+            fresh,
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        assert_eq!(
+            select_validated(&port, "co-acme", &pick),
+            Err(RoleError::Conflict(
+                "Your access or selected role changed. Review the current choices and choose again."
+                    .into()
+            ))
+        );
+        assert!(calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn select_validated_rejects_mismatched_or_unsafe_confirmation() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let fresh = list(true, "co-acme", vec![pick.clone()]);
+        for picked in [
+            Selected {
+                id: "as-2".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "//evil.example/home".into(),
+            },
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home?token=secret".into(),
+            },
+        ] {
+            let (port, _) = seq(fresh.clone(), picked);
+            assert!(matches!(
+                select_validated(&port, "co-acme", &pick),
+                Err(RoleError::Malformed(_))
+            ));
+        }
+        let (port, calls) = seq(
+            list(true, "co-other", vec![pick.clone()]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        assert!(matches!(
+            select_validated(&port, "co-acme", &pick),
+            Err(RoleError::Conflict(_))
+        ));
+        assert!(calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn select_and_store_validated_returns_confirmed_selection() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let (port, calls) = seq(
+            list(true, "co-acme", vec![pick.clone()]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        let selected = select_and_store_validated(&port, "co-acme", &pick).expect("confirmed");
+        assert_eq!(selected.id, "as-1");
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            vec![("as-1".to_owned(), 2, 7)]
+        );
+    }
+
+    #[test]
+    fn select_and_store_validated_rejects_stale_pick_without_selecting() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let (port, calls) = seq(
+            list(true, "co-acme", vec![option("as-1", 3, "/holdings/acme/home")]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        assert!(matches!(
+            select_and_store_validated(&port, "co-acme", &pick),
+            Err(RoleError::Conflict(_))
+        ));
+        assert!(calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn select_and_store_validated_rejects_invalid_selector_and_mismatch() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let (port, calls) = seq(
+            list(true, "café", vec![pick.clone()]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        assert!(matches!(
+            select_and_store_validated(&port, "café", &pick),
+            Err(RoleError::Malformed(_))
+        ));
+        assert!(calls.lock().expect("calls").is_empty());
+        let (port, _) = seq(
+            list(true, "co-acme", vec![pick.clone()]),
+            Selected {
+                id: "as-2".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        assert!(matches!(
+            select_and_store_validated(&port, "co-acme", &pick),
+            Err(RoleError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn select_and_store_validated_allows_fresh_pick_with_invalid_previous_selection() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let (port, calls) = seq(
+            selected_list("co-acme", "as-1", 1, vec![pick.clone()]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/home".into(),
+            },
+        );
+        let selected = select_and_store_validated(&port, "co-acme", &pick).expect("confirmed");
+        assert_eq!(selected.id, "as-1");
+        assert_eq!(
+            *calls.lock().expect("calls"),
+            vec![("as-1".to_owned(), 2, 7)]
         );
     }
 }

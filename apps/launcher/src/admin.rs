@@ -26,7 +26,7 @@ use erpx_pos_product_ui::{HttpPosPort, PosPort, ProviderPayments};
 
 use crate::role_choice::{
     HttpRolePort, RoleEntry, RoleError, RoleList, RoleOption, RolePort, RoleWrap, go, role_query,
-    visible_options,
+    roles_revoked, visible_options,
 };
 use crate::select::{Gate, gate};
 
@@ -1828,7 +1828,8 @@ fn work_role_result(
             if permitted.is_empty() {
                 return Err(AdminError::Forbidden);
             }
-            let current_target = list.selected.is_some()
+            let current_target = !roles_revoked(list, &target.company_id)
+                && list.selected.is_some()
                 && permitted.iter().any(|option| {
                     Some(option.id.as_str()) == list.selected.as_deref()
                         && option.version == list.selected_version
@@ -5223,15 +5224,29 @@ mod tests {
             valid: false,
             company: "co-acme".to_owned(),
         };
-        let mapped = super::work_role_result(&Ok(revoked), &target);
+        let mapped =
+            super::work_role_result(&Ok(revoked.clone()), &target).expect("revoked choices");
+        assert_eq!(mapped.options.len(), 1);
+        assert!(!mapped.current_target);
         assert!(matches!(
-            mapped,
-            Err(erpx_admin_product_ui::AdminError::Forbidden)
+            admin_work_role_step(&target, &Ok(mapped), false),
+            AdminWorkRoleStep::Choices(_)
         ));
+        assert!(!super::launch_ready(&Ok(revoked.clone()), &target, false));
+        let stale_revoked = crate::role_choice::RoleList {
+            selected: Some("as-1".to_owned()),
+            selected_version: 2,
+            ..revoked
+        };
+        let mapped =
+            super::work_role_result(&Ok(stale_revoked.clone()), &target).expect("stale revoked choices");
+        assert_eq!(mapped.options.len(), 1);
+        assert!(!mapped.current_target);
         assert!(matches!(
-            admin_work_role_step(&target, &mapped, false),
-            AdminWorkRoleStep::Denied
+            admin_work_role_step(&target, &Ok(mapped), false),
+            AdminWorkRoleStep::Choices(_)
         ));
+        assert!(!super::launch_ready(&Ok(stale_revoked), &target, false));
         let foreign = crate::role_choice::RoleList {
             options: vec![option],
             revision: 7,

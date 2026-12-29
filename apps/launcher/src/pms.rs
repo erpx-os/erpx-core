@@ -15878,8 +15878,16 @@ mod screen_tests {
         let mut revoked = list();
         revoked.valid = false;
         let revoked = work_role_result(&Ok(revoked), "co-acme", "/holdings/acme/pms")
-            .expect("revoked choices fail closed");
-        assert!(revoked.options.is_empty());
+            .expect("revoked selection never launches but fresh options stay selectable");
+        assert_eq!(
+            revoked
+                .options
+                .iter()
+                .map(|option| option.assignment_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["as-1", "as-2"]
+        );
+        assert_eq!(revoked.selected_id, None);
         assert_eq!(revoked.target, None);
         let mut stale = list();
         stale.selected_version = 99;
@@ -15888,6 +15896,17 @@ mod screen_tests {
         assert_eq!(stale.options.len(), 2);
         assert_eq!(stale.selected_id, None);
         assert_eq!(stale.target, None);
+        let mut absent = list();
+        absent.selected = Some("as-absent".to_owned());
+        let absent = work_role_result(&Ok(absent), "co-acme", "/holdings/acme/pms")
+            .expect("absent selection stays listed");
+        assert_eq!(absent.options.len(), 2);
+        assert!(!absent
+            .options
+            .iter()
+            .any(|option| option.assignment_id == "as-absent"));
+        assert_eq!(absent.selected_id, None);
+        assert_eq!(absent.target, None);
         assert_eq!(
             work_role_result(
                 &Err(RoleError::Conflict("stale".to_owned())),

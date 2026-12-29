@@ -535,7 +535,7 @@ fn role_choices(list: &RoleList, company: &str, next: &str) -> WorkRoleChoices {
         company_id: list.company.clone(),
         company_name: list.company.clone(),
         revision: list.revision,
-        selected_id: list.selected.clone(),
+        selected_id: live.then(|| list.selected.clone()).flatten(),
         target: live.then(|| next.to_owned()),
         options: options
             .into_iter()
@@ -10099,7 +10099,18 @@ mod tests {
             ..list.clone()
         };
         let choices = role_choices(&revoked, "co-acme", "/holdings/acme/sales");
-        assert!(choices.options.is_empty());
+        assert_eq!(choices.options.len(), 1);
+        assert_eq!(choices.selected_id, None);
+        assert_eq!(choices.target, None);
+        let unsaved_revoked = RoleList {
+            valid: false,
+            selected: None,
+            selected_version: 0,
+            ..list.clone()
+        };
+        let choices = role_choices(&unsaved_revoked, "co-acme", "/holdings/acme/sales");
+        assert_eq!(choices.options.len(), 1);
+        assert_eq!(choices.selected_id, None);
         assert_eq!(choices.target, None);
         let unchosen = RoleList {
             selected: None,

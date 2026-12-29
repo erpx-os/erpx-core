@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use crate::role_choice::{
     CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleError, RoleOption, RolePort, RoleWrap, go, is_current,
-    landing_path, pick_still_valid, roles_revoked, visible_options,
+    landing_path, pick_still_valid, roles_revoked, select_and_store_validated, visible_options,
 };
 use crate::select::{Gate, gate};
 use crate::workspace_choice::{
@@ -1596,7 +1596,7 @@ fn RoleConfirmView(
                                         };
                                         failure.set(String::new());
                                         let stamped = *revision.read();
-                                        match port.0.select(&picked.id, picked.version, stamped) {
+                                        match select_and_store_validated(&*port.0, &company, &picked) {
                                             Ok(selected) => {
                                                 if !pick_current(
                                                     &pick.read().clone(),
@@ -3696,8 +3696,12 @@ mod screen_tests {
         let chooser = &source[choice_at..confirm_at];
         assert!(chooser.contains("p.list()"));
         assert!(!chooser.contains(".select("));
-        let confirm = &source[confirm_at..];
-        assert!(confirm.contains(".select(&picked.id, picked.version"));
+        let confirm_end = source[confirm_at..]
+            .find("#[component]\nfn WorkspaceChoiceRow")
+            .expect("workspace row");
+        let confirm = &source[confirm_at..confirm_at + confirm_end];
+        assert!(confirm.contains("select_and_store_validated(&*port.0, &company, &picked)"));
+        assert!(!confirm.contains("port.0.select(&picked.id, picked.version"));
         assert!(confirm.contains("RoleError::Conflict"));
         assert!(confirm.contains("landing_path(&company, &next, &selected.href)"));
     }
@@ -3757,6 +3761,22 @@ mod screen_tests {
         );
         assert!(crate::role_choice::is_current(&versions, "co-acme", &current));
         assert!(!crate::role_choice::is_current(&versions, "co-acme", &newer));
+        let fresh = crate::role_choice::RoleList {
+            selected: None,
+            selected_version: 0,
+            valid: false,
+            ..versions.clone()
+        };
+        let fresh_shown = crate::role_choice::visible_options(&fresh, "co-acme");
+        assert_eq!(fresh_shown, shown);
+        assert!(
+            fresh_shown
+                .iter()
+                .all(|row| !crate::role_choice::is_current(&fresh, "co-acme", row))
+        );
+        assert!(
+            crate::role_choice::pick_still_valid(&fresh, "co-acme", Some(&current))
+        );
         assert!(chooser.contains("is_current(&list, &company, &option)"));
         assert!(!chooser.contains("list.selected.as_deref() == Some(option.id.as_str())"));
         let preview = crate::workspace_choice::PreviewRole {
