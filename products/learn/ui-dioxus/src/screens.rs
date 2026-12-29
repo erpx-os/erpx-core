@@ -1524,6 +1524,23 @@ pub fn create_stale(
     replay_held(held, error) && !create_resumable(held, error, access, controls)
 }
 
+pub fn course_create_list_refresh(
+    seen: &Option<String>,
+    scope: &str,
+    saved: Option<&Course>,
+) -> Option<String> {
+    let course = saved?;
+    if course.id.is_empty() {
+        return None;
+    }
+    let tag = format!("{scope}\u{1f}{}", course.id);
+    if seen.as_ref() == Some(&tag) {
+        None
+    } else {
+        Some(tag)
+    }
+}
+
 pub fn due_ok(text: &str) -> bool {
     let text = text.trim();
     let bytes = text.as_bytes();
@@ -5138,6 +5155,7 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
     let mut create_duration = use_signal(String::new);
     let mut create_required = use_signal(String::new);
     let mut create_draft = use_signal(|| None::<CourseCreateDraft>);
+    let mut create_list_seen = use_signal(|| None::<String>);
     let mut review_pick = use_signal(|| CourseAction::Publish);
     let mut review_reason = use_signal(String::new);
     let mut review_draft = use_signal(|| None::<CourseChangeDraft>);
@@ -5568,6 +5586,20 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
         _ => None,
     };
     let create_saving = create_draft.read().is_some() && create_write.pending();
+    use_effect(move || {
+        let effect_scope = scope_sig.read().clone();
+        let got = create_write.read();
+        let saved = match scoped_view((*got).as_ref(), &effect_scope) {
+            View::Ready(Some(item)) => Some(item.clone()),
+            _ => None,
+        };
+        let seen = create_list_seen.read().clone();
+        if let Some(tag) = course_create_list_refresh(&seen, &effect_scope, saved.as_ref()) {
+            create_list_seen.set(Some(tag));
+            let mut l = list;
+            l.restart();
+        }
+    });
     let create_title_now = create_title.read().clone();
     let create_description_now = create_description.read().clone();
     let create_provider_now = create_provider.read().clone();
@@ -5591,6 +5623,9 @@ pub fn CourseList(port: Arc<dyn LearnPort>, holding_slug: String) -> Element {
             let write_for_submit = create_write;
             let mut draft_for_submit = create_draft;
             Callback::new(move |_: ()| {
+                if submit_busy(write_for_submit.pending()) {
+                    return;
+                }
                 if create_resumable(
                     &draft_for_submit.read().clone(),
                     error_for_submit.as_ref(),
@@ -14151,6 +14186,21 @@ mod tests {
             Some(&granted())
         ));
         assert!(!replay_held(&Some(held_create), Some(&conflict)));
+    }
+
+    #[test]
+    fn course_create_list_refresh_runs_once_per_scope_and_course() {
+        let saved = course("draft");
+        let tag = course_create_list_refresh(&None, "scope-a", Some(&saved))
+            .expect("first create refreshes the list");
+        assert_eq!(
+            course_create_list_refresh(&Some(tag.clone()), "scope-a", Some(&saved)),
+            None
+        );
+        assert!(
+            course_create_list_refresh(&Some(tag), "scope-b", Some(&saved)).is_some()
+        );
+        assert_eq!(course_create_list_refresh(&None, "scope-a", None), None);
     }
 
     #[test]
