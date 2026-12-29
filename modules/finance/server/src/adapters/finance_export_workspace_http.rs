@@ -233,11 +233,24 @@ fn export_response(
     exported: FinanceRetainedExport,
     headers: ExportHeaders,
 ) -> Result<Response, BusinessError> {
+    if exported.filename.is_empty()
+        || exported
+            .filename
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, '"' | '\\'))
+    {
+        return Err(unavailable());
+    }
     let disposition =
         HeaderValue::from_str(&format!("attachment; filename=\"{}\"", exported.filename))
             .map_err(|_| unavailable())?;
+    let content_length = exported.content.len();
     let mut response = (StatusCode::OK, exported.content).into_response();
     let response_headers = response.headers_mut();
+    response_headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from_str(&content_length.to_string()).map_err(|_| unavailable())?,
+    );
     response_headers.insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static(headers.content_type),
@@ -813,6 +826,41 @@ mod tests {
         );
         assert!(headers.contains_key("x-content-sha256"));
         assert!(headers.get(header::X_CONTENT_TYPE_OPTIONS).is_none());
+    }
+
+    #[tokio::test]
+    async fn statement_export_headers_represent_retained_bytes_without_private_ids() {
+        let backend = FakeBackend {
+            exported: FinanceRetainedExport {
+                content: "abc".to_owned(),
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+                    .to_owned(),
+                filename: "financial-statements-edition-4.html".to_owned(),
+            },
+            error: None,
+        };
+        let state = fake_state(backend);
+        let (status, headers, body) = body_text(
+            state
+                .statement_package_export(&headers(), "acme", "package-1", None)
+                .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "abc");
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
+        assert_eq!(
+            headers["x-content-sha256"],
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            headers["content-disposition"],
+            "attachment; filename=\"financial-statements-edition-4.html\""
+        );
+        for value in headers.values() {
+            assert!(!value.to_str().unwrap_or_default().contains("package-1"));
+        }
     }
 
     #[tokio::test]

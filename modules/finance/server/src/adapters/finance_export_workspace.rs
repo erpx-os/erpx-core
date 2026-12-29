@@ -13,9 +13,8 @@
 //! re-executes the registered `native_finance_read_sql` plan the TS
 //! repository ports bind, in the TS order and with the TS binds, then
 //! applies the TS application checks verbatim: the issued status or
-//! presence gates (409/404), the retained-content checksum (the
-//! statement export returns the stored digest unchecked, exactly
-//! like TS) and the route filename. The report-snapshot fallback
+//! presence gates (409/404), the retained-content checksum and the
+//! route filename. The report-snapshot fallback
 //! regenerates the CSV from the retained result JSON with the TS
 //! `reportCsv(..., false)` + `financeCsv` escaping (no formula
 //! escaping). Each plan executes on the caller's serializable unit;
@@ -402,25 +401,38 @@ pub fn verify_report_snapshot_export(row: &Value) -> Result<FinanceRetainedExpor
     })
 }
 
-/// Verify one retained statement-package row exactly like the TS
-/// application layer: only an `issued` package with retained HTML
-/// and its stored digest exports. TS returns the stored digest
-/// without recomputing it, so this reader does the same.
+/// Verify one retained statement-package row: only a Company-scoped
+/// `issued` package with retained HTML, its stored digest and an
+/// issuer (`reviewed_by`) independent of `prepared_by` exports, and
+/// the SHA-256 of the retained bytes must equal the stored digest.
 pub fn verify_statement_package_export(row: &Value) -> Result<FinanceRetainedExport, Error> {
     let issued = text_field(row, "status").ok() == Some("issued");
     let content = present_text(row, "export_html");
     let sha256 = present_text(row, "export_sha256");
-    match (issued, content, sha256) {
-        (true, Some(content), Some(sha256)) => Ok(FinanceRetainedExport {
-            content: content.to_owned(),
-            sha256: sha256.to_owned(),
-            filename: format!("financial-statements-edition-{}.html", edition_text(row)?),
-        }),
-        _ => Err(conflict(
-            "STATEMENT_NOT_ISSUED",
-            "An independent Finance approver must issue this edition before export.",
-        )),
+    let company = present_text(row, "company_id");
+    let prepared_by = present_text(row, "prepared_by");
+    let reviewed_by = present_text(row, "reviewed_by");
+    let independent = matches!((prepared_by, reviewed_by), (Some(preparer), Some(issuer)) if preparer != issuer);
+    let (content, sha256) = match (issued, content, sha256, company, independent) {
+        (true, Some(content), Some(sha256), Some(_), true) => (content, sha256),
+        _ => {
+            return Err(conflict(
+                "STATEMENT_NOT_ISSUED",
+                "An independent Finance approver must issue this edition before export.",
+            ));
+        }
+    };
+    if sha256_hex(content) != sha256 {
+        return Err(conflict(
+            "STATEMENT_EXPORT_INTEGRITY",
+            "The retained export does not match its recorded hash.",
+        ));
     }
+    Ok(FinanceRetainedExport {
+        content: content.to_owned(),
+        sha256: sha256.to_owned(),
+        filename: format!("financial-statements-edition-{}.html", edition_text(row)?),
+    })
 }
 
 /// Verify one retained Thai-document row exactly like the TS
@@ -555,6 +567,12 @@ pub async fn read_finance_statement_package_export(
                 "Statement package not found.",
             )
         })?;
+    if present_text(&row, "company_id") != Some(company) {
+        return Err(not_found(
+            "STATEMENT_PACKAGE_NOT_FOUND",
+            "Statement package not found.",
+        ));
+    }
     verify_statement_package_export(&row)
 }
 
@@ -847,24 +865,47 @@ mod tests {
     fn statement_export_requires_issued_package_with_retained_html() {
         let issued = serde_json::json!({
             "status": "issued",
-            "export_html": "<html>abc</html>",
-            "export_sha256": "stored-digest",
+            "company_id": "company-1",
+            "prepared_by": "preparer-1",
+            "reviewed_by": "issuer-1",
+            "export_html": "abc",
+            "export_sha256": ABC_SHA256,
             "edition": 4,
         });
         let exported = verify_statement_package_export(&issued).unwrap();
-        assert_eq!(exported.sha256, "stored-digest");
+        assert_eq!(exported.content, "abc");
+        assert_eq!(exported.sha256, ABC_SHA256);
         assert_eq!(exported.filename, "financial-statements-edition-4.html");
 
         for row in [
-            serde_json::json!({"status": "draft", "export_html": "<html/>", "export_sha256": "x", "edition": 4}),
-            serde_json::json!({"status": "issued", "export_html": null, "export_sha256": "x", "edition": 4}),
-            serde_json::json!({"status": "issued", "export_html": "<html/>", "export_sha256": "", "edition": 4}),
+            serde_json::json!({"status": "draft", "company_id": "company-1", "prepared_by": "preparer-1", "reviewed_by": "issuer-1", "export_html": "abc", "export_sha256": ABC_SHA256, "edition": 4}),
+            serde_json::json!({"status": "issued", "company_id": "company-1", "prepared_by": "preparer-1", "reviewed_by": "issuer-1", "export_html": null, "export_sha256": ABC_SHA256, "edition": 4}),
+            serde_json::json!({"status": "issued", "company_id": "company-1", "prepared_by": "preparer-1", "reviewed_by": "issuer-1", "export_html": "abc", "export_sha256": "", "edition": 4}),
+            serde_json::json!({"status": "issued", "prepared_by": "preparer-1", "reviewed_by": "issuer-1", "export_html": "abc", "export_sha256": ABC_SHA256, "edition": 4}),
+            serde_json::json!({"status": "issued", "company_id": "", "prepared_by": "preparer-1", "reviewed_by": "issuer-1", "export_html": "abc", "export_sha256": ABC_SHA256, "edition": 4}),
+            serde_json::json!({"status": "issued", "company_id": "company-1", "prepared_by": "preparer-1", "export_html": "abc", "export_sha256": ABC_SHA256, "edition": 4}),
+            serde_json::json!({"status": "issued", "company_id": "company-1", "reviewed_by": "issuer-1", "export_html": "abc", "export_sha256": ABC_SHA256, "edition": 4}),
+            serde_json::json!({"status": "issued", "company_id": "company-1", "prepared_by": "issuer-1", "reviewed_by": "issuer-1", "export_html": "abc", "export_sha256": ABC_SHA256, "edition": 4}),
         ] {
             assert_eq!(
                 code(&verify_statement_package_export(&row).unwrap_err()),
                 "STATEMENT_NOT_ISSUED"
             );
         }
+
+        let stale = serde_json::json!({
+            "status": "issued",
+            "company_id": "company-1",
+            "prepared_by": "preparer-1",
+            "reviewed_by": "issuer-1",
+            "export_html": "abc",
+            "export_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "edition": 4,
+        });
+        assert_eq!(
+            code(&verify_statement_package_export(&stale).unwrap_err()),
+            "STATEMENT_EXPORT_INTEGRITY"
+        );
     }
 
     #[test]

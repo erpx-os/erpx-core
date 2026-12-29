@@ -218,7 +218,7 @@ pub struct SourceLineRow {
     pub version: i64,
     pub entry_date: String,
     pub source_type: String,
-    pub source_id: String,
+    pub source_id: Option<String>,
     pub currency: String,
     pub fx_rate_micros: i64,
     pub line_id: String,
@@ -735,7 +735,31 @@ async fn plan_sql(kind: &str, binds: usize) -> Result<String, Error> {
 
 /// Recheck one retained guard condition on this unit
 /// (landed D3 shape). A false condition fails closed 503.
-async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<&str>) -> Result<bool, Error> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GuardBind {
+    Text(String),
+    I64(i64),
+}
+
+impl From<&str> for GuardBind {
+    fn from(value: &str) -> Self {
+        Self::Text(value.to_owned())
+    }
+}
+
+impl From<String> for GuardBind {
+    fn from(value: String) -> Self {
+        Self::Text(value)
+    }
+}
+
+impl From<i64> for GuardBind {
+    fn from(value: i64) -> Self {
+        Self::I64(value)
+    }
+}
+
+async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<GuardBind>) -> Result<bool, Error> {
     let guard = guard_statement(kind).ok_or_else(unavailable)?;
     if guard.bind_count != binds.len() {
         return Err(unavailable());
@@ -743,7 +767,10 @@ async fn guard_ok(c: &mut PgConnection, kind: &str, binds: Vec<&str>) -> Result<
     let sql = format!("SELECT ({})", postgres_sql(guard.condition));
     let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
     for bind in binds {
-        query = query.bind(bind);
+        query = match bind {
+            GuardBind::Text(value) => query.bind(value),
+            GuardBind::I64(value) => query.bind(value),
+        };
     }
     let holds: bool = query.fetch_one(&mut *c).await?.try_get(0)?;
     Ok(holds)
@@ -1217,38 +1244,36 @@ pub async fn prepare_year_closing(
         source_fingerprint: source_fingerprint.clone(),
     };
     let snapshot_json = serde_json::to_string(&snapshot).map_err(|_| unavailable())?;
-    let revision_text = source_revision.to_string();
-    let profile_version_text = profile.version.to_string();
-    let guards: Vec<(&str, Vec<&str>)> = vec![
+    let guards: Vec<(&str, Vec<GuardBind>)> = vec![
         (
             "finance_guard_reporting_revision",
-            vec![prepared.chart_id.as_str(), revision_text.as_str()],
+            vec![prepared.chart_id.as_str().into(), source_revision.into()],
         ),
         (
             "finance_guard_reporting_profile",
             vec![
-                profile.id.as_str(),
-                actor.company_id.as_str(),
-                prepared.chart_id.as_str(),
-                profile_version_text.as_str(),
+                profile.id.as_str().into(),
+                actor.company_id.as_str().into(),
+                prepared.chart_id.as_str().into(),
+                profile.version.into(),
             ],
         ),
         (
             "finance_guard_earlier_periods_closed",
             vec![
-                actor.company_id.as_str(),
-                prepared.period_id.as_str(),
-                prepared.end_date.as_str(),
-                prepared.start_date.as_str(),
+                actor.company_id.as_str().into(),
+                prepared.period_id.as_str().into(),
+                prepared.end_date.as_str().into(),
+                prepared.start_date.as_str().into(),
             ],
         ),
         (
             "finance_guard_year_draft_journals",
             vec![
-                actor.company_id.as_str(),
-                prepared.chart_id.as_str(),
-                prepared.start_date.as_str(),
-                prepared.end_date.as_str(),
+                actor.company_id.as_str().into(),
+                prepared.chart_id.as_str().into(),
+                prepared.start_date.as_str().into(),
+                prepared.end_date.as_str().into(),
             ],
         ),
     ];
@@ -1331,16 +1356,63 @@ pub struct DecideYearClosing<'a> {
     pub now: i64,
 }
 
+/// Post-only commit guards (legacy `sourceGuards` plus the
+/// closing-period and earlier-periods guards): the final
+/// period must still be open ending on the fiscal year-end
+/// and no other overlapping period may remain unclosed.
+/// Legacy `reject`/`cancel` carry none of these; only the
+/// draft-version guard applies to them. Rechecked before
+/// the post journal insert, whose own rows would otherwise
+/// bump the reporting revision past `source_revision`.
+fn post_commit_guards(
+    action: &str,
+    row: &ClosingRow,
+    company: &str,
+) -> Vec<(&'static str, Vec<GuardBind>)> {
+    if action != "post" {
+        return Vec::new();
+    }
+    vec![
+        (
+            "finance_guard_reporting_revision",
+            vec![row.chart_id.clone().into(), row.source_revision.into()],
+        ),
+        (
+            "finance_guard_reporting_profile",
+            vec![
+                row.profile_id.clone().into(),
+                company.into(),
+                row.chart_id.clone().into(),
+                row.profile_version.into(),
+            ],
+        ),
+        (
+            "finance_guard_period_open_end_date",
+            vec![row.period_id.clone().into(), company.into(), row.end_date.clone().into()],
+        ),
+        (
+            "finance_guard_earlier_periods_closed",
+            vec![
+                company.into(),
+                row.period_id.clone().into(),
+                row.end_date.clone().into(),
+                row.start_date.clone().into(),
+            ],
+        ),
+    ]
+}
+
 /// Decide a fiscal year closing (`post` / `reject` / `cancel`)
 /// on the caller's open serializable transaction. Retained
 /// order: purchase + permission precheck, Company scope,
 /// schema validation, replay, closing row, draft +
 /// expected-version, independent approver (post/reject),
 /// cancel approve recheck, post-only revision recheck,
-/// snapshot parse + transfer lines, post journal (before the
-/// flip, FIND-3) + money gate (validation only, FIND-2),
-/// commit guards, predicated update, decision event (into
-/// `finance_year_closing_events`, FIND-1), receipt. Result
+/// snapshot parse + transfer lines, commit guards, post
+/// journal (before the flip, FIND-3) + money gate
+/// (validation only, FIND-2), predicated update, decision
+/// event (into `finance_year_closing_events`, FIND-1),
+/// receipt. Result
 /// `{id,status,version:next,profitMinor,journalId}` with
 /// `profitMinor` from the closing row (TS
 /// `Number(row.profit_minor)`).
@@ -1464,6 +1536,27 @@ pub async fn decide_year_closing(
             dimensions_json: "{}".to_owned(),
         });
     }
+    if !guard_ok(
+        c,
+        "finance_guard_year_closing_draft_version",
+        vec![
+            closing_id.into(),
+            actor.company_id.as_str().into(),
+            decision.expected_version.into(),
+        ],
+    )
+    .await?
+    {
+        return Err(unavailable());
+    }
+    if action == "post" {
+        lock_revision_row(c, &row.chart_id).await?;
+    }
+    for (kind, binds) in post_commit_guards(action, &row, &actor.company_id) {
+        if !guard_ok(c, kind, binds).await? {
+            return Err(unavailable());
+        }
+    }
     let journal_id = if action == "post" && !lines.is_empty() {
         let memo = format!("Fiscal closing {} to {}", row.start_date, row.end_date);
         let inserted = insert_posted_journal(
@@ -1487,62 +1580,6 @@ pub async fn decide_year_closing(
     } else {
         None
     };
-    let expected_text = decision.expected_version.to_string();
-    if !guard_ok(
-        c,
-        "finance_guard_year_closing_draft_version",
-        vec![
-            closing_id,
-            actor.company_id.as_str(),
-            expected_text.as_str(),
-        ],
-    )
-    .await?
-    {
-        return Err(unavailable());
-    }
-    if action == "post" {
-        lock_revision_row(c, &row.chart_id).await?;
-        let revision_text = row.source_revision.to_string();
-        let profile_version_text = row.profile_version.to_string();
-        let guards: Vec<(&str, Vec<&str>)> = vec![
-            (
-                "finance_guard_reporting_revision",
-                vec![row.chart_id.as_str(), revision_text.as_str()],
-            ),
-            (
-                "finance_guard_reporting_profile",
-                vec![
-                    row.profile_id.as_str(),
-                    actor.company_id.as_str(),
-                    row.chart_id.as_str(),
-                    profile_version_text.as_str(),
-                ],
-            ),
-            (
-                "finance_guard_period_open_end_date",
-                vec![
-                    row.period_id.as_str(),
-                    actor.company_id.as_str(),
-                    row.end_date.as_str(),
-                ],
-            ),
-            (
-                "finance_guard_earlier_periods_closed",
-                vec![
-                    actor.company_id.as_str(),
-                    row.period_id.as_str(),
-                    row.end_date.as_str(),
-                    row.start_date.as_str(),
-                ],
-            ),
-        ];
-        for (kind, binds) in guards {
-            if !guard_ok(c, kind, binds).await? {
-                return Err(unavailable());
-            }
-        }
-    }
     let next = decision.expected_version + 1;
     let updated = sqlx::query(
         "UPDATE finance_year_closings SET status=$1,journal_id=$2,reviewed_by=$3,review_reason=$4,reviewed_at=$5,version=version+1,updated_at=$6 WHERE id=$7 AND company_id=$8 AND status='draft' AND version=$9",
@@ -1726,5 +1763,47 @@ mod tests {
         assert_eq!(flex_i64(&json!("-7")), Some(-7));
         assert_eq!(flex_i64(&json!(1.5)), None);
         assert_eq!(flex_string(&json!("THB")), Some("THB".to_owned()));
+    }
+
+    #[test]
+    fn post_guards_cover_final_open_period_reject_cancel_have_none() {
+        let row = ClosingRow {
+            chart_id: "chart-1".to_owned(),
+            profile_id: "profile-1".to_owned(),
+            profile_version: 2,
+            period_id: "period-1".to_owned(),
+            retained_earnings_account_id: "account-1".to_owned(),
+            start_date: "2026-01-01".to_owned(),
+            end_date: "2026-12-31".to_owned(),
+            source_revision: 3,
+            snapshot_json: "{}".to_owned(),
+            profit_minor: 0,
+            status: "draft".to_owned(),
+            prepared_by: "preparer".to_owned(),
+            version: 1,
+        };
+        let guards = post_commit_guards("post", &row, "company-1");
+        let kinds: Vec<&str> = guards.iter().map(|(kind, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "finance_guard_reporting_revision",
+                "finance_guard_reporting_profile",
+                "finance_guard_period_open_end_date",
+                "finance_guard_earlier_periods_closed",
+            ]
+        );
+        assert_eq!(
+            guards[2].1,
+            vec![
+                GuardBind::Text("period-1".to_owned()),
+                GuardBind::Text("company-1".to_owned()),
+                GuardBind::Text("2026-12-31".to_owned())
+            ]
+        );
+        assert_eq!(guards[0].1[1], GuardBind::I64(3));
+        assert_eq!(guards[1].1[3], GuardBind::I64(2));
+        assert!(post_commit_guards("reject", &row, "company-1").is_empty());
+        assert!(post_commit_guards("cancel", &row, "company-1").is_empty());
     }
 }

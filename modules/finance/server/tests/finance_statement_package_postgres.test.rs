@@ -8,6 +8,12 @@ use erpx_finance_server::public::finance_statement_package::{
     StatementPackageInput, decide_statement_package, lock_finance_statement_package_command_sources,
     prepare_statement_package,
 };
+use erpx_finance_server::public::finance_year_closing_command::{
+    DecideYearClosing, FinanceYearClosingCommandActor, FinanceYearClosingCommandFacts,
+    PreparedYearClosingResult, DecidedYearClosingResult,
+    ReportingDecisionInput as YearDecisionInput, YearClosingInput, decide_year_closing,
+    lock_finance_year_closing_command_sources, prepare_year_closing,
+};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, MigrationTrack, PgTransactionError, load_migrations, migrate_database,
 };
@@ -409,6 +415,353 @@ async fn statement_package_prepare_issue_reject_replay_postgres() {
         .unwrap();
         assert_eq!(replayed_reject, rejected);
         assert_eq!(counts(&pool, reject_key.as_str()).await, (1, 2));
+    })
+    .await;
+}
+
+fn yc_actor(user_id: &str, assignment_id: &str) -> FinanceYearClosingCommandActor {
+    FinanceYearClosingCommandActor {
+        user_id: user_id.to_owned(),
+        assignment_id: assignment_id.to_owned(),
+        role: "finance_maker".to_owned(),
+        authority: None,
+        iam: None,
+        company_id: "co".to_owned(),
+        branch_id: None,
+        department_id: None,
+        person_user_ids: Vec::new(),
+    }
+}
+
+fn yc_write_facts() -> FinanceYearClosingCommandFacts {
+    FinanceYearClosingCommandFacts {
+        has_write_permission: true,
+        has_approve_permission: false,
+        purchased: true,
+        enforcement_disabled: false,
+    }
+}
+
+fn yc_approve_facts() -> FinanceYearClosingCommandFacts {
+    FinanceYearClosingCommandFacts {
+        has_write_permission: false,
+        has_approve_permission: true,
+        purchased: true,
+        enforcement_disabled: false,
+    }
+}
+
+fn yc_input(reason: &str) -> YearClosingInput {
+    YearClosingInput {
+        chart_id: "ch-1".to_owned(),
+        start_date: "2026-01-01".to_owned(),
+        end_date: "2026-12-31".to_owned(),
+        period_id: "per-2026".to_owned(),
+        retained_earnings_account_id: "acc-capital".to_owned(),
+        reason: reason.to_owned(),
+    }
+}
+
+async fn yc_prepare_once(
+    pool: &Pool,
+    key: &CommandKey,
+    actor: &FinanceYearClosingCommandActor,
+    facts: &FinanceYearClosingCommandFacts,
+    value: &YearClosingInput,
+) -> Result<PreparedYearClosingResult, Error> {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        .await
+        .unwrap();
+    lock_finance_year_closing_command_sources(&mut tx).await?;
+    let result = prepare_year_closing(&mut tx, actor, facts, key, value, 10).await;
+    match result {
+        Ok(result) => {
+            tx.commit().await.unwrap();
+            Ok(result)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn yc_decide_once(
+    pool: &Pool,
+    key: &CommandKey,
+    actor: &FinanceYearClosingCommandActor,
+    facts: &FinanceYearClosingCommandFacts,
+    closing_id: &str,
+    action: &str,
+    value: &YearDecisionInput,
+) -> Result<DecidedYearClosingResult, Error> {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    let mut tx = conn
+        .begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE")
+        .await
+        .unwrap();
+    lock_finance_year_closing_command_sources(&mut tx).await?;
+    let result = decide_year_closing(
+        &mut tx,
+        &DecideYearClosing {
+            actor,
+            facts,
+            command: key,
+            closing_id,
+            action,
+            input: value,
+            now: 20,
+        },
+    )
+    .await;
+    match result {
+        Ok(result) => {
+            tx.commit().await.unwrap();
+            Ok(result)
+        }
+        Err(error) => {
+            tx.rollback().await.unwrap();
+            Err(error)
+        }
+    }
+}
+
+async fn closing_row(pool: &Pool, id: &str) -> Value {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::query_scalar("SELECT to_jsonb(c) FROM finance_year_closings c WHERE id=$1")
+        .bind(id)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+}
+
+async fn fiscal_journal_count(pool: &Pool) -> i64 {
+    let mut conn = pool.raw().acquire().await.unwrap();
+    sqlx::query_scalar("SELECT count(*) FROM finance_journals WHERE source_type='fiscal_close'")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+}
+
+fn yc_decision(expected_version: i64, reason: &str) -> YearDecisionInput {
+    YearDecisionInput {
+        expected_version,
+        reason: reason.to_owned(),
+    }
+}
+
+#[tokio::test]
+async fn year_closing_prepare_post_replay_postgres() {
+    fixture::with_database(4, |pool| async move {
+        seed(&pool).await;
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let manual_null: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM finance_journals WHERE source_type='manual' AND source_id IS NULL",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(manual_null, 1);
+        sqlx::query(
+            "INSERT INTO company_fx_rates(id,company_id,currency,effective_date,currency_per_usd,confirmed_by,confirmed_at,note) VALUES('fx-thb-1','co','THB','2026-01-01',36,'maker-1',1,'')",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        drop(conn);
+        let reason = "Fiscal year closing preparation evidence";
+        let maker_actor = yc_actor("maker-1", "assign-maker");
+        let checker_actor = yc_actor("checker-1", "assign-checker");
+        let denied = yc_prepare_once(
+            &pool,
+            &CommandKey::new("year-prepare-0901").unwrap(),
+            &maker_actor,
+            &yc_approve_facts(),
+            &yc_input(reason),
+        )
+        .await;
+        assert_eq!(error_code(&denied.err().unwrap()), "PERMISSION_REQUIRED");
+        let prepare_key = CommandKey::new("year-prepare-0001").unwrap();
+        let prepared = yc_prepare_once(
+            &pool,
+            &prepare_key,
+            &maker_actor,
+            &yc_write_facts(),
+            &yc_input(reason),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prepared.id, "year-closing-year-prepare-0001");
+        assert_eq!(prepared.status, "draft");
+        assert_eq!(prepared.version, 1);
+        assert_eq!(prepared.profit_minor, 5000);
+        assert_eq!(prepared.source_fingerprint.len(), 64);
+        let draft = closing_row(&pool, &prepared.id).await;
+        assert_eq!(draft["status"], "draft");
+        assert_eq!(draft["profit_minor"].as_i64(), Some(5000));
+        assert_eq!(draft["prepared_by"], "maker-1");
+        assert!(draft["journal_id"].is_null());
+        let replayed = yc_prepare_once(
+            &pool,
+            &prepare_key,
+            &maker_actor,
+            &yc_write_facts(),
+            &yc_input(reason),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed.id, prepared.id);
+        assert_eq!(replayed.status, prepared.status);
+        assert_eq!(replayed.version, prepared.version);
+        assert_eq!(replayed.profit_minor, prepared.profit_minor);
+        assert_eq!(replayed.source_fingerprint, prepared.source_fingerprint);
+        let mismatched = yc_prepare_once(
+            &pool,
+            &prepare_key,
+            &maker_actor,
+            &yc_write_facts(),
+            &yc_input("A different closing preparation reason"),
+        )
+        .await;
+        assert_eq!(
+            error_code(&mismatched.err().unwrap()),
+            "IDEMPOTENCY_CONFLICT"
+        );
+        let duplicate = yc_prepare_once(
+            &pool,
+            &CommandKey::new("year-prepare-0002").unwrap(),
+            &maker_actor,
+            &yc_write_facts(),
+            &yc_input(reason),
+        )
+        .await;
+        assert_eq!(
+            error_code(&duplicate.err().unwrap()),
+            "FISCAL_CLOSING_EXISTS"
+        );
+        let post_reason = "Independent review posted the fiscal closing";
+        let same_preparer = yc_decide_once(
+            &pool,
+            &CommandKey::new("year-post-0000001").unwrap(),
+            &maker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, post_reason),
+        )
+        .await;
+        assert_eq!(
+            error_code(&same_preparer.err().unwrap()),
+            "INDEPENDENT_APPROVER_REQUIRED"
+        );
+        assert_eq!(fiscal_journal_count(&pool).await, 0);
+        let stale = yc_decide_once(
+            &pool,
+            &CommandKey::new("year-post-0000002").unwrap(),
+            &checker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(2, post_reason),
+        )
+        .await;
+        assert_eq!(error_code(&stale.err().unwrap()), "VERSION_CONFLICT");
+        assert_eq!(closing_row(&pool, &prepared.id).await["status"], "draft");
+        let post_key = CommandKey::new("year-post-0000003").unwrap();
+        let posted = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, post_reason),
+        )
+        .await
+        .unwrap();
+        assert_eq!(posted.id, prepared.id);
+        assert_eq!(posted.status, "posted");
+        assert_eq!(posted.version, 2);
+        assert_eq!(posted.profit_minor, 5000);
+        assert_eq!(posted.journal_id.as_deref(), Some("journal-year-post-0000003"));
+        let row = closing_row(&pool, &prepared.id).await;
+        assert_eq!(row["status"], "posted");
+        assert_eq!(row["version"].as_i64(), Some(2));
+        assert_eq!(row["reviewed_by"], "checker-1");
+        assert_eq!(row["journal_id"], "journal-year-post-0000003");
+        let mut conn = pool.raw().acquire().await.unwrap();
+        let journal: Value = sqlx::query_scalar(
+            "SELECT to_jsonb(j) FROM finance_journals j WHERE id=$1",
+        )
+        .bind(posted.journal_id.as_deref().unwrap())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(journal["status"], "posted");
+        assert_eq!(journal["source_type"], "fiscal_close");
+        assert_eq!(journal["source_id"], prepared.id);
+        assert_eq!(journal["period_id"], "per-2026");
+        assert_eq!(journal["entry_date"], "2026-12-31");
+        let lines: Vec<(String, i64, i64)> = sqlx::query_as(
+            "SELECT account_id,debit_minor,credit_minor FROM finance_journal_lines WHERE journal_id=$1 ORDER BY ordinal",
+        )
+        .bind(posted.journal_id.as_deref().unwrap())
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            lines,
+            vec![
+                ("acc-revenue".to_owned(), 7000, 0),
+                ("acc-expense".to_owned(), 0, 2000),
+                ("acc-capital".to_owned(), 0, 5000),
+            ]
+        );
+        let (debits, credits): (i64, i64) = sqlx::query_as(
+            "SELECT COALESCE(SUM(debit_minor),0)::bigint,COALESCE(SUM(credit_minor),0)::bigint FROM finance_journal_lines WHERE journal_id=$1",
+        )
+        .bind(posted.journal_id.as_deref().unwrap())
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!((debits, credits), (7000, 7000));
+        drop(conn);
+        assert_eq!(fiscal_journal_count(&pool).await, 1);
+        let replayed_post = yc_decide_once(
+            &pool,
+            &post_key,
+            &checker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(1, post_reason),
+        )
+        .await
+        .unwrap();
+        assert_eq!(replayed_post.id, posted.id);
+        assert_eq!(replayed_post.status, posted.status);
+        assert_eq!(replayed_post.version, posted.version);
+        assert_eq!(replayed_post.profit_minor, posted.profit_minor);
+        assert_eq!(replayed_post.journal_id, posted.journal_id);
+        assert_eq!(fiscal_journal_count(&pool).await, 1);
+        let second_post = yc_decide_once(
+            &pool,
+            &CommandKey::new("year-post-0000004").unwrap(),
+            &checker_actor,
+            &yc_approve_facts(),
+            &prepared.id,
+            "post",
+            &yc_decision(2, post_reason),
+        )
+        .await;
+        assert_eq!(error_code(&second_post.err().unwrap()), "VERSION_CONFLICT");
+        assert_eq!(fiscal_journal_count(&pool).await, 1);
+        let final_row = closing_row(&pool, &prepared.id).await;
+        assert_eq!(final_row["status"], "posted");
+        assert_eq!(final_row["version"].as_i64(), Some(2));
+        assert_eq!(final_row["journal_id"], "journal-year-post-0000003");
     })
     .await;
 }
