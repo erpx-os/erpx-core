@@ -914,6 +914,137 @@ impl<T: Transport + Send + Sync> MarketingLeadCandidatePort for HttpMarketingEng
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CreateCampaign {
+    pub code: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CampaignReceipt {
+    pub id: String,
+    pub version: i64,
+    pub code: String,
+    pub name: String,
+}
+
+pub trait MarketingCampaignCreatePort: Send + Sync {
+    fn scope_stamp(&self) -> String {
+        String::new()
+    }
+
+    fn create_campaign<'a>(&'a self, input: &'a CreateCampaign) -> Fut<'a, CampaignReceipt>;
+}
+
+pub fn build_create_campaign(
+    code: &str,
+    name: &str,
+) -> Result<CreateCampaign, EngagementError> {
+    let code = code.trim();
+    if code.chars().count() < 2
+        || code.chars().count() > 60
+        || !code
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
+    {
+        return Err(EngagementError::Invalid(
+            "campaign code needs 2 to 60 letters, digits, dashes or underscores".into(),
+        ));
+    }
+    let name = trimmed_valid(name, 2, 160).ok_or_else(|| {
+        EngagementError::Invalid("campaign name needs 2 to 160 characters".into())
+    })?;
+    Ok(CreateCampaign {
+        code: code.to_owned(),
+        name,
+    })
+}
+
+pub fn campaign_receipt_of(
+    body: &str,
+    key: &str,
+    code: &str,
+    name: &str,
+) -> Result<CampaignReceipt, EngagementError> {
+    let data = data_of(body)?;
+    let object = data.as_object().ok_or_else(bad)?;
+    let receipt = CampaignReceipt {
+        id: text_of(&data, &["id"]),
+        version: int_of(&data, &["version"]).unwrap_or(0),
+        code: text_of(&data, &["code"]),
+        name: text_of(&data, &["name"]),
+    };
+    let status_clear = matches!(object.get("status"), Some(Value::String(value)) if value.is_empty());
+    let lead_clear = matches!(object.get("crmLeadId"), Some(Value::Null));
+    if object.len() != 6
+        || receipt.id != format!("campaign-{key}")
+        || receipt.version != 1
+        || receipt.code != code
+        || receipt.name != name
+        || !status_clear
+        || !lead_clear
+    {
+        return Err(bad());
+    }
+    Ok(receipt)
+}
+
+impl<T: Transport> HttpMarketingEngagementPort<T> {
+    fn campaign_create_key(&self, input: &CreateCampaign) -> Result<String, EngagementError> {
+        let context = self.context.as_ref().ok_or_else(|| {
+            EngagementError::Invalid("company context is required".into())
+        })?;
+        let company = context.company();
+        if company.trim().is_empty() {
+            return Err(EngagementError::Invalid(
+                "company context is required".into(),
+            ));
+        }
+        let assignment = context.assignment();
+        let branch = context.branch().unwrap_or("");
+        let department = context.department().unwrap_or("");
+        Ok(shared_command_key(
+            "marketing-campaign-create",
+            &[
+                &self.slug,
+                company,
+                assignment,
+                branch,
+                department,
+                &input.code,
+                &input.name,
+            ],
+        ))
+    }
+}
+
+impl<T: Transport + Send + Sync> MarketingCampaignCreatePort for HttpMarketingEngagementPort<T> {
+    fn scope_stamp(&self) -> String {
+        <Self as MarketingEngagementPort>::scope_stamp(self)
+    }
+
+    fn create_campaign<'a>(&'a self, input: &'a CreateCampaign) -> Fut<'a, CampaignReceipt> {
+        Box::pin(async move {
+            let built = build_create_campaign(&input.code, &input.name)?;
+            let key = self.campaign_create_key(&built)?;
+            if !valid_command_key(&key) {
+                return Err(EngagementError::Unavailable(
+                    "a secure reference could not be created".into(),
+                ));
+            }
+            let body = serde_json::json!({
+                "entity": "campaign",
+                "action": "create",
+                "code": built.code,
+                "name": built.name,
+            })
+            .to_string();
+            let reply = self.post("/campaigns", &body, &key)?;
+            campaign_receipt_of(&reply.body, &key, &built.code, &built.name)
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1508,6 +1639,221 @@ mod tests {
         assert_eq!(after.items.len(), 2);
         assert_eq!(after.items[0].version, 2);
         assert_eq!(after.items[0].evidence, "Reviewed current candidate");
+    }
+
+    #[test]
+    fn campaign_create_build_blocks_invalid_code_and_name_and_keys_stably() {
+        for (code, name) in [
+            ("", "Spring campaign"),
+            ("S", "Spring campaign"),
+            ("SPRING 26", "Spring campaign"),
+            ("SPRING.26", "Spring campaign"),
+            ("éPRING", "Spring campaign"),
+            ("SPRING26", "x"),
+            ("SPRING26", " n "),
+        ] {
+            assert!(
+                matches!(
+                    build_create_campaign(code, name),
+                    Err(EngagementError::Invalid(_))
+                ),
+                "blocked campaign must not build: {code:?} {name:?}"
+            );
+        }
+        assert!(build_create_campaign(&"x".repeat(61), "Spring campaign").is_err());
+        assert!(build_create_campaign("SPRING26", &"x".repeat(161)).is_err());
+        assert_eq!(
+            build_create_campaign("SPRING26", " no ").expect("trimmed two-char name build").name,
+            "no"
+        );
+        let built =
+            build_create_campaign("  SPRING26  ", "  Spring campaign  ").expect("campaign build");
+        assert_eq!(
+            built,
+            CreateCampaign {
+                code: "SPRING26".to_owned(),
+                name: "Spring campaign".to_owned(),
+            }
+        );
+        let port = scoped_engagement_port("acme", "co-1", 42);
+        let first = port.campaign_create_key(&built).expect("scoped campaign key");
+        assert!(valid_command_key(&first), "scoped key must be valid: {first}");
+        assert_eq!(first, port.campaign_create_key(&built).expect("scoped campaign key"));
+        let refreshed = scoped_engagement_port("acme", "co-1", 43);
+        assert_eq!(
+            first,
+            refreshed.campaign_create_key(&built).expect("refreshed campaign key")
+        );
+        let other_company = scoped_engagement_port("acme", "co-2", 42);
+        assert_ne!(
+            first,
+            other_company.campaign_create_key(&built).expect("other company key")
+        );
+        let bare = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            HeaderTransport,
+        );
+        assert!(matches!(
+            bare.campaign_create_key(&built),
+            Err(EngagementError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn campaign_receipt_requires_exact_persisted_readback() {
+        let body = r#"{"data":{"id":"campaign-key-1","status":"","version":1,"crmLeadId":null,"code":"SPRING26","name":"Spring campaign"}}"#;
+        let receipt = campaign_receipt_of(body, "key-1", "SPRING26", "Spring campaign")
+            .expect("receipt");
+        assert_eq!(
+            receipt,
+            CampaignReceipt {
+                id: "campaign-key-1".to_owned(),
+                version: 1,
+                code: "SPRING26".to_owned(),
+                name: "Spring campaign".to_owned(),
+            }
+        );
+        for blocked in [
+            body.replace("campaign-key-1", "campaign-other"),
+            body.replace("\"version\":1", "\"version\":2"),
+            body.replace("\"code\":\"SPRING26\"", "\"code\":\"OTHER\""),
+            body.replace("\"name\":\"Spring campaign\"", "\"name\":\"Other\""),
+            body.replace("\"status\":\"\"", "\"status\":\"active\""),
+            body.replace("\"crmLeadId\":null", "\"crmLeadId\":\"lead-1\""),
+            body.replace("\"name\":\"Spring campaign\"", "\"name\":\"Spring campaign\",\"extra\":true"),
+            r#"{"error":{"code":"MARKETING_CAMPAIGN_INPUT_INVALID","message":"invalid"}}"#
+                .to_owned(),
+        ] {
+            assert!(
+                campaign_receipt_of(&blocked, "key-1", "SPRING26", "Spring campaign").is_err(),
+                "blocked body must not read back: {blocked}"
+            );
+        }
+    }
+
+    struct CampaignCreateServer {
+        posts: std::sync::Mutex<Vec<(String, Vec<(String, String)>, String)>>,
+    }
+
+    impl Transport for CampaignCreateServer {
+        fn get(&self, _url: &str, _headers: &[(String, String)]) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+
+        fn post(
+            &self,
+            url: &str,
+            headers: &[(String, String)],
+            body: &str,
+        ) -> Result<TransportResponse, String> {
+            self.posts
+                .lock()
+                .expect("posts lock")
+                .push((url.to_owned(), headers.to_vec(), body.to_owned()));
+            let key = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("idempotency-key"))
+                .map(|(_, value)| value.clone())
+                .expect("idempotency key");
+            let sent: Value = serde_json::from_str(body).expect("sent body");
+            Ok(TransportResponse {
+                status: 200,
+                body: serde_json::json!({
+                    "data": {
+                        "id": format!("campaign-{key}"),
+                        "status": "",
+                        "version": 1,
+                        "crmLeadId": Value::Null,
+                        "code": sent["code"],
+                        "name": sent["name"]
+                    }
+                })
+                .to_string(),
+            })
+        }
+
+        fn patch(&self, _url: &str, _headers: &[(String, String)], _body: &str) -> Result<TransportResponse, String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn create_campaign_posts_exact_route_body_and_verified_receipt() {
+        let context = erpx_client::Context::new(
+            "co-1",
+            "as-7",
+            42,
+            3,
+            Some("main".to_owned()),
+            Some("sales".to_owned()),
+        )
+        .expect("context");
+        let port = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            CampaignCreateServer {
+                posts: std::sync::Mutex::new(Vec::new()),
+            },
+        )
+        .with_context(context);
+        let built = build_create_campaign("  SPRING26  ", "  Spring campaign  ")
+            .expect("campaign build");
+        let receipt = run(port.create_campaign(&built)).expect("create campaign");
+        let key = port.campaign_create_key(&built).expect("scoped campaign key");
+        assert_eq!(
+            receipt,
+            CampaignReceipt {
+                id: format!("campaign-{key}"),
+                version: 1,
+                code: "SPRING26".to_owned(),
+                name: "Spring campaign".to_owned(),
+            }
+        );
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 1);
+        let (url, headers, body) = &posts[0];
+        assert_eq!(
+            url,
+            "http://127.0.0.1:3100/api/v1/holdings/acme/marketing/campaigns"
+        );
+        assert_eq!(header_values(headers, "idempotency-key"), vec![key.as_str()]);
+        assert_eq!(
+            serde_json::from_str::<Value>(body).expect("sent body"),
+            serde_json::json!({
+                "entity": "campaign",
+                "action": "create",
+                "code": "SPRING26",
+                "name": "Spring campaign"
+            })
+        );
+        drop(posts);
+        let replayed = run(port.create_campaign(&built)).expect("replayed create campaign");
+        assert_eq!(replayed, receipt);
+        let posts = port.transport.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(header_values(&posts[1].1, "idempotency-key"), vec![key.as_str()]);
+    }
+
+    #[test]
+    fn create_campaign_without_company_context_fails_closed_without_posting() {
+        let port = HttpMarketingEngagementPort::new(
+            "http://127.0.0.1:3100",
+            "acme",
+            Vec::new(),
+            CampaignCreateServer {
+                posts: std::sync::Mutex::new(Vec::new()),
+            },
+        );
+        let built =
+            build_create_campaign("SPRING26", "Spring campaign").expect("campaign build");
+        assert!(matches!(
+            run(port.create_campaign(&built)),
+            Err(EngagementError::Invalid(_))
+        ));
+        assert!(port.transport.posts.lock().expect("posts lock").is_empty());
     }
 
 }
