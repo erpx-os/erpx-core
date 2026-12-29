@@ -380,7 +380,6 @@ pub struct DuplicateReviewCustomer {
     pub id: String,
     pub name: String,
     pub code: String,
-    pub tax_registration: Option<String>,
     pub version: i64,
 }
 
@@ -390,7 +389,7 @@ impl DuplicateReviewCustomer {
             "id": self.id,
             "name": self.name,
             "code": self.code,
-            "tax_registration": self.tax_registration,
+            "tax_registration": Value::Null,
             "version": self.version,
         })
     }

@@ -878,7 +878,7 @@ impl DuplicateReviewReadRepository for PgCustomerDuplicateReview<'_> {
         Box::pin(async move {
             self.ready().await?;
             let rows = sqlx::query(
-                "SELECT id,name,code,tax_registration,version FROM finance_parties \
+                "SELECT id,name,code,version FROM finance_parties \
                  WHERE company_id=$1 AND kind='customer' AND status='active' \
                  AND merged_into_id IS NULL ORDER BY name,id LIMIT 500",
             )
@@ -891,7 +891,6 @@ impl DuplicateReviewReadRepository for PgCustomerDuplicateReview<'_> {
                         id: row.try_get("id")?,
                         name: row.try_get("name")?,
                         code: row.try_get("code")?,
-                        tax_registration: row.try_get("tax_registration")?,
                         version: row.try_get("version")?,
                     })
                 })

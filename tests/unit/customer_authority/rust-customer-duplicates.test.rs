@@ -111,7 +111,6 @@ impl Fake {
                 id: "customer-a".into(),
                 name: "Customer A".into(),
                 code: "A".into(),
-                tax_registration: Some("TAX-A".into()),
                 version: 1,
             }],
             events: vec![DuplicateReviewEventRow {
@@ -336,6 +335,21 @@ async fn duplicate_review_workspace_and_detail() {
     assert_eq!(detail["row"]["status"], "pending");
     let history = detail["history"].as_array().unwrap();
     assert_eq!(history.len(), 1);
+}
+
+#[tokio::test]
+async fn duplicate_picker_tax_is_null_key_while_detail_tax_is_preserved() {
+    let mut repo = Fake::ready();
+    let actor = actor(&["commerce.read", "commerce.sales"]);
+    let value = duplicate_review_workspace(&mut repo, &actor, NOW).await.unwrap();
+    let picker = value["customers"][0].as_object().unwrap();
+    assert!(picker.contains_key("tax_registration"));
+    assert_eq!(picker["tax_registration"], Value::Null);
+    assert_eq!(value["rows"][0]["left_tax_registration"], "TAX-A");
+    assert_eq!(value["rows"][0]["right_tax_registration"], "TAX-B");
+    let detail = duplicate_review_detail(&mut repo, &actor, &format!("customer-duplicate-{KEY}"), NOW).await.unwrap();
+    assert_eq!(detail["row"]["left_tax_registration"], "TAX-A");
+    assert_eq!(detail["row"]["right_tax_registration"], "TAX-B");
 }
 
 #[tokio::test]
