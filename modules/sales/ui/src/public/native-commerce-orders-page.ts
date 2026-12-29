@@ -16,7 +16,6 @@ import {
   type NativeCommerceOrderSaveInput,
   type NativeCommerceOrderSaveReceipt,
   type NativeCommerceFulfillmentReceipt,
-  type NativeCommerceGoodsReceiptInput,
   type NativeCommerceSalesDeliveryInput,
   type NativeCommerceServiceCompletionInput,
   type NativeCommerceOrderTransitionInput,
@@ -244,37 +243,6 @@ export async function nativeCommerceSalesDelivery(
     throw unavailable();
   try {
     return await native.deliverSales((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
-  } catch (error) {
-    return fail(error);
-  }
-}
-
-/** Native purchase goods-receipt gate for the retained fulfill route. */
-export async function nativeCommerceGoodsReceipt(
-  actor: WorkContext,
-  id: string,
-  input: NativeCommerceGoodsReceiptInput,
-  key: string,
-): Promise<NativeCommerceFulfillmentReceipt | undefined> {
-  const native = client();
-  if (!native) return undefined;
-  let context: NativeCommerceOrdersPageContext;
-  let facts: { kind: string; state: string } | null;
-  try {
-    context = nativeCommerceOrdersPageContext(actor);
-    const write = (await holdingResources(actor.holdingId)).write;
-    facts = await commerceEntrypointFacts(write).orderFacts(id, actor.companyId);
-  } catch {
-    throw new ApiError(
-      503,
-      'NATIVE_COMMERCE_ORDER_UNAVAILABLE',
-      'The native Commerce order service is unavailable.',
-    );
-  }
-  if (!facts || facts.kind !== 'purchase' || !['confirmed', 'partially_fulfilled'].includes(facts.state))
-    return undefined;
-  try {
-    return await native.goodsReceipt((await currentSession()).requestHeaders, context, id, input, key, readInput(context));
   } catch (error) {
     return fail(error);
   }
