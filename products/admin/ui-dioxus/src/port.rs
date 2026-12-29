@@ -2264,6 +2264,117 @@ pub struct ExecutiveUsage {
     pub generation_jobs: i64,
 }
 
+pub const FEEDBACK_BODY_LIMIT: usize = 3000;
+pub const FEEDBACK_ROWS_LIMIT: usize = 100;
+pub const FEEDBACK_REPORTS_LIMIT: usize = 100;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BetaFeedbackRow {
+    pub id: String,
+    pub body: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BetaReportRow {
+    pub id: String,
+    pub post_id: String,
+    pub reason: String,
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FeedbackWorkspace {
+    pub feedback: Vec<BetaFeedbackRow>,
+    pub reports: Vec<BetaReportRow>,
+}
+
+pub fn feedback_body_of(body: &str) -> Result<String, AdminError> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > FEEDBACK_BODY_LIMIT {
+        return Err(AdminError::Invalid(
+            "Write feedback of at most 3,000 characters.".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            '\u{0000}'..='\u{0008}' | '\u{000b}' | '\u{000c}' | '\u{000e}'..='\u{001f}' | '\u{007f}'
+        )
+    }) {
+        return Err(AdminError::Invalid(
+            "Feedback contains unsupported characters.".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+pub fn can_read_feedback_reports(access: &Access) -> bool {
+    access.is_holding_owner()
+}
+
+fn feedback_text_of(value: &str) -> bool {
+    !value.is_empty()
+        && value.chars().count() <= FEEDBACK_BODY_LIMIT
+        && !value.chars().any(|c| {
+            matches!(
+                c,
+                '\u{0000}'..='\u{0008}'
+                    | '\u{000b}'
+                    | '\u{000c}'
+                    | '\u{000e}'..='\u{001f}'
+                    | '\u{007f}'
+            )
+        })
+}
+
+fn feedback_workspace_of(data: &Value) -> Result<FeedbackWorkspace, AdminError> {
+    let malformed = || AdminError::Unavailable("malformed beta feedback settings response".into());
+    let feedback_rows = data
+        .get("feedback")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if feedback_rows.len() > FEEDBACK_ROWS_LIMIT {
+        return Err(malformed());
+    }
+    let mut feedback = Vec::with_capacity(feedback_rows.len());
+    let mut seen_feedback = std::collections::HashSet::new();
+    for row in feedback_rows {
+        let id = req_text(row, "id", 200).ok_or_else(malformed)?;
+        if !seen_feedback.insert(id.clone()) {
+            return Err(malformed());
+        }
+        let body = row
+            .get("body")
+            .and_then(Value::as_str)
+            .filter(|value| feedback_text_of(value))
+            .ok_or_else(malformed)?
+            .to_owned();
+        feedback.push(BetaFeedbackRow { id, body });
+    }
+    let report_rows = data
+        .get("reports")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if report_rows.len() > FEEDBACK_REPORTS_LIMIT {
+        return Err(malformed());
+    }
+    let mut reports = Vec::with_capacity(report_rows.len());
+    let mut seen_reports = std::collections::HashSet::new();
+    for row in report_rows {
+        let id = req_text(row, "id", 200).ok_or_else(malformed)?;
+        if !seen_reports.insert(id.clone()) {
+            return Err(malformed());
+        }
+        reports.push(BetaReportRow {
+            id,
+            post_id: req_text(row, "post_id", 200).ok_or_else(malformed)?,
+            reason: req_text(row, "reason", 500).ok_or_else(malformed)?,
+            state: req_text(row, "state", 100).ok_or_else(malformed)?,
+        });
+    }
+    Ok(FeedbackWorkspace { feedback, reports })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UsageItem {
     pub id: String,
@@ -3923,6 +4034,22 @@ pub trait AdminPort: Send + Sync {
         })
     }
 
+    fn get_feedback_workspace<'a>(&'a self) -> Fut<'a, FeedbackWorkspace> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "beta feedback settings read is not available in this workspace.".into(),
+            ))
+        })
+    }
+
+    fn create_feedback<'a>(&'a self, _body: &'a str, _key: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            Err(AdminError::Unavailable(
+                "beta feedback send is not available in this workspace.".into(),
+            ))
+        })
+    }
+
     fn get_usage_item<'a>(&'a self, month: &'a str, id: &'a str) -> Fut<'a, Option<UsageItem>> {
         Box::pin(async move {
             match self.get_record(RecordKind::UsageItem, id).await? {
@@ -4263,6 +4390,15 @@ impl<T: Transport> HttpAdminPort<T> {
     fn readiness_url(&self, suffix: &str) -> String {
         format!(
             "{}/api/v1/holdings/{}/business-readiness/releases{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn beta_url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/beta{}",
             self.base,
             escape(&self.slug),
             suffix
@@ -4682,6 +4818,18 @@ impl<T: Transport> HttpAdminPort<T> {
     fn billing_workspace(&self) -> Result<BillingWorkspace, AdminError> {
         let (data, can_manage, holding_id) = self.billing_data()?;
         billing_workspace_of(&data, can_manage, &holding_id)
+    }
+
+    fn feedback_workspace(&self) -> Result<FeedbackWorkspace, AdminError> {
+        if self.slug.is_empty() {
+            return Err(AdminError::Invalid("holding slug is required".into()));
+        }
+        let reply = match self.send_url(&self.beta_url("/settings")) {
+            Ok(reply) => reply,
+            Err(error) => return Err(error.into_error()),
+        };
+        let data = data_of(&reply.body)?;
+        feedback_workspace_of(&data)
     }
 
     fn executive_usage(&self, month: &str) -> Result<ExecutiveUsage, AdminError> {
@@ -6109,6 +6257,26 @@ impl<T: Transport + Send + Sync> AdminPort for HttpAdminPort<T> {
 
     fn get_executive_usage<'a>(&'a self, month: &'a str) -> Fut<'a, ExecutiveUsage> {
         Box::pin(async move { self.executive_usage(month) })
+    }
+
+    fn get_feedback_workspace<'a>(&'a self) -> Fut<'a, FeedbackWorkspace> {
+        Box::pin(async move { self.feedback_workspace() })
+    }
+
+    fn create_feedback<'a>(&'a self, body: &'a str, key: &'a str) -> Fut<'a, String> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(AdminError::Invalid("holding slug is required".into()));
+            }
+            let checked = feedback_body_of(body)?;
+            if !valid_command_key(key) {
+                return Err(AdminError::Invalid("valid command key is required".into()));
+            }
+            let payload = serde_json::json!({ "body": checked });
+            let data = self.post_to(&self.beta_url("/feedback"), &payload, key, true)?;
+            req_text(&data, "id", 200)
+                .ok_or_else(|| AdminError::Unavailable("malformed beta feedback response".into()))
+        })
     }
 
     fn get_usage_item<'a>(&'a self, month: &'a str, id: &'a str) -> Fut<'a, Option<UsageItem>> {
@@ -12157,6 +12325,125 @@ mod tests {
             .2
             .iter()
             .any(|(name, value)| name == "x-erpx-context-company" && value == "co1"));
+    }
+
+    const FEEDBACK_SETTINGS_BODY: &str = r#"{"data":{"policy":null,"usage":{"requests":1},"files":{"bytes":2},"invites":[],"feedback":[{"id":"k1","body":"Needs a retry button","created_at":5},{"id":"k2","body":"First line\nsecond line","created_at":6}],"reports":[{"id":"r1","reason":"spam","post_id":"p1","state":"published"},{"id":"r2","reason":"abuse","post_id":"p2","state":"hidden"}],"billing":null}}"#;
+
+    #[test]
+    fn feedback_workspace_reads_beta_settings_route_and_parses_rows() {
+        let rec = GetRec::new(200, FEEDBACK_SETTINGS_BODY);
+        let port = http_get(rec.clone());
+        let got = run(port.get_feedback_workspace()).expect("feedback workspace");
+        assert_eq!(
+            got.feedback,
+            vec![
+                BetaFeedbackRow {
+                    id: "k1".into(),
+                    body: "Needs a retry button".into(),
+                },
+                BetaFeedbackRow {
+                    id: "k2".into(),
+                    body: "First line\nsecond line".into(),
+                },
+            ]
+        );
+        assert_eq!(
+            got.reports,
+            vec![
+                BetaReportRow {
+                    id: "r1".into(),
+                    post_id: "p1".into(),
+                    reason: "spam".into(),
+                    state: "published".into(),
+                },
+                BetaReportRow {
+                    id: "r2".into(),
+                    post_id: "p2".into(),
+                    reason: "abuse".into(),
+                    state: "hidden".into(),
+                },
+            ]
+        );
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/beta/settings"
+        );
+    }
+
+    #[test]
+    fn feedback_workspace_rejects_malformed_and_duplicate_rows() {
+        for body in [
+            r#"{"data":{"feedback":[{"id":"k1","body":"ok"}],"reports":[{"id":"r1","reason":"spam","post_id":"p1","state":"published"},{"id":"r1","reason":"spam","post_id":"p2","state":"hidden"}]}}"#,
+            r#"{"data":{"feedback":[{"id":"k1","body":"ok"},{"id":"k1","body":"again"}],"reports":[]}}"#,
+            r#"{"data":{"feedback":[{"id":"k1"}],"reports":[]}}"#,
+            r#"{"data":{"reports":[]}}"#,
+        ] {
+            let rec = GetRec::new(200, body);
+            let port = http_get(rec.clone());
+            assert!(
+                run(port.get_feedback_workspace()).is_err(),
+                "must fail closed: {body}"
+            );
+        }
+    }
+
+    #[test]
+    fn create_feedback_trims_body_posts_with_key_and_returns_id() {
+        let rec = Rec::posting(200, r#"{"data":{"id":"feedback-key-1"}}"#);
+        let port = http(rec.clone());
+        let id = run(port.create_feedback("  hello beta  ", "feedback-key-1")).expect("feedback id");
+        assert_eq!(id, "feedback-key-1");
+        let calls = rec.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, r#"{"body":"hello beta"}"#);
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/beta/feedback"
+        );
+        assert!(
+            calls[0]
+                .2
+                .iter()
+                .any(|(name, value)| name == "idempotency-key" && value == "feedback-key-1")
+        );
+    }
+
+    #[test]
+    fn create_feedback_rejects_blank_oversized_and_keyless_without_a_call() {
+        let rec = Rec::posting(200, r#"{"data":{"id":"feedback-key-1"}}"#);
+        let port = http(rec.clone());
+        assert!(run(port.create_feedback("   ", "feedback-key-1")).is_err());
+        let long = "x".repeat(3001);
+        assert!(run(port.create_feedback(&long, "feedback-key-1")).is_err());
+        assert!(run(port.create_feedback("hello", "bad key")).is_err());
+        assert!(rec.calls().is_empty());
+    }
+
+    #[test]
+    fn feedback_body_of_trims_and_bounds_like_the_server() {
+        assert_eq!(feedback_body_of("  hello  ").expect("trimmed"), "hello");
+        assert!(feedback_body_of(&"x".repeat(3000)).is_ok());
+        assert!(feedback_body_of(&"x".repeat(3001)).is_err());
+        assert!(feedback_body_of("").is_err());
+    }
+
+    #[test]
+    fn feedback_reports_read_needs_the_holding_owner_role() {
+        let owner = Access {
+            role: Some("holding_owner".into()),
+            ..Access::none()
+        };
+        assert!(can_read_feedback_reports(&owner));
+        for role in [None, Some("employee".into()), Some("it_admin".into())] {
+            let other = Access {
+                role,
+                ..Access::none()
+            };
+            assert!(!can_read_feedback_reports(&other));
+        }
     }
 
     const USAGE_REPORT_BODY: &str = r#"{"data":{"month":"2026-06","scope":"platform","holdings":[{"holdingId":"h001","holdingName":"Acme Group","companies":[{"companyId":"c1","companyName":"Acme Co","branches":[{"branchId":"b1","branchName":"Bangkok"}]}]}],"items":[{"id":"key-ai-1","holdingId":"h001","companyId":"c1","companyName":"Acme Co","branchId":"b1","branchName":"Bangkok","type":"ai","quantity":8,"unit":"tokens","period":"2026-06","source":"AI provider","pricingStatus":"unpriced","estimatedSatang":null,"fundingSource":"erpx","inputTokens":5,"outputTokens":3,"averageDailyBytes":0,"gatewayStatus":"succeeded","provider":"prov","unitsJson":"{}","costStatus":"verified","verifiedCostSatang":120,"costEvidenceKey":"ev1","costReconciledAt":null,"requestStatus":"succeeded"}],"measured":true,"coverage":"partial","accounts":[],"unavailable":[]}}"#;

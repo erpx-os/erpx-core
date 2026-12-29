@@ -33,7 +33,6 @@
     "./routes/holdings/[holdingSlug]/knowledge/handbook/page": "./src/routes/holdings/[holdingSlug]/knowledge/handbook/page.tsx",
     "./routes/holdings/[holdingSlug]/knowledge/guides/page": "./src/routes/holdings/[holdingSlug]/knowledge/guides/page.tsx",
     "./routes/holdings/[holdingSlug]/knowledge/page": "./src/routes/holdings/[holdingSlug]/knowledge/page.tsx",
-    "./routes/holdings/[holdingSlug]/knowledge/help/page": "./src/routes/holdings/[holdingSlug]/knowledge/help/page.tsx",
     "./routes/holdings/[holdingSlug]/work/completed/page": "./src/routes/holdings/[holdingSlug]/work/completed/page.tsx",
     "./routes/holdings/[holdingSlug]/work/for-me/page": "./src/routes/holdings/[holdingSlug]/work/for-me/page.tsx",
     "./routes/holdings/[holdingSlug]/work/all/page": "./src/routes/holdings/[holdingSlug]/work/all/page.tsx",

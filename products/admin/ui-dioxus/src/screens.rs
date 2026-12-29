@@ -17,8 +17,9 @@ use crate::port::{
     BillingWorkspace, BrandCategory, BrandChange, BrandDraft, BrandIdentity, BrandLock,
     BrandLockChange, BrandRollbackChange, BrandVersion, BrandWorkspace, CompanyRecord,
     CommercialCompanies, CommercialCompany, CompanySection, DirectoryWork, DirectoryWorkJob,
-    EvidenceWorkspace,
+    BetaReportRow, EvidenceWorkspace, FeedbackWorkspace,
     ExecutiveUsage, FieldSyncChange, FieldSyncDirection, FieldSyncDraft, FieldSyncPreview,
+    can_read_feedback_reports, feedback_body_of,
     OrganizationIndexRecord, UsageGroup,
     FieldSyncReceipt, GovernanceWorkspace, IAM_REASON_LIMIT, IAM_ROLE_ID_LIMIT,
     IAM_ROLE_NAME_LIMIT, IAM_ROLE_PERMISSION_LIMIT, IAM_VERSION_LIMIT, INVITE_ROLES,
@@ -9133,6 +9134,231 @@ fn pilot_features_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Elemen
     }
 }
 
+pub fn feedback_ready(body: &str) -> bool {
+    feedback_body_of(body).is_ok()
+}
+
+pub fn feedback_key(body: &str) -> String {
+    wire_command_key("admin-beta-feedback", &[body.trim()])
+}
+
+pub fn feedback_saved_line() -> &'static str {
+    "Saved. Thank you."
+}
+
+pub fn feedback_report_label(state: &str) -> &'static str {
+    match state {
+        "published" => "Reported conversation",
+        "archived" => "Deleted by author",
+        _ => "Hidden by moderator",
+    }
+}
+
+pub fn feedback_report_href(holding_slug: &str, report: &BetaReportRow) -> Option<String> {
+    (report.state == "published" && !holding_slug.is_empty() && !report.post_id.is_empty()).then(
+        || format!("/holdings/{holding_slug}/posts/{}", report.post_id),
+    )
+}
+
+#[derive(Clone)]
+struct FeedbackDraft {
+    body: String,
+    key: String,
+}
+
+#[allow(non_snake_case)]
+pub fn FeedbackSettingsScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let scope = format!("{}\u{1f}feedback-settings", scope_key(&holding_slug, &port));
+    rsx! {
+        FeedbackSettingsBodyView { key: "{scope}", port: AdmPort(port), holding_slug: holding_slug }
+    }
+}
+
+#[component]
+fn FeedbackSettingsBodyView(port: AdmPort, holding_slug: String) -> Element {
+    feedback_settings_body(port.0, holding_slug)
+}
+
+#[allow(non_snake_case)]
+fn feedback_settings_body(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
+    let first = port.clone();
+    let workspace = use_resource(move || {
+        let p = first.clone();
+        async move {
+            let _ = p.get_iam_workspace().await;
+            let access = p.access().await?;
+            let (page, failure) = if can_read_feedback_reports(&access) {
+                match p.get_feedback_workspace().await {
+                    Ok(page) => (Some(page), None),
+                    Err(error) => (None, Some(error)),
+                }
+            } else {
+                (None, None)
+            };
+            Ok((access, page, failure))
+        }
+    });
+    let mut body = use_signal(String::new);
+    let mut draft = use_signal(|| None::<FeedbackDraft>);
+    let mut failed = use_signal(|| None::<AdminError>);
+    let mut saved = use_signal(|| false);
+    let mut applied = use_signal(|| None::<String>);
+    let second = port.clone();
+    let write = use_resource(move || {
+        let p = second.clone();
+        async move {
+            match draft.read().clone() {
+                Some(want) => p.create_feedback(&want.body, &want.key).await.map(Some),
+                None => Ok(None),
+            }
+        }
+    });
+    use_effect(move || {
+        let mut draft = draft;
+        let mut failed = failed;
+        let mut saved = saved;
+        let mut applied = applied;
+        if draft.read().is_none() {
+            return;
+        }
+        let done = {
+            let got = write.read();
+            match (*got).as_ref() {
+                None => None,
+                Some(Ok(id)) => Some(Ok(id.clone())),
+                Some(Err(error)) => Some(Err(error.clone())),
+            }
+        };
+        let Some(done) = done else {
+            return;
+        };
+        match done {
+            Ok(Some(id)) => {
+                if applied.read().as_deref() == Some(id.as_str()) {
+                    return;
+                }
+                applied.set(Some(id));
+                saved.set(true);
+                failed.set(None);
+                draft.set(None);
+                let mut w = workspace;
+                w.restart();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failed.set(Some(error));
+                draft.set(None);
+            }
+        }
+    });
+    let on_send = {
+        let body = body;
+        let draft = draft;
+        let failed = failed;
+        let saved = saved;
+        Callback::new(move |_: MouseEvent| {
+            let mut draft = draft;
+            let mut failed = failed;
+            let mut saved = saved;
+            if draft.read().is_some() {
+                return;
+            }
+            let now = body.read().clone();
+            if !feedback_ready(&now) {
+                return;
+            }
+            let trimmed = now.trim().to_owned();
+            failed.set(None);
+            saved.set(false);
+            draft.set(Some(FeedbackDraft {
+                key: feedback_key(&trimmed),
+                body: trimmed,
+            }));
+        })
+    };
+    let got = workspace.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut w = workspace;
+        w.restart();
+    });
+    let body_now = body.read().clone();
+    let busy = draft.read().is_some();
+    let ready = feedback_ready(&body_now) && !busy;
+    let saved_now = *saved.read();
+    let failed_now = failed.read().clone();
+    rsx! {
+        div { class: "ad-root",
+            style { "{CSS}" }
+            {head("Feedback & reports", &holding_slug)}
+            section { class: "ad-card", aria_label: "Feedback settings workspace",
+                match view((*got).as_ref()) {
+                    View::Wait => rsx! { p { class: "ad-muted", role: "status", aria_live: "polite", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready((_, page, failure)) => rsx! {
+                        if let Some(failure) = failure {
+                            p { class: "ad-muted", role: "alert", "{error_line(failure)}" }
+                        }
+                        h2 { class: "ad-h2", "Tell us what needs to improve" }
+                        div { class: "ad-field",
+                            label { class: "ad-label", r#for: "ad-feedback-body", "Your feedback" }
+                            textarea {
+                                id: "ad-feedback-body",
+                                class: "ad-input",
+                                rows: "4",
+                                maxlength: "3000",
+                                placeholder: "What were you trying to do? What got in the way?",
+                                value: "{body_now}",
+                                disabled: busy,
+                                oninput: move |event| body.set(event.value()),
+                            }
+                        }
+                        div { class: "ad-action-row",
+                            button {
+                                class: "ad-btn ad-btn-ghost",
+                                type: "button",
+                                disabled: !ready,
+                                onclick: on_send,
+                                "Send feedback"
+                            }
+                        }
+                        if saved_now {
+                            p { class: "ad-muted", role: "status", aria_live: "polite", "{feedback_saved_line()}" }
+                        }
+                        if let Some(error) = &failed_now {
+                            p { class: "ad-muted", role: "alert", "{error_line(error)}" }
+                        }
+                        if let Some(page) = page {
+                            {feedback_reports_view(page, &holding_slug)}
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+fn feedback_reports_view(page: &FeedbackWorkspace, holding_slug: &str) -> Element {
+    rsx! {
+        h2 { class: "ad-h2", "Reports and feedback" }
+        for report in &page.reports {
+            p { class: "ad-muted",
+                match feedback_report_href(holding_slug, report) {
+                    Some(href) => rsx! {
+                        a { href: "{href}", "{feedback_report_label(&report.state)}" }
+                    },
+                    None => rsx! {
+                        span { "{feedback_report_label(&report.state)} · audit retained" }
+                    },
+                }
+                " · {report.reason} · {report.state}"
+            }
+        }
+        for row in &page.feedback {
+            p { class: "ad-muted", key: "{row.id}", "{row.body}" }
+        }
+    }
+}
+
 #[allow(non_snake_case)]
 pub fn AccessPoliciesScreen(port: Arc<dyn AdminPort>, holding_slug: String) -> Element {
     let scope = format!("{}\u{1f}access-policies", scope_key(&holding_slug, &port));
@@ -15181,7 +15407,7 @@ mod tests {
     #[test]
     fn every_screen_entry_is_keyed_by_scope() {
         let source = include_str!("screens.rs");
-        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 42);
+        assert_eq!(source.matches(&format!("{} {{ key:", "BodyView")).count(), 43);
     }
 
     #[test]
@@ -16612,6 +16838,63 @@ mod tests {
         assert!(body.contains("notifications_unavailable_note()"), "{body}");
         assert!(body.contains("pilot_features_unavailable_note()"), "{body}");
         assert!(!body.contains("get_record"), "{body}");
+    }
+
+    #[test]
+    fn feedback_settings_gate_labels_and_hrefs_match_beta_settings() {
+        assert!(feedback_ready("Needs a retry button"));
+        assert!(!feedback_ready("   "));
+        assert!(!feedback_ready(&"x".repeat(3001)));
+        assert_eq!(feedback_key("  hello  "), feedback_key("hello"));
+        assert_ne!(feedback_key("hello"), feedback_key("other"));
+        assert_eq!(feedback_saved_line(), "Saved. Thank you.");
+        assert_eq!(feedback_report_label("published"), "Reported conversation");
+        assert_eq!(feedback_report_label("archived"), "Deleted by author");
+        assert_eq!(feedback_report_label("hidden"), "Hidden by moderator");
+        let published = BetaReportRow {
+            id: "r1".into(),
+            post_id: "p1".into(),
+            reason: "spam".into(),
+            state: "published".into(),
+        };
+        assert_eq!(
+            feedback_report_href("acme", &published).as_deref(),
+            Some("/holdings/acme/posts/p1")
+        );
+        let hidden = BetaReportRow {
+            state: "hidden".into(),
+            ..published.clone()
+        };
+        assert_eq!(feedback_report_href("acme", &hidden), None);
+        assert_eq!(feedback_report_href("", &published), None);
+        let owner = Access {
+            role: Some("holding_owner".into()),
+            ..Access::none()
+        };
+        assert!(can_read_feedback_reports(&owner));
+        assert!(!can_read_feedback_reports(&Access::none()));
+    }
+
+    #[test]
+    fn feedback_settings_body_fails_closed_and_gates_reports_on_owner() {
+        let source = include_str!("screens.rs");
+        let body = &source[source.find("fn feedback_settings_body(").unwrap()
+            ..source.find("fn feedback_reports_view(").unwrap()];
+        assert!(body.contains("View::Fail(error) => fail_block(error, retry)"), "{body}");
+        assert!(body.contains("p.get_iam_workspace().await"), "{body}");
+        assert!(body.contains("can_read_feedback_reports(&access)"), "{body}");
+        assert!(body.contains("p.get_feedback_workspace().await"), "{body}");
+        assert!(body.contains("p.create_feedback(&want.body, &want.key)"), "{body}");
+        assert!(body.contains("Tell us what needs to improve"), "{body}");
+        assert!(body.contains("Send feedback"), "{body}");
+        let denied = body.find("View::Fail(error)").unwrap();
+        let form = body.find("Tell us what needs to improve").unwrap();
+        assert!(denied < form, "{body}");
+        let reports = &source[source.find("fn feedback_reports_view(").unwrap()
+            ..source.find("pub fn AccessPoliciesScreen").unwrap()];
+        assert!(reports.contains("Reports and feedback"), "{reports}");
+        assert!(reports.contains("audit retained"), "{reports}");
+        assert!(reports.contains("feedback_report_href(holding_slug, report)"), "{reports}");
     }
 
     #[test]

@@ -344,7 +344,6 @@
     "./routes/holdings/[holdingSlug]/pms/reports/_entry": "./src/routes/holdings/[holdingSlug]/pms/reports/_entry.tsx",
     "./routes/holdings/[holdingSlug]/pms/front-desk/_entry": "./src/routes/holdings/[holdingSlug]/pms/front-desk/_entry.tsx",
     "./routes/holdings/[holdingSlug]/pms/guests/_entry": "./src/routes/holdings/[holdingSlug]/pms/guests/_entry.tsx",
-    "./routes/holdings/[holdingSlug]/knowledge/help/_screen": "./src/routes/holdings/[holdingSlug]/knowledge/help/_screen.tsx",
     "./routes/holdings/[holdingSlug]/work/completed/_screen": "./src/routes/holdings/[holdingSlug]/work/completed/_screen.tsx",
     "./routes/holdings/[holdingSlug]/work/for-me/_screen": "./src/routes/holdings/[holdingSlug]/work/for-me/_screen.tsx",
     "./routes/holdings/[holdingSlug]/work/all/_screen": "./src/routes/holdings/[holdingSlug]/work/all/_screen.tsx",

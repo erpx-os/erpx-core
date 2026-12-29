@@ -11,7 +11,8 @@ use erpx_admin_product_ui::{
     screens::BranchRecordSection,
     screens::BrandWorkspaceScreen,
     screens::CommercialPackagesScreen, screens::CompanyRecordSection,
-    screens::DirectoryObjectsScreen, screens::DirectoryWorkScreen, screens::ReadinessWorkspaceScreen,
+    screens::DirectoryObjectsScreen, screens::DirectoryWorkScreen, screens::FeedbackSettingsScreen,
+    screens::ReadinessWorkspaceScreen,
     screens::GovernanceWorkspaceScreen,
     screens::IamWorkspaceScreen, screens::InvocationRecordSection, screens::LevelRecordSection,
     screens::OperationsSection, screens::OrganizationWorkspaceScreen, screens::PersonRecord,
@@ -147,6 +148,7 @@ enum Entry {
     Billing,
     Brand,
     Readiness,
+    Feedback,
     Workflow(String, String),
     RoleChoice(RoleEntry),
     Launch(RoleEntry),
@@ -1532,6 +1534,24 @@ fn entry_for_holding(path: &str, slug: &str, raw: &str) -> Entry {
     {
         return Entry::Unavailable;
     }
+    if parts.len() >= 5
+        && parts[1] == "holdings"
+        && parts[3] == "knowledge"
+        && parts[4] == "help"
+    {
+        if slug.is_empty() || parts[2] != slug || parts.len() != 5 {
+            return Entry::Unavailable;
+        }
+        return Entry::Feedback;
+    }
+    if parts.len() >= 6
+        && parts[1] == "holdings"
+        && parts
+            .windows(2)
+            .any(|pair| pair[0] == "knowledge" && pair[1] == "help")
+    {
+        return Entry::Unavailable;
+    }
     if parts.len() >= 5 && parts[1] == "holdings" {
         let manage_at = parts.iter().any(|seg| *seg == "erpx-management");
         if manage_at && (slug.is_empty() || parts[2] != slug) {
@@ -2420,6 +2440,14 @@ pub fn AdminStandalone() -> Element {
             }
         };
     }
+    if entry == Entry::Feedback {
+        let scope = format!("{}\u{1f}feedback-settings", scope_key(&slug, &port));
+        return rsx! {
+            div { key: "{scope}",
+                { FeedbackSettingsScreen(port, slug) }
+            }
+        };
+    }
     if entry == Entry::Billing {
         let scope = format!("{}\u{1f}billing", scope_key(&slug, &port));
         return rsx! {
@@ -2769,6 +2797,7 @@ pub fn AdminStandalone() -> Element {
         | Entry::Billing
         | Entry::Brand
         | Entry::Readiness
+        | Entry::Feedback
         | Entry::RoleChoice(..)
         | Entry::Launch(..)
         | Entry::Unavailable
@@ -8942,6 +8971,77 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn holding_knowledge_help_link_opens_feedback_in_matching_holding() {
+        for raw in [
+            "/holdings/acme/knowledge/help",
+            "/holdings/acme/knowledge/help?section=feedback",
+            "/holdings/acme/knowledge/help#top",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Feedback,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn holding_knowledge_help_link_fails_closed_on_wrong_holding_or_scope() {
+        for raw in [
+            "/holdings/other/knowledge/help",
+            "/holdings/ACME/knowledge/help",
+            "/holdings/acme/knowledge/help/",
+            "/holdings/acme/knowledge/help/extra",
+            "/holdings//knowledge/help",
+            "/holdings/acme/branches/bangkok/knowledge/help",
+            "/holdings/acme/departments/sales/knowledge/help",
+            "/holdings/acme/branches/bangkok/departments/sales/knowledge/help",
+            "/holdings/other/branches/bangkok/knowledge/help",
+        ] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Unavailable,
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            super::entry_for("", Some("/holdings/acme/knowledge/help".to_owned())),
+            super::Entry::Unavailable,
+            "empty slug"
+        );
+        for raw in ["/holdings/acme/knowledge", "/holdings/acme/knowledge/guides"] {
+            assert_eq!(
+                super::entry_for("acme", Some(raw.to_owned())),
+                super::Entry::Nav,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_mount_dispatches_feedback_to_feedback_settings_screen() {
+        let source = include_str!("admin.rs");
+        let start = source.find("pub fn AdminStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(source.contains("screens::FeedbackSettingsScreen"));
+        let readiness_at = mount.find("Entry::Readiness").expect("readiness branch");
+        let readiness_screen_at = mount
+            .find("ReadinessWorkspaceScreen(port, slug)")
+            .expect("readiness screen");
+        let feedback_at = mount.find("Entry::Feedback").expect("feedback branch");
+        let feedback_screen_at = mount
+            .find("FeedbackSettingsScreen(port, slug)")
+            .expect("feedback screen");
+        let view = mount
+            .find("AdminRoot(port, slug, detail_kind, detail_id)")
+            .expect("view");
+        assert!(readiness_at < readiness_screen_at && readiness_screen_at < feedback_at);
+        assert!(feedback_at < feedback_screen_at && feedback_screen_at < view);
     }
 
     #[test]
