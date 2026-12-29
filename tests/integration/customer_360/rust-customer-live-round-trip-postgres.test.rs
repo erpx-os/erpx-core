@@ -97,6 +97,23 @@ fn exchange(
     (status, value)
 }
 
+fn hdrs_b(
+    p: &review::Prepared,
+    assignment_version: &str,
+    key: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut headers = hdrs(p, assignment_version, key);
+    for (name, value) in &mut headers {
+        if name == "cookie" {
+            *value = format!("__Host-erpx-product={}", p.reviewer_token.expose());
+        }
+        if name == "x-erpx-context-assignment" {
+            *value = "finance-fixture-b".to_owned();
+        }
+    }
+    headers
+}
+
 async fn call(
     addr: std::net::SocketAddr,
     method: &str,
@@ -216,14 +233,22 @@ async fn grant(p: &review::Prepared, revision: i64, permissions: &[&str], versio
     .execute(pool)
     .await
     .unwrap();
-    sqlx::raw_sql(
-        "UPDATE assignments SET modules_json='[\"finance\",\"customer_360\",\"field_service\"]' WHERE id='finance-fixture-b'",
+    sqlx::query(
+        "UPDATE assignments SET modules_json='[\"finance\",\"customer_360\",\"field_service\"]',version=$1 WHERE id='finance-fixture-b'",
     )
+    .bind(version)
     .execute(pool)
     .await
     .unwrap();
     sqlx::query(
         "UPDATE active_work_contexts SET assignment_version=$1 WHERE assignment_id='finance-fixture-a'",
+    )
+    .bind(version)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE active_work_contexts SET assignment_version=$1 WHERE assignment_id='finance-fixture-b'",
     )
     .bind(version)
     .execute(pool)
@@ -493,6 +518,105 @@ async fn customer_live_note_round_trip_and_denied_role() {
         assert_eq!(rows.len(), 1, "{read}");
         assert_eq!(rows[0]["body"], "Corrected live summary", "{read}");
         assert_eq!(read["data"]["canCreate"], false, "{read}");
+
+        grant(
+            &p,
+            4,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "commerce.sales",
+                "commerce.approve",
+                "module.customer_360.read",
+            ],
+            6,
+        )
+        .await;
+        let (status, read) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customer-notes?customerId=customer-live",
+            hdrs_b(&p, "6", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{read}");
+        assert_eq!(read["data"]["canCreate"], true, "{read}");
+        let rows = notes(&read);
+        assert_eq!(rows.len(), 1, "{read}");
+        assert_eq!(rows[0]["canChange"], true, "{read}");
+
+        grant(
+            &p,
+            5,
+            &[
+                "finance.read",
+                "finance.approve",
+                "records.read",
+                "commerce.read",
+                "commerce.sales",
+                "module.customer_360.read",
+            ],
+            7,
+        )
+        .await;
+        let revoked_body = serde_json::json!({
+            "id": id,
+            "expectedVersion": 2,
+            "action": "correct",
+            "body": "Revoked manager correction",
+            "reason": "Revoked manager correction reason"
+        })
+        .to_string();
+        let mut rh = hdrs_b(&p, "7", Some("customer-live-revoked-correct"));
+        rh.push((
+            "content-type".to_owned(),
+            "application/json".to_owned(),
+        ));
+        let (status, revoked) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/customer-notes",
+            rh,
+            Some(revoked_body),
+        )
+        .await;
+        assert_eq!(status, 403, "{revoked}");
+        assert_eq!(
+            revoked["error"]["code"], "CUSTOMER_NOTE_OWNER_REQUIRED",
+            "{revoked}"
+        );
+
+        let (status, read) = call(
+            addr,
+            "GET",
+            "/api/v1/holdings/acme/customer-notes?customerId=customer-live",
+            hdrs_b(&p, "7", None),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{read}");
+        assert_eq!(read["data"]["canCreate"], true, "{read}");
+        let rows = notes(&read);
+        assert_eq!(rows.len(), 1, "{read}");
+        assert_eq!(rows[0]["body"], "Corrected live summary", "{read}");
+        assert_eq!(rows[0]["version"], 2, "{read}");
+        assert_eq!(rows[0]["canChange"], false, "{read}");
+        let history = read["data"]["history"].as_array().unwrap();
+        assert_eq!(history.len(), 2, "{read}");
+        let after: (i64, i64, i64, String) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM customer_contact_notes WHERE company_id='company' AND customer_id='customer-live'),\
+             (SELECT version::bigint FROM customer_contact_notes WHERE id=$1),\
+             (SELECT count(*)::bigint FROM customer_contact_note_history WHERE note_id=$1),\
+             (SELECT body FROM customer_contact_notes WHERE id=$1)",
+        )
+        .bind(&id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(after, (1, 2, 2, "Corrected live summary".into()));
     })
     .await;
 }
@@ -1099,6 +1223,45 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
         );
         assert_eq!(
             port.list_notes_for_order("order-purchase").await,
+            Err(CustomerError::Invalid(
+                "Use a customer sales order or quotation.".into()
+            ))
+        );
+        for order_sql in [
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-purchase-foreign','foreign','company',NULL,'purchase','PO-FOREIGN-2045','customer-foreign',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-purchase-branch-live','company','branch-live',NULL,'purchase','PO-BRANCH-2045','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-purchase-branch-other','company','branch-other',NULL,'purchase','PO-BRANCH-OTHER-2045','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-purchase-dept-live','company','branch-live','department-live','purchase','PO-DEPT-2045','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+            "INSERT INTO commerce_orders(id,company_id,branch_id,department_id,kind,number,party_id,warehouse_id,currency,order_date,due_date,subtotal_minor,tax_minor,state,version,created_by,created_at,updated_at) VALUES('order-purchase-dept-other','company','branch-live','department-other','purchase','PO-DEPT-OTHER-2045','customer-live',NULL,'THB','2026-11-01','2026-11-10',100,0,'confirmed',1,'fixture-a',0,0) ON CONFLICT DO NOTHING",
+        ] {
+            sqlx::query(order_sql).execute(pool).await.unwrap();
+        }
+        assert_eq!(
+            port.list_notes_for_order("order-purchase-foreign").await,
+            Err(CustomerError::NotFound)
+        );
+        assert_eq!(
+            branch_port.list_notes_for_order("order-purchase-branch-other").await,
+            Err(CustomerError::NotFound)
+        );
+        assert_eq!(
+            branch_port.list_notes_for_order("order-purchase-branch-live").await,
+            Err(CustomerError::Invalid(
+                "Use a customer sales order or quotation.".into()
+            ))
+        );
+        assert_eq!(
+            dept_port.list_notes_for_order("order-purchase-dept-other").await,
+            Err(CustomerError::NotFound)
+        );
+        assert_eq!(
+            dept_port.list_notes_for_order("order-purchase-dept-live").await,
+            Err(CustomerError::Invalid(
+                "Use a customer sales order or quotation.".into()
+            ))
+        );
+        assert_eq!(
+            port.list_notes_for_order("order-purchase-missing").await,
             Err(CustomerError::NotFound)
         );
 
@@ -1781,6 +1944,20 @@ async fn customer_dioxus_caller_composition_postgres_round_trip() {
                 .await
                 .expect("foreign timeline after order note"),
             None
+        );
+
+        sqlx::query(
+            "INSERT INTO field_service_order_events(id,order_id,version,action,actor_id,reason,status,technician_id,details_json,created_at) VALUES('service-order-live-event-30','so-live-1',30,'schedule','fixture-a','reread','scheduled','technician','{}',1800000012000) ON CONFLICT DO NOTHING",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        assert!(
+            all_timeline_ids(&port8, "customer-live")
+                .await
+                .iter()
+                .any(|id| id == "service-order:service-order-live-event-30"),
+            "service order event inserted after the first timeline read must appear on reread"
         );
 
         let anonymous = dioxus_port(

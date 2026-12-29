@@ -201,6 +201,14 @@ pub fn customer_unavailable() -> BusinessError {
     )
 }
 
+pub fn customer_source_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::InvalidInput,
+        "CUSTOMER_SOURCE_REQUIRED",
+        "Use a customer sales order or quotation.",
+    )
+}
+
 pub fn note_changed() -> BusinessError {
     BusinessError::new(
         FailureKind::Conflict,
