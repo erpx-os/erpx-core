@@ -342,7 +342,7 @@ pub struct SourceLineRow {
     pub version: i64,
     pub entry_date: String,
     pub source_type: String,
-    pub source_id: String,
+    pub source_id: Option<String>,
     pub currency: String,
     pub fx_rate_micros: i64,
     pub line_id: String,
