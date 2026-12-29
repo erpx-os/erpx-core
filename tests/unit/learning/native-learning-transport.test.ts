@@ -327,19 +327,12 @@ describe('native Learning transport',()=>{
   }
  });
 
- it('forwards exact course, assignment and certificate command bodies with keys',async()=>{
+ it('forwards exact assignment and certificate command bodies with keys',async()=>{
   const transport=vi.fn()
-    .mockResolvedValueOnce(ok({data:{id:'learning-course-key-1',status:'draft',version:1},context}))
-    .mockResolvedValueOnce(ok({data:{id:'course-1',status:'published',version:2},context}))
     .mockResolvedValueOnce(ok({data:{id:'learning-assignment-key-1',status:'assigned',version:1},context}))
     .mockResolvedValueOnce(ok({data:{id:'learning-assignment-1',status:'completed',version:3},context}))
     .mockResolvedValueOnce(ok({data:{id:'learning-certificate-1',status:'revoked',version:2},context}));
   const learning=createNativeLearningClient(nativeLearningConfiguration(config()),transport);
-  const createCourse={title:'Native course',description:'Native course description',provider:'Academy',durationMinutes:30,requiredFor:'equipment_operator'};
-  expect(await learning.createCourse(incoming(),actor,JSON.stringify(createCourse),'learning-course-command-1',input))
-    .toEqual({id:'learning-course-key-1',status:'draft',version:1});
-  expect(await learning.changeCourse(incoming(),actor,'course-1',JSON.stringify({action:'publish',expectedVersion:1,reason:'Independent review completed'}),'learning-course-command-2',input))
-    .toEqual({id:'course-1',status:'published',version:2});
   const createAssignment={courseId:'course-1',courseVersion:2,learnerId:'learner',dueDate:'2026-11-30',reason:'Required before operating equipment'};
   expect(await learning.createAssignment(incoming(),actor,JSON.stringify(createAssignment),'learning-assignment-command-1',input))
     .toEqual({id:'learning-assignment-key-1',status:'assigned',version:1});
@@ -349,16 +342,13 @@ describe('native Learning transport',()=>{
   expect(await learning.revokeCertificate(incoming(),actor,'learning-certificate-1',JSON.stringify({expectedAssignmentVersion:2,reason:'Independent owner retires this certificate'}),'learning-certificate-command-1',input))
     .toEqual({id:'learning-certificate-1',status:'revoked',version:2});
   const calls=transport.mock.calls;
-  expect(calls[0][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/courses');
-  expect(JSON.parse(calls[0][3]!)).toEqual(createCourse);
-  expect(calls[1][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/courses/course-1');
-  expect(calls[2][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments');
-  expect(calls[3][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments/learning-assignment-1');
-  expect(JSON.parse(calls[3][3]!)).toEqual(complete);
-  expect(calls[4][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/certificates/learning-certificate-1/revoke');
+  expect(calls[0][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments');
+  expect(calls[1][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/assignments/learning-assignment-1');
+  expect(JSON.parse(calls[1][3]!)).toEqual(complete);
+  expect(calls[2][1].toString()).toBe('http://127.0.0.1:44993/api/v1/holdings/acme/learning/certificates/learning-certificate-1/revoke');
   expect(calls.every(call=>call[2].get('content-type')==='application/json')).toBe(true);
   expect(calls.map(call=>call[2].get('idempotency-key'))).toEqual([
-    'learning-course-command-1','learning-course-command-2','learning-assignment-command-1',
+    'learning-assignment-command-1',
     'learning-assignment-command-2','learning-certificate-command-1',
   ]);
  });

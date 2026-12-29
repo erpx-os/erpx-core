@@ -1078,11 +1078,6 @@ async function boundedJson(response: Response): Promise<unknown> {
   }
 }
 
-const courseChangeStatuses: Record<string, readonly string[]> = {
-  publish: ['published'],
-  reject: ['rejected'],
-  retire: ['retired'],
-};
 const assignmentChangeStatuses: Record<string, readonly string[]> = {
   start: ['in_progress'],
   complete: ['completed'],
@@ -1341,51 +1336,6 @@ export function createNativeLearningClient(
         signal,
         (value) => eligibilityFacts(value, actor, personId, eligibilityCode, effectiveDate),
       ) as Promise<NativeLearningEligibilityFacts>;
-    },
-    createCourse: (
-      incoming: Pick<Headers, 'get'>,
-      actor: NativeLearningPageContext,
-      body: string,
-      key: string,
-      input: NativeLearningReadInput,
-      signal?: AbortSignal,
-    ) =>
-      run(incoming, actor, input, 'POST', '/courses', body, key, signal, (value) =>
-        receipt(value, ['draft'], 1),
-      ) as Promise<NativeLearningReceipt>,
-    changeCourse: (
-      incoming: Pick<Headers, 'get'>,
-      actor: NativeLearningPageContext,
-      id: string,
-      body: string,
-      key: string,
-      input: NativeLearningReadInput,
-      signal?: AbortSignal,
-    ) => {
-      if (!identifier(id) || id.includes('/') || id.includes('\\'))
-        return Promise.reject(new NativeLearningError('NATIVE_LEARNING_REQUEST_INVALID'));
-      const expected = expectedVersion(body, 'expectedVersion');
-      let action: unknown;
-      try {
-        action = (JSON.parse(body) as Row).action;
-      } catch {
-        return Promise.reject(new NativeLearningError('NATIVE_LEARNING_REQUEST_INVALID'));
-      }
-      const statuses =
-        typeof action === 'string' ? courseChangeStatuses[action] : undefined;
-      if (!statuses)
-        return Promise.reject(new NativeLearningError('NATIVE_LEARNING_REQUEST_INVALID'));
-      return run(
-        incoming,
-        actor,
-        input,
-        'POST',
-        `/courses/${encodeURIComponent(id)}`,
-        body,
-        key,
-        signal,
-        (value) => receipt(value, statuses, expected + 1),
-      ) as Promise<NativeLearningReceipt>;
     },
     createAssignment: (
       incoming: Pick<Headers, 'get'>,

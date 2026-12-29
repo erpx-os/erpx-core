@@ -119,3 +119,20 @@ describe('learning native surface owns the bare root', () => {
     expect(read(COMPOSITION)).toContain('learning_http_router(learning_targets)');
   });
 });
+
+describe('learning course-catalog TS write client stays deleted (ret2620833)', () => {
+  const NATIVE = 'modules/learning/server/src/public/native-learning.ts';
+
+  it('keeps no createCourse/changeCourse TS execution in the native client', () => {
+    const native = read(NATIVE);
+    expect(native).not.toContain('createCourse');
+    expect(native).not.toContain('changeCourse');
+    expect(native).not.toContain('courseChangeStatuses');
+  });
+
+  it('keeps course create/read/change on the mounted Rust router', () => {
+    const http = read(HTTP);
+    expect(http).toContain('post(create_course)');
+    expect(http).toContain('get(read_course).post(change_course)');
+  });
+});
