@@ -114,6 +114,33 @@ fn refund_facts(current: &AuthorizedWorkContext, read: ReadFacts) -> FinanceRefu
     }
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_REFUND_WORKSPACE_CONTEXT_INVALID",
+        "The Finance refund workspace context is unavailable.",
+    )
+}
+
+fn context(current: &AuthorizedWorkContext, company: &CompanyId) -> Result<Value, BusinessError> {
+    let value = serde_json::to_value(crate::finance_journal_detail::rendered(current)?)
+        .map_err(|_| context_invalid())?;
+    let authorized = value.get("companyId").and_then(Value::as_str) == Some(company.as_str())
+        && value.get("userId").and_then(Value::as_str) == Some(current.user_id().as_str())
+        && value
+            .get("permissions")
+            .and_then(Value::as_array)
+            .is_some_and(|permissions| {
+                permissions
+                    .iter()
+                    .any(|permission| permission.as_str() == Some("finance.read"))
+            });
+    if !authorized {
+        return Err(context_invalid());
+    }
+    Ok(value)
+}
+
 /// Result of the refund document-history purchase check plus the
 /// TS bank-evidence workspace facts for one obligation.
 pub struct FinanceRefundWorkspacePurchase {
@@ -166,7 +193,7 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
     fn finance_refund_list<'a>(
         &'a self,
         request: erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpRequest<'a>,
-    ) -> erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpFuture<'a, Value>{
+    ) -> erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpFuture<'a, erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpResponse>{
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -279,7 +306,10 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current, &company)?,
+                            })
                         })
                     },
                 )
@@ -291,7 +321,7 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
         &'a self,
         request: erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpRequest<'a>,
         id: String,
-    ) -> erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpFuture<'a, Value>{
+    ) -> erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpFuture<'a, erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpResponse>{
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -403,7 +433,10 @@ impl erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWo
                             )
                             .await?;
 
-                            Ok(rows)
+                            Ok(erpx_finance_server::public::finance_refund_workspace_http::FinanceRefundWorkspaceHttpResponse {
+                                data: rows,
+                                context: context(current, &company)?,
+                            })
                         })
                     },
                 )

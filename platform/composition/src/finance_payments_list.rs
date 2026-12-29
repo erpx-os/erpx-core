@@ -17,12 +17,14 @@ use erpx_finance_server::public::downstream_reads::{
 };
 use erpx_finance_server::public::payments_list_http::{
     FinancePaymentsListHttpBackend, FinancePaymentsListHttpFuture, FinancePaymentsListHttpRequest,
+    FinancePaymentsListHttpResponse,
 };
 use erpx_identity_access_server::public::{
     AccountPolicy, RequestAudience,
     account_inbound_http::{parse_inbound_account_request, unique_request_header},
     effective_authority::{
-        HoldingWorkAuthorizer, HoldingWorkSourcePreparation, WorkAuthorizationRequest,
+        AuthorizedWorkContext, HoldingWorkAuthorizer, HoldingWorkSourcePreparation,
+        WorkAuthorizationRequest,
     },
     work_context::{HoldingWorkspaceRequest, WorkScopeKind},
 };
@@ -60,6 +62,19 @@ fn company_wide(branch: bool, department: bool, kind: WorkScopeKind) -> bool {
     !branch && !department && kind == WorkScopeKind::Holding
 }
 
+fn context_invalid() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        "FINANCE_PAYMENTS_LIST_CONTEXT_INVALID",
+        "The payments list context is unavailable.",
+    )
+}
+
+fn context(current: &AuthorizedWorkContext) -> Result<Value, BusinessError> {
+    serde_json::to_value(crate::finance_journal_detail::rendered(current)?)
+        .map_err(|_| context_invalid())
+}
+
 fn unavailable() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
@@ -89,7 +104,7 @@ impl FinancePaymentsListHttpBackend for FinancePaymentsListBackend {
     fn payments_list<'a>(
         &'a self,
         request: FinancePaymentsListHttpRequest<'a>,
-    ) -> FinancePaymentsListHttpFuture<'a, Vec<Value>> {
+    ) -> FinancePaymentsListHttpFuture<'a, FinancePaymentsListHttpResponse> {
         Box::pin(async move {
             let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
             if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
@@ -206,7 +221,10 @@ impl FinancePaymentsListHttpBackend for FinancePaymentsListBackend {
                                 .await?
                                 .require_allowed()?;
                             }
-                            Ok(rows)
+                            Ok(FinancePaymentsListHttpResponse {
+                                data: rows,
+                                context: context(current)?,
+                            })
                         })
                     },
                 )
