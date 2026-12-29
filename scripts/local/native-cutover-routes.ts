@@ -316,6 +316,25 @@ export function financeReportsCompanyPagePath(url: string): boolean {
   return url.split('?', 1)[0] === '/holdings/acme/finance/reports/company';
 }
 
+export function financeSalesReceiptPagePath(url: string): boolean {
+  const path = url.split('?', 1)[0]!;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    return false;
+  }
+  if (decoded.includes('\\') || /[\x00-\x1f\x7f]/.test(decoded)) return false;
+  if (decoded.split('/').some(segment => segment === '.' || segment === '..')) return false;
+  const segments = path.split('/');
+  if (segments.length !== 8) return false;
+  const [empty, holdings, slug, finance, documents, sales, receipts, id] = segments;
+  if (empty !== '' || holdings !== 'holdings' || slug !== 'acme' || finance !== 'finance' ||
+      documents !== 'documents' || sales !== 'sales' || receipts !== 'receipts') return false;
+  if (!id || id.length > 128 || id === '.' || id === '..') return false;
+  return /^[A-Za-z0-9\-_.:]+$/.test(id);
+}
+
 export function isHoldingMemberProfilePath(url: string, holdingSlug: string): boolean {
   return url.split('?', 1)[0] === `/api/v1/holdings/${holdingSlug}/profiles/me`;
 }
