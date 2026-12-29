@@ -5033,6 +5033,160 @@ async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
             assert_eq!(disposal_status, if post_disposal { "posted" } else { "cancelled" });
             assert_eq!(disposal_version, 2);
             assert_eq!(asset_version, if post_disposal { 3 } else { 2 });
+            let decided_row: (String, i64, i64, String) = sqlx::query_as(
+                "SELECT status,version,asset_version,evidence_ref FROM finance_asset_disposals WHERE id=$1 AND company_id='company'",
+            )
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                decided_row,
+                (
+                    if post_disposal { "posted" } else { "cancelled" }.to_owned(),
+                    2,
+                    2,
+                    format!("EV-DISP-{suffix}-{run}")
+                )
+            );
+            let receipt_before: (String, String, i64) = sqlx::query_as(
+                "SELECT request_hash,result_json::text,created_at FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(&decide_key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            let decision_before: (i64, String, i64) = sqlx::query_as(
+                "SELECT reviewed_version,input_digest,created_at FROM decision_evidence WHERE command_id=$1 AND record_id=$2",
+            )
+            .bind(&decide_key)
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(decision_before.0, 1, "DISPOSAL_DECISION_REVIEWED_VERSION");
+            let tamper_journals: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='book_adjustment' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_id=$1 AND j.source_type IN ('asset_disposal','book_adjustment'))",
+            )
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                tamper_journals.0,
+                i64::from(post_disposal),
+                "DISPOSAL_TAMPER_JOURNAL_BASELINE"
+            );
+            let tamper_headers = |key: &str| {
+                let mut headers = if post_disposal {
+                    deny_reviewer_hdrs(&p, Some(key))
+                } else {
+                    hdrs(&p, "4", Some(key))
+                };
+                headers.push(("content-type".to_owned(), "application/json".to_owned()));
+                headers
+            };
+            let redecide_key = format!("disp-{suffix}-redecide-{run}");
+            let (status, redecided) = call(
+                addr,
+                "POST",
+                &decide_path,
+                tamper_headers(&redecide_key),
+                Some(decide_body.clone()),
+            )
+            .await;
+            assert_eq!(status, 409, "DISPOSAL_REDECIDE_STATUS: {redecided}");
+            assert_eq!(
+                redecided["error"]["code"], "ASSET_CHANGED",
+                "DISPOSAL_REDECIDE_CODE: {redecided}"
+            );
+            let mutated_body = serde_json::json!({
+                "expectedVersion": 1,
+                "reason": format!("Tampered disposal {suffix} reason")
+            })
+            .to_string();
+            let (status, tampered) = call(
+                addr,
+                "POST",
+                &decide_path,
+                tamper_headers(&decide_key),
+                Some(mutated_body),
+            )
+            .await;
+            assert_eq!(status, 409, "DISPOSAL_MUTATED_REPLAY_STATUS: {tampered}");
+            assert_eq!(
+                tampered["error"]["code"], "IDEMPOTENCY_CONFLICT",
+                "DISPOSAL_MUTATED_REPLAY_CODE: {tampered}"
+            );
+            let mut tx = pool.begin().await.unwrap();
+            let revision_tamper = sqlx::query(
+                "UPDATE finance_asset_disposals SET evidence_ref='tampered' WHERE id=$1",
+            )
+            .bind(&disposal_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(
+                revision_tamper.contains("ASSET_DISPOSAL_REVISION_IMMUTABLE"),
+                "{revision_tamper}"
+            );
+            tx.rollback().await.unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            let reopen = sqlx::query(
+                "UPDATE finance_asset_disposals SET status='draft',version=1 WHERE id=$1",
+            )
+            .bind(&disposal_id)
+            .execute(&mut *tx)
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(reopen.contains("ASSET_DISPOSAL_FINAL"), "{reopen}");
+            tx.rollback().await.unwrap();
+            let decided_after: (String, i64, i64, String) = sqlx::query_as(
+                "SELECT status,version,asset_version,evidence_ref FROM finance_asset_disposals WHERE id=$1 AND company_id='company'",
+            )
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(decided_after, decided_row, "DISPOSAL_REVISION_DRIFT");
+            let receipt_after: (String, String, i64) = sqlx::query_as(
+                "SELECT request_hash,result_json::text,created_at FROM command_receipts WHERE command_id=$1",
+            )
+            .bind(&decide_key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(receipt_after, receipt_before, "DISPOSAL_RECEIPT_DRIFT");
+            let decision_after: (i64, String, i64) = sqlx::query_as(
+                "SELECT reviewed_version,input_digest,created_at FROM decision_evidence WHERE command_id=$1 AND record_id=$2",
+            )
+            .bind(&decide_key)
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(decision_after, decision_before, "DISPOSAL_DECISION_DRIFT");
+            let redecide_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$1),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$1),(SELECT count(*)::bigint FROM decision_evidence WHERE command_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$1)",
+            )
+            .bind(&redecide_key)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(redecide_counts, (0, 0, 0, 0, 0), "DISPOSAL_REDECIDE_LEDGER");
+            let tamper_journals_after: (i64, i64, i64) = sqlx::query_as(
+                "SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='book_adjustment' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_id=$1 AND j.source_type IN ('asset_disposal','book_adjustment'))",
+            )
+            .bind(&disposal_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                tamper_journals_after, tamper_journals,
+                "DISPOSAL_TAMPER_JOURNAL_DRIFT"
+            );
             if post_disposal {
                 let mut rh = deny_reviewer_hdrs(&p, Some(&decide_key));
                 rh.push(("content-type".to_owned(), "application/json".to_owned()));
@@ -5057,6 +5211,188 @@ async fn assets_live_fresh_disposal_post_and_cancel_commit_and_bind_receipts() {
                 assert_eq!(disposal_version, 2);
             }
         }
+        let rb_create_key = format!("disp-rollback-create-{run}");
+        let rb_asset_id = format!("asset-{rb_create_key}");
+        let rb_create_body = serde_json::json!({
+            "assetNumber": format!("FA-DISP-rollback-{run}"),
+            "name": "Fresh Disposal Asset",
+            "accountId": "cash",
+            "depreciationAccountId": accum.clone(),
+            "depreciationExpenseAccountId": expense.clone(),
+            "currency": "THB",
+            "cost": "1000.00",
+            "residual": "0",
+            "usefulLifeMonths": 12,
+            "inServiceDate": "2026-01-15"
+        })
+        .to_string();
+        let mut ch = hdrs(&p, "4", Some(&rb_create_key));
+        ch.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, created) = call(
+            addr,
+            "POST",
+            "/api/v1/holdings/acme/assets/financial-assets",
+            ch,
+            Some(rb_create_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{created}");
+        assert_eq!(created["data"]["id"], rb_asset_id.as_str(), "{created}");
+        let rb_recognize_key = format!("disp-rollback-recognize-{run}");
+        let rb_recognize_body = serde_json::json!({
+            "expectedVersion": 1,
+            "periodId": "period",
+            "entryDate": "2026-01-15",
+            "offsetAccountId": "sales",
+            "evidenceRef": format!("EV-rollback-{run}")
+        })
+        .to_string();
+        let mut rh = deny_reviewer_hdrs(&p, Some(&rb_recognize_key));
+        rh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, recognized) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{rb_asset_id}/recognize"),
+            rh,
+            Some(rb_recognize_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{recognized}");
+        assert_eq!(recognized["data"]["version"], 2, "{recognized}");
+        let rb_prepare_key = format!("disp-rollback-prepare-{run}");
+        let rb_disposal_id = format!("asset-disposal-{rb_prepare_key}");
+        let rb_prepare_body = serde_json::json!({
+            "expectedVersion": 2,
+            "periodId": "period",
+            "entryDate": "2026-01-20",
+            "proceeds": "0",
+            "gainAccountId": "sales",
+            "lossAccountId": expense.clone(),
+            "evidenceRef": format!("EV-DISP-rollback-{run}")
+        })
+        .to_string();
+        let mut ph = hdrs(&p, "4", Some(&rb_prepare_key));
+        ph.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, prepared) = call(
+            addr,
+            "POST",
+            &format!("/api/v1/holdings/acme/assets/financial-assets/{rb_asset_id}/disposals"),
+            ph,
+            Some(rb_prepare_body),
+        )
+        .await;
+        assert_eq!(status, 201, "{prepared}");
+        assert_eq!(prepared["data"]["id"], rb_disposal_id.as_str(), "{prepared}");
+        let rb_decide_key = format!("disp-rollback-decide-{run}");
+        let rb_decide_path = format!(
+            "/api/v1/holdings/acme/assets/financial-assets/disposals/{rb_disposal_id}/post"
+        );
+        let rb_decide_body = serde_json::json!({
+            "expectedVersion": 1,
+            "reason": format!("Fresh disposal rollback receipt case")
+        })
+        .to_string();
+        let rb_journals_before: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='book_adjustment' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_id=$1 AND j.source_type IN ('asset_disposal','book_adjustment'))",
+        )
+        .bind(&rb_disposal_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rb_journals_before, (0, 0, 0), "DISPOSAL_OUTBOX_JOURNAL_BASELINE");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "DROP TABLE IF EXISTS disp_rb_171_target; CREATE TABLE disp_rb_171_target(command_id text PRIMARY KEY); \
+             CREATE FUNCTION disp_rb_171() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF EXISTS (SELECT 1 FROM disp_rb_171_target WHERE command_id=NEW.command_id) THEN RAISE EXCEPTION 'DISPOSAL_OUTBOX_LATE_FAILURE' USING ERRCODE='23514'; END IF; RETURN NEW; END $$; \
+             CREATE TRIGGER disp_rb_171_trg BEFORE INSERT ON outbox_events FOR EACH ROW EXECUTE FUNCTION disp_rb_171()",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO disp_rb_171_target(command_id) VALUES($1)")
+            .bind(&rb_decide_key)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut dh = deny_reviewer_hdrs(&p, Some(&rb_decide_key));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, rb_failed) = call(
+            addr,
+            "POST",
+            &rb_decide_path,
+            dh,
+            Some(rb_decide_body.clone()),
+        )
+        .await;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql(
+            "DROP TRIGGER disp_rb_171_trg ON outbox_events; DROP FUNCTION disp_rb_171(); DROP TABLE disp_rb_171_target",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(status, 503, "DISPOSAL_OUTBOX_FAILURE_STATUS: {rb_failed}");
+        assert_eq!(
+            rb_failed["error"]["code"], "FINANCE_OWNER_WRITE_UNAVAILABLE",
+            "DISPOSAL_OUTBOX_FAILURE_CODE: {rb_failed}"
+        );
+        let rb_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$1),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$1),(SELECT count(*)::bigint FROM decision_evidence WHERE command_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$1)",
+        )
+        .bind(&rb_decide_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rb_counts, (0, 0, 0, 0, 0), "DISPOSAL_OUTBOX_ROLLBACK_PARTIAL");
+        let rb_journals_after: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='asset_disposal' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journals WHERE company_id='company' AND source_type='book_adjustment' AND source_id=$1),(SELECT count(*)::bigint FROM finance_journal_lines l JOIN finance_journals j ON j.id=l.journal_id WHERE j.company_id='company' AND j.source_id=$1 AND j.source_type IN ('asset_disposal','book_adjustment'))",
+        )
+        .bind(&rb_disposal_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            rb_journals_after, rb_journals_before,
+            "DISPOSAL_OUTBOX_ORPHAN_JOURNAL"
+        );
+        assert_eq!(rb_journals_after.2, 0, "DISPOSAL_OUTBOX_ORPHAN_LINES");
+        let (rb_disposal_status, rb_disposal_version, rb_journal, rb_decided_by, rb_asset_status, rb_asset_version): (
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            String,
+            i64,
+        ) = sqlx::query_as(
+            "SELECT d.status,d.version,d.journal_id,d.decided_by,a.status,a.version FROM finance_asset_disposals d JOIN finance_assets a ON a.id=d.asset_id WHERE d.id=$1 AND d.company_id='company'",
+        )
+        .bind(&rb_disposal_id)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rb_disposal_status, "draft", "DISPOSAL_OUTBOX_ROLLBACK_STATUS");
+        assert_eq!(rb_disposal_version, 1, "DISPOSAL_OUTBOX_ROLLBACK_VERSION");
+        assert_eq!(rb_journal, None, "DISPOSAL_OUTBOX_ROLLBACK_JOURNAL");
+        assert_eq!(rb_decided_by, None, "DISPOSAL_OUTBOX_ROLLBACK_DECIDED_BY");
+        assert_eq!(rb_asset_status, "in_service", "DISPOSAL_OUTBOX_ROLLBACK_ASSET");
+        assert_eq!(rb_asset_version, 2, "DISPOSAL_OUTBOX_ROLLBACK_ASSET_VERSION");
+        let mut dh = deny_reviewer_hdrs(&p, Some(&rb_decide_key));
+        dh.push(("content-type".to_owned(), "application/json".to_owned()));
+        let (status, rb_retried) = call(addr, "POST", &rb_decide_path, dh, Some(rb_decide_body)).await;
+        assert_eq!(status, 201, "{rb_retried}");
+        assert_eq!(rb_retried["data"]["status"], "posted", "{rb_retried}");
+        assert_eq!(rb_retried["data"]["version"], 2, "{rb_retried}");
+        assert_eq!(rb_retried["data"]["assetVersion"], 3, "{rb_retried}");
+        let rb_counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1),(SELECT count(*)::bigint FROM audit_events WHERE command_id=$1),(SELECT count(*)::bigint FROM outbox_events WHERE command_id=$1),(SELECT count(*)::bigint FROM decision_evidence WHERE command_id=$1),(SELECT count(*)::bigint FROM finance_asset_events WHERE command_id=$1)",
+        )
+        .bind(&rb_decide_key)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        assert_eq!(rb_counts, (1, 1, 1, 1, 1), "DISPOSAL_OUTBOX_RETRY_COUNTS");
     })
     .await;
 }
