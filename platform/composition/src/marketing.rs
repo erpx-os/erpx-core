@@ -42,6 +42,12 @@ use erpx_marketing_server::public::lead_candidate_http::{
     MarketingLeadHttpBackend, MarketingLeadHttpFuture, MarketingLeadHttpReadRequest,
     MarketingLeadHttpResponse,
 };
+use erpx_marketing_server::public::link_cost::{
+    LINK_COST_OPERATION, CampaignCostLink, PgMarketingFinanceLinkGuard,
+    campaign_cost_link_command, link_campaign_cost_on_connection,
+};
+use erpx_marketing_server::public::native_commit_postgres::PgMarketingCostLinkCommitPort;
+use erpx_marketing_server::public::native_r3_marketing::link_cost_envelope;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, TransactionOptions,
@@ -445,6 +451,30 @@ fn purchase_mode() -> Result<PackageEnforcementMode, BusinessError> {
         ));
     }
     Ok(mode)
+}
+
+fn finance_permission_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "MARKETING_FINANCE_PERMISSION_REQUIRED",
+        "Your selected role does not grant Marketing finance access.",
+    )
+}
+
+async fn campaign_source_witness(
+    connection: &mut PgConnection,
+    actor: &MarketingLeadActor,
+    campaign_id: &str,
+) -> Result<String, Error> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(campaign)::text FROM marketing_campaigns campaign \
+         WHERE campaign.id=$1 AND campaign.company_id=$2",
+    )
+    .bind(campaign_id)
+    .bind(&actor.company_id)
+    .fetch_optional(&mut *connection)
+    .await?
+    .ok_or_else(|| source_not_found().into())
 }
 
 fn package_required() -> BusinessError {
@@ -854,6 +884,161 @@ impl<C: Clock + Send + Sync + 'static> MarketingService<C> {
                         .map_err(business)?
                         .require_allowed()?;
                         Ok(receipt)
+                    })
+                },
+            )
+            .await
+    }
+
+    pub async fn link_campaign_cost<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        input: Input,
+        key: CommandKey,
+        campaign_id: String,
+        journal_line_id: String,
+        evidence: String,
+    ) -> Result<Value, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let holding = self.configuration.holding.clone();
+        let company = self.configuration.company.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                self.command_input(input),
+                Self::write_access(),
+                MarketingSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let company = company.clone();
+                    let clock = clock.clone();
+                    let key = key.clone();
+                    let campaign_id = campaign_id.clone();
+                    let journal_line_id = journal_line_id.clone();
+                    let evidence = evidence.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding
+                            || current.selection().workspace().company_id != company
+                        {
+                            return Err(scope().into());
+                        }
+                        current.require_permission("records.write")?;
+                        let actor = marketing_actor(current)?;
+                        if !actor
+                            .permissions
+                            .iter()
+                            .any(|value| value == "finance.read")
+                        {
+                            return Err(finance_permission_required().into());
+                        }
+                        let now = clock.now();
+                        let catalogue = current_package_catalogue()?;
+                        let authority: Value =
+                            serde_json::from_str(&actor.authority_json())
+                                .unwrap_or(serde_json::Value::Object(Default::default()));
+                        let link = CampaignCostLink {
+                            company_id: &actor.company_id,
+                            reviewer_id: &actor.user_id,
+                            campaign_id: &campaign_id,
+                            journal_line_id: &journal_line_id,
+                            evidence: &evidence,
+                            command_key: key.as_str(),
+                        };
+                        let request_hash =
+                            campaign_cost_link_command(&link, now.get(), authority.clone())
+                                .request_hash;
+                        let record_id = format!("campaign-cost-{}", key.as_str());
+                        let stored_hash: Option<String> = sqlx::query_scalar(
+                            "SELECT receipt.request_hash FROM command_receipts receipt \
+                             WHERE receipt.command_id=$1 AND receipt.operation=$2 \
+                             AND receipt.record_id=$3 AND receipt.actor_id=$4 \
+                             AND receipt.authority_json::jsonb->>'companyId'=$5",
+                        )
+                        .bind(key.as_str())
+                        .bind(LINK_COST_OPERATION)
+                        .bind(&record_id)
+                        .bind(&actor.user_id)
+                        .bind(&actor.company_id)
+                        .fetch_optional(&mut *connection)
+                        .await?;
+                        if stored_hash.is_some()
+                            && stored_hash.as_deref() != Some(request_hash.as_str())
+                        {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "IDEMPOTENCY_CONFLICT",
+                                "This command key belongs to a different request.",
+                            )
+                            .into());
+                        }
+                        let replayed = stored_hash.is_some();
+                        let purpose = if replayed {
+                            CapabilityPurpose::History
+                        } else {
+                            CapabilityPurpose::SettleExisting
+                        };
+                        let witness = marketing_purchase_witness(
+                            connection, &holding, &company, &catalogue, purpose, now,
+                        )
+                        .await?;
+                        let finance_witness = {
+                            let mut purchases = PgCompanyPurchaseReader::new(
+                                holding.clone(),
+                                company.clone(),
+                                connection,
+                                &catalogue,
+                            );
+                            let inspection = purchases
+                                .inspect(
+                                    &PurchaseRequest {
+                                        capabilities: vec!["finance.accounting".into()],
+                                        purpose: CapabilityPurpose::History,
+                                        mode: PackageEnforcementMode::Enforced,
+                                    },
+                                    now,
+                                )
+                                .await
+                                .map_err(business)?;
+                            let witness = inspection.witness.clone();
+                            inspection.require_allowed()?;
+                            witness
+                        };
+                        let before =
+                            campaign_source_witness(connection, &actor, &campaign_id).await?;
+                        let result = link_campaign_cost_on_connection(
+                            &actor,
+                            &link,
+                            &PgMarketingFinanceLinkGuard,
+                            &PgMarketingCostLinkCommitPort::new(),
+                            connection,
+                            now,
+                            authority,
+                        )
+                        .await?;
+                        let after =
+                            campaign_source_witness(connection, &actor, &campaign_id).await?;
+                        if before != after {
+                            return Err(source_changed().into());
+                        }
+                        revalidate_marketing_purchase(
+                            connection, &holding, &company, &catalogue, &witness, now,
+                        )
+                        .await?;
+                        revalidate_marketing_purchase(
+                            connection,
+                            &holding,
+                            &company,
+                            &catalogue,
+                            &finance_witness,
+                            now,
+                        )
+                        .await?;
+                        Ok(result)
                     })
                 },
             )
@@ -1774,6 +1959,38 @@ impl<C: Clock + Send + Sync + 'static> MarketingLeadCommandHttpBackend for Marke
                 .await
                 .map_err(business)?;
             receipt_reply(receipt)
+        })
+    }
+
+    fn link_campaign_cost<'a>(
+        &'a self,
+        request: MarketingCommandHttpRequest<'a>,
+    ) -> MarketingLeadCommandHttpFuture<'a> {
+        Box::pin(async move {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase", deny_unknown_fields)]
+            struct LinkCostBody {
+                campaign_id: String,
+                journal_line_id: String,
+                evidence: String,
+            }
+            let (proof, selection) = self.command_context(request.headers)?;
+            let body: LinkCostBody = serde_json::from_value(request.body.clone())
+                .map_err(|_| command_body_invalid())?;
+            let result = self
+                .service
+                .link_campaign_cost(
+                    request.host,
+                    proof,
+                    move || Ok(selection),
+                    request.key.clone(),
+                    body.campaign_id,
+                    body.journal_line_id,
+                    body.evidence,
+                )
+                .await
+                .map_err(business)?;
+            link_cost_envelope(result)
         })
     }
 

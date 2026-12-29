@@ -13,6 +13,9 @@ use erpx_marketing_server::public::lead_candidate_command_http::{
 use erpx_marketing_server::public::lead_candidate_http::{
     MarketingLeadHttpTarget, marketing_lead_http_router,
 };
+use erpx_marketing_server::public::marketing_route_command_http::{
+    MarketingRouteCommandHttpTarget, marketing_route_command_http_router,
+};
 use erpx_platform_composition::field_service_reservation_read_http::FieldServiceReadScopeHeaders;
 use erpx_platform_composition::marketing::{
     MarketingBackend, MarketingConfiguration, MarketingService,
@@ -149,6 +152,34 @@ async fn grant_marketing_iam_only(p: &review::Prepared) {
          UPDATE assignments SET modules_json='[\"finance\",\"marketing\"]',version=4 WHERE id='finance-fixture-a';\
          UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a'",
     )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+async fn grant_marketing_without_finance_read(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+         VALUES('*','custom_finance_review',2,'[\"records.read\",\"records.write\",\"module.marketing.read\"]','[]','[\"holding\"]','fixture',0);\
+         UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
+         UPDATE assignments SET modules_json='[\"finance\",\"marketing\"]',version=4 WHERE id='finance-fixture-a';\
+         UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a'",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+    let now = p.system.scenario.clock.now().get();
+    let expires = now + 3_600_000;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) \
+         VALUES('company','sales-marketing',1,'active',0,{expires},1,'Synthetic reviewed marketing purchase','public synthetic evidence',{now}),\
+               ('company','sales',1,'active',0,{expires},1,'Synthetic reviewed sales dependency','public synthetic evidence',{now}),\
+               ('company','inventory',1,'active',0,{expires},1,'Synthetic reviewed inventory dependency','public synthetic evidence',{now}),\
+               ('company','finance',1,'active',0,{expires},1,'Synthetic reviewed finance dependency','public synthetic evidence',{now});\
+         INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+         SELECT 'marketing-grant-'||package_id,company_id,package_id,'fixture-a','synthetic-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),{now} \
+         FROM company_package_grants WHERE company_id='company' AND package_id IN ('sales-marketing','sales','inventory','finance')"
+    )))
     .execute(p.system.holdings[0].raw())
     .await
     .unwrap();
@@ -1011,6 +1042,387 @@ async fn marketing_lead_http_detail_survives_form_retirement_via_captured_activa
         let detail = json(detail).await;
         assert_eq!(detail["data"]["candidate"]["id"], "candidate-1");
         assert_eq!(detail["data"]["history"].as_array().unwrap().len(), 1);
+    })
+    .await;
+}
+
+fn route_router(p: &review::Prepared) -> axum::Router {
+    let service = MarketingService::new(
+        p.authorizer.clone(),
+        MarketingConfiguration::new(
+            erpx_platform_shared_server::public::HoldingId::new("h001").unwrap(),
+            erpx_platform_shared_server::public::CompanyId::new("company").unwrap(),
+        ),
+        p.system.scenario.clock.clone(),
+    );
+    let backend = MarketingBackend::new(
+        Arc::new(review::account::fixture::account::policy()),
+        Arc::new(FieldServiceReadScopeHeaders),
+        Arc::new(service),
+    );
+    marketing_route_command_http_router(vec![MarketingRouteCommandHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend: Arc::new(backend),
+    }])
+    .unwrap()
+}
+
+async fn seed_cost_expense(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) \
+         VALUES('expense','company','chart','600','Marketing expense','expense',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) \
+         VALUES('journal-cost','company','chart','period','J-COST-1','2026-01-01','THB','posted','fixture-a',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) \
+         VALUES('line-cost-expense','journal-cost','expense',1000,0,1000,0,0),\
+               ('line-cost-cash','journal-cost','cash',0,1000,0,1000,1) ON CONFLICT DO NOTHING",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+async fn seed_other_company_cost_expense(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO finance_charts(id,company_id,name,base_currency,created_by,created_at,updated_at) \
+         VALUES('other-chart','other-company','Other Primary','THB','fixture-a',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_periods(id,company_id,name,start_date,end_date,created_at) \
+         VALUES('other-period','other-company','January','2026-01-01','2026-01-31',0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_accounts(id,company_id,chart_id,code,name,category,created_at,updated_at) \
+         VALUES('other-expense','other-company','other-chart','600','Other expense','expense',0,0),\
+               ('other-cash','other-company','other-chart','100','Other cash','asset',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_journals(id,company_id,chart_id,period_id,journal_number,entry_date,currency,status,created_by,created_at,updated_at) \
+         VALUES('journal-other-cost','other-company','other-chart','other-period','J-OTHER-COST-1','2026-01-01','THB','posted','fixture-a',0,0) ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_journal_lines(id,journal_id,account_id,debit_minor,credit_minor,base_debit_minor,base_credit_minor,ordinal) \
+         VALUES('line-other-cost-expense','journal-other-cost','other-expense',1000,0,1000,0,0),\
+               ('line-other-cost-cash','journal-other-cost','other-cash',0,1000,0,1000,1) ON CONFLICT DO NOTHING",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn marketing_campaign_cost_link_replays_exactly_and_conflicts_on_changed_payload() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing(&p).await;
+        seed_marketing(&p).await;
+        seed_cost_expense(&p).await;
+        let app = route_router(&p);
+        let db = p.system.holdings[0].raw();
+        let path = "/api/v1/holdings/acme/marketing";
+        let link = serde_json::json!({
+            "entity": "campaign",
+            "action": "link-cost",
+            "campaignId": "campaign-autumn",
+            "journalLineId": "line-cost-expense",
+            "evidence": "Synthetic posted campaign spend"
+        });
+
+        let linked = app
+            .clone()
+            .oneshot(command_request(path, &p, "cost-link-browser", link.clone()))
+            .await
+            .unwrap();
+        assert_eq!(linked.status(), StatusCode::OK);
+        let linked = json(linked).await;
+        assert_eq!(linked["data"]["id"], "campaign-cost-cost-link-browser");
+        assert_eq!(linked["data"]["version"], 1);
+        let stored: (String, String, String) = sqlx::query_as(
+            "SELECT campaign_id,journal_line_id,evidence FROM marketing_campaign_costs \
+             WHERE id='campaign-cost-cost-link-browser'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(
+            stored,
+            (
+                "campaign-autumn".into(),
+                "line-cost-expense".into(),
+                "Synthetic posted campaign spend".into()
+            )
+        );
+        assert_eq!(effects(&p, "cost-link-browser").await, (1, 1, 1));
+
+        let replay = app
+            .clone()
+            .oneshot(command_request(path, &p, "cost-link-browser", link))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::OK);
+        assert_eq!(
+            json(replay).await["data"]["id"],
+            "campaign-cost-cost-link-browser"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(effects(&p, "cost-link-browser").await, (1, 1, 1));
+
+        let changed = app
+            .clone()
+            .oneshot(command_request(
+                path,
+                &p,
+                "cost-link-browser",
+                serde_json::json!({
+                    "entity": "campaign",
+                    "action": "link-cost",
+                    "campaignId": "campaign-autumn",
+                    "journalLineId": "line-cost-expense",
+                    "evidence": "Different synthetic campaign spend"
+                }),
+            ))
+            .await
+            .unwrap();
+        let status = changed.status();
+        let changed = json(changed).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{changed}");
+        assert_eq!(changed["error"]["code"], "IDEMPOTENCY_CONFLICT");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        let unchanged: (String, String, String) = sqlx::query_as(
+            "SELECT campaign_id,journal_line_id,evidence FROM marketing_campaign_costs \
+             WHERE id='campaign-cost-cost-link-browser'",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(unchanged, stored);
+        assert_eq!(effects(&p, "cost-link-browser").await, (1, 1, 1));
+    })
+    .await;
+}
+
+/// Discriminating History case for the cost link: the first link lands
+/// under the active grant (the prior test's proof). Inactivating the
+/// marketing grant while retaining its history right must still replay
+/// the same key (normalized evidence) under the History purpose, while
+/// a fresh key is denied as settle-existing work.
+#[tokio::test]
+async fn marketing_campaign_cost_link_replays_history_after_marketing_inactivation() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing(&p).await;
+        seed_marketing(&p).await;
+        seed_cost_expense(&p).await;
+        let app = route_router(&p);
+        let db = p.system.holdings[0].raw();
+        let path = "/api/v1/holdings/acme/marketing";
+        let link = serde_json::json!({
+            "entity": "campaign",
+            "action": "link-cost",
+            "campaignId": "campaign-autumn",
+            "journalLineId": "line-cost-expense",
+            "evidence": "Synthetic posted campaign spend"
+        });
+
+        let linked = app
+            .clone()
+            .oneshot(command_request(path, &p, "cost-link-history", link.clone()))
+            .await
+            .unwrap();
+        assert_eq!(linked.status(), StatusCode::OK);
+        let linked = json(linked).await;
+        assert_eq!(linked["data"]["id"], "campaign-cost-cost-link-history");
+        assert_eq!(linked["data"]["version"], 1);
+        assert_eq!(effects(&p, "cost-link-history").await, (1, 1, 1));
+
+        let now = p.system.scenario.clock.now().get();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "UPDATE company_package_grants SET state='inactive',version=2,updated_at={now} \
+             WHERE company_id='company' AND package_id='sales-marketing';\
+             INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+             SELECT 'marketing-grant-inactive-sales-marketing',company_id,package_id,'fixture-a','synthetic-request',\
+             jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state','active','startsAt',starts_at,'endsAt',ends_at,'version',1,'reason',reason,'evidence',evidence),\
+             jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),{now} \
+             FROM company_package_grants WHERE company_id='company' AND package_id='sales-marketing';\
+             INSERT INTO company_package_history_rights(company_id,package_id,package_version,source_event_id,source_image,source_grant_version,retained_at) \
+             VALUES('company','sales-marketing',1,'marketing-grant-sales-marketing','after',1,0) ON CONFLICT DO NOTHING"
+        )))
+        .execute(db)
+        .await
+        .unwrap();
+        let retained: (String, i64) = sqlx::query_as(
+            "SELECT (SELECT state FROM company_package_grants \
+             WHERE company_id='company' AND package_id='sales-marketing'),\
+             (SELECT count(*) FROM company_package_history_rights \
+             WHERE company_id='company' AND package_id='sales-marketing' AND package_version=1)",
+        )
+        .fetch_one(db)
+        .await
+        .unwrap();
+        assert_eq!(retained, ("inactive".into(), 1));
+
+        let replay = app
+            .clone()
+            .oneshot(command_request(
+                path,
+                &p,
+                "cost-link-history",
+                serde_json::json!({
+                    "entity": "campaign",
+                    "action": "link-cost",
+                    "campaignId": "campaign-autumn",
+                    "journalLineId": "line-cost-expense",
+                    "evidence": "  Synthetic posted campaign spend  "
+                }),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(replay.status(), StatusCode::OK);
+        let replay = json(replay).await;
+        assert_eq!(replay["data"]["id"], "campaign-cost-cost-link-history");
+        assert_eq!(replay["data"]["version"], 1);
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(effects(&p, "cost-link-history").await, (1, 1, 1));
+
+        let fresh = app
+            .oneshot(command_request(
+                path,
+                &p,
+                "cost-link-fresh-history",
+                link,
+            ))
+            .await
+            .unwrap();
+        let status = fresh.status();
+        let fresh = json(fresh).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{fresh}");
+        assert_eq!(fresh["error"]["code"], "PACKAGE_INACTIVE", "{fresh}");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            1
+        );
+        assert_eq!(effects(&p, "cost-link-fresh-history").await, (0, 0, 0));
+        assert_eq!(effects(&p, "cost-link-history").await, (1, 1, 1));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marketing_campaign_cost_link_denies_without_finance_read_before_mutation() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing_without_finance_read(&p).await;
+        seed_marketing(&p).await;
+        seed_cost_expense(&p).await;
+        let app = route_router(&p);
+        let db = p.system.holdings[0].raw();
+        let path = "/api/v1/holdings/acme/marketing";
+
+        let denied = app
+            .oneshot(command_request(
+                path,
+                &p,
+                "cost-link-no-finance-read",
+                serde_json::json!({
+                    "entity": "campaign",
+                    "action": "link-cost",
+                    "campaignId": "campaign-autumn",
+                    "journalLineId": "line-cost-expense",
+                    "evidence": "Synthetic posted campaign spend"
+                }),
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(
+            denied["error"]["code"],
+            "MARKETING_FINANCE_PERMISSION_REQUIRED",
+            "{denied}"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(effects(&p, "cost-link-no-finance-read").await, (0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marketing_campaign_cost_link_denies_cross_company_journal_before_mutation() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing(&p).await;
+        seed_marketing(&p).await;
+        seed_cost_expense(&p).await;
+        seed_other_company_cost_expense(&p).await;
+        let app = route_router(&p);
+        let db = p.system.holdings[0].raw();
+        let path = "/api/v1/holdings/acme/marketing";
+
+        let denied = app
+            .oneshot(command_request(
+                path,
+                &p,
+                "cost-link-cross-company",
+                serde_json::json!({
+                    "entity": "campaign",
+                    "action": "link-cost",
+                    "campaignId": "campaign-autumn",
+                    "journalLineId": "line-other-cost-expense",
+                    "evidence": "Synthetic posted campaign spend"
+                }),
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{denied}");
+        assert_eq!(
+            denied["error"]["code"],
+            "MARKETING_FINANCE_LINK_GUARD_FAILED",
+            "{denied}"
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaign_costs WHERE company_id='company'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(effects(&p, "cost-link-cross-company").await, (0, 0, 0));
     })
     .await;
 }
