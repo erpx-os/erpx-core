@@ -10,7 +10,8 @@ use erpx_supply_product_ui::{
     BillCaptureJourney, BillDecisionJourney, BillDetail, BillList, HttpSupplyPort,
     InventoryLotRecord, LandedCostList, LandedCostRecord, MovementRecord, PostingSetupPage,
     ProductList, ProductRecord, PurchaseOrderList, PurchaseOrderRecord, QualityHoldList,
-    QualityHoldRecord, ReorderPolicyList, ReorderPolicyRecord, RfqActJourney, RfqCreateJourney,
+    QualityHoldRecord, ReorderPolicyList, ReorderPolicyRecord, RequisitionProgressJourney,
+    RfqActJourney, RfqCreateJourney,
     RfqDetail, RfqList, StockCountDetail, StockCountJourney, StockCountList,
     StockCountRecordSection, StockCountReviseJourney, StockCountSaveJourney,
     StockCountTransitionJourney,
@@ -23,8 +24,10 @@ use erpx_supply_product_ui::{
 };
 
 use crate::role_choice::{
-    CHANGED, FAIL, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleOption, RolePort, RoleWrap, go,
-    launch_path, pick_still_valid, role_query, roles_revoked, visible_options,
+    CHANGED, FAIL, FirstUseFail, HttpRolePort, NO_ROLE, RoleEntry, RoleError, RoleList, RoleOption,
+    RolePort, RoleWrap, first_use_company_remote, first_use_unselected, go, landing_path,
+    pick_still_valid, role_query, roles_revoked, select_and_store_validated, selected_still_valid,
+    visible_options,
 };
 use crate::select::{Gate, gate, record_section_from_raw, record_section_query_ok};
 
@@ -184,6 +187,7 @@ enum Screen {
     Products,
     PurchaseOrders,
     ReorderPolicies,
+    RequisitionProgress,
     StockRegister,
     Suppliers,
     Warehouses,
@@ -202,7 +206,7 @@ enum Screen {
 }
 
 impl Screen {
-    fn all() -> [Screen; 50] {
+    fn all() -> [Screen; 51] {
         [
             Screen::Home,
             Screen::InventoryQualityHome,
@@ -241,6 +245,7 @@ impl Screen {
             Screen::Products,
             Screen::PurchaseOrders,
             Screen::ReorderPolicies,
+            Screen::RequisitionProgress,
             Screen::StockRegister,
             Screen::Suppliers,
             Screen::Warehouses,
@@ -296,6 +301,7 @@ impl Screen {
             Screen::Products => "sup-products",
             Screen::PurchaseOrders => "sup-purchase-orders",
             Screen::ReorderPolicies => "sup-reorder-policies",
+            Screen::RequisitionProgress => "sup-requisition-progress",
             Screen::StockRegister => "sup-stock-register",
             Screen::Suppliers => "sup-suppliers",
             Screen::Warehouses => "sup-warehouses",
@@ -353,6 +359,7 @@ impl Screen {
             Screen::Products => "Products",
             Screen::PurchaseOrders => "Purchase orders",
             Screen::ReorderPolicies => "Reorder policies",
+            Screen::RequisitionProgress => "Requisition progress",
             Screen::StockRegister => "Stock register",
             Screen::Suppliers => "Suppliers",
             Screen::Warehouses => "Warehouses",
@@ -437,7 +444,7 @@ fn warehouse_section_ok(section: &str) -> bool {
     section == "overview"
 }
 
-fn section_key_ambiguous(raw: &str) -> bool {
+pub(crate) fn section_key_ambiguous(raw: &str) -> bool {
     fn key_ambiguous(pair: &str, exact_ok: bool) -> bool {
         let Some(key) = pair.split('=').next().and_then(pct) else {
             return false;
@@ -502,6 +509,7 @@ enum Link {
     Movement(String),
     Product(String),
     ReorderPolicy(String),
+    RequisitionProgress(String),
     Supplier(String),
     StockPosition(String, String, String),
     RoleChoice(RoleEntry),
@@ -561,7 +569,7 @@ fn role_entry_for(slug: &str, query: Option<&str>) -> Entry {
     let Some(role) = role_query(&format!("?{query}")) else {
         return Entry::Unavailable;
     };
-    let next_slug = role.next.split('/').nth(2).and_then(pct);
+    let next_slug = stripped_once(&role.next).split('/').nth(2).and_then(pct);
     if next_slug.as_deref() != Some(slug) {
         return Entry::Unavailable;
     }
@@ -575,7 +583,7 @@ fn launch_entry_for(slug: &str, query: Option<&str>) -> Entry {
     let Some(role) = role_query(&format!("?{query}")) else {
         return Entry::Unavailable;
     };
-    let next_slug = role.next.split('/').nth(2).and_then(pct);
+    let next_slug = stripped_once(&role.next).split('/').nth(2).and_then(pct);
     if next_slug.as_deref() != Some(slug) {
         return Entry::Unavailable;
     }
@@ -598,6 +606,17 @@ fn inventory_product_query(query: Option<&str>) -> bool {
         }
     }
     count == 1 && inventory == Some(true)
+}
+
+fn stripped_once(path: &str) -> &str {
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = path.strip_prefix(base) {
+            if rest.starts_with('/') {
+                return rest;
+            }
+        }
+    }
+    path
 }
 
 fn entry_for(slug: &str, raw: Option<String>) -> Entry {
@@ -632,6 +651,22 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
     {
         return Entry::Unavailable;
     }
+    let prefixed_owned;
+    let path = if path.starts_with("/dom/") || path.starts_with("/blitz/") {
+        let once = stripped_once(path);
+        let twice = stripped_once(once);
+        if twice != once && twice.starts_with("/holdings/") {
+            return Entry::Unavailable;
+        }
+        if once.starts_with("/holdings/") {
+            prefixed_owned = once.to_owned();
+            &prefixed_owned
+        } else {
+            path
+        }
+    } else {
+        path
+    };
     if path.starts_with("/holdings/") {
         let parts: Vec<&str> = path.split('/').collect();
         if parts.len() >= 4 && parts[3] == "launch" {
@@ -692,6 +727,11 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if reorder != Entry::Nav {
             return reorder;
         }
+        let requisition_progress =
+            entry_for_holding_requisition_progress(path, slug, &raw);
+        if requisition_progress != Entry::Nav {
+            return requisition_progress;
+        }
         let stock_position = entry_for_holding_stock_position(path, slug, &raw);
         if stock_position != Entry::Nav {
             return stock_position;
@@ -729,6 +769,10 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             return bills;
         }
         return entry_for_holding_landed_cost(path, slug, &raw);
+    }
+    let legacy = legacy_progress_entry(slug, &path, &raw);
+    if legacy != Entry::Nav {
+        return legacy;
     }
     if !path.starts_with("/supply/") {
         if !slug.is_empty()
@@ -843,8 +887,35 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "purchase-order" => Entry::Link(Link::PurchaseOrder(id.to_owned())),
         "landed-cost" | "landed-costs" => Entry::Link(Link::LandedCost(id.to_owned())),
         "quality" => Entry::Link(Link::QualityHold(id.to_owned())),
+        "requisition-progress" => Entry::Link(Link::RequisitionProgress(id.to_owned())),
         "supplier" => Entry::Link(Link::Supplier(id.to_owned())),
         "posting-setup" if id == "posting" => Entry::PostingSetup,
+        _ => Entry::Unavailable,
+    }
+}
+
+fn legacy_progress_entry(slug: &str, path: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let query_ok =
+        record_section_query_ok(raw, &["overview"]) && !section_key_ambiguous(raw);
+    let is_legacy = matches!(
+        parts.as_slice(),
+        ["", "procurement-rfqs", ..] | ["", "commerce", "orders", ..] | ["", "supplier-bills", ..]
+    );
+    if !is_legacy {
+        return Entry::Nav;
+    }
+    if slug.is_empty() || !query_ok {
+        return Entry::Unavailable;
+    }
+    match parts.as_slice() {
+        ["", "procurement-rfqs", id] if id.trim() == *id && id_ok(id) => {
+            Entry::Link(Link::Rfq((*id).to_owned(), "overview".to_owned()))
+        }
+        ["", "commerce", "orders", id] if id.trim() == *id && id_ok(id) => {
+            Entry::Link(Link::PurchaseOrder((*id).to_owned()))
+        }
+        ["", "supplier-bills"] => Entry::Bills,
         _ => Entry::Unavailable,
     }
 }
@@ -1201,6 +1272,31 @@ fn entry_for_holding_purchase_order(path: &str, slug: &str, raw: &str) -> Entry 
     }
 }
 
+fn entry_for_holding_requisition_progress(path: &str, slug: &str, raw: &str) -> Entry {
+    let parts: Vec<&str> = path.split('/').collect();
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.get(at) != Some(&"purchasing") || parts.get(at + 1) != Some(&"requisitions") {
+        return Entry::Nav;
+    }
+    if slug.is_empty() || parts.get(2) != Some(&slug) {
+        return Entry::Unavailable;
+    }
+    if parts.len() == at + 2 {
+        return Entry::Nav;
+    }
+    if parts.len() != at + 4 || parts.get(at + 3) != Some(&"progress") {
+        return Entry::Unavailable;
+    }
+    let id = parts[at + 2];
+    if id.trim() != id || !id_ok(id) {
+        return Entry::Unavailable;
+    }
+    if !record_section_query_ok(raw, &["overview"]) || section_key_ambiguous(raw) {
+        return Entry::Unavailable;
+    }
+    Entry::Link(Link::RequisitionProgress(id.to_owned()))
+}
+
 fn entry_for_holding_rfq(path: &str, slug: &str, raw: &str) -> Entry {
     let parts: Vec<&str> = path.split('/').collect();
     let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
@@ -1362,6 +1458,7 @@ fn follow(prev: &Entry, next: &Entry) -> Option<(Screen, Option<Link>)> {
                 Link::Product(_) => Screen::Product,
                 Link::ReorderPolicy(_) => Screen::ReorderPolicy,
                 Link::Supplier(_) => Screen::Supplier,
+                Link::RequisitionProgress(_) => Screen::RequisitionProgress,
                 Link::StockPosition(_, _, _) => Screen::StockPosition,
                 Link::RoleChoice(_) => Screen::RoleChoice,
                 Link::Launch(_) => Screen::Launch,
@@ -1433,6 +1530,11 @@ fn synthesized_route(slug: &str) -> Option<String> {
         .and_then(|value| clean_id(&value))
     {
         return Some(format!("/supply/{slug}/supplier/{id}"));
+    }
+    if let Some(id) = crate::select::setting("ERPX_SUPPLY_REQUISITION_PROGRESS_ID")
+        .and_then(|value| clean_id(&value))
+    {
+        return Some(format!("/supply/{slug}/requisition-progress/{id}"));
     }
     crate::select::setting("ERPX_SUPPLY_COUNT_ID")
         .and_then(|value| clean_id(&value))
@@ -1811,6 +1913,11 @@ fn PurchaseOrdersView(port: Port, slug: String) -> Element {
 #[component]
 fn ReorderPoliciesView(port: Port, slug: String) -> Element {
     ReorderPolicyList(port.0, slug)
+}
+
+#[component]
+fn RequisitionProgressView(port: Port, slug: String, id: String) -> Element {
+    RequisitionProgressJourney(port.0, slug, id)
 }
 
 #[component]
@@ -2272,6 +2379,71 @@ fn launch_key(port_key: &str, role: &RoleEntry) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccessGate {
+    Live,
+    Checking,
+    Revoked,
+    Unselected,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccessTag {
+    epoch: u64,
+    company: String,
+    stamp: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AccessResult {
+    tag: AccessTag,
+    result: Result<RoleList, RoleError>,
+}
+
+fn gated_screen(screen: Screen) -> bool {
+    !matches!(screen, Screen::RoleChoice | Screen::Launch)
+}
+
+fn access_gate(
+    got: &Option<Option<AccessResult>>,
+    current: &AccessTag,
+    gated: bool,
+) -> AccessGate {
+    if !gated {
+        return AccessGate::Live;
+    }
+    let tagged = match got {
+        None | Some(None) => return AccessGate::Checking,
+        Some(Some(tagged)) => tagged,
+    };
+    if tagged.tag != *current {
+        return AccessGate::Checking;
+    }
+    let company = tagged.tag.company.as_str();
+    match &tagged.result {
+        Ok(list) => {
+            if selected_still_valid(list, company) {
+                AccessGate::Live
+            } else if first_use_unselected(list, company) {
+                AccessGate::Unselected
+            } else {
+                AccessGate::Revoked
+            }
+        }
+        Err(RoleError::Unauthenticated(_)) => AccessGate::Revoked,
+        Err(_) => AccessGate::Unavailable,
+    }
+}
+
+fn access_clears(
+    got: &Option<Option<AccessResult>>,
+    current: &AccessTag,
+    gated: bool,
+) -> bool {
+    access_gate(got, current, gated) == AccessGate::Revoked
+}
+
 #[component]
 fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) -> Element {
     let first = port.0.clone();
@@ -2280,7 +2452,6 @@ fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) 
     let confirm_next = next.clone();
     let mut epoch = use_signal(|| 0u64);
     let mut pick = use_signal(|| None::<RoleOption>);
-    let mut revision = use_signal(|| 0i64);
     let mut failure = use_signal(String::new);
     let mut done = use_signal(|| None::<String>);
     let list = use_resource(move || {
@@ -2305,10 +2476,6 @@ fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) 
     let revoked = match &got {
         Some(Ok(list)) => roles_revoked(list, &company),
         _ => false,
-    };
-    let stamp = match &got {
-        Some(Ok(list)) => list.revision,
-        _ => 0,
     };
     let selected = pick.read().clone();
     let pick_valid = match &got {
@@ -2352,7 +2519,6 @@ fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) 
                                     type: "button",
                                     aria_label: "Choose {option.label}",
                                     onclick: move |_| {
-                                        revision.set(stamp);
                                         pick.set(Some(option.clone()));
                                         failure.set(String::new());
                                         done.set(None);
@@ -2384,9 +2550,9 @@ fn RoleChoiceView(port: RoleWrap, company: String, next: String, changed: bool) 
                                     return;
                                 }
                                 failure.set(String::new());
-                                match confirm_port.select(&picked.id, picked.version, *revision.read()) {
-                                    Ok(_) => {
-                                        let path = launch_path(&confirm_company, &confirm_next);
+                                match select_and_store_validated(&*confirm_port, &confirm_company, &picked) {
+                                    Ok(selected) => {
+                                        let path = landing_path(&confirm_company, &confirm_next, &selected.href);
                                         go(&path);
                                         done.set(Some(path));
                                     }
@@ -2460,25 +2626,171 @@ fn LaunchView(port: RoleWrap, company: String, next: String, changed: bool) -> E
     }
 }
 
+fn first_use_next(slug: &str, raw: &str) -> Option<String> {
+    let role = role_query(&format!(
+        "?companyId=co&next={}",
+        erpx_client::wire::escape(raw)
+    ))?;
+    let next_slug = stripped_once(&role.next).split('/').nth(2).and_then(pct);
+    (next_slug.as_deref() == Some(slug)).then_some(role.next)
+}
+
+fn first_use_home(slug: &str, raw: &str) -> bool {
+    let path = raw.split(['?', '#']).next().unwrap_or_default();
+    let path = stripped_once(path);
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.get(1) != Some(&"holdings")
+        || parts.get(2).and_then(|seg| pct(seg)).as_deref() != Some(slug)
+    {
+        return false;
+    }
+    matches!(
+        parts.as_slice(),
+        ["", "holdings", _]
+            | ["", "holdings", _, ""]
+            | ["", "holdings", _, "home"]
+            | ["", "holdings", _, "home", ""]
+            | ["", "holdings", _, "product-entry"]
+    )
+}
+
+fn first_use_supported(slug: &str, raw: &str) -> bool {
+    match entry_for(slug, Some(raw.to_owned())) {
+        Entry::Nav => first_use_home(slug, raw),
+        Entry::Unavailable => false,
+        Entry::Link(Link::RoleChoice(_)) | Entry::Link(Link::Launch(_)) => false,
+        _ => true,
+    }
+}
+
+fn first_use_target(
+    slug: &str,
+    raw: Option<&str>,
+    hint: Option<String>,
+) -> Option<(String, Option<String>, bool)> {
+    if slug.is_empty() {
+        return None;
+    }
+    let raw = raw?;
+    match entry_for(slug, Some(raw.to_owned())) {
+        Entry::Link(Link::RoleChoice(role)) => first_use_supported(slug, &role.next)
+            .then_some((role.next.clone(), Some(role.company), true)),
+        Entry::Link(Link::Launch(role)) => first_use_supported(slug, &role.next)
+            .then_some((role.next.clone(), Some(role.company), true)),
+        Entry::Unavailable => None,
+        _ => first_use_supported(slug, raw)
+            .then(|| first_use_next(slug, raw))
+            .flatten()
+            .map(|next| (next, hint, false)),
+    }
+}
+
+#[component]
+fn FirstUseRoleChoice(
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    raw: String,
+    next: String,
+    hint: Option<String>,
+    explicit: bool,
+) -> Element {
+    let fetch_base = base.clone();
+    let fetch_slug = slug.clone();
+    let fetch_headers = headers.clone();
+    let fetch_hint = hint.clone();
+    let companies = use_resource(move || {
+        let base = fetch_base.clone();
+        let slug = fetch_slug.clone();
+        let headers = fetch_headers.clone();
+        let hint = fetch_hint.clone();
+        async move {
+            let transport = erpx_ui::live_transport();
+            first_use_company_remote(&transport, &base, &slug, &headers, hint.as_deref(), explicit)
+        }
+    });
+    let got = companies.read().clone();
+    match &got {
+        None => rsx! {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Choose a work role",
+                    p { class: "sup-muted", "Loading\u{2026}" }
+                }
+            }
+        },
+        Some(Err(FirstUseFail::Auth)) => sign_in_required(Some(&raw)),
+        Some(Err(FirstUseFail::Other)) => rsx! {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Supply work role unavailable",
+                    h2 { class: "sup-h2", "Work role unavailable" }
+                    p { class: "sup-muted", role: "alert", "{FAIL}" }
+                }
+            }
+        },
+        Some(Ok(None)) => rsx! {
+            div { class: "sup-root",
+                section { class: "sup-card", aria_label: "Supply work role unavailable",
+                    h2 { class: "sup-h2", "Work role unavailable" }
+                    p { class: "sup-muted", role: "alert", "{NO_ROLE}" }
+                }
+            }
+        },
+        Some(Ok(Some(company))) => {
+            let role_port: Arc<dyn RolePort> = Arc::new(HttpRolePort::new(
+                base.clone(),
+                slug.clone(),
+                headers.clone(),
+                company.clone(),
+                erpx_ui::live_transport(),
+            ));
+            rsx! {
+                div { key: "{Screen::RoleChoice.key()}",
+                    RoleChoiceView { port: RoleWrap(role_port), company: company.clone(), next: next.clone(), changed: false }
+                }
+            }
+        }
+    }
+}
+
+fn first_use_or_sign_in(
+    stand: &crate::select::Stand,
+    raw: Option<String>,
+    hint: Option<String>,
+) -> Element {
+    match first_use_target(&stand.slug, raw.as_deref(), hint) {
+        Some((next, company_hint, explicit)) => rsx! {
+            FirstUseRoleChoice {
+                base: stand.base.clone(),
+                slug: stand.slug.clone(),
+                headers: stand.headers.clone(),
+                raw: raw.unwrap_or_default(),
+                next,
+                hint: company_hint,
+                explicit,
+            }
+        },
+        None => sign_in_required(raw.as_deref()),
+    }
+}
+
 #[component]
 pub fn SupplyStandalone() -> Element {
     let route_tick = crate::select::use_route_tick();
     let stand = crate::select::stand("SUPPLY");
-    #[cfg(target_arch = "wasm32")]
-    let selector = crate::select::stored_company_selector();
-    #[cfg(not(target_arch = "wasm32"))]
-    let selector: Option<String> = None;
+    let selector = crate::select::company_selector();
     let fallback = crate::select::context("SUPPLY");
     let raw = raw_route(&stand.slug);
     if login_path(raw.as_deref()) {
         return sign_in_required(raw.as_deref());
     }
     let (held_context, held_user, denied) = crate::select::use_bound_context(&stand);
+    let fallback_company = fallback.clone().map(|held| held.company().to_owned());
     let effective = crate::select::resolve_context(held_context, fallback, denied)
         .ok()
         .flatten();
     let Gate::Open(context) = gate(effective) else {
-        return sign_in_required(raw.as_deref());
+        let hint = selector.clone().or(fallback_company);
+        return first_use_or_sign_in(&stand, raw.clone(), hint);
     };
     let key = port_key(
         &stand.base,
@@ -2494,7 +2806,11 @@ pub fn SupplyStandalone() -> Element {
     let current = port_memo.read().clone();
     if current.0 != key || current.1.is_none() {
         let Some(built) = standalone_supply_port(&stand, selector, Some(context.clone())) else {
-            return sign_in_required(raw.as_deref());
+            return first_use_or_sign_in(
+                &stand,
+                raw.clone(),
+                Some(context.company().to_owned()),
+            );
         };
         port_memo.set((key.clone(), Some(built)));
     }
@@ -2542,6 +2858,7 @@ pub fn SupplyStandalone() -> Element {
         Entry::Link(Link::Product(_)) => Screen::Product,
         Entry::Link(Link::ReorderPolicy(_)) => Screen::ReorderPolicy,
         Entry::Link(Link::Supplier(_)) => Screen::Supplier,
+        Entry::Link(Link::RequisitionProgress(_)) => Screen::RequisitionProgress,
         Entry::Link(Link::StockPosition(_, _, _)) => Screen::StockPosition,
         Entry::Link(Link::RoleChoice(_)) => Screen::RoleChoice,
         Entry::Link(Link::Launch(_)) => Screen::Launch,
@@ -2629,6 +2946,10 @@ pub fn SupplyStandalone() -> Element {
         Entry::Link(Link::Supplier(id)) => Some(id.clone()),
         _ => None,
     };
+    let linked_requisition_progress = match &entry {
+        Entry::Link(Link::RequisitionProgress(id)) => Some(id.clone()),
+        _ => None,
+    };
     let linked_sp = match &entry {
         Entry::Link(Link::StockPosition(warehouse, product, section)) => {
             Some((warehouse.clone(), product.clone(), section.clone()))
@@ -2712,6 +3033,9 @@ pub fn SupplyStandalone() -> Element {
     let mut reorder_policy_id = use_signal(|| linked_reorder_policy.clone());
     let mut supplier_text = use_signal(|| linked_supplier.clone().unwrap_or_default());
     let mut supplier_id = use_signal(|| linked_supplier.clone());
+    let mut requisition_progress_text =
+        use_signal(|| linked_requisition_progress.clone().unwrap_or_default());
+    let mut requisition_progress_id = use_signal(|| linked_requisition_progress.clone());
     let mut warehouse_text = use_signal(|| linked_warehouse.clone().unwrap_or_default());
     let mut warehouse_id = use_signal(|| linked_warehouse.clone());
     let mut stock_position_warehouse_text =
@@ -2821,6 +3145,8 @@ pub fn SupplyStandalone() -> Element {
         supplier_id.set(linked_supplier.clone());
         warehouse_text.set(linked_warehouse.clone().unwrap_or_default());
         warehouse_id.set(linked_warehouse.clone());
+        requisition_progress_text.set(linked_requisition_progress.clone().unwrap_or_default());
+        requisition_progress_id.set(linked_requisition_progress.clone());
         let mut stock_position_warehouse_text = stock_position_warehouse_text;
         stock_position_warehouse_text.set(linked_sp_wh.clone().unwrap_or_default());
         let mut stock_position_warehouse_id = stock_position_warehouse_id;
@@ -2904,6 +3230,10 @@ pub fn SupplyStandalone() -> Element {
                         supplier_text.set(id.clone());
                         supplier_id.set(Some(id));
                     }
+                    Some(Link::RequisitionProgress(id)) => {
+                        requisition_progress_text.set(id.clone());
+                        requisition_progress_id.set(Some(id));
+                    }
                     Some(Link::StockPosition(warehouse, product, section)) => {
                         stock_position_warehouse_text.set(warehouse.clone());
                         stock_position_warehouse_id.set(Some(warehouse));
@@ -2916,6 +3246,204 @@ pub fn SupplyStandalone() -> Element {
                     None => {}
                 }
             }
+        }
+    });
+    let mut access_epoch = use_signal(|| 0u64);
+    let mut seen_access_stamp = use_signal(|| key.clone());
+    let mut seen_access_route = use_signal(|| route_tick);
+    if seen_access_stamp.read().clone() != key || *seen_access_route.read() != route_tick {
+        seen_access_stamp.set(key.clone());
+        seen_access_route.set(route_tick);
+        let next_access = access_epoch.read().wrapping_add(1);
+        access_epoch.set(next_access);
+    }
+    let access_memo = role_port_memo;
+    let access_screen = screen;
+    let access_tick = access_epoch;
+    let access_stamp = key.clone();
+    let access_fetch_company = context.company().to_owned();
+    let access_resource = use_resource(move || {
+        let p = access_memo.read().1.clone();
+        let current = *access_screen.read();
+        let tag = AccessTag {
+            epoch: *access_tick.read(),
+            company: access_fetch_company.clone(),
+            stamp: access_stamp.clone(),
+        };
+        async move {
+            if !gated_screen(current) {
+                return None;
+            }
+            match p {
+                Some(p) => Some(AccessResult {
+                    tag,
+                    result: p.list(),
+                }),
+                None => None,
+            }
+        }
+    });
+    let access_company = context.company().to_owned();
+    let access_tag_now = AccessTag {
+        epoch: *access_epoch.read(),
+        company: access_company.clone(),
+        stamp: key.clone(),
+    };
+    let access_got = access_resource.read().clone();
+    let access_now = access_gate(
+        &access_got,
+        &access_tag_now,
+        gated_screen(*screen.read()),
+    );
+    let access_fetch_company = match &access_got {
+        Some(Some(tagged)) => Some(tagged.tag.company.clone()),
+        _ => None,
+    }
+    .unwrap_or_else(|| access_company.clone());
+    let access_next = raw_route(&slug).unwrap_or_default();
+    let access_key = format!(
+        "{}-{}-{}-{}",
+        Screen::RoleChoice.key(),
+        access_tag_now.epoch,
+        access_tag_now.company,
+        access_tag_now.stamp
+    );
+    let mut access_retry_epoch = access_epoch;
+    let access_retry = Callback::new(move |_: ()| {
+        let next_access = access_retry_epoch.read().wrapping_add(1);
+        access_retry_epoch.set(next_access);
+    });
+    let mut clear_rfq_text = rfq_text;
+    let mut clear_rfq_id = rfq_id;
+    let mut clear_rfq_section = rfq_record_section;
+    let mut clear_rfq_act_text = rfq_act_text;
+    let mut clear_rfq_act_id = rfq_act_id;
+    let mut clear_bill_text = bill_text;
+    let mut clear_bill_id = bill_id;
+    let mut clear_bill_section = bill_record_section;
+    let mut clear_bill_decision_text = bill_decision_text;
+    let mut clear_bill_decision_id = bill_decision_id;
+    let mut clear_transfer_text = transfer_text;
+    let mut clear_transfer_id = transfer_id;
+    let mut clear_transfer_transition_text = transfer_transition_text;
+    let mut clear_transfer_transition_id = transfer_transition_id;
+    let mut clear_count_text = count_text;
+    let mut clear_count_id = count_id;
+    let mut clear_count_section = count_record_section;
+    let mut clear_count_revise_text = count_revise_text;
+    let mut clear_count_revise_id = count_revise_id;
+    let mut clear_count_transition_text = count_transition_text;
+    let mut clear_count_transition_id = count_transition_id;
+    let mut clear_transit_text = transit_text;
+    let mut clear_transit_id = transit_id;
+    let mut clear_transit_section = transit_record_section;
+    let mut clear_transit_dispatch_text = transit_dispatch_text;
+    let mut clear_transit_dispatch_id = transit_dispatch_id;
+    let mut clear_transit_cancel_text = transit_cancel_text;
+    let mut clear_transit_cancel_id = transit_cancel_id;
+    let mut clear_transit_receive_text = transit_receive_text;
+    let mut clear_transit_receive_id = transit_receive_id;
+    let mut clear_transit_loss_text = transit_loss_text;
+    let mut clear_transit_loss_id = transit_loss_id;
+    let mut clear_lot_text = lot_text;
+    let mut clear_lot_id = lot_id;
+    let mut clear_landed_cost_text = landed_cost_text;
+    let mut clear_landed_cost_id = landed_cost_id;
+    let mut clear_movement_text = movement_text;
+    let mut clear_movement_id = movement_id;
+    let mut clear_product_text = product_text;
+    let mut clear_product_id = product_id;
+    let mut clear_purchase_order_text = purchase_order_text;
+    let mut clear_purchase_order_id = purchase_order_id;
+    let mut clear_quality_hold_text = quality_hold_text;
+    let mut clear_quality_hold_id = quality_hold_id;
+    let mut clear_reorder_policy_text = reorder_policy_text;
+    let mut clear_reorder_policy_id = reorder_policy_id;
+    let mut clear_supplier_text = supplier_text;
+    let mut clear_supplier_id = supplier_id;
+    let mut clear_requisition_progress_text = requisition_progress_text;
+    let mut clear_requisition_progress_id = requisition_progress_id;
+    let mut clear_warehouse_text = warehouse_text;
+    let mut clear_warehouse_id = warehouse_id;
+    let mut clear_stock_position_warehouse_text = stock_position_warehouse_text;
+    let mut clear_stock_position_warehouse_id = stock_position_warehouse_id;
+    let mut clear_stock_position_product_text = stock_position_product_text;
+    let mut clear_stock_position_product_id = stock_position_product_id;
+    let mut clear_stock_position_section = stock_position_record_section;
+    let access_clear_screen = screen;
+    let access_clear_resource = access_resource;
+    let access_clear_epoch = access_epoch;
+    let access_clear_company = access_company.clone();
+    let access_clear_stamp = key.clone();
+    use_effect(move || {
+        let got = access_clear_resource.read().clone();
+        let current = AccessTag {
+            epoch: *access_clear_epoch.read(),
+            company: access_clear_company.clone(),
+            stamp: access_clear_stamp.clone(),
+        };
+        if access_clears(
+            &got,
+            &current,
+            gated_screen(*access_clear_screen.read()),
+        ) {
+            clear_rfq_text.set(String::new());
+            clear_rfq_id.set(None);
+            clear_rfq_section.set("overview".to_owned());
+            clear_rfq_act_text.set(String::new());
+            clear_rfq_act_id.set(None);
+            clear_bill_text.set(String::new());
+            clear_bill_id.set(None);
+            clear_bill_section.set("overview".to_owned());
+            clear_bill_decision_text.set(String::new());
+            clear_bill_decision_id.set(None);
+            clear_transfer_text.set(String::new());
+            clear_transfer_id.set(None);
+            clear_transfer_transition_text.set(String::new());
+            clear_transfer_transition_id.set(None);
+            clear_count_text.set(String::new());
+            clear_count_id.set(None);
+            clear_count_section.set("overview".to_owned());
+            clear_count_revise_text.set(String::new());
+            clear_count_revise_id.set(None);
+            clear_count_transition_text.set(String::new());
+            clear_count_transition_id.set(None);
+            clear_transit_text.set(String::new());
+            clear_transit_id.set(None);
+            clear_transit_section.set("overview".to_owned());
+            clear_transit_dispatch_text.set(String::new());
+            clear_transit_dispatch_id.set(None);
+            clear_transit_cancel_text.set(String::new());
+            clear_transit_cancel_id.set(None);
+            clear_transit_receive_text.set(String::new());
+            clear_transit_receive_id.set(None);
+            clear_transit_loss_text.set(String::new());
+            clear_transit_loss_id.set(None);
+            clear_lot_text.set(String::new());
+            clear_lot_id.set(None);
+            clear_landed_cost_text.set(String::new());
+            clear_landed_cost_id.set(None);
+            clear_movement_text.set(String::new());
+            clear_movement_id.set(None);
+            clear_product_text.set(String::new());
+            clear_product_id.set(None);
+            clear_purchase_order_text.set(String::new());
+            clear_purchase_order_id.set(None);
+            clear_quality_hold_text.set(String::new());
+            clear_quality_hold_id.set(None);
+            clear_reorder_policy_text.set(String::new());
+            clear_reorder_policy_id.set(None);
+            clear_supplier_text.set(String::new());
+            clear_supplier_id.set(None);
+            clear_requisition_progress_text.set(String::new());
+            clear_requisition_progress_id.set(None);
+            clear_warehouse_text.set(String::new());
+            clear_warehouse_id.set(None);
+            clear_stock_position_warehouse_text.set(String::new());
+            clear_stock_position_warehouse_id.set(None);
+            clear_stock_position_product_text.set(String::new());
+            clear_stock_position_product_id.set(None);
+            clear_stock_position_section.set("overview".to_owned());
         }
     });
     let active = *screen.read();
@@ -2945,6 +3473,7 @@ pub fn SupplyStandalone() -> Element {
     let open_quality_hold = quality_hold_id.read().clone();
     let open_reorder_policy = reorder_policy_id.read().clone();
     let open_supplier = supplier_id.read().clone();
+    let open_requisition_progress = requisition_progress_id.read().clone();
     let open_warehouse = warehouse_id.read().clone();
     let open_stock_position_warehouse = stock_position_warehouse_id.read().clone();
     let open_stock_position_product = stock_position_product_id.read().clone();
@@ -3318,6 +3847,14 @@ pub fn SupplyStandalone() -> Element {
                 }
             }
         },
+        Screen::RequisitionProgress => rsx! {
+            { lookup("Requisition progress", "Open requisition progress", requisition_progress_text, requisition_progress_id) }
+            if let Some(id) = &open_requisition_progress {
+                div { key: "sup-requisition-progress-{id}",
+                    RequisitionProgressView { port: view.clone(), slug: slug.clone(), id: id.clone() }
+                }
+            }
+        },
         Screen::Supplier => rsx! {
             { lookup("Supplier", "Open supplier", supplier_text, supplier_id) }
             if let Some(id) = &open_supplier {
@@ -3378,6 +3915,26 @@ pub fn SupplyStandalone() -> Element {
             }
         },
     };
+    let gated = match access_now {
+        AccessGate::Live => body,
+        AccessGate::Revoked => rsx! {
+            div { class: "sup-card", role: "alert",
+                p { class: "sup-muted", "{CHANGED}" }
+            }
+        },
+        AccessGate::Unselected => rsx! {
+            div { key: "{access_key}",
+                RoleChoiceView { port: RoleWrap(role_port.clone()), company: access_fetch_company.clone(), next: access_next.clone(), changed: false }
+            }
+        },
+        AccessGate::Checking => rsx! {
+            p { class: "sup-muted", "Checking access\u{2026}" }
+        },
+        AccessGate::Unavailable => rsx! {
+            p { class: "sup-muted", role: "alert", "{FAIL}" }
+            button { class: "sup-btn sup-btn-ghost", onclick: move |_| access_retry.call(()), "Check again" }
+        },
+    };
     rsx! {
         nav { class: "sup-actions", aria_label: "Supply screens",
             for tab in Screen::all() {
@@ -3391,21 +3948,23 @@ pub fn SupplyStandalone() -> Element {
                 }
             }
         }
-        { body }
+        { gated }
     }
 }
 
 #[cfg(test)]
 mod screen_tests {
     use super::{
-        Entry, Gate, Link, RoleEntry, Screen, account_login_href, bootstrapped_supply_port,
-        clean_id, count_query_ok, count_section_for, count_section_ok, entry_for, follow, gate,
-        id_ok, launch_key, login_expired, login_next, login_path, mount_key, port_key,
-        posting_query_ok, record_section_for,
-        role_choice_key, role_row_key, slug_switched, stamp, stamp_with, section_key_ambiguous,
-        stock_position_warehouse_id, stock_query_ok, synthesized_route, transfer_query_ok,
-        transfer_section_ok, warehouse_query_ok, warehouse_section_ok,
+        AccessGate, AccessResult, AccessTag, Entry, Gate, Link, RoleEntry, Screen,
+        access_clears, access_gate, account_login_href, bootstrapped_supply_port, clean_id,
+        count_query_ok, count_section_for, count_section_ok, entry_for, first_use_target, follow,
+        gate, gated_screen, id_ok, launch_key, login_expired, login_next, login_path, mount_key,
+        port_key, posting_query_ok, record_section_for, role_choice_key, role_row_key,
+        slug_switched, stamp, stamp_with, section_key_ambiguous, stock_position_warehouse_id,
+        stock_query_ok, synthesized_route, transfer_query_ok, transfer_section_ok,
+        warehouse_query_ok, warehouse_section_ok,
     };
+    use crate::role_choice::{FirstUseFail, first_use_companies, first_use_company};
     use crate::select::resolve_context;
 
     struct Nop;
@@ -3535,12 +4094,152 @@ mod screen_tests {
     #[test]
     fn every_screen_has_unique_key_and_label() {
         let all = Screen::all();
-        assert_eq!(all.len(), 50);
+        assert_eq!(all.len(), 51);
         for (index, tab) in all.iter().enumerate() {
             assert!(!tab.label().is_empty());
             assert!(!all[..index].iter().any(|seen| seen.key() == tab.key()));
             assert!(!all[..index].iter().any(|seen| seen.label() == tab.label()));
         }
+    }
+
+    #[test]
+    fn requisition_progress_entry_is_scoped_and_follows_to_its_screen() {
+        let linked = Entry::Link(Link::RequisitionProgress("req-1".to_owned()));
+        assert_eq!(
+            entry_for("acme", Some("/supply/acme/requisition-progress/req-1".to_owned())),
+            linked
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/holdings/acme/purchasing/requisitions/req-1/progress".to_owned())
+            ),
+            linked
+        );
+        assert_eq!(
+            follow(&Entry::Nav, &linked),
+            Some((
+                Screen::RequisitionProgress,
+                Some(Link::RequisitionProgress("req-1".to_owned()))
+            ))
+        );
+        for route in [
+            "/supply/other/requisition-progress/req-1",
+            "/supply/acme/requisition-progress/req 1",
+            "/holdings/other/purchasing/requisitions/req-1/progress",
+            "/holdings/acme/purchasing/requisitions/req-1",
+            "/holdings/acme/purchasing/requisitions/req-1/summary",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert!(Screen::all().contains(&Screen::RequisitionProgress));
+        let source = include_str!("supply.rs");
+        assert!(source.contains("RequisitionProgressJourney(port.0, slug, id)"));
+        assert!(source.contains("fn entry_for_holding_requisition_progress"));
+    }
+
+    #[test]
+    fn prefixed_purchasing_deep_links_dispatch_with_one_prefix_only() {
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/dom/holdings/acme/purchasing/orders/po-1".to_owned())
+            ),
+            Entry::Link(Link::PurchaseOrder("po-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/blitz/holdings/acme/purchasing/orders/po-1/overview".to_owned())
+            ),
+            Entry::Link(Link::PurchaseOrder("po-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/dom/holdings/acme/@record/purchasing/orders".to_owned())
+            ),
+            Entry::PurchaseOrders
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/blitz/holdings/acme/purchasing/requisitions/req-1/progress".to_owned())
+            ),
+            Entry::Link(Link::RequisitionProgress("req-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for(
+                "acme",
+                Some("/dom/holdings/acme/@record/purchasing/requisitions/req-1/progress".to_owned())
+            ),
+            Entry::Link(Link::RequisitionProgress("req-1".to_owned()))
+        );
+        for route in [
+            "/dom/dom/holdings/acme/purchasing/orders/po-1",
+            "/dom/blitz/holdings/acme/purchasing/orders/po-1",
+            "/blitz/dom/holdings/acme/purchasing/requisitions/req-1/progress",
+            "/blitz/blitz/holdings/acme/purchasing/orders",
+            "/dom/holdings/other/purchasing/orders/po-1",
+            "/blitz/holdings/acme/purchasing/orders/po-1/bogus",
+            "/dom/holdings/acme/purchasing/orders/po 1",
+            "/dom/holdings/acme/purchasing/orders/",
+            "/dom/holdings/acme/purchasing/orders/po-1?recordSection=history",
+            "/dom/holdings/acme/purchasing/orders/po-1?section=overview&recordSection=overview",
+            "/blitz/holdings/acme/purchasing/requisitions/req-1",
+            "/blitz/holdings/acme/purchasing/requisitions/req-1/summary",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for(
+                "",
+                Some("/dom/holdings/acme/purchasing/orders/po-1".to_owned())
+            ),
+            Entry::Unavailable
+        );
+    }
+
+    #[test]
+    fn legacy_progress_hrefs_map_to_typed_destinations() {
+        assert_eq!(
+            entry_for("acme", Some("/procurement-rfqs/rfq-1".to_owned())),
+            Entry::Link(Link::Rfq("rfq-1".to_owned(), "overview".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/commerce/orders/po-1".to_owned())),
+            Entry::Link(Link::PurchaseOrder("po-1".to_owned()))
+        );
+        assert_eq!(
+            entry_for("acme", Some("/supplier-bills".to_owned())),
+            Entry::Bills
+        );
+        for route in [
+            "/procurement-rfqs",
+            "/procurement-rfqs/rfq 1",
+            "/procurement-rfqs/rfq-1/extra",
+            "/commerce/orders/",
+            "/supplier-bills/bill-1",
+        ] {
+            assert_eq!(
+                entry_for("acme", Some(route.to_owned())),
+                Entry::Unavailable,
+                "{route}"
+            );
+        }
+        assert_eq!(
+            entry_for("", Some("/procurement-rfqs/rfq-1".to_owned())),
+            Entry::Unavailable
+        );
+        assert_eq!(entry_for("acme", Some("/nowhere".to_owned())), Entry::Nav);
     }
 
     #[test]
@@ -6152,6 +6851,22 @@ mod screen_tests {
     }
 
     #[test]
+    fn standalone_mount_activates_authenticated_company_selection_on_both_platforms() {
+        let source = include_str!("supply.rs");
+        let start = source.find("pub fn SupplyStandalone").expect("mount");
+        let rest = &source[start..];
+        let end = rest.find("#[cfg(test)]").expect("tests");
+        let mount = &rest[..end];
+        assert!(mount.contains("let selector = crate::select::company_selector();"));
+        assert!(!mount.contains("stored_company_selector"));
+        assert!(!mount.contains("let selector: Option<String> = None;"));
+        let boot = mount.find("standalone_supply_port(&stand, selector").expect("bootstrap");
+        let selector_at = mount.find("crate::select::company_selector()").expect("selector");
+        assert!(selector_at < boot);
+        assert!(source.contains(".with_requested_company(selector)"));
+    }
+
+    #[test]
     fn port_key_stable_until_scope_session_context_user_or_slug_changes() {
         let scoped = |company: &str, assignment: &str, revision: u64, version: u64| {
             erpx_client::Context::new(
@@ -6545,7 +7260,7 @@ mod screen_tests {
         ] {
             assert!(source.contains(shared), "missing shared Shell route {shared}");
         }
-        assert_eq!(Screen::all().len(), 50);
+        assert_eq!(Screen::all().len(), 51);
     }
 
     #[test]
@@ -6745,6 +7460,217 @@ mod screen_tests {
     }
 
     #[test]
+    fn first_use_target_preserves_holdings_deep_link_and_chooser_company() {
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some("/holdings/acme/purchasing/rfqs/rfq-1"),
+                None,
+            ),
+            Some(("/holdings/acme/purchasing/rfqs/rfq-1".to_owned(), None, false))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some("/holdings/acme/inventory-quality/stock"),
+                Some("co-acme".to_owned()),
+            ),
+            Some((
+                "/holdings/acme/inventory-quality/stock".to_owned(),
+                Some("co-acme".to_owned()),
+                false,
+            ))
+        );
+        assert_eq!(
+            first_use_target("acme", Some("/holdings/acme/home"), None),
+            Some(("/holdings/acme/home".to_owned(), None, false))
+        );
+        assert_eq!(
+            first_use_target("acme", Some("/blitz/holdings/acme/home"), None),
+            Some(("/blitz/holdings/acme/home".to_owned(), None, false))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some("/dom/holdings/acme/purchasing/rfqs/rfq-1"),
+                None,
+            ),
+            Some((
+                "/dom/holdings/acme/purchasing/rfqs/rfq-1".to_owned(),
+                None,
+                false
+            ))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some("/blitz/holdings/acme/purchasing/requisitions/req-1/progress"),
+                None,
+            ),
+            Some((
+                "/blitz/holdings/acme/purchasing/requisitions/req-1/progress".to_owned(),
+                None,
+                false
+            ))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some("/dom/holdings/acme/purchasing/requisitions/req-1/progress"),
+                None,
+            ),
+            Some((
+                "/dom/holdings/acme/purchasing/requisitions/req-1/progress".to_owned(),
+                None,
+                false
+            ))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some(
+                    "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fpurchasing%2Frfqs%2Frfq-1"
+                ),
+                None,
+            ),
+            Some((
+                "/holdings/acme/purchasing/rfqs/rfq-1".to_owned(),
+                Some("co-acme".to_owned()),
+                true,
+            ))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"),
+                None,
+            ),
+            Some((
+                "/holdings/acme/home".to_owned(),
+                Some("co-acme".to_owned()),
+                true,
+            ))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some(
+                    "/choose-work-role?companyId=co-acme&next=%2Fblitz%2Fholdings%2Facme%2Fpurchasing%2Frequisitions%2Freq-1%2Fprogress"
+                ),
+                None,
+            ),
+            Some((
+                "/blitz/holdings/acme/purchasing/requisitions/req-1/progress".to_owned(),
+                Some("co-acme".to_owned()),
+                true,
+            ))
+        );
+        assert_eq!(
+            first_use_target(
+                "acme",
+                Some(
+                    "/launch?companyId=co-acme&next=%2Fdom%2Fholdings%2Facme%2Fpurchasing%2Frfqs%2Frfq-1"
+                ),
+                None,
+            ),
+            Some((
+                "/dom/holdings/acme/purchasing/rfqs/rfq-1".to_owned(),
+                Some("co-acme".to_owned()),
+                true,
+            ))
+        );
+        for raw in [
+            "/supply/acme/rfq/rfq-1",
+            "/holdings/other/purchasing/rfqs/rfq-1",
+            "/holdings/acme/choose-work-role/extra",
+            "/holdings/acme/does-not-exist",
+            "/holdings/acme/inventory-quality/does-not-exist",
+            "/holdings/acme/purchasing/does-not-exist",
+            "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fdoes-not-exist",
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fdoes-not-exist",
+            "/blitz/holdings/other/home",
+            "/dom/holdings/other/purchasing/rfqs/rfq-1",
+            "/blitz/holdings/other/purchasing/requisitions/req-1/progress",
+            "/dom/holdings/other/purchasing/requisitions/req-1/progress",
+            "/blitz/blitz/holdings/acme/home",
+            "/dom/dom/holdings/acme/purchasing/rfqs/rfq-1",
+            "/blitz/dom/holdings/acme/purchasing/requisitions/req-1/progress",
+            "/dom/blitz/holdings/acme/purchasing/requisitions/req-1/progress",
+        ] {
+            assert_eq!(
+                first_use_target("acme", Some(raw), None),
+                None,
+                "unsupported first-use return must fail closed: {raw}"
+            );
+        }
+        assert_eq!(first_use_target("", Some("/holdings/acme/home"), None), None);
+        assert_eq!(first_use_target("acme", None, None), None);
+    }
+
+    #[test]
+    fn first_use_company_requires_membership_for_explicit_hint() {
+        let one = first_use_companies(
+            r#"{"data":{"companies":[{"id":"co-acme","slug":"acme","name":"Acme"}]}}"#,
+        )
+        .expect("companies");
+        assert_eq!(one, vec!["co-acme".to_owned()]);
+        assert_eq!(
+            first_use_company(&one, None, false),
+            Some("co-acme".to_owned())
+        );
+        assert_eq!(
+            first_use_company(&one, Some("co-other"), false),
+            Some("co-acme".to_owned())
+        );
+        assert_eq!(first_use_company(&one, Some("co-other"), true), None);
+        assert_eq!(first_use_company(&one, None, true), None);
+        assert_eq!(
+            first_use_company(&one, Some("co-acme"), true),
+            Some("co-acme".to_owned())
+        );
+        assert_eq!(first_use_company(&one, Some("co acme"), true), None);
+        let two = first_use_companies(
+            r#"{"data":{"companies":[{"id":"co-acme"},{"id":"co-northstar"},{"id":"co-acme"}]}}"#,
+        )
+        .expect("companies");
+        assert_eq!(two.len(), 2);
+        assert_eq!(first_use_company(&two, None, false), None);
+        assert_eq!(
+            first_use_company(&two, Some("co-northstar"), false),
+            Some("co-northstar".to_owned())
+        );
+        assert_eq!(
+            first_use_company(&two, Some("co-northstar"), true),
+            Some("co-northstar".to_owned())
+        );
+        assert_eq!(first_use_company(&two, Some("co-other"), true), None);
+        assert_eq!(first_use_company(&[], Some("co-acme"), false), None);
+        assert_eq!(first_use_company(&[], Some("co-acme"), true), None);
+        assert_eq!(
+            first_use_companies(r#"{"data":{"companies":[{"id":"co acme"}]}}"#),
+            Err(FirstUseFail::Other)
+        );
+        assert_eq!(
+            first_use_companies(r#"{"data":{}}"#),
+            Err(FirstUseFail::Other)
+        );
+        let source = include_str!("supply.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        let shared = include_str!("role_choice.rs");
+        assert!(shared.contains("work-roles/companies"));
+        assert!(shared.contains("fn first_use_company_remote"));
+        assert!(production.contains("first_use_company_remote(&transport, &base, &slug, &headers, hint.as_deref(), explicit)"));
+        assert!(!production.contains("fn first_use_companies"));
+        assert!(production.contains("first_use_or_sign_in(&stand, raw.clone(), hint)"));
+        assert!(production.contains("fn first_use_supported(slug: &str, raw: &str) -> bool"));
+        let start = source.find("pub fn SupplyStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("first_use_or_sign_in(&stand, raw.clone(), hint)"));
+        assert!(!mount.contains("fallback.as_ref()"));
+    }
+
+    #[test]
     fn launch_selection_rejects_revoked_list_with_matching_option() {
         let option = crate::role_choice::RoleOption {
             id: "as-1".to_owned(),
@@ -6764,6 +7690,196 @@ mod screen_tests {
         let revoked = list(false);
         assert!(crate::role_choice::roles_revoked(&revoked, "co-acme"));
         assert!(!super::launch_selection_valid(&revoked, "co-acme"));
+    }
+
+    fn access_list(
+        valid: bool,
+        company: &str,
+        selected: Option<(&str, i64)>,
+    ) -> crate::role_choice::RoleList {
+        crate::role_choice::RoleList {
+            options: vec![crate::role_choice::RoleOption {
+                id: "as-1".to_owned(),
+                version: 2,
+                label: "Manager".to_owned(),
+                href: "/holdings/acme/home".to_owned(),
+            }],
+            revision: if selected.is_some() { 7 } else { 0 },
+            selected: selected.map(|(id, _)| id.to_owned()),
+            selected_version: selected.map(|(_, version)| version).unwrap_or(0),
+            valid,
+            company: company.to_owned(),
+        }
+    }
+
+    fn access_tag() -> AccessTag {
+        AccessTag {
+            epoch: 3,
+            company: "co-acme".to_owned(),
+            stamp: "stamp-1".to_owned(),
+        }
+    }
+
+    fn access_got(
+        result: Result<crate::role_choice::RoleList, crate::role_choice::RoleError>,
+    ) -> Option<Option<AccessResult>> {
+        Some(Some(AccessResult {
+            tag: access_tag(),
+            result,
+        }))
+    }
+
+    #[test]
+    fn business_screens_require_live_tagged_selection_gate() {
+        for screen in [Screen::Home, Screen::Rfq, Screen::Bill, Screen::StockPosition] {
+            assert!(gated_screen(screen), "{screen:?}");
+        }
+        assert!(!gated_screen(Screen::RoleChoice));
+        assert!(!gated_screen(Screen::Launch));
+
+        let tag = access_tag();
+        let live = access_list(true, "co-acme", Some(("as-1", 2)));
+        assert_eq!(
+            access_gate(&access_got(Ok(live.clone())), &tag, true),
+            AccessGate::Live
+        );
+        assert_eq!(
+            access_gate(&access_got(Ok(live)), &tag, false),
+            AccessGate::Live
+        );
+        assert_eq!(access_gate(&None, &tag, true), AccessGate::Checking);
+        assert_eq!(
+            access_gate(&Some(None), &tag, true),
+            AccessGate::Checking
+        );
+        assert_eq!(access_gate(&None, &tag, false), AccessGate::Live);
+
+        let stale_epoch = Some(Some(AccessResult {
+            tag: AccessTag {
+                epoch: 2,
+                company: "co-acme".to_owned(),
+                stamp: "stamp-1".to_owned(),
+            },
+            result: Ok(access_list(true, "co-acme", Some(("as-1", 2)))),
+        }));
+        assert_eq!(
+            access_gate(&stale_epoch, &tag, true),
+            AccessGate::Checking
+        );
+        let stale_stamp = Some(Some(AccessResult {
+            tag: AccessTag {
+                epoch: 3,
+                company: "co-acme".to_owned(),
+                stamp: "stamp-0".to_owned(),
+            },
+            result: Ok(access_list(true, "co-acme", Some(("as-1", 2)))),
+        }));
+        assert_eq!(
+            access_gate(&stale_stamp, &tag, true),
+            AccessGate::Checking
+        );
+
+        let revoked = access_list(false, "co-acme", Some(("as-1", 2)));
+        let revoked_got = access_got(Ok(revoked));
+        assert_eq!(
+            access_gate(&revoked_got, &tag, true),
+            AccessGate::Revoked
+        );
+        assert!(access_clears(&revoked_got, &tag, true));
+        assert_eq!(
+            access_gate(
+                &access_got(Ok(access_list(true, "co-other", Some(("as-1", 2))))),
+                &tag,
+                true,
+            ),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(
+                &access_got(Ok(access_list(true, "co-acme", Some(("as-9", 1))))),
+                &tag,
+                true,
+            ),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(
+                &access_got(Ok(access_list(true, "co-acme", None))),
+                &tag,
+                true,
+            ),
+            AccessGate::Revoked
+        );
+        assert_eq!(
+            access_gate(
+                &access_got(Err(crate::role_choice::RoleError::Unauthenticated(
+                    "expired".to_owned()
+                ))),
+                &tag,
+                true,
+            ),
+            AccessGate::Revoked
+        );
+        let unavailable = access_got(Err(crate::role_choice::RoleError::Transport(
+            "offline".to_owned(),
+        )));
+        assert_eq!(
+            access_gate(&unavailable, &tag, true),
+            AccessGate::Unavailable
+        );
+        assert!(!access_clears(&unavailable, &tag, true));
+    }
+
+    #[test]
+    fn genuine_unselected_deep_link_routes_to_chooser_without_clearing() {
+        let tag = access_tag();
+        let got = access_got(Ok(access_list(false, "co-acme", None)));
+        assert_eq!(
+            access_gate(&got, &tag, gated_screen(Screen::Rfq)),
+            AccessGate::Unselected
+        );
+        assert!(!access_clears(&got, &tag, true));
+
+        let mut empty = access_list(false, "co-acme", None);
+        empty.options.clear();
+        assert_eq!(
+            access_gate(&access_got(Ok(empty)), &tag, true),
+            AccessGate::Revoked
+        );
+        let mut expired = access_list(false, "co-acme", None);
+        expired.revision = 7;
+        assert_eq!(
+            access_gate(&access_got(Ok(expired)), &tag, true),
+            AccessGate::Revoked
+        );
+        let mut stamped = access_list(false, "co-acme", None);
+        stamped.selected_version = 2;
+        assert_eq!(
+            access_gate(&access_got(Ok(stamped)), &tag, true),
+            AccessGate::Revoked
+        );
+    }
+
+    #[test]
+    fn confirm_uses_validated_store_and_mount_gates_business_screens() {
+        let source = include_str!("supply.rs");
+        let tests_at = source.find("#[cfg(test)]").expect("tests");
+        let production = &source[..tests_at];
+        assert!(production.contains("select_and_store_validated(&*confirm_port, &confirm_company, &picked)"));
+        assert!(production.contains("landing_path(&confirm_company, &confirm_next, &selected.href)"));
+        assert!(!production.contains("confirm_port.select("));
+        assert!(production.contains("first_use_unselected(list, company)"));
+        assert!(production.contains("selected_still_valid(list, company)"));
+        let start = source.find("pub fn SupplyStandalone").expect("mount");
+        let mount = &source[start..tests_at];
+        assert!(mount.contains("gated_screen(*screen.read())"));
+        assert!(mount.contains("AccessGate::Revoked => rsx! {"));
+        assert!(mount.contains("AccessGate::Unselected => rsx! {"));
+        assert!(mount.contains("AccessGate::Checking => rsx! {"));
+        assert!(mount.contains("AccessGate::Unavailable => rsx! {"));
+        assert!(mount.contains("AccessGate::Live => body"));
+        assert!(!mount.contains(".unwrap()"));
+        assert!(!mount.contains(".expect("));
     }
 
     #[test]

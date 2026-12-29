@@ -4,7 +4,8 @@ use std::future::Future;
 use std::pin::Pin;
 
 use erpx_client::wire::{
-    data_envelope, error_code, error_message, escape, public_headers, text_of, valid_command_key,
+    data_envelope, error_code, error_message, escape, json_value, public_headers, text_of,
+    valid_command_key,
 };
 use erpx_client::{Context, Transport, TransportResponse};
 use serde_json::Value;
@@ -152,6 +153,43 @@ pub struct BillPolicyReceipt {
     pub id: String,
     pub version: i64,
     pub matching_mode: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReqProgressState {
+    Complete,
+    Current,
+    Waiting,
+    Blocked,
+}
+
+impl ReqProgressState {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReqProgressState::Complete => "complete",
+            ReqProgressState::Current => "current",
+            ReqProgressState::Waiting => "waiting",
+            ReqProgressState::Blocked => "blocked",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReqProgressStep {
+    pub id: String,
+    pub label: String,
+    pub state: ReqProgressState,
+    pub detail: String,
+    pub href: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequisitionProgress {
+    pub steps: Vec<ReqProgressStep>,
+    pub completed: i64,
+    pub total: i64,
+    pub can_purchase: bool,
+    pub can_finance: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1942,6 +1980,16 @@ pub trait SupplyPort: Send + Sync {
             ))
         })
     }
+    fn get_requisition_progress<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Fut<'a, Option<RequisitionProgress>> {
+        Box::pin(async move {
+            Err(SupplyError::Unavailable(
+                "requisition progress is not supported by this port".to_owned(),
+            ))
+        })
+    }
     fn list_stock_counts<'a>(
         &'a self,
         _query: &'a StockCountPageQuery,
@@ -2693,6 +2741,105 @@ fn rfq_of(row: &Value) -> Option<Rfq> {
         status: req_text(row, "status")?,
         currency: req_text(row, "currency")?,
         needed_date: req_text(row, "needed_date")?,
+    })
+}
+
+const REQ_STEPS: [(&str, &str); 6] = [
+    ("approval", "Request approval"),
+    ("sourcing", "Supplier quotations"),
+    ("order", "Purchase order"),
+    ("receiving", "Goods receipt"),
+    ("invoice", "Supplier invoice and posting"),
+    ("payment", "Supplier payment"),
+];
+
+fn req_href_ok(href: &str) -> bool {
+    !href.is_empty()
+        && href.len() <= 256
+        && href.starts_with('/')
+        && !href.starts_with("//")
+        && !href.contains("://")
+        && !href.bytes().any(|byte| byte <= b' ' || byte == b'\\')
+}
+
+fn req_progress_of(root: &Value) -> Result<RequisitionProgress, SupplyError> {
+    let bad = || SupplyError::Unavailable("malformed requisition progress".into());
+    let data = root.get("data").filter(|value| value.is_object()).ok_or_else(bad)?;
+    let context = root
+        .get("context")
+        .filter(|value| value.is_object())
+        .ok_or_else(bad)?;
+    req_text(context, "userId")
+        .filter(|value| !value.is_empty() && value.len() <= 128)
+        .ok_or_else(bad)?;
+    let can_purchase = match context.get("canPurchase") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(bad()),
+    };
+    let can_finance = match context.get("canFinance") {
+        Some(Value::Bool(value)) => *value,
+        _ => return Err(bad()),
+    };
+    let rows = data
+        .get("steps")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() == REQ_STEPS.len())
+        .ok_or_else(bad)?;
+    let mut steps = Vec::new();
+    for (index, ((want_id, want_label), row)) in REQ_STEPS.iter().zip(rows.iter()).enumerate() {
+        if req_text(row, "id").as_deref() != Some(*want_id)
+            || req_text(row, "label").as_deref() != Some(*want_label)
+        {
+            return Err(bad());
+        }
+        let state = match req_text(row, "state").as_deref() {
+            Some("complete") => ReqProgressState::Complete,
+            Some("current") => ReqProgressState::Current,
+            Some("waiting") => ReqProgressState::Waiting,
+            Some("blocked") => ReqProgressState::Blocked,
+            _ => return Err(bad()),
+        };
+        let detail = req_text(row, "detail")
+            .filter(|value| !value.trim().is_empty() && value.len() <= 512)
+            .ok_or_else(bad)?;
+        let href = match row.get("href") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if req_href_ok(value) => Some(value.clone()),
+            _ => return Err(bad()),
+        };
+        let granted = match index {
+            1..=3 => can_purchase,
+            4..=5 => can_finance,
+            _ => false,
+        };
+        if href.is_some() && !granted {
+            return Err(bad());
+        }
+        steps.push(ReqProgressStep {
+            id: want_id.to_string(),
+            label: want_label.to_string(),
+            state,
+            detail,
+            href,
+        });
+    }
+    let total = req_minor(data, "total").filter(|value| *value == 6).ok_or_else(bad)?;
+    let completed = req_minor(data, "completed")
+        .filter(|value| (0..=6).contains(value))
+        .ok_or_else(bad)?;
+    let counted = steps
+        .iter()
+        .filter(|step| step.state == ReqProgressState::Complete)
+        .count() as i64;
+    if completed != counted {
+        return Err(bad());
+    }
+    Ok(RequisitionProgress {
+        steps,
+        completed,
+        total,
+        can_purchase,
+        can_finance,
     })
 }
 
@@ -9458,6 +9605,21 @@ impl<T: Transport + Send + Sync> SupplyPort for HttpSupplyPort<T> {
                 lines,
                 current,
             }))
+        })
+    }
+
+    fn get_requisition_progress<'a>(
+        &'a self,
+        id: &'a str,
+    ) -> Fut<'a, Option<RequisitionProgress>> {
+        Box::pin(async move {
+            self.check_id(id, "requisition id is required")?;
+            let suffix = format!("/procurement/requisitions/{}/progress", escape(id));
+            let Some(reply) = self.get_opt(&suffix, &["PURCHASE_REQUEST_NOT_FOUND"])? else {
+                return Ok(None);
+            };
+            let root = json_value(&reply.body).map_err(SupplyError::Unavailable)?;
+            Ok(Some(req_progress_of(&root)?))
         })
     }
 

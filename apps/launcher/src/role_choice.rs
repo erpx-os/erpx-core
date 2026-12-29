@@ -442,12 +442,20 @@ fn fully_decoded(value: &str) -> Option<String> {
     None
 }
 
+fn stripped(path: &str) -> &str {
+    for base in ["/dom", "/blitz"] {
+        if let Some(rest) = path.strip_prefix(base) {
+            if rest.starts_with('/') {
+                return rest;
+            }
+        }
+    }
+    path
+}
+
 fn launch_slug(next: &str) -> Option<String> {
     let path = next.split(['?', '#']).next().unwrap_or(next);
-    let path = match path.strip_prefix("/dom") {
-        Some(rest) if rest.starts_with('/') => rest,
-        _ => path,
-    };
+    let path = stripped(path);
     let mut segments = path.split('/');
     if segments.next() != Some("") || segments.next() != Some("holdings") {
         return None;
@@ -563,10 +571,7 @@ fn loop_path(value: &str) -> bool {
 
 fn scope_ok(next: &str) -> bool {
     let path = next.split(['?', '#']).next().unwrap_or(next);
-    let path = match path.strip_prefix("/dom") {
-        Some(rest) if rest.starts_with('/') => rest,
-        _ => path,
-    };
+    let path = stripped(path);
     let mut segments = path.split('/');
     if segments.next() != Some("") || segments.next() != Some("holdings") {
         return false;
@@ -619,10 +624,7 @@ fn target_ok(value: &str) -> bool {
         return false;
     }
     let path = value.split(['?', '#']).next().unwrap_or(value);
-    let path = match path.strip_prefix("/dom") {
-        Some(rest) if rest.starts_with('/') => rest,
-        _ => path,
-    };
+    let path = stripped(path);
     if path.contains('\\') {
         return false;
     }
@@ -746,6 +748,18 @@ fn wrapper_next(value: &str) -> Option<String> {
         ["", "dom", "holdings", slug, "branches", branch, "departments", dept, "launch"] => {
             slug_ok(slug) && seg_ok(branch) && seg_ok(dept)
         }
+        ["", "blitz", "launch"] | ["", "blitz", "choose-work-role"] => true,
+        ["", "blitz", "holdings", slug, "launch"]
+        | ["", "blitz", "holdings", slug, "choose-work-role"] => slug_ok(slug),
+        ["", "blitz", "holdings", slug, "branches", branch, "launch"] => {
+            slug_ok(slug) && seg_ok(branch)
+        }
+        ["", "blitz", "holdings", slug, "departments", dept, "launch"] => {
+            slug_ok(slug) && seg_ok(dept)
+        }
+        ["", "blitz", "holdings", slug, "branches", branch, "departments", dept, "launch"] => {
+            slug_ok(slug) && seg_ok(branch) && seg_ok(dept)
+        }
         _ => false,
     };
     if !scoped {
@@ -786,6 +800,16 @@ fn unwrapped(next: &str, depth: usize) -> Option<String> {
     unwrapped(&wrapper_next(next)?, depth - 1)
 }
 
+fn canonical_next(value: &str) -> Option<String> {
+    let end = value.find(['?', '#']).unwrap_or(value.len());
+    let (path, suffix) = value.split_at(end);
+    let path = stripped(path);
+    if !renderer_pre(path).0.is_empty() {
+        return None;
+    }
+    Some(format!("{path}{suffix}"))
+}
+
 fn safe_next(next: &str) -> Option<String> {
     if let Some(value) = unwrapped(next, 4) {
         return Some(value);
@@ -801,7 +825,9 @@ pub fn launch_path(company: &str, next: &str) -> String {
     if !company_ok(company) {
         return "/".to_owned();
     }
-    let next = safe_next(next).unwrap_or_else(|| "/".to_owned());
+    let next = safe_next(next)
+        .and_then(|value| canonical_next(&value))
+        .unwrap_or_else(|| "/".to_owned());
     format!(
         "/launch?companyId={}&next={}",
         escape(company),
@@ -809,9 +835,28 @@ pub fn launch_path(company: &str, next: &str) -> String {
     )
 }
 
+fn renderer_pre(path: &str) -> (&'static str, &str) {
+    for pre in ["/blitz", "/dom"] {
+        if let Some(rest) = path.strip_prefix(pre) {
+            if rest.is_empty() || rest.starts_with('/') {
+                return (pre, rest);
+            }
+        }
+    }
+    ("", path)
+}
+
 fn home_covers(home: &str, want: &str) -> bool {
-    let home_path = home.split(['?', '#']).next().unwrap_or(home);
-    let want_path = want.split(['?', '#']).next().unwrap_or(want);
+    let home_raw = home.split(['?', '#']).next().unwrap_or(home);
+    let want_raw = want.split(['?', '#']).next().unwrap_or(want);
+    let (home_pre, home_path) = renderer_pre(home_raw);
+    let (want_pre, want_path) = renderer_pre(want_raw);
+    if home_pre != want_pre && !home_pre.is_empty() && !want_pre.is_empty() {
+        return false;
+    }
+    if !renderer_pre(home_path).0.is_empty() || !renderer_pre(want_path).0.is_empty() {
+        return false;
+    }
     let mut segments: Vec<&str> = home_path.split('/').collect();
     if segments.last() == Some(&"home") {
         segments.pop();
@@ -895,6 +940,99 @@ pub fn roles_revoked(list: &RoleList, company: &str) -> bool {
         || list.company != company
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstUseFail {
+    Auth,
+    Other,
+}
+
+pub fn first_use_companies(body: &str) -> Result<Vec<String>, FirstUseFail> {
+    let root: Value = serde_json::from_str(body).map_err(|_| FirstUseFail::Other)?;
+    let rows = root
+        .get("data")
+        .and_then(|data| data.get("companies"))
+        .and_then(|companies| companies.as_array())
+        .ok_or(FirstUseFail::Other)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let id = row
+            .get("id")
+            .and_then(|value| value.as_str())
+            .ok_or(FirstUseFail::Other)?;
+        if !company_ok(id) {
+            return Err(FirstUseFail::Other);
+        }
+        if !out.iter().any(|held: &String| held == id) {
+            out.push(id.to_owned());
+        }
+    }
+    Ok(out)
+}
+
+pub fn first_use_company(
+    companies: &[String],
+    hint: Option<&str>,
+    explicit: bool,
+) -> Option<String> {
+    if explicit {
+        let hint = hint.filter(|hint| company_ok(hint))?;
+        return companies
+            .iter()
+            .any(|company| company == hint)
+            .then(|| hint.to_owned());
+    }
+    if let Some(hint) = hint.filter(|hint| company_ok(hint)) {
+        if companies.iter().any(|company| company == hint) {
+            return Some(hint.to_owned());
+        }
+    }
+    (companies.len() == 1).then(|| companies[0].clone())
+}
+
+pub fn first_use_company_remote<T: Transport>(
+    transport: &T,
+    base: &str,
+    slug: &str,
+    headers: &[(String, String)],
+    hint: Option<&str>,
+    explicit: bool,
+) -> Result<Option<String>, FirstUseFail> {
+    let mut send: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(name, _)| {
+            let name = name.to_ascii_lowercase();
+            !name.starts_with("x-erpx-context-")
+                && name != "x-erpx-requested-company"
+                && name != "content-type"
+                && name != "accept"
+                && name != "origin"
+        })
+        .cloned()
+        .collect();
+    send.push(("accept".to_owned(), "application/json".to_owned()));
+    let url = format!(
+        "{}/api/v1/holdings/{}/field-service/work-roles/companies",
+        base.trim_end_matches('/'),
+        escape(slug)
+    );
+    match transport.get(&url, &send) {
+        Ok(reply) if reply.status == 401 || reply.status == 403 => Err(FirstUseFail::Auth),
+        Ok(reply) if (200..300).contains(&reply.status) => {
+            first_use_companies(&reply.body).map(|list| first_use_company(&list, hint, explicit))
+        }
+        _ => Err(FirstUseFail::Other),
+    }
+}
+
+pub fn first_use_unselected(list: &RoleList, company: &str) -> bool {
+    !list.valid
+        && list.selected.is_none()
+        && list.selected_version == 0
+        && list.revision == 0
+        && company_scope_ok(list, company)
+        && !visible_options(list, company).is_empty()
+}
+
 fn company_scope_ok(list: &RoleList, company: &str) -> bool {
     company_ok(&list.company) && company_ok(company) && list.company == company
 }
@@ -961,8 +1099,21 @@ pub fn select_validated(
     company: &str,
     pick: &RoleOption,
 ) -> Result<Selected, RoleError> {
+    select_validated_in(port, company, None, pick)
+}
+
+fn select_validated_in(
+    port: &dyn RolePort,
+    company: &str,
+    branch: Option<&str>,
+    pick: &RoleOption,
+) -> Result<Selected, RoleError> {
     let fresh = port.list()?;
-    if !pick_still_valid(&fresh, company, Some(pick)) {
+    let still_valid = match branch {
+        None => pick_still_valid(&fresh, company, Some(pick)),
+        Some(want) => pick_still_valid_in_scope(&fresh, company, Some(want), Some(pick)),
+    };
+    if !still_valid {
         return Err(RoleError::Conflict(CHANGED.to_owned()));
     }
     let selected = port.select(&pick.id, pick.version, fresh.revision)?;
@@ -973,6 +1124,19 @@ pub fn select_validated(
     }
     if !erpx_ui::safe_nav_href(&selected.href) || param_denied(&selected.href) {
         return Err(RoleError::Malformed("selected href is unsafe".into()));
+    }
+    let after = port.list()?;
+    let current = match branch {
+        None => current_option(&after, company),
+        Some(want) => current_option_in_scope(&after, company, Some(want)),
+    };
+    let Some(current) = current.filter(|current| current == pick) else {
+        return Err(RoleError::Conflict(CHANGED.to_owned()));
+    };
+    if current.href != selected.href {
+        return Err(RoleError::Malformed(
+            "selected assignment mismatch".into(),
+        ));
     }
     Ok(selected)
 }
@@ -1101,8 +1265,7 @@ pub fn go(path: &str) -> bool {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = path;
-        false
+        true
     }
 }
 
@@ -1110,9 +1273,10 @@ pub fn go(path: &str) -> bool {
 mod tests {
     use super::{
         HttpRolePort, RoleError, RoleList, RoleOption, RolePort, Selected, current_option,
-        current_option_in_scope, go_target_ok, is_current, landing_path, launch_path,
+        current_option_in_scope, first_use_unselected, go, go_target_ok, home_covers, is_current,
+        landing_path, launch_path,
         pick_still_valid, pick_still_valid_in_scope, reentry_path, role_query, roles_revoked,
-        select_and_store_validated, select_validated, selected_still_valid,
+        select_and_store_validated, select_validated, select_validated_in, selected_still_valid,
         selected_still_valid_in_scope, visible_options,
         visible_options_in_scope,
     };
@@ -1382,6 +1546,141 @@ mod tests {
         );
         assert_eq!(landing_path("", "/holdings/acme/home", branch_home), "/");
         assert_eq!(landing_path("co-acme", "/holdings/acme/home", "not-a-path"), "/launch?companyId=co-acme&next=%2F");
+    }
+
+    #[test]
+    fn landing_path_equates_unprefixed_home_with_supported_renderer_next() {
+        let home = "/holdings/acme/branches/bangkok/home";
+        let deep = "/holdings/acme/branches/bangkok/departments/ops/home";
+        for (held, want) in [
+            (home, deep),
+            (home, "/blitz/holdings/acme/branches/bangkok/departments/ops/home"),
+            (home, "/dom/holdings/acme/branches/bangkok/departments/ops/home"),
+            (home, "/blitz/holdings/acme/branches/bangkok/home"),
+            ("/blitz/holdings/acme/branches/bangkok/home", deep),
+            ("/dom/holdings/acme/branches/bangkok/home", deep),
+            (
+                "/blitz/holdings/acme/branches/bangkok/home",
+                "/blitz/holdings/acme/branches/bangkok/departments/ops/home",
+            ),
+        ] {
+            assert!(home_covers(held, want), "{held} !~= {want}");
+        }
+        for (held, want) in [
+            (
+                "/blitz/holdings/acme/branches/bangkok/home",
+                "/dom/holdings/acme/branches/bangkok/departments/ops/home",
+            ),
+            (
+                "/dom/holdings/acme/branches/bangkok/home",
+                "/blitz/holdings/acme/branches/bangkok/departments/ops/home",
+            ),
+            (home, "/blitz/blitz/holdings/acme/branches/bangkok/departments/ops/home"),
+            (home, "/dom/dom/holdings/acme/branches/bangkok/departments/ops/home"),
+            (home, "/blitz/dom/holdings/acme/branches/bangkok/departments/ops/home"),
+            (home, "/dom/blitz/holdings/acme/branches/bangkok/departments/ops/home"),
+            ("/blitz/blitz/holdings/acme/branches/bangkok/home", deep),
+            (home, "/blitz/holdings/other/branches/bangkok/departments/ops/home"),
+            (home, "/holdings/acme/branches/new-york/departments/ops/home"),
+            ("/holdings/acme/home", "/blitz/holdings/acme-evil/home"),
+            (home, "/blitzx/holdings/acme/branches/bangkok/departments/ops/home"),
+        ] {
+            assert!(!home_covers(held, want), "{held} ~= {want}");
+        }
+        for want in [
+            "/blitz/holdings/acme/branches/bangkok/departments/ops/home",
+            "/dom/holdings/acme/branches/bangkok/departments/ops/home",
+            "/holdings/acme/branches/bangkok/home?next=%2Fblitz%2Fholdings%2Facme%2Fbranches%2Fbangkok%2Fdepartments%2Fops%2Fhome",
+        ] {
+            assert_eq!(
+                landing_path("co-acme", want, home),
+                launch_path("co-acme", want),
+                "{want}"
+            );
+        }
+        for held in [
+            "/blitz/holdings/acme/branches/bangkok/home",
+            "/dom/holdings/acme/branches/bangkok/home",
+        ] {
+            assert_eq!(
+                landing_path("co-acme", deep, held),
+                launch_path("co-acme", deep),
+                "{held}"
+            );
+        }
+        assert_eq!(
+            landing_path(
+                "co-acme",
+                "/dom/holdings/acme/branches/bangkok/departments/ops/home",
+                "/blitz/holdings/acme/branches/bangkok/home"
+            ),
+            launch_path("co-acme", "/blitz/holdings/acme/branches/bangkok/home")
+        );
+        for want in [
+            "/blitz/holdings/other/branches/bangkok/departments/ops/home",
+            "/blitz/blitz/holdings/acme/branches/bangkok/departments/ops/home",
+            "/holdings/acme/branches/new-york/departments/ops/home",
+        ] {
+            assert_eq!(
+                landing_path("co-acme", want, home),
+                launch_path("co-acme", home),
+                "{want}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefixed_deep_links_canonicalize_to_stripped_holdings_next() {
+        let home = "/holdings/acme/home";
+        for (want, expected) in [
+            (
+                "/dom/holdings/acme/finance/reports",
+                "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Ffinance%2Freports",
+            ),
+            (
+                "/blitz/holdings/acme/purchasing/requisitions/req-1/progress",
+                "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fpurchasing%2Frequisitions%2Freq-1%2Fprogress",
+            ),
+            (
+                "/blitz/holdings/acme/branches/bangkok/finance/reports?x=1&y=a%26b#top",
+                "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fbranches%2Fbangkok%2Ffinance%2Freports%3Fx%3D1%26y%3Da%2526b%23top",
+            ),
+        ] {
+            assert_eq!(landing_path("co-acme", want, home), expected, "{want}");
+            assert_eq!(launch_path("co-acme", want), expected, "{want}");
+        }
+        assert_eq!(
+            launch_path(
+                "co-acme",
+                "/launch?companyId=co-acme&next=%2Fdom%2Fholdings%2Facme%2Ffinance%2Freports"
+            ),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Ffinance%2Freports"
+        );
+        assert_eq!(
+            reentry_path("co-acme", "/dom/holdings/acme/finance/reports").as_deref(),
+            Some("/choose-work-role?companyId=co-acme&next=%2Fdom%2Fholdings%2Facme%2Ffinance%2Freports&notice=access-changed")
+        );
+        assert_eq!(
+            role_query(
+                "companyId=co-acme&next=%2Fblitz%2Fholdings%2Facme%2Fpurchasing%2Frequisitions%2Freq-1%2Fprogress"
+            )
+            .expect("prefixed next")
+            .next,
+            "/blitz/holdings/acme/purchasing/requisitions/req-1/progress"
+        );
+        for want in [
+            "/dom/blitz/holdings/acme/finance/reports",
+            "/blitz/dom/holdings/acme/finance/reports",
+            "/dom/dom/holdings/acme/finance/reports",
+            "/blitz/blitz/holdings/acme/finance/reports",
+        ] {
+            assert_eq!(landing_path("co-acme", want, home), launch_path("co-acme", home), "{want}");
+            assert_eq!(
+                launch_path("co-acme", want),
+                "/launch?companyId=co-acme&next=%2F",
+                "{want}"
+            );
+        }
     }
 
     #[test]
@@ -2018,9 +2317,26 @@ mod tests {
             "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome&notice=access-changed",
             "/holdings/acme/home",
             "/holdings/acme/branches/main/home?x=1",
+            "/blitz/holdings/acme/home",
+            "/dom/holdings/acme/purchasing/rfqs/rfq-1",
+            "/blitz/holdings/acme/purchasing/requisitions/req-1/progress",
         ] {
             assert!(go_target_ok(path), "{path}");
         }
+        assert_eq!(
+            launch_path(
+                "co-acme",
+                "/blitz/launch?companyId=co-acme&next=%2Fblitz%2Fholdings%2Facme%2Fhome"
+            ),
+            "/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
+        );
+        assert_eq!(
+            launch_path(
+                "co-acme",
+                "/blitz/blitz/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"
+            ),
+            "/launch?companyId=co-acme&next=%2F"
+        );
         assert_eq!(
             launch_path("co-acme", "/"),
             "/launch?companyId=co-acme&next=%2F"
@@ -2050,6 +2366,10 @@ mod tests {
             "/launch?companyId=co-acme&next=%2F%2Fevil.example%2Fhome",
             "/choose-work-role?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome%3Ftoken%3Dsecret",
             "/holdings/acme/branches/%zz/home",
+            "/blitz/blitz/holdings/acme/home",
+            "/dom/dom/holdings/acme/home",
+            "/blitz/dom/holdings/acme/home",
+            "/dom/blitz/holdings/acme/home",
             "",
         ] {
             assert!(!go_target_ok(path), "{path}");
@@ -2307,14 +2627,17 @@ mod tests {
     }
 
     struct SeqPort {
-        fresh: RoleList,
+        fresh: Arc<Mutex<(Vec<RoleList>, usize)>>,
         picked: Selected,
         calls: Arc<Mutex<Vec<(String, i64, i64)>>>,
     }
 
     impl RolePort for SeqPort {
         fn list(&self) -> Result<RoleList, RoleError> {
-            Ok(self.fresh.clone())
+            let mut state = self.fresh.lock().expect("fresh");
+            let index = state.1.min(state.0.len() - 1);
+            state.1 += 1;
+            Ok(state.0[index].clone())
         }
 
         fn select(&self, id: &str, version: i64, revision: i64) -> Result<Selected, RoleError> {
@@ -2330,10 +2653,35 @@ mod tests {
         fresh: RoleList,
         picked: Selected,
     ) -> (SeqPort, Arc<Mutex<Vec<(String, i64, i64)>>>) {
+        seq_after(fresh, None, picked)
+    }
+
+    fn seq_after(
+        fresh: RoleList,
+        after: Option<RoleList>,
+        picked: Selected,
+    ) -> (SeqPort, Arc<Mutex<Vec<(String, i64, i64)>>>) {
+        let mut after = after.unwrap_or_else(|| {
+            let version = fresh
+                .options
+                .iter()
+                .find(|option| option.id == picked.id)
+                .map(|option| option.version)
+                .unwrap_or(0);
+            RoleList {
+                valid: true,
+                selected: Some(picked.id.clone()),
+                selected_version: version,
+                ..fresh.clone()
+            }
+        });
+        if after.options.iter().find(|option| option.id == picked.id).is_none() {
+            after.options = fresh.options.clone();
+        }
         let calls = Arc::new(Mutex::new(Vec::new()));
         (
             SeqPort {
-                fresh,
+                fresh: Arc::new(Mutex::new((vec![fresh, after], 0))),
                 picked,
                 calls: calls.clone(),
             },
@@ -2514,5 +2862,119 @@ mod tests {
             *calls.lock().expect("calls"),
             vec![("as-1".to_owned(), 2, 7)]
         );
+    }
+
+    #[test]
+    fn first_use_unselected_requires_genuine_no_selection_state() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let mut genuine = list(false, "co-acme", vec![pick.clone()]);
+        genuine.revision = 0;
+        assert!(first_use_unselected(&genuine, "co-acme"));
+        assert!(!first_use_unselected(&genuine, "co-other"));
+        let mut expired = genuine.clone();
+        expired.revision = 7;
+        assert!(!first_use_unselected(&expired, "co-acme"));
+        let mut valid_none = genuine.clone();
+        valid_none.valid = true;
+        assert!(!first_use_unselected(&valid_none, "co-acme"));
+        let mut stamped = genuine.clone();
+        stamped.selected_version = 2;
+        assert!(!first_use_unselected(&stamped, "co-acme"));
+        let mut selected = genuine.clone();
+        selected.selected = Some("as-1".to_owned());
+        assert!(!first_use_unselected(&selected, "co-acme"));
+        assert!(!first_use_unselected(
+            &list(false, "co-acme", Vec::new()),
+            "co-acme"
+        ));
+    }
+
+    #[test]
+    fn go_reports_validated_native_noop_and_denies_unvalidated_targets() {
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(go("/holdings/acme/home"));
+        #[cfg(not(target_arch = "wasm32"))]
+        assert!(go("/launch?companyId=co-acme&next=%2Fholdings%2Facme%2Fhome"));
+        assert!(!go("https://evil.example/home"));
+        assert!(!go("//evil.example/home"));
+        assert!(!go("/holdings/acme/home?token=secret"));
+        assert!(!go(""));
+    }
+
+    #[test]
+    fn select_validated_denies_activation_when_readback_revokes_the_pick() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        for after in [
+            list(false, "co-acme", vec![pick.clone()]),
+            selected_list("co-acme", "as-1", 3, vec![pick.clone()]),
+            selected_list(
+                "co-acme",
+                "as-1",
+                2,
+                vec![option("as-1", 2, "/holdings/acme/branches/bangkok/home")],
+            ),
+            selected_list("co-other", "as-1", 2, vec![pick.clone()]),
+        ] {
+            let (port, calls) = seq_after(
+                list(true, "co-acme", vec![pick.clone()]),
+                Some(after),
+                Selected {
+                    id: "as-1".into(),
+                    revision: 10,
+                    href: "/holdings/acme/home".into(),
+                },
+            );
+            assert!(matches!(
+                select_validated(&port, "co-acme", &pick),
+                Err(RoleError::Conflict(_))
+            ));
+            assert_eq!(calls.lock().expect("calls").len(), 1);
+        }
+    }
+
+    #[test]
+    fn select_validated_rejects_readback_href_mismatch() {
+        let pick = option("as-1", 2, "/holdings/acme/home");
+        let (port, _) = seq_after(
+            list(true, "co-acme", vec![pick.clone()]),
+            Some(selected_list("co-acme", "as-1", 2, vec![pick.clone()])),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: "/holdings/acme/branches/bangkok/home".into(),
+            },
+        );
+        assert!(matches!(
+            select_validated(&port, "co-acme", &pick),
+            Err(RoleError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn select_validated_in_scope_binds_the_current_branch() {
+        let pick = option("as-1", 2, "/holdings/acme/branches/bangkok/home");
+        let (port, calls) = seq(
+            list(true, "co-acme", vec![pick.clone()]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: pick.href.clone(),
+            },
+        );
+        assert!(matches!(
+            select_validated_in(&port, "co-acme", Some("new-york"), &pick),
+            Err(RoleError::Conflict(_))
+        ));
+        assert!(calls.lock().expect("calls").is_empty());
+        let (port, calls) = seq(
+            list(true, "co-acme", vec![pick.clone()]),
+            Selected {
+                id: "as-1".into(),
+                revision: 10,
+                href: pick.href.clone(),
+            },
+        );
+        assert!(select_validated_in(&port, "co-acme", Some("bangkok"), &pick).is_ok());
+        assert_eq!(calls.lock().expect("calls").len(), 1);
     }
 }

@@ -24,7 +24,8 @@ use crate::port::{
     QualityCancellationRow, QualityCancelInput, QualityDetail, QualityDispositionInput,
     QualityHoldCreateInput, QualityHoldRow, QualityInspectInput, QualityMeasurementInput,
     QualityProductOption, QualityReleaseInput, QualitySpec, QualitySpecActionInput,
-    QualitySpecMetricInput, QualitySpecSaveInput, QualityWorkspace, Rfq,
+    QualitySpecMetricInput, QualitySpecSaveInput, QualityWorkspace, ReqProgressStep,
+    RequisitionProgress, Rfq,
     RfqActInput, RfqCreateInput, RfqCreateLine, RfqDetail, RfqDetailLine, RfqOfferInput,
     RfqOfferLineInput, RfqPage, RfqReceipt, RfqSupplierOption, RfqTransitionInput, StockCount,
     StockCountDecision, StockCountDetail, StockCountHistoryEntry, StockCountLine,
@@ -2693,6 +2694,78 @@ fn fail_block(error: &SupplyError, retry: Callback<()>) -> Element {
                         "Try again"
                     }
                 }
+            }
+        }
+    }
+}
+
+pub fn req_progress_summary(progress: &RequisitionProgress) -> String {
+    format!("{} of {} stages complete", progress.completed, progress.total)
+}
+
+pub fn req_step_link(
+    step: &ReqProgressStep,
+    progress: &RequisitionProgress,
+    holding_slug: &str,
+) -> Option<String> {
+    let granted = match step.id.as_str() {
+        "sourcing" | "order" | "receiving" => progress.can_purchase,
+        "invoice" | "payment" => progress.can_finance,
+        _ => false,
+    };
+    if !granted || !capture_id_ok(holding_slug) {
+        return None;
+    }
+    let href = step.href.as_deref()?;
+    let id = |value: &str| capture_id_ok(value).then(|| value.to_owned());
+    match step.id.as_str() {
+        "sourcing" => href
+            .strip_prefix("/procurement-rfqs/")
+            .and_then(id)
+            .map(|id| format!("/holdings/{holding_slug}/purchasing/rfqs/{id}")),
+        "order" | "receiving" => href
+            .strip_prefix("/commerce/orders/")
+            .and_then(id)
+            .map(|id| format!("/holdings/{holding_slug}/purchasing/orders/{id}")),
+        "invoice" => (href == "/supplier-bills")
+            .then(|| format!("/holdings/{holding_slug}/purchasing/supplier-bills")),
+        "payment" => {
+            if href == "/finance/supplier-batches" {
+                Some(format!(
+                    "/holdings/{holding_slug}/finance/cash/supplier-batches"
+                ))
+            } else {
+                href.strip_prefix("/finance/supplier-batches/")
+                    .and_then(id)
+                    .map(|id| {
+                        format!("/holdings/{holding_slug}/finance/cash/supplier-batches/{id}")
+                    })
+            }
+        }
+        _ => None,
+    }
+}
+
+fn req_progress_detail(progress: &RequisitionProgress, holding_slug: &str) -> Element {
+    rsx! {
+        div {
+            p { class: "sup-muted", "{req_progress_summary(progress)}" }
+            ol { aria_label: "Purchase-to-payment progress",
+                for step in &progress.steps {
+                    li { key: "{step.id}",
+                        div {
+                            strong { "{step.label}" }
+                            p { class: "sup-muted", "{step.detail}" }
+                        }
+                        span { "{step.state.as_str()}" }
+                        if let Some(href) = req_step_link(step, progress, holding_slug) {
+                            a { href: "{href}", "Open" }
+                        }
+                    }
+                }
+            }
+            p { class: "sup-muted",
+                "Each stage remains owned by its department. This view follows their source records and does not copy approvals, receipts, invoices, or payments into the request."
             }
         }
     }
@@ -6717,6 +6790,59 @@ fn rfq_list_body(port: Arc<dyn SupplyPort>, holding_slug: String) -> Element {
 }
 
 #[allow(non_snake_case)]
+pub fn RequisitionProgressJourney(
+    port: Arc<dyn SupplyPort>,
+    holding_slug: String,
+    id: String,
+) -> Element {
+    let scope = scope_key(&holding_slug, &port, &format!("requisition-progress\u{1f}{id}"));
+    rsx! {
+        RequisitionProgressJourneyView { key: "{scope}", port: Port(port), holding_slug: holding_slug, id: id }
+    }
+}
+
+#[component]
+fn RequisitionProgressJourneyView(port: Port, holding_slug: String, id: String) -> Element {
+    req_progress_body(port.0, holding_slug, id)
+}
+
+fn req_progress_body(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
+    let mut held = use_signal(|| (port.clone(), id.clone()));
+    let held_now = held.read().clone();
+    if held_now.1 != id || !Arc::ptr_eq(&held_now.0, &port) {
+        held.set((port.clone(), id.clone()));
+    }
+    let record = use_resource(move || {
+        async move {
+            let (p, want) = held.read().clone();
+            let out = p.get_requisition_progress(&want).await;
+            (want, out)
+        }
+    });
+    let want = held.read().clone().1;
+    let got = record.read();
+    let retry = Callback::new(move |_: ()| {
+        let mut r = record;
+        r.restart();
+    });
+    rsx! {
+        div { class: "sup-root",
+            style { "{CSS}" }
+            {head("Purchase-to-payment progress", &holding_slug)}
+            section { class: "sup-card", aria_label: "Purchase-to-payment progress",
+                match scoped_view((*got).as_ref(), &want) {
+                    View::Wait => rsx! { p { class: "sup-muted", "Loading…" } },
+                    View::Fail(error) => fail_block(error, retry),
+                    View::Ready(Some(progress)) => {
+                        req_progress_detail(progress, &holding_slug)
+                    }
+                    View::Ready(None) => not_found("Requisition not found"),
+                }
+            }
+        }
+    }
+}
+
 pub fn RfqRecord(port: Arc<dyn SupplyPort>, holding_slug: String, id: String) -> Element {
     RfqRecordSection(port, holding_slug, id, "overview".to_owned())
 }

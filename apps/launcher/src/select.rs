@@ -833,6 +833,47 @@ fn forms_entry_path(path: &str, host: Option<&str>) -> bool {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+fn supply_purchasing_entry_path(path: &str, raw: &str, host: Option<&str>) -> bool {
+    fn id_ok(value: &str) -> bool {
+        !value.is_empty()
+            && value.len() <= 200
+            && value.trim() == value
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+    }
+    let parts: Vec<&str> = booking_stripped_path(path).split('/').collect();
+    if parts.first() != Some(&"")
+        || parts.get(1) != Some(&"holdings")
+        || !parts.get(2).is_some_and(|slug| holding_slug_ok(slug))
+        || host.and_then(slug_for_host) != parts.get(2).copied()
+    {
+        return false;
+    }
+    let at = if parts.get(3) == Some(&"@record") { 4 } else { 3 };
+    if parts.get(at) != Some(&"purchasing") {
+        return false;
+    }
+    let query_ok = record_section_query_ok(raw, &["overview"])
+        && !crate::supply::section_key_ambiguous(raw);
+    match parts.get(at + 1).copied() {
+        Some("orders") => match parts.len() - at {
+            2 => true,
+            3 => id_ok(parts[at + 2]) && query_ok,
+            4 => id_ok(parts[at + 2]) && parts[at + 3] == "overview" && query_ok,
+            _ => false,
+        },
+        Some("requisitions") => {
+            parts.len() == at + 4
+                && id_ok(parts[at + 2])
+                && parts[at + 3] == "progress"
+                && query_ok
+        }
+        _ => false,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 fn finance_receipt_entry_path(path: &str, raw: &str, host: Option<&str>) -> bool {
     if !path.starts_with("/dom/") && !path.starts_with("/blitz/") {
         return false;
@@ -1276,6 +1317,11 @@ fn selection_from_search_path(search: &str, path: Option<&str>, host: Option<&st
         Some(Product::Apps)
     } else if path.is_some_and(|path| forms_entry_path(path, host)) {
         Some(Product::Forms)
+    } else if path.is_some_and(|path| {
+        raw.as_deref()
+            .is_some_and(|raw| supply_purchasing_entry_path(path, raw, host))
+    }) {
+        Some(Product::Supply)
     } else if path.is_some_and(|path| {
         raw.as_deref()
             .is_some_and(|raw| admin_organization_entry_path(path, raw))
@@ -5601,6 +5647,114 @@ mod tests {
         }
     }
 
+    #[test]
+    fn supply_purchasing_mounts_on_holding_deep_links_only() {
+        let host = Some("acme.jesadakorn.com");
+        for path in [
+            "/holdings/acme/purchasing/orders",
+            "/holdings/acme/purchasing/orders/po-1",
+            "/holdings/acme/purchasing/orders/po-1/overview",
+            "/holdings/acme/@record/purchasing/orders",
+            "/holdings/acme/@record/purchasing/orders/po-1/overview",
+            "/holdings/acme/purchasing/requisitions/req-1/progress",
+            "/holdings/acme/@record/purchasing/requisitions/req-1/progress",
+            "/dom/holdings/acme/purchasing/orders/po-1",
+            "/blitz/holdings/acme/purchasing/orders/po-1/overview",
+            "/dom/holdings/acme/@record/purchasing/requisitions/req-1/progress",
+            "/blitz/holdings/acme/@record/purchasing/orders",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::Product(Product::Supply),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            selection_from_search_path(
+                "?product=supply",
+                Some("/blitz/holdings/acme/purchasing/requisitions/req-1/progress"),
+                host
+            ),
+            Selection::Product(Product::Supply)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?recordSection=overview",
+                Some("/dom/holdings/acme/purchasing/orders/po-1"),
+                host
+            ),
+            Selection::Product(Product::Supply)
+        );
+        assert_eq!(
+            selection_from_search_path(
+                "?product=finance",
+                Some("/holdings/acme/purchasing/orders/po-1"),
+                host
+            ),
+            Selection::Invalid("?product=")
+        );
+        for path in [
+            "/holdings/other/purchasing/orders/po-1",
+            "/holdings/ACME/purchasing/orders/po-1",
+            "/holdings/acme/purchasing/orders/",
+            "/holdings/acme/purchasing/orders/po 1",
+            "/holdings/acme/purchasing/orders/po-1/bogus",
+            "/holdings/acme/purchasing/orders/po-1/overview/extra",
+            "/holdings/acme/@record/@record/purchasing/orders/po-1",
+            "/holdings/acme/purchasing/requisitions/req-1",
+            "/holdings/acme/purchasing/requisitions/req-1/summary",
+            "/holdings/acme/purchasing/requisitions/req 1/progress",
+            "/dom/dom/holdings/acme/purchasing/orders/po-1",
+            "/dom/blitz/holdings/acme/purchasing/orders/po-1",
+            "/blitz/dom/holdings/acme/purchasing/requisitions/req-1/progress",
+            "/blitz/blitz/holdings/acme/purchasing/orders",
+        ] {
+            assert_eq!(
+                selection_from_search_path("", Some(path), host),
+                Selection::None,
+                "{path}"
+            );
+        }
+        for search in [
+            "?recordSection=history",
+            "?section=overview&recordSection=overview",
+            "?section=history",
+            "?RECORDSECTION=overview",
+            "?recordSection%20=overview",
+            "?x=1;recordSection=history",
+            "?x=1;SECTION=history",
+        ] {
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/dom/holdings/acme/purchasing/orders/po-1"),
+                    host
+                ),
+                Selection::None,
+                "{search}"
+            );
+            assert_eq!(
+                selection_from_search_path(
+                    search,
+                    Some("/holdings/acme/purchasing/requisitions/req-1/progress"),
+                    host
+                ),
+                Selection::None,
+                "{search}"
+            );
+        }
+        for bad_host in [Some("northstar.jesadakorn.com"), Some("evil.example"), None] {
+            assert_eq!(
+                selection_from_search_path(
+                    "",
+                    Some("/dom/holdings/acme/purchasing/orders/po-1"),
+                    bad_host
+                ),
+                Selection::None,
+                "{bad_host:?}"
+            );
+        }
+    }
     #[test]
     fn product_from_search_accepts_manage_erpx_as_admin_section() {
         assert_eq!(Product::from_section("manage_erpx"), Some(Product::Admin));
