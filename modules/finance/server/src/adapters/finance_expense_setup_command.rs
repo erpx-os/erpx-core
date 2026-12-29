@@ -317,7 +317,7 @@ async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
 pub async fn lock_finance_expense_setup_command_sources(c: &mut PgConnection) -> Result<(), Error> {
     serializable(c).await?;
     sqlx::query(
-        "LOCK TABLE finance_charts,finance_accounts,finance_periods,finance_fx_rates,company_currency_settings,command_receipts IN SHARE MODE",
+        "LOCK TABLE finance_charts,finance_accounts,finance_periods,company_money_settings,company_currency_scales,company_fx_rates,command_receipts IN SHARE MODE",
     )
     .execute(c)
     .await?;
