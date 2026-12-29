@@ -8,7 +8,6 @@
     "./lib/worker-startup-command": "./src/lib/worker-startup-command.ts",
     "./lib/project-record-command": "./src/lib/project-record-command.ts",
     "./lib/purchase-controls": "./src/lib/purchase-controls.ts",
-    "./public/native-project-attachment": "./src/public/native-project-attachment.ts",
     "./public/native-project-wbs-owned": "./src/public/native-project-wbs-owned.ts",
     "./public/native-project-wbs-page": "./src/public/native-project-wbs-page.ts",
     "./lib/project-editor-command": "./src/lib/project-editor-command.ts",
