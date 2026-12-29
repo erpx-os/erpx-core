@@ -1966,6 +1966,11 @@ fn entry_for_sales(path: &str, slug: &str, query: &str) -> Option<Entry> {
             || tail == ["documents", "sales", "receipts"]
         {
             sales_tab_entry(tail[2], query)
+        } else if tail.len() == 2
+            && tail[0] == "sales"
+            && matches!(tail[1], "receipts" | "orders" | "quote" | "invoices")
+        {
+            sales_tab_entry(tail[1], query)
         } else if tail == ["sales", "settings"] || tail == ["documents", "sales", "settings"] {
         Entry::Section(Screen::SalesSettings)
     } else if tail.len() == 4
@@ -4087,8 +4092,8 @@ fn ReportsView(port: Port, slug: String) -> Element {
 }
 
 #[component]
-fn SalesView(port: Port, slug: String, tab: String) -> Element {
-    SalesWithTab(port.0, slug, tab)
+fn SalesView(port: Port, slug: String, tab: String, on_tab: Callback<String>) -> Element {
+    SalesWithTab(port.0, slug, tab, on_tab)
 }
 
 #[component]
@@ -5330,9 +5335,7 @@ pub fn FinanceStandalone() -> Element {
                     }
                     Some(Link::RoleChoice(_)) => {}
                     Some(Link::Launch(_)) => {}
-                    None => {
-                        sales_tab.set(None);
-                    }
+                    None => {}
                 }
             }
         }
@@ -5367,6 +5370,9 @@ pub fn FinanceStandalone() -> Element {
         .read()
         .clone()
         .unwrap_or_else(|| "invoices".to_owned());
+    let sales_tab_cb = Callback::new(move |tab: String| {
+        sales_tab.set(Some(tab));
+    });
     let open_cash_forecast = cash_forecast_id.read().clone();
     let open_cash_forecast_chart = cash_forecast_chart.read().clone();
     let open_cash_forecast_as_of = cash_forecast_as_of.read().clone();
@@ -6011,7 +6017,7 @@ pub fn FinanceStandalone() -> Element {
         },
         Screen::Sales => rsx! {
             div { key: "{Screen::Sales.key()}-{stamp}-{open_sales_tab}",
-                SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone() }
+                SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone(), on_tab: sales_tab_cb }
             }
         },
         Screen::SalesSettings => rsx! {
@@ -9127,7 +9133,7 @@ mod screen_tests {
         let sales_at = source.find("fn SalesView").expect("sales view");
         let sales_view = &source[sales_at..];
         let sales_end = sales_view.find("fn SalesSettingsView").expect("sales settings view");
-        assert!(sales_view[..sales_end].contains("SalesWithTab(port.0, slug, tab)"));
+        assert!(sales_view[..sales_end].contains("SalesWithTab(port.0, slug, tab, on_tab)"));
         let settings_at = source.find("fn SalesSettingsView").expect("sales settings view");
         let settings_view = &source[settings_at..];
         let settings_end = settings_view.find("#[cfg(test)]").expect("tests");
@@ -9140,11 +9146,42 @@ mod screen_tests {
         let mount = &mount[..mount_end];
         assert!(mount.contains("Screen::Sales =>"));
         assert!(mount.contains("Screen::SalesSettings =>"));
-        assert!(mount.contains("SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone() }"));
+        assert!(mount.contains("SalesView { port: view.clone(), slug: slug.clone(), tab: open_sales_tab.clone(), on_tab: sales_tab_cb }"));
         assert!(mount.contains("{Screen::Sales.key()}-{stamp}-{open_sales_tab}")); 
         assert!(mount.contains("SalesSettingsView { port: view.clone(), slug: slug.clone() }"));
         assert!(source.contains("entry_for_sales(path, slug, query)"));
         assert!(source.contains("entry_for_group_edition_source(path, slug)"));
+    }
+
+    #[test]
+    fn sales_tab_retention_wires_callback_entry_and_no_none_reset() {
+        assert_eq!(
+            super::entry_for_sales("/holdings/acme/finance/sales/receipts", "acme", ""),
+            Some(Entry::Link(Link::SalesTab("receipts".to_owned())))
+        );
+        assert_eq!(
+            super::entry_for_sales("/holdings/acme/finance/sales/orders", "acme", ""),
+            Some(Entry::Link(Link::SalesTab("orders".to_owned())))
+        );
+        assert_eq!(
+            super::entry_for_sales("/holdings/acme/finance/sales/quote", "acme", ""),
+            Some(Entry::Link(Link::SalesTab("quotations".to_owned())))
+        );
+        assert_eq!(
+            super::entry_for_sales("/holdings/acme/finance/sales/invoices", "acme", ""),
+            Some(Entry::Section(Screen::Sales))
+        );
+        assert_eq!(
+            super::entry_for_sales("/holdings/acme/finance/sales/settings", "acme", ""),
+            Some(Entry::Section(Screen::SalesSettings))
+        );
+        let source = include_str!("finance.rs");
+        let start = source.find("pub fn FinanceStandalone").expect("mount");
+        let mount = &source[start..];
+        let mount = &mount[..mount.find("#[cfg(test)]").expect("tests")];
+        assert!(mount.contains("sales_tab_cb = Callback::new(move |tab: String|"));
+        assert!(mount.contains("sales_tab.set(Some(tab))"));
+        assert!(!mount.contains("sales_tab.set(None)"));
     }
 
     #[test]

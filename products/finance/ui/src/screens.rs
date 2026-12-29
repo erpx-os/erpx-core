@@ -74822,7 +74822,12 @@ fn BillingCorrectionDecideForm(
 
 #[allow(non_snake_case)]
 pub fn Sales(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
-    SalesWithTab(port, holding_slug, "invoices".to_owned())
+    SalesWithTab(
+        port,
+        holding_slug,
+        "invoices".to_owned(),
+        Callback::new(move |_: String| {}),
+    )
 }
 
 #[allow(non_snake_case)]
@@ -74830,6 +74835,7 @@ pub fn SalesWithTab(
     port: Arc<dyn FinancePort>,
     holding_slug: String,
     initial_tab: String,
+    on_tab: Callback<String>,
 ) -> Element {
     let scope = ctx_scope(
         &holding_slug,
@@ -74838,18 +74844,28 @@ pub fn SalesWithTab(
     );
     rsx! {
         div { key: "{scope}",
-            SalesBodyView { port: AppPort(port), holding_slug: holding_slug, initial_tab: initial_tab }
+            SalesBodyView { port: AppPort(port), holding_slug: holding_slug, initial_tab: initial_tab, on_tab: on_tab }
         }
     }
 }
 
 #[component]
-fn SalesBodyView(port: AppPort, holding_slug: String, initial_tab: String) -> Element {
-    SalesBody(port.0, holding_slug, initial_tab)
+fn SalesBodyView(
+    port: AppPort,
+    holding_slug: String,
+    initial_tab: String,
+    on_tab: Callback<String>,
+) -> Element {
+    SalesBody(port.0, holding_slug, initial_tab, on_tab)
 }
 
 #[allow(non_snake_case)]
-fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String, initial_tab: String) -> Element {
+fn SalesBody(
+    port: Arc<dyn FinancePort>,
+    holding_slug: String,
+    initial_tab: String,
+    on_tab: Callback<String>,
+) -> Element {
     let mut q_in = use_signal(String::new);
     let mut status_in = use_signal(String::new);
     let mut queue_in = use_signal(String::new);
@@ -75042,12 +75058,18 @@ fn SalesBody(port: Arc<dyn FinancePort>, holding_slug: String, initial_tab: Stri
                             key: "{tab}",
                             class: if tab_now == tab { "fin-btn" } else { "fin-btn fin-btn-ghost" },
                             aria_pressed: if tab_now == tab { "true" } else { "false" },
-                            onclick: move |_| {
-                                tab_in.set(tab.to_owned());
-                                status_in.set(String::new());
-                                cursor_in.set(None);
-                                issue_done.set(None);
-                                issue_error.set(None);
+                            onclick: {
+                                let cb = on_tab.clone();
+                                move |_| {
+                                    tab_in.set(tab.to_owned());
+                                    status_in.set(String::new());
+                                    cursor_in.set(None);
+                                    issue_done.set(None);
+                                    issue_error.set(None);
+                                    cb.call(tab.to_owned());
+                                    let mut w = ws_res;
+                                    w.restart();
+                                }
                             },
                             "{sales_tab_label(tab)}"
                         }
@@ -76268,6 +76290,20 @@ mod sales_billing_tests {
         assert_eq!(sales_tab_for_tail("bogus"), None);
         assert_eq!(sales_tab_for_tail(""), None);
         assert_eq!(sales_tab_for_tail("Receipts"), None);
+    }
+
+    #[test]
+    fn sales_tab_click_reports_to_launcher_and_restarts_workspace() {
+        let source = include_str!("screens.rs");
+        let start = source.find("fn SalesBody(").expect("sales body");
+        let body = &source[start..];
+        let body = &body[..body.find("fn SalesSettings").unwrap_or(body.len().min(20000))];
+        assert!(body.contains("on_tab: Callback<String>"));
+        assert!(body.contains("cb.call(tab.to_owned())"));
+        assert!(body.contains("let mut w = ws_res;"));
+        assert!(body.contains("w.restart();"));
+        assert!(source.contains("initial_tab: initial_tab, on_tab: on_tab"));
+        assert!(source.contains("SalesBody(port.0, holding_slug, initial_tab, on_tab)"));
     }
 
     #[test]
