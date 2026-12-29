@@ -35,6 +35,13 @@ export function accountGatewayRoute(url: string, environment: Readonly<NodeJS.Pr
   return route;
 }
 
+export function accountLoginBundleUrl(url: string) {
+  const queryStart = url.indexOf('?');
+  const path = queryStart === -1 ? url : url.slice(0, queryStart);
+  if (path !== '/login' && path !== '/dom/login' && path !== '/blitz/login') return undefined;
+  return queryStart === -1 ? '/dom/index.html' : `/dom/index.html?${url.slice(queryStart + 1)}`;
+}
+
 const allowedMethods = {
   invitation: ['GET', 'POST'],
   security: ['GET', 'POST'],

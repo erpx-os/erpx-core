@@ -12,7 +12,7 @@ import {readContributorActionKey, type ContributorActionApp} from "./contributor
 import { appDefinitions, appDirectory, appForHost, unregisteredDevelopmentProductHost } from "@erpx/platform-contracts/apps";
 import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile,originProfileForEnvironment} from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile } from "@erpx/platform-contracts/holding-hosts";
-import { accountGatewayRoute, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
+import { accountGatewayRoute, accountLoginBundleUrl, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
@@ -448,6 +448,16 @@ const server = createServer(async (req, res) => {
   const projectsPageSlug = projectsBridgeEnabled ? projectsPagePathSlug(requestUrl) : null;
   if (projectsPageSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== projectsPageSlug)) {
     nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const accountLoginUrl = accountLoginBundleUrl(requestUrl);
+  if (accountLoginUrl && req.headers.host === new URL(accountDevelopmentOrigin(profile)).host) {
+    if (hostHeaderCount !== 1) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (respondToShellBundleMethod(res, req.method)) return;
+    if (!nativeBase) { nativeApiError(res, 503, "NATIVE_ACCOUNT_LOGIN_UNAVAILABLE", "The native account login page is unavailable."); return; }
+    await proxyShellBundle({ base: nativeBase, req, res, url: accountLoginUrl }).catch(error => failed(res, error));
+    return;
   }
   if (isShellBundlePath(requestUrl)
     || isPmsRecordShellPath(requestUrl, holdingHostForProfile(req.headers.host, profile)?.holdingSlug)
