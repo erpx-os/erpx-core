@@ -10215,6 +10215,7 @@ fn pair_pms_owner_from_config(
                     .ok_or(PAIR_PEER_CONFIGURATION_INVALID)?;
                 let actor =
                     erpx_pms_server::public::guest_account::PmsGuestAccountActor {
+                        person_user_ids: vec![entry.user_id.clone()],
                         board: erpx_pms_server::public::room_board::PmsBoardActor {
                             user_id: entry.user_id,
                             company_id: company.as_str().to_owned(),

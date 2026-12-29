@@ -2525,6 +2525,7 @@ mod tests {
         PmsPairTenant::new(
             pool(),
             PmsGuestAccountActor {
+                person_user_ids: vec!["cashier-9".to_owned()],
                 board: erpx_pms_server::public::room_board::PmsBoardActor {
                     user_id: "cashier-9".to_owned(),
                     company_id: company.to_owned(),

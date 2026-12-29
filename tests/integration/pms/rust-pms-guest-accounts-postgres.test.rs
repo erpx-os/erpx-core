@@ -199,6 +199,7 @@ fn actor_with(company: &str, branch: &str) -> PmsGuestAccountActor {
             modules: vec!["pms".into()],
             expires_at: 9_007_199_254_740_991,
         },
+        person_user_ids: vec!["user".into()],
         assignment_id: "assignment-1".into(),
         role: "cashier".into(),
         revision: 1,
@@ -850,6 +851,8 @@ impl PmsGuestAccountHttpBackend for GuestHttpBackend {
             PmsGuestAccountInput::Credit(input) => input.account_id.clone(),
             PmsGuestAccountInput::Close(input) => input.account_id.clone(),
             PmsGuestAccountInput::Merge(input) => input.account_id.clone(),
+            PmsGuestAccountInput::CorrectionRequest(input) => input.entry_id.clone(),
+            PmsGuestAccountInput::CorrectionReview(input) => input.correction_id.clone(),
         };
         let property_id = request.command.property_id.clone();
         let version = request.command.expected_version + 1;

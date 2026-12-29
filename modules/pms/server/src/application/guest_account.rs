@@ -195,6 +195,15 @@ pub fn guest_account_request_hash(
             account_id: &'a str,
             to_account_id: &'a str,
         },
+        #[serde(rename = "charge.correction.request")]
+        CorrectionRequest { entry_id: &'a str, reason: &'a str },
+        #[serde(rename = "charge.correction.review")]
+        CorrectionReview {
+            correction_id: &'a str,
+            expected_version: i64,
+            approve: bool,
+            reason: &'a str,
+        },
     }
     let input = match &command.input {
         PmsGuestAccountInput::Create(input) => Input::Create {
@@ -249,6 +258,16 @@ pub fn guest_account_request_hash(
             account_id: &input.account_id,
             to_account_id: &input.to_account_id,
         },
+        PmsGuestAccountInput::CorrectionRequest(input) => Input::CorrectionRequest {
+            entry_id: &input.entry_id,
+            reason: &input.reason,
+        },
+        PmsGuestAccountInput::CorrectionReview(input) => Input::CorrectionReview {
+            correction_id: &input.correction_id,
+            expected_version: input.expected_version,
+            approve: input.approve,
+            reason: &input.reason,
+        },
     };
     let record_id = command.input.target_id().unwrap_or(&command.property_id);
     let value = Fingerprint {
@@ -272,7 +291,8 @@ pub fn guest_account_request_hash(
 mod tests {
     use super::*;
     use crate::domain::guest_account::{
-        PmsGuestAccountCloseInput, PmsGuestAccountCreditInput, PmsGuestAccountMergeInput,
+        PmsCorrectionRequestInput, PmsCorrectionReviewInput, PmsGuestAccountCloseInput,
+        PmsGuestAccountCreditInput, PmsGuestAccountMergeInput,
     };
     use crate::domain::room_board::{PmsBoardActor, PmsPropertyRow, PmsRecord};
 
@@ -289,6 +309,7 @@ mod tests {
                 modules: vec!["pms".into()],
                 expires_at: 10_000,
             },
+            person_user_ids: vec!["user".into()],
             assignment_id: "assignment".into(),
             role: "cashier".into(),
             revision: 1,
@@ -479,5 +500,33 @@ mod tests {
         };
         let close_hash = guest_account_request_hash(&actor(), &close).unwrap();
         assert_ne!(credit, close_hash);
+        let request = PmsGuestAccountCommand {
+            operation: crate::domain::guest_account::PmsGuestAccountOperation::CorrectionRequest,
+            property_id: "property".into(),
+            expected_version: 1,
+            input: PmsGuestAccountInput::CorrectionRequest(PmsCorrectionRequestInput {
+                entry_id: "entry-1".into(),
+                reason: "Wrong charge posted".into(),
+            }),
+        };
+        let review = PmsGuestAccountCommand {
+            operation: crate::domain::guest_account::PmsGuestAccountOperation::CorrectionReview,
+            property_id: "property".into(),
+            expected_version: 1,
+            input: PmsGuestAccountInput::CorrectionReview(PmsCorrectionReviewInput {
+                correction_id: "pms-correction-1".into(),
+                expected_version: 1,
+                approve: true,
+                reason: "Confirmed incorrect charge".into(),
+            }),
+        };
+        let request_hash = guest_account_request_hash(&actor(), &request).unwrap();
+        let review_hash = guest_account_request_hash(&actor(), &review).unwrap();
+        assert_ne!(request_hash, credit);
+        assert_ne!(review_hash, request_hash);
+        assert_eq!(
+            guest_account_request_hash(&actor(), &request).unwrap(),
+            request_hash
+        );
     }
 }

@@ -303,6 +303,7 @@ fn actor() -> PmsGuestAccountActor {
             modules: vec!["pms".into()],
             expires_at: 9_007_199_254_740_991,
         },
+        person_user_ids: vec!["user".into()],
         assignment_id: "assignment-1".into(),
         role: "cashier".into(),
         revision: 1,

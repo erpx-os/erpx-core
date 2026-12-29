@@ -6425,6 +6425,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         let assignment = selected.assignment();
                         let actor = PmsGuestAccountActor {
                             board: pms_actor(current)?,
+                            person_user_ids: current
+                                .command_iam_metadata()
+                                .person_user_ids
+                                .iter()
+                                .map(|id| id.as_str().to_owned())
+                                .collect(),
                             assignment_id: assignment.id.as_str().to_owned(),
                             role: assignment.role.clone(),
                             revision: selected.revision(),
@@ -6797,6 +6803,12 @@ impl<C: Clock + Send + Sync + 'static> PmsService<C> {
                         }
                         let actor = PmsGuestAccountActor {
                             board: pms_actor(current)?,
+                            person_user_ids: current
+                                .command_iam_metadata()
+                                .person_user_ids
+                                .iter()
+                                .map(|id| id.as_str().to_owned())
+                                .collect(),
                             assignment_id: assignment.id.as_str().to_owned(),
                             role: assignment.role.clone(),
                             revision: selected.revision(),

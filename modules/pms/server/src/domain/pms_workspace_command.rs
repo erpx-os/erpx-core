@@ -252,8 +252,8 @@ pub const OPERATIONS: &[PmsWorkspaceCommand] = &[
     cmd("shift.close", L::Cashier, D::CashierNative),
     cmd("shift.review", L::Cashier, D::CashierNative),
     cmd("cash.move", L::Cashier, D::CashierNative),
-    cmd("charge.correction.request", L::Generic, D::NotYetNative),
-    cmd("charge.correction.review", L::Generic, D::NotYetNative),
+    cmd("charge.correction.request", L::Generic, D::GuestAccountNative),
+    cmd("charge.correction.review", L::Generic, D::GuestAccountNative),
     // stock-record / lost-property family -> owner records service
     cmd("minibar.charge", L::Generic, D::RecordsNative),
     cmd("supply.consume", L::Generic, D::RecordsNative),

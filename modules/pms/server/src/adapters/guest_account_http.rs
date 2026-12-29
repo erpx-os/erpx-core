@@ -9,10 +9,11 @@
 //! them with the retained session before it builds a
 //! [`crate::domain::guest_account::PmsGuestAccountActor`].
 use crate::domain::guest_account::{
-    PmsAdjustmentInput, PmsChargeAddInput, PmsChargeImportInput, PmsGuestAccountCloseInput,
-    PmsGuestAccountCommand, PmsGuestAccountCreditInput, PmsGuestAccountInput,
-    PmsGuestAccountMergeInput, PmsGuestAccountOpenInput, PmsGuestAccountOperation,
-    PmsGuestAccountUpdateInput, PmsTransferInput, invalid as command_invalid,
+    PmsAdjustmentInput, PmsChargeAddInput, PmsChargeImportInput, PmsCorrectionRequestInput,
+    PmsCorrectionReviewInput, PmsGuestAccountCloseInput, PmsGuestAccountCommand,
+    PmsGuestAccountCreditInput, PmsGuestAccountInput, PmsGuestAccountMergeInput,
+    PmsGuestAccountOpenInput, PmsGuestAccountOperation, PmsGuestAccountUpdateInput,
+    PmsTransferInput, invalid as command_invalid,
 };
 use crate::domain::room_board::cp_len;
 use erpx_platform_runtime_server::public::http_support::{
@@ -480,6 +481,30 @@ struct MergeBody {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CorrectionRequestBody {
+    #[allow(dead_code)]
+    operation: String,
+    property_id: String,
+    expected_version: i64,
+    entry_id: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CorrectionReviewBody {
+    #[allow(dead_code)]
+    operation: String,
+    property_id: String,
+    expected_version: i64,
+    correction_id: String,
+    correction_version: i64,
+    action: String,
+    reason: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TransferBody {
     /// Peeked before decoding this shape; kept so unknown-field rejection still
     /// sees the retained `operation` member.
@@ -624,6 +649,39 @@ fn decode_command(value: serde_json::Value) -> Result<PmsGuestAccountCommand, Bu
                 input: PmsGuestAccountInput::Merge(PmsGuestAccountMergeInput {
                     account_id: body.account_id,
                     to_account_id: body.to_guest_account_id,
+                }),
+            }
+        }
+        PmsGuestAccountOperation::CorrectionRequest => {
+            let body: CorrectionRequestBody =
+                serde_json::from_value(value).map_err(|_| command_invalid())?;
+            PmsGuestAccountCommand {
+                operation,
+                property_id: body.property_id,
+                expected_version: body.expected_version,
+                input: PmsGuestAccountInput::CorrectionRequest(PmsCorrectionRequestInput {
+                    entry_id: body.entry_id,
+                    reason: body.reason,
+                }),
+            }
+        }
+        PmsGuestAccountOperation::CorrectionReview => {
+            let body: CorrectionReviewBody =
+                serde_json::from_value(value).map_err(|_| command_invalid())?;
+            let approve = match body.action.as_str() {
+                "approve" => true,
+                "reject" => false,
+                _ => return Err(command_invalid()),
+            };
+            PmsGuestAccountCommand {
+                operation,
+                property_id: body.property_id,
+                expected_version: body.expected_version,
+                input: PmsGuestAccountInput::CorrectionReview(PmsCorrectionReviewInput {
+                    correction_id: body.correction_id,
+                    expected_version: body.correction_version,
+                    approve,
+                    reason: body.reason,
                 }),
             }
         }
@@ -854,6 +912,30 @@ pub fn decode_guest_account_command(
             }),
             &["id", "toGuestAccountId"][..],
         ),
+        PmsGuestAccountOperation::CorrectionRequest => (
+            PmsGuestAccountInput::CorrectionRequest(PmsCorrectionRequestInput {
+                entry_id: bare_req_str(input, "id")?,
+                reason: bare_req_str(input, "reason")?,
+            }),
+            &["id", "reason"][..],
+        ),
+        PmsGuestAccountOperation::CorrectionReview => {
+            let action = bare_req_str(input, "action")?;
+            let approve = match action.as_str() {
+                "approve" => true,
+                "reject" => false,
+                _ => return Err(command_invalid()),
+            };
+            (
+                PmsGuestAccountInput::CorrectionReview(PmsCorrectionReviewInput {
+                    correction_id: bare_req_str(input, "id")?,
+                    expected_version: bare_req_int(input, "expectedVersion")?,
+                    approve,
+                    reason: bare_req_str(input, "reason")?,
+                }),
+                &["id", "expectedVersion", "action", "reason"][..],
+            )
+        }
         PmsGuestAccountOperation::ChargeImport => unreachable!("charge.import_pos rejected above"),
     };
     if flat {
@@ -1040,6 +1122,50 @@ mod bare_tests {
         }))
         .unwrap_err();
         assert_eq!(bad.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
+    }
+
+    #[test]
+    fn decodes_correction_request_and_review_bare_and_exact() {
+        let request = decode_guest_account_command(json!({
+            "operation": "charge.correction.request", "propertyId": "prop-1", "expectedVersion": 3,
+            "input": {"id": "entry-1", "reason": "Wrong charge posted"}
+        }))
+        .unwrap();
+        match request.input {
+            PmsGuestAccountInput::CorrectionRequest(input) => {
+                assert_eq!(input.entry_id, "entry-1");
+                assert_eq!(input.reason, "Wrong charge posted");
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let review = decode_guest_account_command(json!({
+            "operation": "charge.correction.review", "propertyId": "prop-1", "expectedVersion": 4,
+            "input": {"id": "pms-correction-1", "expectedVersion": 1, "action": "reject", "reason": "Confirmed incorrect charge"}
+        }))
+        .unwrap();
+        match review.input {
+            PmsGuestAccountInput::CorrectionReview(input) => {
+                assert_eq!(input.correction_id, "pms-correction-1");
+                assert_eq!(input.expected_version, 1);
+                assert!(!input.approve);
+            }
+            other => panic!("unexpected input {other:?}"),
+        }
+        let bad_action = decode_guest_account_command(json!({
+            "operation": "charge.correction.review", "propertyId": "prop-1", "expectedVersion": 4,
+            "input": {"id": "pms-correction-1", "expectedVersion": 1, "action": "void", "reason": "Confirmed incorrect charge"}
+        }))
+        .unwrap_err();
+        assert_eq!(bad_action.code, "PMS_GUEST_ACCOUNT_REQUEST_INVALID");
+        let exact = decode_command(json!({
+            "operation": "charge.correction.review", "propertyId": "prop-1", "expectedVersion": 4,
+            "correctionId": "pms-correction-1", "correctionVersion": 1, "action": "approve", "reason": "Confirmed incorrect charge"
+        }))
+        .unwrap();
+        match exact.input {
+            PmsGuestAccountInput::CorrectionReview(input) => assert!(input.approve),
+            other => panic!("unexpected input {other:?}"),
+        }
     }
 
     #[test]

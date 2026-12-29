@@ -48,6 +48,7 @@ fn board() -> PmsBoardActor {
 fn actor() -> PmsGuestAccountActor {
     PmsGuestAccountActor {
         board: board(),
+        person_user_ids: vec!["user".into()],
         assignment_id: "assignment".into(),
         role: "cashier".into(),
         revision: 1,
@@ -785,6 +786,9 @@ async fn application_replays_receipt_before_any_owner_load() {
         due: 0,
         advance: 0,
         deposit: 0,
+        status: None,
+        correction_version: None,
+        reversal_entry_id: None,
     };
     let loaded = Arc::new(AtomicBool::new(false));
     let committed = Arc::new(AtomicBool::new(false));
