@@ -16,12 +16,22 @@ use serde_json::{json, Value};
 pub const MAX_REF_ID_LEN: usize = 180;
 pub const MAX_ALT_LEN: usize = 500;
 pub const MAX_MEDIA_TYPE_LEN: usize = 200;
+pub const MAX_PROVIDER_NAME_LEN: usize = 160;
+pub const MAX_PROVIDER_CONFIG_LEN: usize = 65_536;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ContentRow {
     pub id: String,
     pub version: i64,
     pub preview_json: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProviderRow {
+    pub id: String,
+    pub name: String,
+    pub version: i64,
+    pub configuration_json: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -136,6 +146,42 @@ pub fn presentation_value(
         },
         "media": match media {
             Some(row) => media_value(row)?,
+            None => Value::Null,
+        },
+    }))
+}
+
+fn provider_object(row: &ProviderRow) -> Result<Value, BusinessError> {
+    if !valid_ref_id(&row.id)
+        || !(2..=MAX_PROVIDER_NAME_LEN).contains(&scalar_len(&row.name))
+        || !(1..=MAX_SAFE_VERSION).contains(&row.version)
+        || !(1..=MAX_PROVIDER_CONFIG_LEN).contains(&scalar_len(&row.configuration_json))
+    {
+        return Err(unavailable());
+    }
+    let configuration: Value =
+        serde_json::from_str(&row.configuration_json).map_err(|_| unavailable())?;
+    if !configuration.is_object() {
+        return Err(unavailable());
+    }
+    Ok(json!({
+        "id": row.id,
+        "name": row.name,
+        "version": row.version,
+    }))
+}
+
+pub fn provider_value(provider: Option<&ProviderRow>) -> Result<Value, BusinessError> {
+    let blockers: Vec<&str> = if provider.is_none() {
+        vec!["approved_provider_unavailable"]
+    } else {
+        Vec::new()
+    };
+    Ok(json!({
+        "ready": blockers.is_empty(),
+        "blockers": blockers,
+        "provider": match provider {
+            Some(row) => provider_object(row)?,
             None => Value::Null,
         },
     }))
@@ -262,6 +308,101 @@ mod tests {
                 .code,
             "MARKETING_PUBLIC_FORM_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn provider_readiness_requires_an_approved_exact_row() {
+        let row = ProviderRow {
+            id: "provider-1".into(),
+            name: "Ad provider".into(),
+            version: 2,
+            configuration_json: "{\"channel\":\"search\"}".into(),
+        };
+        assert_eq!(
+            provider_value(Some(&row)).unwrap(),
+            json!({
+                "ready": true,
+                "blockers": [],
+                "provider": {
+                    "id": "provider-1",
+                    "name": "Ad provider",
+                    "version": 2,
+                },
+            })
+        );
+        assert_eq!(
+            provider_value(None).unwrap(),
+            json!({
+                "ready": false,
+                "blockers": ["approved_provider_unavailable"],
+                "provider": Value::Null,
+            })
+        );
+        for bad in [
+            ProviderRow {
+                name: "A".into(),
+                ..row.clone()
+            },
+            ProviderRow {
+                name: "N".repeat(MAX_PROVIDER_NAME_LEN + 1),
+                ..row.clone()
+            },
+            ProviderRow {
+                version: 0,
+                ..row.clone()
+            },
+            ProviderRow {
+                configuration_json: "[1]".into(),
+                ..row.clone()
+            },
+            ProviderRow {
+                configuration_json: "not-json".into(),
+                ..row.clone()
+            },
+            ProviderRow {
+                id: "bad id".into(),
+                ..row.clone()
+            },
+        ] {
+            assert_eq!(
+                provider_value(Some(&bad)).unwrap_err().code,
+                "MARKETING_PUBLIC_FORM_UNAVAILABLE"
+            );
+        }
+        let max_name = ProviderRow {
+            name: "😀".repeat(MAX_PROVIDER_NAME_LEN),
+            ..row
+        };
+        assert_eq!(provider_value(Some(&max_name)).unwrap()["ready"], true);
+    }
+
+    #[test]
+    fn provider_readiness_never_exposes_configuration_secrets() {
+        let row = ProviderRow {
+            id: "provider-1".into(),
+            name: "Ad provider".into(),
+            version: 2,
+            configuration_json: "{\"channel\":\"search\",\"apiKey\":\"sk-secret-marker\",\"nested\":{\"password\":\"pw-secret-marker\",\"endpoint\":\"https://internal.example.invalid\"}}".into(),
+        };
+        let value = provider_value(Some(&row)).unwrap();
+        assert_eq!(value["ready"], true);
+        assert_eq!(value["blockers"], json!([]));
+        assert_eq!(
+            value["provider"],
+            json!({"id": "provider-1", "name": "Ad provider", "version": 2})
+        );
+        let rendered = value.to_string();
+        for secret in [
+            "configuration",
+            "apiKey",
+            "sk-secret-marker",
+            "password",
+            "pw-secret-marker",
+            "internal.example.invalid",
+            "search",
+        ] {
+            assert!(!rendered.contains(secret), "readiness leaked {secret}");
+        }
     }
 
     #[test]
