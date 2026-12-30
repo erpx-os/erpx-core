@@ -53753,6 +53753,90 @@ pub fn group_export_href(content: &str) -> String {
     )
 }
 
+pub const GROUP_EXPORT_UNAVAILABLE: &str = "The retained CSV cannot be downloaded on this connection. Prepare it again, then try again.";
+
+pub fn group_export_save_failed_note(filename: &str) -> String {
+    if cfg!(all(not(target_arch = "wasm32"), target_os = "macos"))
+        && group_export_filename_ok(filename)
+    {
+        format!("A file named {filename} already exists in the save folder, or that folder is not writable or has no free space. Rename or move the existing file, check write access and free space in the save folder, then try saving again — the existing file was not overwritten.")
+    } else {
+        GROUP_EXPORT_UNAVAILABLE.to_owned()
+    }
+}
+
+pub fn group_export_filename_ok(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 255
+        && name != "."
+        && name != ".."
+        && name.ends_with(".csv")
+        && !name
+            .chars()
+            .any(|ch| ch == '/' || ch == '\\' || ch.is_control())
+}
+
+pub fn group_export_matches(
+    edition: &GroupEdition,
+    exported: &crate::port::ExportedGroupEdition,
+) -> bool {
+    exported.filename == crate::port::group_edition_export_filename(edition)
+        && group_export_filename_ok(&exported.filename)
+        && !exported.content.is_empty()
+        && exported.content.len() <= 10 * 1024 * 1024
+}
+
+pub fn group_export_download_note(destination: &str) -> String {
+    if destination.is_empty() {
+        "Retained CSV downloaded.".to_owned()
+    } else {
+        format!("Retained CSV saved to {destination}.")
+    }
+}
+
+pub fn group_export_download_label() -> &'static str {
+    if cfg!(all(not(target_arch = "wasm32"), target_os = "macos")) {
+        "Save to Downloads"
+    } else {
+        "Download retained CSV"
+    }
+}
+
+pub fn group_export_download_script(
+    exported: &crate::port::ExportedGroupEdition,
+) -> Option<String> {
+    let name = exported.filename.trim();
+    if !group_export_filename_ok(name) {
+        return None;
+    }
+    let text = serde_json::to_string(&exported.content).ok()?;
+    let filename = serde_json::to_string(name).ok()?;
+    Some(format!(
+        "(() => {{ const blob = new Blob([{text}], {{ type: \"text/csv;charset=utf-8\" }}); const url = URL.createObjectURL(blob); const anchor = document.createElement(\"a\"); anchor.href = url; anchor.download = {filename}; document.body.appendChild(anchor); anchor.click(); anchor.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); }})();"
+    ))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn save_group_export(exported: &crate::port::ExportedGroupEdition) -> Option<String> {
+    let script = group_export_download_script(exported)?;
+    document::eval(&script);
+    Some(String::new())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+fn save_group_export(exported: &crate::port::ExportedGroupEdition) -> Option<String> {
+    let name = exported.filename.trim();
+    if !group_export_filename_ok(name) {
+        return None;
+    }
+    erpx_client::visit_download::save_bytes(name, exported.content.as_bytes())
+}
+
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+fn save_group_export(_exported: &crate::port::ExportedGroupEdition) -> Option<String> {
+    None
+}
+
 pub fn build_group_entity_create(
     company_id: &str,
     reporting_name: &str,
@@ -54482,6 +54566,7 @@ fn GroupEditionExportView(port: GroupPort, edition: GroupEdition) -> Element {
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut exported = use_signal(|| None::<crate::port::ExportedGroupEdition>);
+    let mut downloaded_note = use_signal(|| None::<String>);
     let submit_port = port.0.clone();
     let submit_edition = edition.clone();
     let load = Callback::new(move |_: ()| {
@@ -54492,24 +54577,61 @@ fn GroupEditionExportView(port: GroupPort, edition: GroupEdition) -> Element {
         let held = submit_edition.clone();
         busy.set(true);
         error.set(None);
+        exported.set(None);
+        downloaded_note.set(None);
         spawn(async move {
             match writer.export_group_edition(&held).await {
-                Ok(value) => exported.set(Some(value)),
+                Ok(value) if group_export_matches(&held, &value) => exported.set(Some(value)),
+                Ok(_) => error.set(Some(
+                    "Refresh the approved group reporting edition, then export it again."
+                        .to_owned(),
+                )),
                 Err(problem) => error.set(Some(error_line(&problem))),
             }
             busy.set(false);
         });
     });
+    let download_edition = edition.clone();
+    let download = Callback::new(move |_: ()| {
+        if *busy.read() {
+            return;
+        }
+        let Some(prepared) = exported.read().clone() else {
+            return;
+        };
+        if !group_export_matches(&download_edition, &prepared) {
+            error.set(Some(
+                "Refresh the approved group reporting edition, then export it again.".to_owned(),
+            ));
+            return;
+        }
+        error.set(None);
+        downloaded_note.set(None);
+        match save_group_export(&prepared) {
+            Some(destination) => downloaded_note.set(Some(group_export_download_note(&destination))),
+            None => error.set(Some(group_export_save_failed_note(&prepared.filename))),
+        }
+    });
     let busy_now = *busy.read();
-    let held_export = exported.read().clone();
+    let held_export = exported
+        .read()
+        .clone()
+        .filter(|value| group_export_matches(&edition, value));
+    let current_downloaded = downloaded_note.read().clone();
     rsx! {
         div { class: "fin-void",
             p { class: "fin-void-title", "Retained export" }
             if let Some(message) = &*error.read() {
                 p { class: "fin-error", role: "alert", "{message}" }
             }
-            if let Some(value) = &held_export {
-                a { class: "fin-btn", href: "{group_export_href(&value.content)}", download: "{value.filename}", "Download retained CSV" }
+            if let Some(message) = &current_downloaded {
+                p { class: "fin-balance-ok", role: "status", "{message}" }
+            }
+            if held_export.is_some() {
+                div { class: "fin-void-actions",
+                    button { class: "fin-btn", disabled: busy_now, onclick: move |_| download.call(()),
+                        "{group_export_download_label()}" }
+                }
             } else {
                 div { class: "fin-void-actions",
                     button { class: "fin-btn", disabled: busy_now, onclick: move |_| load.call(()),
@@ -73034,6 +73156,49 @@ mod intercompany_tests {
         let href = group_export_href("\"Cash\",\"100\"\n");
         assert!(href.starts_with("data:text/csv;charset=utf-8,"));
         assert!(href.contains("Cash"));
+        let exported = crate::port::ExportedGroupEdition {
+            filename: crate::port::group_edition_export_filename(&edition),
+            content: "\"Cash\",\"100\"\n".into(),
+        };
+        assert_eq!(exported.filename, "group-2026-01-01-2026-01-31-1.csv");
+        assert!(group_export_matches(&edition, &exported));
+        assert!(group_export_download_script(&exported)
+            .is_some_and(|script| script.contains("text/csv;charset=utf-8")
+                && script.contains("group-2026-01-01-2026-01-31-1.csv")));
+        for bad in ["../group.csv", "a/b.csv", "a\\b.csv", "group.txt", ""] {
+            assert!(!group_export_filename_ok(bad), "{bad}");
+            let rejected = crate::port::ExportedGroupEdition {
+                filename: bad.into(),
+                content: exported.content.clone(),
+            };
+            assert!(!group_export_matches(&edition, &rejected), "{bad}");
+            assert!(group_export_download_script(&rejected).is_none(), "{bad}");
+        }
+        assert!(!group_export_matches(
+            &edition,
+            &crate::port::ExportedGroupEdition {
+                filename: exported.filename.clone(),
+                content: String::new(),
+            }
+        ));
+        assert_eq!(group_export_download_note(""), "Retained CSV downloaded.");
+        assert_eq!(
+            group_export_download_note("Downloads"),
+            "Retained CSV saved to Downloads."
+        );
+        let save_failed = group_export_save_failed_note(&exported.filename);
+        if cfg!(all(not(target_arch = "wasm32"), target_os = "macos")) {
+            assert!(save_failed.contains(&exported.filename), "{save_failed}");
+            assert!(save_failed.contains("already exists"), "{save_failed}");
+            assert!(save_failed.contains("not overwritten"), "{save_failed}");
+            assert!(save_failed.contains("write access"), "{save_failed}");
+            assert!(save_failed.contains("free space"), "{save_failed}");
+            assert!(save_failed.contains("try saving again"), "{save_failed}");
+            assert!(!save_failed.contains("connection"), "{save_failed}");
+            assert!(!save_failed.contains("Prepare it again"), "{save_failed}");
+        } else {
+            assert_eq!(save_failed, GROUP_EXPORT_UNAVAILABLE);
+        }
         let items = std::slice::from_ref(&edition);
         assert_eq!(
             group_edition_detail_id(&approve, items, "edition-1"),
