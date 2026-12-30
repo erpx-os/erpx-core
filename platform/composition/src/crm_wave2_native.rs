@@ -266,6 +266,17 @@ impl CrmPlanExecutePort for CrmPlanExecutors {
             executor.execute_plan(request).await
         })
     }
+
+    fn validate_plan<'a>(
+        &'a self,
+        request: CrmPlanExecuteRequest<'a>,
+    ) -> CrmPlanExecuteFuture<'a> {
+        let selected = self.select(&request);
+        Box::pin(async move {
+            let _executor = selected?;
+            Ok(json!({}))
+        })
+    }
 }
 
 fn composed(
@@ -361,6 +372,31 @@ mod tests {
                     ));
                 }
                 Ok(self.result.clone())
+            })
+        }
+
+        fn validate_plan<'a>(
+            &'a self,
+            request: CrmPlanExecuteRequest<'a>,
+        ) -> CrmPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                let company = request
+                    .headers
+                    .get(CONTEXT_COMPANY)
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("");
+                self.seen.lock().unwrap().push(format!(
+                    "validate|{}|{}|{}|{}",
+                    request.host, request.holding_slug, company, request.kind
+                ));
+                if self.deny {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "PLAN_DENIED",
+                        "Denied.",
+                    ));
+                }
+                Ok(serde_json::json!({}))
             })
         }
     }
@@ -603,8 +639,16 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{payload}");
-        assert_eq!(payload["data"]["affected"], 1);
-        assert_eq!(company_seen.lock().unwrap().len(), 2);
+        assert_eq!(
+            payload["data"]["statements"][0]["sql"],
+            "LOCK TABLE crm_accounts,crm_contacts,crm_guest_links,crm_guest_sharing_events,crm_leads,crm_opportunities,crm_case_events,crm_lead_activities,crm_lead_activity_events IN SHARE ROW EXCLUSIVE MODE"
+        );
+        assert_eq!(payload["data"]["statements"][0]["values"], serde_json::json!([]));
+        assert!(payload["data"].get("affected").is_none(), "{payload}");
+        assert!(payload["data"].get("rows").is_none(), "{payload}");
+        assert_eq!(company_seen.lock().unwrap().len(), 1);
+        assert_eq!(acme_seen.lock().unwrap().len(), 2);
+        assert_eq!(north_seen.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
@@ -679,6 +723,35 @@ mod tests {
         let response = router.clone().oneshot(duplicate).await.unwrap();
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
         assert!(company_seen.lock().unwrap().is_empty());
+        let duplicate_lock = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/crm/lock-plan")
+            .header("host", "acme.example.test")
+            .header("origin", "https://acme.example.test")
+            .header("content-type", "application/json")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-company", "company-2")
+            .body(Body::from(r#"{"kind":"crm_lock_purchase_sources","values":[]}"#.to_owned()))
+            .unwrap();
+        let response = router.clone().oneshot(duplicate_lock).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(acme_seen.lock().unwrap().is_empty());
+        assert!(north_seen.lock().unwrap().is_empty());
+        assert!(company_seen.lock().unwrap().is_empty());
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/crm/lock-plan",
+            "acme.example.test",
+            "https://acme.example.test",
+            None,
+            r#"{"kind":"crm_lock_purchase_sources","values":[]}"#,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{payload}");
+        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+        assert!(acme_seen.lock().unwrap().is_empty());
+        assert!(north_seen.lock().unwrap().is_empty());
+        assert!(company_seen.lock().unwrap().is_empty());
         let (deny_router, acme_seen, _, _) = stub_router(true);
         let (status, payload) = post(
             &deny_router,
@@ -693,5 +766,110 @@ mod tests {
         assert_eq!(payload["error"]["code"], "PLAN_DENIED");
         assert!(payload.get("data").is_none(), "{payload}");
         assert_eq!(acme_seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn crm_lock_plan_missing_deployment_fails_closed_without_executing() {
+        let make_target = || NativeCommandHttpTarget {
+            host: "acme.example.test".to_owned(),
+            holding_slug: "acme".to_owned(),
+            origin: "https://acme.example.test".to_owned(),
+            backend: Arc::new(StubBackend),
+        };
+        let lock_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
+        let router = composed(vec![make_target()], BTreeMap::new(), BTreeMap::new()).unwrap();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/crm/lock-plan",
+            "acme.example.test",
+            "https://acme.example.test",
+            Some("company-1"),
+            lock_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        let company_seen = Arc::new(Mutex::new(Vec::new()));
+        let mut companies: BTreeMap<(String, String, String), Arc<dyn CrmPlanExecutePort>> =
+            BTreeMap::new();
+        companies.insert(
+            (
+                "acme.example.test".to_owned(),
+                "acme".to_owned(),
+                "company-1".to_owned(),
+            ),
+            Arc::new(Stub {
+                seen: company_seen.clone(),
+                result: serde_json::json!({"affected": 1}),
+                deny: false,
+            }),
+        );
+        let router = composed(vec![make_target()], BTreeMap::new(), companies).unwrap();
+        let (status, payload) = post(
+            &router,
+            "/api/v1/holdings/acme/crm/lock-plan",
+            "acme.example.test",
+            "https://acme.example.test",
+            Some("company-1"),
+            lock_body,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{payload}");
+        assert_eq!(payload["error"]["code"], "NOT_FOUND");
+        assert!(company_seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn crm_version_step_write_plan_validates_without_executing() {
+        let (router, acme_seen, north_seen, company_seen) = stub_router(false);
+        for (body, sql) in [
+            (
+                r#"{"kind":"crm_write_attachment_account_version_step","values":[111,"target-1",3]}"#,
+                "UPDATE crm_accounts SET version=version+1,updated_at=? WHERE id=? AND version=?",
+            ),
+            (
+                r#"{"kind":"crm_write_attachment_opportunity_version_step","values":[111,"target-1",3]}"#,
+                "UPDATE crm_opportunities SET version=version+1,updated_at=? WHERE id=? AND version=?",
+            ),
+        ] {
+            let (status, payload) = post(
+                &router,
+                "/api/v1/holdings/acme/crm/command-plan",
+                "acme.example.test",
+                "https://acme.example.test",
+                Some("company-1"),
+                body,
+            )
+            .await;
+            assert_eq!(status, StatusCode::OK, "{payload}");
+            assert_eq!(payload["data"]["statements"][0]["sql"], sql);
+            assert_eq!(
+                payload["data"]["statements"][0]["values"],
+                serde_json::json!([111, "target-1", 3])
+            );
+            assert!(payload["data"].get("affected").is_none(), "{payload}");
+            assert!(payload["data"].get("rows").is_none(), "{payload}");
+            assert!(acme_seen.lock().unwrap().is_empty());
+            assert!(north_seen.lock().unwrap().is_empty());
+            assert!(company_seen.lock().unwrap().is_empty());
+        }
+        let duplicate_step = Request::builder()
+            .method("POST")
+            .uri("/api/v1/holdings/acme/crm/command-plan")
+            .header("host", "acme.example.test")
+            .header("origin", "https://acme.example.test")
+            .header("content-type", "application/json")
+            .header("x-erpx-context-company", "company-1")
+            .header("x-erpx-context-company", "company-2")
+            .body(Body::from(
+                r#"{"kind":"crm_write_attachment_account_version_step","values":[111,"target-1",3]}"#
+                    .to_owned(),
+            ))
+            .unwrap();
+        let response = router.clone().oneshot(duplicate_step).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(acme_seen.lock().unwrap().is_empty());
+        assert!(north_seen.lock().unwrap().is_empty());
+        assert!(company_seen.lock().unwrap().is_empty());
     }
 }

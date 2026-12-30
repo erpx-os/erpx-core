@@ -50,6 +50,7 @@ pub struct CrmPlanExecuteRequest<'a> {
 }
 pub trait CrmPlanExecutePort: Send + Sync {
     fn execute_plan<'a>(&'a self, request: CrmPlanExecuteRequest<'a>) -> CrmPlanExecuteFuture<'a>;
+    fn validate_plan<'a>(&'a self, request: CrmPlanExecuteRequest<'a>) -> CrmPlanExecuteFuture<'a>;
 }
 struct AppState {
     targets: BTreeMap<(String, String), NativeCommandHttpTarget>,
@@ -295,21 +296,27 @@ async fn plan_read(
             .plan_executor
             .as_ref()
             .ok_or_else(crate::adapters::crm_plan_execute::unavailable)?;
-        let executed = executor
-            .execute_plan(CrmPlanExecuteRequest {
-                host: &t.host,
-                holding_slug: &t.holding_slug,
-                headers: &headers,
-                kind: &command.kind,
-                values: &command.values,
-            })
-            .await?;
-        let data = with_executed(
+        let request = CrmPlanExecuteRequest {
+            host: &t.host,
+            holding_slug: &t.holding_slug,
+            headers: &headers,
+            kind: &command.kind,
+            values: &command.values,
+        };
+        let data = if caller_unit_version_step(&command.kind) {
+            executor.validate_plan(request).await?;
             serde_json::json!({
                 "statements": [{ "sql": sql, "values": values }]
-            }),
-            executed,
-        )?;
+            })
+        } else {
+            let executed = executor.execute_plan(request).await?;
+            with_executed(
+                serde_json::json!({
+                    "statements": [{ "sql": sql, "values": values }]
+                }),
+                executed,
+            )?
+        };
         Ok(data)
     }
     .await;
@@ -350,8 +357,8 @@ async fn plan_lock(
             .plan_executor
             .as_ref()
             .ok_or_else(crate::adapters::crm_plan_execute::unavailable)?;
-        let executed = executor
-            .execute_plan(CrmPlanExecuteRequest {
+        executor
+            .validate_plan(CrmPlanExecuteRequest {
                 host: &t.host,
                 holding_slug: &t.holding_slug,
                 headers: &headers,
@@ -359,13 +366,9 @@ async fn plan_lock(
                 values: &command.values,
             })
             .await?;
-        let data = with_executed(
-            serde_json::json!({
-                "statements": [{ "sql": lock.sql, "values": command.values }]
-            }),
-            executed,
-        )?;
-        Ok(data)
+        Ok(serde_json::json!({
+            "statements": [{ "sql": lock.sql, "values": command.values }]
+        }))
     }
     .await;
     match result {
@@ -394,6 +397,11 @@ fn planned_read(kind: &str, values: &[Value]) -> Option<(&'static str, Vec<Value
         return None;
     }
     Some((sql, values.to_vec()))
+}
+
+fn caller_unit_version_step(kind: &str) -> bool {
+    kind == crate::adapters::native_read_sql::CRM_WRITE_ATTACHMENT_ACCOUNT_VERSION_STEP
+        || kind == crate::adapters::native_read_sql::CRM_WRITE_ATTACHMENT_OPPORTUNITY_VERSION_STEP
 }
 
 /// Resolve an allow-listed owner statement. Reads, guard conditions and
@@ -622,6 +630,16 @@ mod tests {
                 Ok(self.result.clone())
             })
         }
+
+        fn validate_plan<'a>(&'a self, request: CrmPlanExecuteRequest<'a>) -> CrmPlanExecuteFuture<'a> {
+            Box::pin(async move {
+                self.seen.lock().unwrap().push(format!("validate|{}|{}|{}|{}", request.host, request.holding_slug, request.kind, serde_json::to_string(request.values).unwrap_or_default()));
+                if self.deny {
+                    return Err(BusinessError::new(FailureKind::Forbidden, "PLAN_DENIED", "Denied."));
+                }
+                Ok(json!({}))
+            })
+        }
     }
 
     fn plan_state(plan_executor: Option<Arc<dyn CrmPlanExecutePort>>) -> (Arc<AppState>, Arc<std::sync::Mutex<Vec<String>>>) {
@@ -714,25 +732,84 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executed_lock_returns_rows_and_affected_with_full_payload() {
+    async fn attachment_version_steps_validate_without_executing() {
+        for (kind, sql, validate_seen) in [
+            (
+                "crm_write_attachment_account_version_step",
+                "UPDATE crm_accounts SET version=version+1,updated_at=? WHERE id=? AND version=?",
+                "validate|acme.example.test|acme|crm_write_attachment_account_version_step|[111,\"target-1\",3]",
+            ),
+            (
+                "crm_write_attachment_opportunity_version_step",
+                "UPDATE crm_opportunities SET version=version+1,updated_at=? WHERE id=? AND version=?",
+                "validate|acme.example.test|acme|crm_write_attachment_opportunity_version_step|[111,\"target-1\",3]",
+            ),
+        ] {
+            let (executor, seen) = make_executor(json!({"affected": 1}), false);
+            let (state, backend_seen) = plan_state(Some(executor));
+            let body = serde_json::json!({"kind": kind, "values": [111, "target-1", 3]}).to_string();
+            let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &body)).await;
+            assert_eq!(status, 200, "{payload}");
+            assert_eq!(payload["data"]["statements"][0]["sql"], sql);
+            assert_eq!(payload["data"]["statements"][0]["values"], json!([111, "target-1", 3]));
+            assert!(payload["data"].get("affected").is_none(), "{payload}");
+            assert!(payload["data"].get("rows").is_none(), "{payload}");
+            assert_eq!(seen.lock().unwrap().as_slice(), [validate_seen]);
+            assert!(backend_seen.lock().unwrap().is_empty());
+            let short_body = serde_json::json!({"kind": kind, "values": [111, "target-1"]}).to_string();
+            let (status, _) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), &short_body)).await;
+            assert_eq!(status, 422);
+            assert_eq!(seen.lock().unwrap().len(), 1);
+        }
+        let (executor, seen_deny) = make_executor(json!({"affected": 1}), true);
+        let (state, _) = plan_state(Some(executor));
+        let body = r#"{"kind":"crm_write_attachment_account_version_step","values":[111,"target-1",3]}"#;
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload.get("data").is_none(), "{payload}");
+        assert_eq!(seen_deny.lock().unwrap().as_slice(), ["validate|acme.example.test|acme|crm_write_attachment_account_version_step|[111,\"target-1\",3]"]);
+    }
+
+    #[tokio::test]
+    async fn lock_plan_validates_without_executing() {
         let (executor, seen) = make_executor(json!({"rows": [{"session_id": "s1"}]}), false);
         let (state, backend_seen) = plan_state(Some(executor));
         let body = r#"{"kind":"crm_lock_workflow_active_context","values":["s1","c1"]}"#;
-        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+        let (status, payload) = locked_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
         assert_eq!(status, 200, "{payload}");
-        assert_eq!(payload["data"]["rows"][0]["session_id"], "s1");
         assert_eq!(payload["data"]["statements"][0]["sql"], "SELECT session_id FROM active_work_contexts WHERE session_id=? AND company_id=? FOR UPDATE");
         assert_eq!(payload["data"]["statements"][0]["values"], json!(["s1", "c1"]));
-        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(payload["data"].get("rows").is_none(), "{payload}");
+        assert!(payload["data"].get("affected").is_none(), "{payload}");
+        assert_eq!(seen.lock().unwrap().as_slice(), ["validate|acme.example.test|acme|crm_lock_workflow_active_context|[\"s1\",\"c1\"]"]);
         assert!(backend_seen.lock().unwrap().is_empty());
         let (executor, seen_table) = make_executor(json!({"affected": 0}), false);
         let (state, _) = plan_state(Some(executor));
         let table_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
-        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), table_body)).await;
+        let (status, payload) = locked_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), table_body)).await;
         assert_eq!(status, 200, "{payload}");
-        assert_eq!(payload["data"]["affected"], 0);
-        assert!(payload["data"]["statements"][0]["sql"].as_str().is_some());
+        assert_eq!(payload["data"]["statements"][0]["sql"], crate::adapters::native_lock_sql::lock_statement(crate::adapters::native_lock_sql::CRM_LOCK_PURCHASE_SOURCES).unwrap().sql);
+        assert_eq!(payload["data"]["statements"][0]["values"], json!([]));
+        assert!(payload["data"].get("affected").is_none(), "{payload}");
+        assert!(payload["data"].get("rows").is_none(), "{payload}");
+        assert_eq!(seen_table.lock().unwrap().as_slice(), ["validate|acme.example.test|acme|crm_lock_purchase_sources|[]"]);
+        for body in [
+            r#"{"kind":"crm_lock_workflow_active_context","values":["only"]}"#,
+            r#"{"kind":"crm_lock_not_registered","values":[]}"#,
+            r#"{"kind":"crm_lock_purchase_sources","values":["x"]}"#,
+        ] {
+            let (status, _) = locked_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
+            assert_eq!(status, 422, "{body}");
+        }
         assert_eq!(seen_table.lock().unwrap().len(), 1);
+        let (executor, seen_deny) = make_executor(json!({"rows": []}), true);
+        let (state, _) = plan_state(Some(executor));
+        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), table_body)).await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "PLAN_DENIED");
+        assert!(payload.get("data").is_none(), "{payload}");
+        assert_eq!(seen_deny.lock().unwrap().as_slice(), ["validate|acme.example.test|acme|crm_lock_purchase_sources|[]"]);
     }
 
     #[tokio::test]
@@ -763,6 +840,15 @@ mod tests {
         let (status, _) = planned_with(state.clone(), "unknown", post_plan("acme.example.test", Some("https://acme.example.test"), body)).await;
         assert_eq!(status, 404);
         let (status, payload) = planned_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://evil.example.test"), body)).await;
+        assert_eq!(status, 403, "{payload}");
+        assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
+        assert!(seen.lock().unwrap().is_empty());
+        let lock_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
+        let (status, _) = locked_with(state.clone(), "acme", post_plan("other.example.test", Some("https://acme.example.test"), lock_body)).await;
+        assert_eq!(status, 404);
+        let (status, _) = locked_with(state.clone(), "unknown", post_plan("acme.example.test", Some("https://acme.example.test"), lock_body)).await;
+        assert_eq!(status, 404);
+        let (status, payload) = locked_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://evil.example.test"), lock_body)).await;
         assert_eq!(status, 403, "{payload}");
         assert_eq!(payload["error"]["code"], "ORIGIN_FORBIDDEN");
         assert!(seen.lock().unwrap().is_empty());
@@ -799,7 +885,12 @@ mod tests {
         assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
         assert!(payload.get("data").is_none(), "{payload}");
         let lock_body = r#"{"kind":"crm_lock_purchase_sources","values":[]}"#;
-        let (status, payload) = locked_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), lock_body)).await;
+        let (status, payload) = locked_with(state.clone(), "acme", post_plan("acme.example.test", Some("https://acme.example.test"), lock_body)).await;
+        assert_eq!(status, 503, "{payload}");
+        assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
+        assert!(payload.get("data").is_none(), "{payload}");
+        let step_body = r#"{"kind":"crm_write_attachment_opportunity_version_step","values":[111,"target-1",3]}"#;
+        let (status, payload) = planned_with(state, "acme", post_plan("acme.example.test", Some("https://acme.example.test"), step_body)).await;
         assert_eq!(status, 503, "{payload}");
         assert_eq!(payload["error"]["code"], "CRM_PLAN_EXECUTE_UNAVAILABLE");
         assert!(payload.get("data").is_none(), "{payload}");

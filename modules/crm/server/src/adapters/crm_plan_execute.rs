@@ -290,6 +290,10 @@ impl CrmPlanExecutePort for PgCrmPlanExecutor {
             .map_err(persistence)
         })
     }
+
+    fn validate_plan<'a>(&'a self, _request: CrmPlanExecuteRequest<'a>) -> CrmPlanExecuteFuture<'a> {
+        Box::pin(async move { Ok(serde_json::json!({})) })
+    }
 }
 
 #[cfg(test)]
