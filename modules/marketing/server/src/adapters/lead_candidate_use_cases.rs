@@ -656,8 +656,14 @@ pub async fn create_asset<R: MarketingLeadRepository + ?Sized>(
     if let Some(prior) = start.prior {
         return Ok(prior);
     }
+    let mut stored = input.clone();
+    stored.preview_json = crate::domain::lead_candidate::canonical_preview(
+        &input.preview_json,
+        crate::domain::lead_candidate::MAX_JSON,
+    )
+    .ok_or_else(source_invalid)?;
     if !repository
-        .asset_create(c, &id, actor, input, now.get())
+        .asset_create(c, &id, actor, &stored, now.get())
         .await?
     {
         return Err(source_invalid().into());
@@ -684,12 +690,14 @@ pub async fn create_asset<R: MarketingLeadRepository + ?Sized>(
         .await?
         .ok_or_else(readback_invalid)?;
     readback.validate(actor)?;
-    if readback.kind != input.kind
+    if readback.id != id
+        || readback.created_by != actor.user_id
+        || readback.kind != input.kind
         || readback.name != input.name()
         || readback.status != "draft"
         || readback.version != 1
         || readback.configuration_json != input.configuration_json
-        || readback.preview_json != input.preview_json
+        || readback.preview_json != stored.preview_json
     {
         return Err(readback_invalid().into());
     }
@@ -717,6 +725,16 @@ pub async fn create_asset<R: MarketingLeadRepository + ?Sized>(
     )
     .await?;
     Ok(receipt)
+}
+
+fn matches_locked_asset(row: &MarketingAssetReviewRow, readback: &MarketingAssetProfile) -> bool {
+    readback.id == row.id
+        && readback.company_id == row.company_id
+        && readback.created_by == row.created_by
+        && readback.kind == row.kind
+        && readback.name == row.name
+        && readback.configuration_json == row.configuration_json
+        && readback.preview_json == row.preview_json
 }
 
 /// Review one draft/active Marketing asset. Activation and rejection require a
@@ -757,28 +775,34 @@ pub async fn review_asset<R: MarketingLeadRepository + ?Sized>(
         .await?
         .ok_or_else(asset_not_found)?;
     row.validate(actor)?;
+    if row.id != asset_id {
+        return Err(source_invalid().into());
+    }
     if action.requires_independent_review() && row.created_by == actor.user_id {
         return Err(independent_asset_review_required().into());
     }
     if row.status != action.expected_status() || row.version != input.expected_version {
         return Err(asset_changed().into());
     }
-    if action == MarketingAssetAction::Activate && row.kind == "form" {
-        if !form_configuration_allows_capture(&row.configuration_json)? {
-            return Err(crate::domain::lead_candidate::invalid(
-                "MARKETING_CONSENT_REQUIRED",
-                "Lead capture forms must require consent before activation.",
-            )
-            .into());
-        }
-        if form_requires_files_readiness(&row.configuration_json)? {
-            let readiness = repository
-                .form_readiness(actor, c, &row.configuration_json)
-                .await?;
-            if readiness.get("ready").and_then(serde_json::Value::as_bool) != Some(true) {
-                return Err(form_not_ready().into());
+    if action == MarketingAssetAction::Activate {
+        if row.kind == "form" {
+            if !form_configuration_allows_capture(&row.configuration_json)? {
+                return Err(crate::domain::lead_candidate::invalid(
+                    "MARKETING_CONSENT_REQUIRED",
+                    "Lead capture forms must require consent before activation.",
+                )
+                .into());
+            }
+            if form_requires_files_readiness(&row.configuration_json)? {
+                let readiness = repository
+                    .form_readiness(actor, c, &row.configuration_json)
+                    .await?;
+                if readiness.get("ready").and_then(serde_json::Value::as_bool) != Some(true) {
+                    return Err(form_not_ready().into());
+                }
             }
         }
+        row.validate_preview_for_activation()?;
     }
     let status = action.status();
     if !repository
@@ -819,7 +843,10 @@ pub async fn review_asset<R: MarketingLeadRepository + ?Sized>(
         .await?
         .ok_or_else(readback_invalid)?;
     readback.validate(actor)?;
-    if readback.status != status || readback.version != version {
+    if !matches_locked_asset(&row, &readback)
+        || readback.status != status
+        || readback.version != version
+    {
         return Err(readback_invalid().into());
     }
     let receipt = MarketingCommandReceipt {
@@ -1157,4 +1184,47 @@ pub async fn lead_detail<R: MarketingLeadRepository + ?Sized>(
         event.validate(candidate_id)?;
     }
     Ok(MarketingLeadDetail { candidate, history })
+}
+
+#[cfg(test)]
+mod asset_snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn review_readback_preserves_locked_identity_and_payload() {
+        let locked = MarketingAssetReviewRow {
+            id: "asset-1".into(),
+            company_id: "company-1".into(),
+            kind: "content".into(),
+            name: "Spring".into(),
+            status: "draft".into(),
+            version: 1,
+            configuration_json: "{}".into(),
+            preview_json: "{}".into(),
+            created_by: "creator-1".into(),
+        };
+        let saved = MarketingAssetProfile {
+            id: locked.id.clone(),
+            company_id: locked.company_id.clone(),
+            kind: locked.kind.clone(),
+            name: locked.name.clone(),
+            status: "active".into(),
+            version: 2,
+            configuration_json: locked.configuration_json.clone(),
+            preview_json: locked.preview_json.clone(),
+            created_by: locked.created_by.clone(),
+        };
+        assert!(matches_locked_asset(&locked, &saved));
+        for changed in [
+            MarketingAssetProfile { id: "other".into(), ..saved.clone() },
+            MarketingAssetProfile { company_id: "other".into(), ..saved.clone() },
+            MarketingAssetProfile { created_by: "other".into(), ..saved.clone() },
+            MarketingAssetProfile { kind: "form".into(), ..saved.clone() },
+            MarketingAssetProfile { name: "Other".into(), ..saved.clone() },
+            MarketingAssetProfile { configuration_json: r#"{"changed":true}"#.into(), ..saved.clone() },
+            MarketingAssetProfile { preview_json: r#"{"changed":true}"#.into(), ..saved.clone() },
+        ] {
+            assert!(!matches_locked_asset(&locked, &changed));
+        }
+    }
 }

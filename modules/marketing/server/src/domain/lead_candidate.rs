@@ -205,6 +205,108 @@ fn valid_attribution(attribution: &BTreeMap<String, String>) -> bool {
         })
 }
 
+fn secret_key(key: &str) -> bool {
+    let lowered = key.to_ascii_lowercase();
+    [
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "apikey",
+        "api_key",
+        "api-key",
+        "authorization",
+        "credential",
+        "privatekey",
+        "private_key",
+        "accesskey",
+        "access_key",
+        "session",
+        "cookie",
+    ]
+    .iter()
+    .any(|part| lowered.contains(part))
+}
+
+fn credential_in_text(text: &str) -> bool {
+    let normalized = text.replace('\\', "/");
+    normalized.split("//").skip(1).any(|rest| {
+        rest.split(|c: char| matches!(c, '/' | '?' | '#' | '"' | '<' | '>') || (c.is_whitespace() && !c.is_control()))
+            .next()
+            .is_some_and(|authority| {
+                authority.contains('@') || authority.contains("%40") || authority.chars().any(char::is_control)
+            })
+    }) || normalized.split(['?', '&', '#', ';']).skip(1).any(|part| {
+        let Some((name, _)) = part.split_once('=') else {
+            return false;
+        };
+        let key = name.trim().to_ascii_lowercase();
+        secret_key(&key) || matches!(
+            key.as_str(),
+            "auth" | "sig" | "signature" | "x-amz-signature" | "x-goog-signature"
+        )
+    })
+}
+
+pub(crate) fn credential_url(value: &str) -> bool {
+    let mut text = std::borrow::Cow::Borrowed(value);
+    for _ in 0..=3 {
+        if credential_in_text(&text) {
+            return true;
+        }
+        if text.contains(['\t', '\r', '\n']) {
+            let normalized = text.replace(['\t', '\r', '\n'], "");
+            if credential_in_text(&normalized) {
+                return true;
+            }
+            text = std::borrow::Cow::Owned(normalized);
+        }
+        let bytes = text.as_bytes();
+        if !bytes.contains(&b'%') {
+            return false;
+        }
+        let mut decoded = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && let Some(pair) = bytes.get(i + 1..i + 3)
+                && pair.iter().all(u8::is_ascii_hexdigit)
+                && let Ok(hex) = std::str::from_utf8(pair)
+                && let Ok(byte) = u8::from_str_radix(hex, 16)
+            {
+                decoded.push(byte);
+                i += 3;
+            } else {
+                decoded.push(bytes[i]);
+                i += 1;
+            }
+        }
+        if decoded.len() == bytes.len() {
+            return false;
+        }
+        text = std::borrow::Cow::Owned(String::from_utf8_lossy(&decoded).into_owned());
+    }
+    true
+}
+
+fn preview_clean(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.iter().all(|(key, item)| {
+            !secret_key(key) && !credential_url(key) && preview_clean(item)
+        }),
+        serde_json::Value::Array(items) => items.iter().all(preview_clean),
+        serde_json::Value::String(text) => !credential_url(text),
+        _ => true,
+    }
+}
+
+fn preview_invalid() -> BusinessError {
+    invalid(
+        "MARKETING_PRESENTATION_INVALID",
+        "Review the saved asset preview.",
+    )
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MarketingCampaignCreateInput {
@@ -352,6 +454,9 @@ impl MarketingAssetCreateInput {
                 "MARKETING_PRESENTATION_INVALID",
                 "Review the saved asset presentation.",
             ));
+        }
+        if !preview_clean(&preview) {
+            return Err(preview_invalid());
         }
         if self.kind == "form" {
             validate_form_presentation(&configuration)?;
@@ -579,7 +684,25 @@ pub struct MarketingAssetProfile {
     pub status: String,
     pub version: i64,
     pub configuration_json: String,
+    #[serde(serialize_with = "serialize_asset_preview")]
     pub preview_json: String,
+    pub created_by: String,
+}
+
+pub(crate) fn canonical_preview(text: &str, limit: usize) -> Option<String> {
+    if text.chars().count() > limit {
+        return None;
+    }
+    let value = serde_json::from_str::<serde_json::Value>(text).ok()?;
+    if !value.is_object() || !preview_clean(&value) {
+        return None;
+    }
+    let canonical = value.to_string();
+    (canonical.chars().count() <= limit).then_some(canonical)
+}
+
+fn serialize_asset_preview<S: serde::Serializer>(text: &str, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&canonical_preview(text, MAX_JSON).unwrap_or_default())
 }
 
 impl MarketingAssetProfile {
@@ -596,6 +719,7 @@ impl MarketingAssetProfile {
                 "draft" | "active" | "rejected" | "retired"
             )
             || self.version < 1
+            || !valid_id(&self.created_by)
             || self.configuration_json.chars().count() > MAX_JSON
             || self.preview_json.chars().count() > MAX_JSON
             || serde_json::from_str::<serde_json::Value>(&self.configuration_json)
@@ -612,7 +736,7 @@ impl MarketingAssetProfile {
 }
 
 /// Locked owner row used by the asset review transition. `created_by` is the
-/// independent-review witness and is not exposed by the profile read.
+/// independent-review witness, exposed only on the company-scoped profile read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MarketingAssetReviewRow {
     pub id: String,
@@ -622,6 +746,7 @@ pub struct MarketingAssetReviewRow {
     pub status: String,
     pub version: i64,
     pub configuration_json: String,
+    pub preview_json: String,
     pub created_by: String,
 }
 
@@ -648,6 +773,12 @@ impl MarketingAssetReviewRow {
             return Err(source_invalid());
         }
         Ok(())
+    }
+
+    pub fn validate_preview_for_activation(&self) -> Result<(), BusinessError> {
+        canonical_preview(&self.preview_json, MAX_JSON)
+            .map(|_| ())
+            .ok_or_else(preview_invalid)
     }
 }
 
@@ -1088,6 +1219,167 @@ mod tests {
         assert_eq!(
             over.validate().unwrap_err().code,
             "MARKETING_CAMPAIGN_INPUT_INVALID"
+        );
+    }
+
+    fn asset_input(kind: &str, preview_json: &str) -> MarketingAssetCreateInput {
+        MarketingAssetCreateInput {
+            kind: kind.into(),
+            name: "Spring asset".into(),
+            configuration_json: if kind == "form" {
+                "{\"consentRequired\":true}".into()
+            } else {
+                "{}".into()
+            },
+            preview_json: preview_json.into(),
+        }
+    }
+
+    #[test]
+    fn asset_create_rejects_credential_bearing_previews_for_all_kinds() {
+        for kind in ["form", "content", "domain", "provider"] {
+            for preview in [
+                "{\"apiKey\":\"[REDACTED]\"}",
+                "{\"nested\":{\"Password\":\"pw-secret-marker\"}}",
+                "{\"items\":[{\"access_token\":\"t-secret-marker\"}]}",
+                "{\"sessionId\":\"s-secret-marker\"}",
+                "{\"tokenCount\":3}",
+                "{\"headline\":\"https://user:pw-secret-marker@host.example/x\"}",
+                "{\"image\":\"HTTPS://user@host.example/x\"}",
+                "{\"link\":\"see https://user:pw-secret-marker@host.example/x now\"}",
+                "{\"items\":[{\"url\":\"https://user:pw-secret-marker@host.example/x\"}]}",
+                "{\"url\":\"//user:pw-secret-marker@host.example/x\"}",
+            ] {
+                let error = asset_input(kind, preview).validate().unwrap_err();
+                assert_eq!(
+                    error.code, "MARKETING_PRESENTATION_INVALID",
+                    "{kind} {preview}"
+                );
+                assert_eq!(error.message, "Review the saved asset preview.");
+                assert!(!error.message.contains("secret-marker"));
+            }
+            for preview in ["[1]", "not-json", "\"text\""] {
+                let error = asset_input(kind, preview).validate().unwrap_err();
+                assert_eq!(
+                    error.code, "MARKETING_PRESENTATION_INVALID",
+                    "{kind} {preview}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn asset_create_accepts_clean_previews_for_all_kinds() {
+        for kind in ["form", "content", "domain", "provider"] {
+            assert!(
+                asset_input(kind, "{\"headline\":\"Hi\",\"note\":\"password policy\"}")
+                    .validate()
+                    .is_ok(),
+                "{kind}"
+            );
+            assert!(asset_input(kind, "{}").validate().is_ok(), "{kind}");
+            for preview in [
+                "{\"url\":\"https://example.com/@user\"}",
+                "{\"url\":\"https://example.com:8443/p?to=a@b.example#f@x\"}",
+                "{\"contact\":\"admin@example.com\"}",
+                "{\"note\":\"mail admin@example.com or https://example.com/docs\"}",
+            ] {
+                assert!(asset_input(kind, preview).validate().is_ok(), "{kind} {preview}");
+            }
+        }
+        let mut domain = asset_input("domain", "{\"headline\":\"Hi\"}");
+        domain.configuration_json = "{\"domain\":\"example.com\",\"url\":\"https://example.com/@team\",\"contact\":\"admin@example.com\"}".into();
+        assert!(domain.validate().is_ok());
+    }
+
+    fn review_row(preview_json: &str) -> MarketingAssetReviewRow {
+        MarketingAssetReviewRow {
+            id: "asset-1".into(),
+            company_id: "company-1".into(),
+            kind: "content".into(),
+            name: "Spring content".into(),
+            status: "draft".into(),
+            version: 1,
+            configuration_json: "{}".into(),
+            preview_json: preview_json.into(),
+            created_by: "creator-1".into(),
+        }
+    }
+
+    #[test]
+    fn asset_preview_credentials_are_rejected_and_withheld_on_read() {
+        let mut profile = MarketingAssetProfile {
+            id: "asset-1".into(),
+            company_id: "company-1".into(),
+            kind: "content".into(),
+            name: "Spring".into(),
+            status: "draft".into(),
+            version: 1,
+            configuration_json: "{}".into(),
+            preview_json: r#"{"caption":"50%ไทย"}"#.into(),
+            created_by: "creator-1".into(),
+        };
+        assert_eq!(serde_json::to_value(&profile).unwrap()["preview_json"], profile.preview_json);
+        profile.preview_json = r#"{"nested":{"url":"?token=marker","url":"safe"}}"#.into();
+        let clean = serde_json::to_value(&profile).unwrap();
+        assert_eq!(clean["preview_json"], r#"{"nested":{"url":"safe"}}"#);
+        assert!(!clean.to_string().contains("marker"));
+        for preview in [
+            r#"{"url":"https://host.invalid/?to%6\tBen=marker"}"#,
+            r#"{"url":"https://host.invalid/?to\tken=marker"}"#,
+            r#"{"url":"https://host.invalid/?to%250D%250Aken=marker"}"#,
+            r#"{"url":"https:/\n/user:marker@host.invalid"}"#,
+            r#"{"url":"https://user:\tmarker@host.invalid"}"#,
+            r#"{"url":"https://user:\nmarker@host.invalid"}"#,
+            r#"{"url":"https://host%250D.invalid/page"}"#,
+            r#"{"nested":["https%253A%252F%252Fuser%253Amarker%2540host.invalid"]}"#,
+            r#"{"url":"https://example.invalid/?to%6ben=marker"}"#,
+            r#"{"url":"https://example.invalid/#access_token=marker"}"#,
+            r#"{"url":"?ref=home&X-Amz-Signature=marker"}"#,
+            r#"{"nested":["see //user:marker%40host.invalid/page"]}"#,
+            r#"{"https%3A%2F%2Fuser%3Amarker%40host.invalid":"link"}"#,
+            r#"{"url":"?%2561uth=marker"}"#,
+        ] {
+            assert!(asset_input("content", preview).validate().is_err());
+            assert!(review_row(preview).validate_preview_for_activation().is_err());
+            profile.preview_json = preview.into();
+            let response = serde_json::to_value(&profile).unwrap();
+            assert_eq!(response["preview_json"], "");
+            assert!(!response.to_string().contains("marker"));
+        }
+    }
+
+    #[test]
+    fn activation_revalidates_the_persisted_preview() {
+        assert!(
+            review_row("{\"headline\":\"Hi\",\"summary\":\"Hello\"}")
+                .validate_preview_for_activation()
+                .is_ok()
+        );
+        assert!(review_row("{}").validate_preview_for_activation().is_ok());
+        for preview in [
+            "{\"apiKey\":\"[REDACTED]\"}",
+            "{\"nested\":{\"password\":\"pw-secret-marker\"}}",
+            "{\"items\":[{\"cookie\":\"c-secret-marker\"}]}",
+            "{\"headline\":\"https://user:pw-secret-marker@host.example/x\"}",
+            "{\"nested\":{\"link\":\"//user:pw-secret-marker@host.example/x\"}}",
+            "[1]",
+            "not-json",
+        ] {
+            let error = review_row(preview)
+                .validate_preview_for_activation()
+                .unwrap_err();
+            assert_eq!(error.code, "MARKETING_PRESENTATION_INVALID", "{preview}");
+            assert_eq!(error.message, "Review the saved asset preview.");
+            assert!(!error.message.contains("secret-marker"));
+        }
+        let oversized = format!("{{\"headline\":\"{}\"}}", "x".repeat(MAX_JSON));
+        assert_eq!(
+            review_row(&oversized)
+                .validate_preview_for_activation()
+                .unwrap_err()
+                .code,
+            "MARKETING_PRESENTATION_INVALID"
         );
     }
 }

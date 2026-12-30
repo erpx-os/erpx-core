@@ -302,7 +302,7 @@ impl MarketingLeadRepository for PgMarketingLead {
         Box::pin(async move {
             PgMarketingLead::ready(c).await?;
             let row = sqlx::query(
-                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE id=$1 AND company_id=$2",
             )
             .bind(id)
@@ -319,6 +319,7 @@ impl MarketingLeadRepository for PgMarketingLead {
                     version: row.try_get("version")?,
                     configuration_json: row.try_get("configuration_json")?,
                     preview_json: row.try_get("preview_json")?,
+                    created_by: row.try_get("created_by")?,
                 })
             })
             .transpose()
@@ -335,10 +336,10 @@ impl MarketingLeadRepository for PgMarketingLead {
         Box::pin(async move {
             PgMarketingLead::ready(c).await?;
             let sql = if lock {
-                "SELECT id,company_id,kind,name,status,version,configuration_json,created_by \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE id=$1 AND company_id=$2 FOR UPDATE"
             } else {
-                "SELECT id,company_id,kind,name,status,version,configuration_json,created_by \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE id=$1 AND company_id=$2"
             };
             let row = sqlx::query(sql)
@@ -355,6 +356,7 @@ impl MarketingLeadRepository for PgMarketingLead {
                     status: row.try_get("status")?,
                     version: row.try_get("version")?,
                     configuration_json: row.try_get("configuration_json")?,
+                    preview_json: row.try_get("preview_json")?,
                     created_by: row.try_get("created_by")?,
                 })
             })
@@ -569,7 +571,7 @@ impl MarketingLeadRepository for PgMarketingLead {
         Box::pin(async move {
             PgMarketingLead::ready(c).await?;
             let rows = sqlx::query(
-                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json \
+                "SELECT id,company_id,kind,name,status,version,configuration_json,preview_json,created_by \
                  FROM marketing_assets WHERE company_id=$1 \
                  ORDER BY updated_at DESC,id LIMIT $2",
             )
@@ -588,6 +590,7 @@ impl MarketingLeadRepository for PgMarketingLead {
                         version: row.try_get("version")?,
                         configuration_json: row.try_get("configuration_json")?,
                         preview_json: row.try_get("preview_json")?,
+                        created_by: row.try_get("created_by")?,
                     })
                 })
                 .collect::<Result<_, sqlx::Error>>()

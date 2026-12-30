@@ -84,6 +84,7 @@ export type NativeMarketingAssetProfile = Readonly<{
   version: number;
   configuration_json: string;
   preview_json: string;
+  created_by: string;
 }>;
 
 export type NativeMarketingAssetProfiles = Readonly<{
@@ -336,9 +337,10 @@ function asset(value: unknown, actor: NativeMarketingLeadPageContext): NativeMar
   if (
     !exact(value, [
       'id', 'company_id', 'kind', 'name', 'status', 'version',
-      'configuration_json', 'preview_json',
+      'configuration_json', 'preview_json', 'created_by',
     ]) ||
     !identifier(value.id) ||
+    !identifier(value.created_by) ||
     value.company_id !== actor.companyId ||
     !['form', 'content', 'domain', 'provider'].includes(String(value.kind)) ||
     !text(value.name, 160) ||

@@ -9,6 +9,7 @@ use crate::adapters::native_public_form::domain::{
     valid_id, FormRow, MAX_NAME_LEN, MAX_SAFE_VERSION, MAX_TEXT_LEN,
 };
 use crate::adapters::native_public_submission::domain::Refs;
+use crate::domain::lead_candidate::credential_url;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use serde_json::{json, Value};
 
@@ -75,16 +76,16 @@ fn content_value(row: &ContentRow) -> Result<Value, BusinessError> {
         return Err(unavailable());
     }
     let preview: Value = serde_json::from_str(&row.preview_json).map_err(|_| unavailable())?;
-    let headline = preview
-        .get("headline")
-        .filter(|v| v.is_string())
-        .cloned()
-        .unwrap_or(Value::Null);
-    let summary = preview
-        .get("summary")
-        .filter(|v| v.is_string())
-        .cloned()
-        .unwrap_or(Value::Null);
+    let clean = |key: &str| {
+        preview
+            .get(key)
+            .filter(|v| v.is_string())
+            .filter(|v| !v.as_str().is_some_and(credential_url))
+            .cloned()
+            .unwrap_or(Value::Null)
+    };
+    let headline = clean("headline");
+    let summary = clean("summary");
     Ok(json!({
         "id": row.id,
         "version": row.version,
@@ -157,11 +158,21 @@ pub fn form_value(form: &FormRow, presentation: Value) -> Result<Value, Business
     if !preview.is_object() {
         return Err(unavailable());
     }
+    let mut preview_value = serde_json::Map::new();
+    for key in ["headline", "summary"] {
+        if let Some(item) = preview
+            .get(key)
+            .filter(|item| item.is_string())
+            .filter(|item| !item.as_str().is_some_and(credential_url))
+        {
+            preview_value.insert(key.to_owned(), item.clone());
+        }
+    }
     Ok(json!({
         "id": form.id,
         "name": form.name,
         "version": form.version,
-        "preview": preview,
+        "preview": preview_value,
         "presentation": presentation,
         "consentRequired": true,
     }))
@@ -251,6 +262,87 @@ mod tests {
                 .code,
             "MARKETING_PUBLIC_FORM_UNAVAILABLE"
         );
+    }
+
+    #[test]
+    fn form_preview_never_exposes_preview_secrets() {
+        let form = FormRow {
+            id: "form-1".into(),
+            company_id: "co-1".into(),
+            name: "Contact".into(),
+            version: 2,
+            preview_json: "{\"headline\":\"Hi\",\"summary\":\"Hello\",\"apiKey\":\"[REDACTED]\",\"nested\":{\"password\":\"pw-secret-marker\",\"endpoint\":\"https://internal.example.invalid\"}}".into(),
+            configuration_json: "{\"consentRequired\":true}".into(),
+        };
+        let value = form_value(&form, json!({"ready": true})).unwrap();
+        assert_eq!(
+            value["preview"],
+            json!({"headline": "Hi", "summary": "Hello"})
+        );
+        let rendered = value.to_string();
+        for secret in [
+            "preview_json",
+            "apiKey",
+            "[REDACTED]",
+            "password",
+            "pw-secret-marker",
+            "internal.example.invalid",
+        ] {
+            assert!(!rendered.contains(secret), "form preview leaked {secret}");
+        }
+    }
+
+    #[test]
+    fn content_preview_never_exposes_preview_secrets() {
+        let content = ContentRow {
+            id: "content-1".into(),
+            version: 2,
+            preview_json: "{\"headline\":\"Hi\",\"summary\":\"Hello\",\"apiKey\":\"[REDACTED]\",\"nested\":{\"password\":\"pw-secret-marker\",\"endpoint\":\"https://internal.example.invalid\"}}".into(),
+        };
+        let value = presentation_value(&refs(), Some(&content), None).unwrap();
+        assert_eq!(
+            value["content"],
+            json!({"id": "content-1", "version": 2, "headline": "Hi", "summary": "Hello"})
+        );
+        let rendered = value.to_string();
+        for secret in [
+            "preview_json",
+            "apiKey",
+            "[REDACTED]",
+            "password",
+            "pw-secret-marker",
+            "internal.example.invalid",
+        ] {
+            assert!(
+                !rendered.contains(secret),
+                "content preview leaked {secret}"
+            );
+        }
+    }
+
+    #[test]
+    fn credential_urls_under_benign_preview_keys_are_not_disclosed() {
+        let leaked = "https://user:pw-secret-marker@host.example/x";
+        let form = FormRow {
+            id: "form-1".into(),
+            company_id: "co-1".into(),
+            name: "Contact".into(),
+            version: 2,
+            preview_json: format!("{{\"headline\":\"{leaked}\",\"summary\":\"https://example.com/@user\"}}"),
+            configuration_json: "{\"consentRequired\":true}".into(),
+        };
+        let value = form_value(&form, json!({"ready": true})).unwrap();
+        assert_eq!(value["preview"], json!({"summary": "https://example.com/@user"}));
+        assert!(!value.to_string().contains("pw-secret-marker"));
+        let content = ContentRow {
+            id: "content-1".into(),
+            version: 2,
+            preview_json: format!("{{\"headline\":\"see {leaked}\",\"summary\":\"Hello\"}}"),
+        };
+        let value = presentation_value(&refs(), Some(&content), None).unwrap();
+        assert_eq!(value["content"]["headline"], Value::Null);
+        assert_eq!(value["content"]["summary"], "Hello");
+        assert!(!value.to_string().contains("pw-secret-marker"));
     }
 
     #[test]

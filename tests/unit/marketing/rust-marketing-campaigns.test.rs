@@ -888,6 +888,7 @@ mod asset_review_facts {
             status: "draft".into(),
             version: 1,
             configuration_json: "{\"consentRequired\":true}".into(),
+            preview_json: "{}".into(),
             created_by: "owner".into(),
         }
     }
