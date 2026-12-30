@@ -32,6 +32,8 @@ use crate::role_choice::{
 };
 use crate::select::{Gate, gate, record_section_from_raw, record_section_query_ok};
 
+mod benefits;
+
 #[derive(Clone)]
 struct Port(Arc<dyn PeoplePort>);
 
@@ -294,42 +296,6 @@ fn clean_id(text: &str) -> Option<String> {
 
 fn month_ok(text: &str) -> bool {
     payroll_month_ok(text.trim())
-}
-
-fn benefit_section_ok(section: &str) -> bool {
-    section == "overview"
-}
-
-fn benefit_section(section: &str) -> Option<&'static str> {
-    benefit_section_ok(section).then_some("overview")
-}
-
-fn benefit_query_ok(raw: &str) -> bool {
-    record_section_query_ok(raw, &["overview"])
-}
-
-fn benefit_plan_section_ok(section: &str) -> bool {
-    section == "overview"
-}
-
-fn benefit_plan_section(section: &str) -> Option<&'static str> {
-    benefit_plan_section_ok(section).then_some("overview")
-}
-
-fn benefit_plan_segment_id(text: &str) -> Option<String> {
-    let decoded = pct_decode(text)?;
-    (decoded.trim() == decoded && decoded != "." && decoded != ".." && id_ok(&decoded))
-        .then_some(decoded)
-}
-
-fn benefit_segment_id(text: &str) -> Option<String> {
-    let decoded = pct_decode(text)?;
-    (decoded.trim() == decoded
-        && decoded != "."
-        && decoded != ".."
-        && !matches!(decoded.as_str(), "enrollments" | "mine" | "plans" | "records")
-        && id_ok(&decoded))
-    .then_some(decoded)
 }
 
 fn person_section_ok(section: &str) -> bool {
@@ -1308,7 +1274,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if access != Entry::Nav {
             return access;
         }
-        let benefits = entry_for_holding_benefits(path, slug, &raw);
+        let benefits = benefits::entry_for_holding_benefits(path, slug, &raw);
         if benefits != Entry::Nav {
             return benefits;
         }
@@ -1455,7 +1421,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         return entry_for_holding_roster(path, slug, &raw);
     }
     if !slug.is_empty() && matches!(path, "" | "/") {
-        return root_benefits_entry(&raw);
+        return benefits::root_benefits_entry(&raw);
     }
     if !path.starts_with("/people/") {
         return Entry::Nav;
@@ -1479,9 +1445,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             && parts[4] == "benefit"
             && id.trim() == id
             && id_ok(id)
-            && benefit_query_ok(&raw)
+            && benefits::benefit_query_ok(&raw)
         {
-            if let Some(section) = benefit_section(parts[6]) {
+            if let Some(section) = benefits::benefit_section(parts[6]) {
                 return Entry::Link(Link::Benefit(id.to_owned(), section));
             }
         }
@@ -1493,7 +1459,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
             if parts[4] == "benefit"
                 && id.trim() == id
                 && id_ok(id)
-                && benefit_query_ok(&raw)
+                && benefits::benefit_query_ok(&raw)
             {
                 return Entry::Link(Link::Benefit(id.to_owned(), "overview"));
             }
@@ -1503,9 +1469,9 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         if parts[3] == "benefit"
             && id.trim() == id
             && id_ok(id)
-            && benefit_query_ok(&raw)
+            && benefits::benefit_query_ok(&raw)
         {
-            if let Some(section) = benefit_section(parts[5]) {
+            if let Some(section) = benefits::benefit_section(parts[5]) {
                 return Entry::Link(Link::Benefit(id.to_owned(), section));
             }
         }
@@ -1522,7 +1488,7 @@ fn entry_for(slug: &str, raw: Option<String>) -> Entry {
         "person" => Entry::Link(Link::Person(id.to_owned(), "profile")),
         "run" if run_query_ok(&raw) => Entry::Link(Link::Run(id.to_owned(), "overview")),
         "payslip" if payslip_query_ok(&raw) => Entry::Link(Link::Payslip(id.to_owned())),
-        "benefit" if benefit_query_ok(&raw) => Entry::Link(Link::Benefit(id.to_owned(), "overview")),
+        "benefit" if benefits::benefit_query_ok(&raw) => Entry::Link(Link::Benefit(id.to_owned(), "overview")),
         "benefit-plan" => Entry::Link(Link::BenefitPlan(id.to_owned(), "overview")),
         "clearance" if clearance_query_ok(&raw) => Entry::Link(Link::Clearance(id.to_owned())),
         "hire-handoff" if hire_handoff_query_ok(&raw) => Entry::Link(Link::HireHandoff(id.to_owned())),
@@ -2074,96 +2040,6 @@ fn entry_for_holding_users_access(path: &str, slug: &str, raw: &str) -> Entry {
         ["roles"] => Entry::List(Screen::AccessRoles),
         ["teams"] => Entry::List(Screen::AccessTeams),
         ["organizations"] => Entry::List(Screen::AccessOrganizations),
-        _ => Entry::Unavailable,
-    }
-}
-
-fn root_benefits_entry(raw: &str) -> Entry {
-    let query = raw
-        .split('#')
-        .next()
-        .unwrap_or_default()
-        .split_once('?')
-        .map(|(_, query)| query);
-    let Some(query) = query else {
-        return Entry::Nav;
-    };
-    let mut found: Option<Option<String>> = None;
-    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
-        let (key_raw, value_raw) = pair.split_once('=').unwrap_or((pair, ""));
-        let Some(key) = pct_decode(key_raw) else {
-            return Entry::Unavailable;
-        };
-        if key != "product" {
-            continue;
-        }
-        if found.is_some() {
-            return Entry::Unavailable;
-        }
-        found = Some(pct_decode(value_raw));
-    }
-    match found {
-        Some(Some(value)) if value == "benefits" => {
-            if benefit_query_ok(raw) {
-                Entry::List(Screen::Benefits)
-            } else {
-                Entry::Unavailable
-            }
-        }
-        Some(Some(_)) => Entry::Nav,
-        Some(None) => Entry::Unavailable,
-        None => Entry::Nav,
-    }
-}
-
-fn entry_for_holding_benefits(path: &str, slug: &str, raw: &str) -> Entry {
-    let parts: Vec<&str> = path.split('/').collect();
-    let org = parts
-        .iter()
-        .rposition(|part| *part == "people-organization");
-    let Some(org) = org.filter(|org| *org >= 3) else {
-        return Entry::Nav;
-    };
-    if parts.get(org + 1) != Some(&"benefits") {
-        return Entry::Nav;
-    }
-    if pct_decode(parts[2]).as_deref() != Some(slug) {
-        return Entry::Unavailable;
-    }
-    if !roster_scope_ok(&parts[3..org]) {
-        return Entry::Unavailable;
-    }
-    if !benefit_query_ok(raw) {
-        return Entry::Unavailable;
-    }
-    match &parts[org + 2..] {
-        [] => Entry::List(Screen::Benefits),
-        ["enrollments"] => Entry::List(Screen::Enrollments),
-        ["plans"] => Entry::List(Screen::Benefits),
-        ["mine"] => Entry::List(Screen::MyBenefits),
-        ["records", "benefit_plan", id] => match benefit_plan_segment_id(id) {
-            Some(id) => Entry::Link(Link::BenefitPlan(id, "overview")),
-            None => Entry::Unavailable,
-        },
-        ["records", "benefit_plan", id, section] => {
-            match (benefit_plan_segment_id(id), benefit_plan_section(section)) {
-                (Some(id), Some(section)) => Entry::Link(Link::BenefitPlan(id, section)),
-                _ => Entry::Unavailable,
-            }
-        }
-        ["records", ..] | ["enrollments", ..] | ["plans", ..] | ["mine", ..] => {
-            Entry::Unavailable
-        }
-        [id] => match benefit_segment_id(id) {
-            Some(id) => Entry::Link(Link::Benefit(id, "overview")),
-            None => Entry::Unavailable,
-        },
-        [id, section] => {
-            match (benefit_segment_id(id), benefit_section(section)) {
-                (Some(id), Some(section)) => Entry::Link(Link::Benefit(id, section)),
-                _ => Entry::Unavailable,
-            }
-        }
         _ => Entry::Unavailable,
     }
 }
@@ -4672,11 +4548,10 @@ pub fn PeopleStandalone() -> Element {
 
 #[cfg(test)]
 mod tests {
+    use super::benefits::{benefit_plan_section, benefit_plan_section_ok, benefit_plan_segment_id, benefit_query_ok, benefit_segment_id, benefit_section, benefit_section_ok};
     use super::{
         AccessEntry, Arc, Entry, Gate, Link, PayrollMonthRow, PeopleError, PeoplePort, Person,
-        PersonPage, Run, RunPage, Screen, benefit_plan_section, benefit_plan_section_ok,
-        benefit_plan_segment_id, benefit_query_ok, benefit_segment_id,
-        benefit_section, benefit_section_ok, clean_id,
+        PersonPage, Run, RunPage, Screen, clean_id,
         clearance_query_ok, drafts_query_ok, entry_for, evaluation_criteria_query_ok, evaluation_cycles_query_ok, evaluation_graph_query_ok, evaluation_list_query_ok, follow, gate,
         hire_handoff_query_ok, hr_settings_query_ok, id_ok,
         leave_query_ok, level_query_ok, level_section_ok, level_segment_id, lifecycle_query_ok,
@@ -4979,8 +4854,10 @@ mod tests {
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
         assert!(production.contains("fn clearance_query_ok(raw: &str) -> bool"));
+        let benefits = include_str!("people/benefits.rs");
         assert_eq!(
-            production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
+            production.matches("record_section_query_ok(raw, &[\"overview\"])").count()
+                + benefits.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
             35
         );
         assert!(production.contains("Entry::List(Screen::Clearances)"));
@@ -7381,14 +7258,15 @@ mod tests {
         let source = include_str!("people.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
-        assert!(production.contains("fn entry_for_holding_benefits(path: &str, slug: &str, raw: &str) -> Entry"));
+        let benefits = include_str!("people/benefits.rs");
+        assert!(benefits.contains("fn entry_for_holding_benefits(path: &str, slug: &str, raw: &str) -> Entry"));
         assert!(production.contains("entry_for_holding_benefits(path, slug, &raw)"));
-        assert!(production.contains("benefit_segment_id(id)"));
-        assert!(production.contains("pct_decode(parts[2]).as_deref() != Some(slug)"));
-        assert!(production.contains("Entry::List(Screen::Benefits)"));
-        assert!(production.contains("Entry::List(Screen::Enrollments)"));
-        assert!(production.contains("Entry::List(Screen::MyBenefits)"));
-        assert!(production.contains("\"benefit_plan\""));
+        assert!(benefits.contains("benefit_segment_id(id)"));
+        assert!(benefits.contains("pct_decode(parts[2]).as_deref() != Some(slug)"));
+        assert!(benefits.contains("Entry::List(Screen::Benefits)"));
+        assert!(benefits.contains("Entry::List(Screen::Enrollments)"));
+        assert!(benefits.contains("Entry::List(Screen::MyBenefits)"));
+        assert!(benefits.contains("\"benefit_plan\""));
         assert!(production.contains("BenefitsList(port.0, slug)"));
         assert!(production.contains("BenefitsEnrollmentsList(port.0, slug)"));
         assert!(production.contains("MyBenefitsList(port.0, slug)"));
@@ -7509,7 +7387,8 @@ mod tests {
         let source = include_str!("people.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
-        assert!(production.contains("fn entry_for_holding_benefits(path: &str, slug: &str, raw: &str) -> Entry"));
+        let benefits = include_str!("people/benefits.rs");
+        assert!(benefits.contains("fn entry_for_holding_benefits(path: &str, slug: &str, raw: &str) -> Entry"));
         assert!(production.contains("roster_scope_ok(&parts[3..org])"));
         assert!(production.contains("MyBenefitsList(port.0, slug)"));
         let start = source.find("pub fn PeopleStandalone").expect("mount");
@@ -7623,12 +7502,13 @@ mod tests {
         let source = include_str!("people.rs");
         let tests_at = source.find("#[cfg(test)]").expect("tests");
         let production = &source[..tests_at];
+        let benefits = include_str!("people/benefits.rs");
         assert!(production.contains("BenefitPlanRecordSection(port.0, slug, id, section.to_owned())"));
         assert!(!production.contains("BenefitPlanRecord(port.0, slug, id)"));
-        assert!(production.contains("benefit_plan_segment_id(id)"));
+        assert!(benefits.contains("benefit_plan_segment_id(id)"));
         assert!(production.contains("benefit_plan_section.set(section)"));
         assert!(production.contains("section: open_benefit_plan_section"));
-        assert!(production.contains("(Some(id), Some(section)) => Entry::Link(Link::BenefitPlan(id, section))"));
+        assert!(benefits.contains("(Some(id), Some(section)) => Entry::Link(Link::BenefitPlan(id, section))"));
     }
 
     #[test]
@@ -7957,8 +7837,10 @@ mod tests {
         assert_eq!(production.matches("Entry::List(Screen::EvaluationGraph)").count(), 1);
         assert!(production.contains("EvaluationGraph(port.0, slug)"));
         assert_eq!(production.matches("EvaluationGraph(port.0, slug)").count(), 1);
+        let benefits = include_str!("people/benefits.rs");
         assert_eq!(
-            production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
+            production.matches("record_section_query_ok(raw, &[\"overview\"])").count()
+                + benefits.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
             35
         );
         assert!(production.contains("people-evaluation-graph"));
@@ -8253,8 +8135,10 @@ mod tests {
         assert!(production.contains("people-move-review"));
         assert!(production.contains("\"Move review\""));
         assert!(production.contains("\"review\""));
+        let benefits = include_str!("people/benefits.rs");
         assert_eq!(
-            production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
+            production.matches("record_section_query_ok(raw, &[\"overview\"])").count()
+                + benefits.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
             35
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
@@ -8486,8 +8370,10 @@ mod tests {
                 .count(),
             1
         );
+        let benefits = include_str!("people/benefits.rs");
         assert_eq!(
-            production.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
+            production.matches("record_section_query_ok(raw, &[\"overview\"])").count()
+                + benefits.matches("record_section_query_ok(raw, &[\"overview\"])").count(),
             35
         );
         let start = source.find("pub fn PeopleStandalone").expect("mount");
