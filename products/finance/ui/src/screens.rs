@@ -77951,6 +77951,10 @@ fn sales_receipt_export_blocked(
 
 pub const SALES_RECEIPT_EXPORT_UNAVAILABLE: &str = "The retained receipt copy cannot be downloaded or printed on this connection. Open this receipt from the workspace app, then try again.";
 
+pub const SALES_RECEIPT_PRINT_OPENING: &str = "Opening the print dialog…";
+
+pub const SALES_RECEIPT_PRINT_REQUESTED: &str = "Print dialog requested. Confirm Print or Cancel in the browser dialog.";
+
 fn sales_receipt_html_escape(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -78039,7 +78043,7 @@ fn sales_receipt_print_html(content: &str) -> String {
 pub fn sales_receipt_print_script(export: &SalesReceiptExportData) -> Option<String> {
     let text = serde_json::to_string(&sales_receipt_print_html(&export.content)).ok()?;
     Some(format!(
-        "await new Promise((resolve) => {{ const frame = document.createElement(\"iframe\"); frame.setAttribute(\"sandbox\", \"allow-same-origin allow-modals\"); frame.srcdoc = {text}; frame.setAttribute(\"aria-hidden\", \"true\"); frame.style.cssText = \"position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none\"; let done = false; let win = null; let safety = null; const onAfterPrint = () => finish(true); const finish = (ok) => {{ if (done) return; done = true; if (safety !== null) clearTimeout(safety); try {{ win?.removeEventListener(\"afterprint\", onAfterPrint); }} catch {{}} window.removeEventListener(\"afterprint\", onAfterPrint); frame.remove(); resolve(ok); }}; frame.addEventListener(\"error\", () => finish(false), {{ once: true }}); frame.addEventListener(\"load\", () => {{ try {{ win = frame.contentWindow; if (!win || typeof win.print !== \"function\" || win.document == null) throw new Error(\"unavailable\"); win.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); }} catch {{ finish(false); return; }} window.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); safety = setTimeout(() => finish(false), 120000); try {{ win.print(); }} catch {{ finish(false); }} }}, {{ once: true }}); try {{ document.body.appendChild(frame); }} catch {{ finish(false); }} }});"
+        "await new Promise((resolve) => {{ const frame = document.createElement(\"iframe\"); frame.setAttribute(\"sandbox\", \"allow-same-origin allow-modals\"); frame.srcdoc = {text}; frame.setAttribute(\"aria-hidden\", \"true\"); frame.style.cssText = \"position:fixed;inset:0;width:100%;height:100%;border:0;opacity:0;pointer-events:none\"; let done = false; let printed = false; let cleaned = false; let win = null; let safety = null; let limit = null; const cleanup = () => {{ if (cleaned) return; cleaned = true; if (safety !== null) clearTimeout(safety); if (limit !== null) clearTimeout(limit); try {{ win?.removeEventListener(\"afterprint\", onAfterPrint); }} catch {{}} window.removeEventListener(\"afterprint\", onAfterPrint); frame.remove(); }}; const finish = (ok) => {{ if (done) return; done = true; if (safety !== null) clearTimeout(safety); if (ok) {{ if (!cleaned) limit = setTimeout(cleanup, 120000); resolve(true); return; }} cleanup(); resolve(false); }}; const onAfterPrint = () => {{ if (printed) cleanup(); }}; frame.addEventListener(\"error\", () => {{ if (!printed) finish(false); }}, {{ once: true }}); frame.addEventListener(\"load\", () => {{ if (printed || done) return; try {{ win = frame.contentWindow; if (!win || typeof win.print !== \"function\" || win.document == null) throw new Error(\"unavailable\"); win.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); }} catch {{ finish(false); return; }} window.addEventListener(\"afterprint\", onAfterPrint, {{ once: true }}); printed = true; try {{ win.print(); }} catch {{ finish(false); return; }} finish(true); }}, {{ once: true }}); try {{ safety = setTimeout(() => finish(false), 120000); document.body.appendChild(frame); }} catch {{ finish(false); }} }});"
     ))
 }
 
@@ -78193,11 +78197,11 @@ fn SalesReceiptRecordBody(
                     };
                     export_action_error.set(None);
                     export_action_note
-                        .set(Some("Opening the print dialog…".to_owned()));
+                        .set(Some(SALES_RECEIPT_PRINT_OPENING.to_owned()));
                     spawn(async move {
                         if print_sales_receipt(&export).await {
                             export_action_note
-                                .set(Some("Retained copy sent to print.".to_owned()));
+                                .set(Some(SALES_RECEIPT_PRINT_REQUESTED.to_owned()));
                         } else {
                             export_action_note.set(None);
                             export_action_error
@@ -78628,6 +78632,49 @@ mod sales_billing_tests {
         assert!(body.contains("sales_receipt_export_matches(&detail, export)"));
         assert!(body.contains("detail.status == \"cancelled\""));
         assert!(body.contains("{detail.snapshot_date} · {detail.status}"));
+    }
+
+    #[test]
+    fn sales_receipt_print_resolves_on_invocation_not_afterprint() {
+        let export = SalesReceiptExportData {
+            content: "<html><head><title>Receipt RCP-1</title></head><body>Received</body></html>"
+                .to_owned(),
+            sha256: "0".repeat(64),
+            document_number: "RCP-1".to_owned(),
+        };
+        let script = sales_receipt_print_script(&export).expect("print script");
+        let marked = script.find("printed = true;").expect("printed guard");
+        let invoked = script.find("win.print();").expect("print invocation");
+        let resolved = script.find("finish(true);").expect("invocation resolve");
+        assert!(marked < invoked, "{script}");
+        assert!(invoked < resolved, "{script}");
+        assert!(!script.contains("onAfterPrint = () => finish(true)"), "{script}");
+        assert!(
+            script.contains("const onAfterPrint = () => { if (printed) cleanup(); };")
+        );
+        assert!(script.contains("if (printed || done) return;"), "{script}");
+        assert!(script.contains("limit = setTimeout(cleanup, 120000);"), "{script}");
+        assert!(
+            script.contains("safety = setTimeout(() => finish(false), 120000);"),
+            "{script}"
+        );
+        assert!(script.contains("if (!printed) finish(false);"), "{script}");
+        assert!(script.contains("resolve(true);"), "{script}");
+        assert!(script.contains("finish(false)"), "{script}");
+        assert_eq!(SALES_RECEIPT_PRINT_OPENING, "Opening the print dialog…");
+        assert_eq!(
+            SALES_RECEIPT_PRINT_REQUESTED,
+            "Print dialog requested. Confirm Print or Cancel in the browser dialog."
+        );
+        assert!(!SALES_RECEIPT_PRINT_REQUESTED.contains("printed"));
+        assert!(!SALES_RECEIPT_PRINT_REQUESTED.contains("sent to print"));
+        let source = include_str!("screens.rs");
+        let start = source.find("fn SalesReceiptRecordBody(").expect("receipt record body");
+        let body = &source[start..];
+        let body = &body[..body.find("#[cfg(test)]").expect("sales billing tests")];
+        assert!(body.contains("SALES_RECEIPT_PRINT_OPENING.to_owned()"));
+        assert!(body.contains("SALES_RECEIPT_PRINT_REQUESTED.to_owned()"));
+        assert!(!body.contains("Retained copy sent to print."));
     }
 
     #[test]
