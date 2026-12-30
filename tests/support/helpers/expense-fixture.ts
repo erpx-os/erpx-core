@@ -196,7 +196,7 @@ function nativeContextFrom(facts: Record<string, unknown>): Record<string, strin
   return context;
 }
 async function nativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSession> {
-  const cacheKey = `${actor.userId}:${actor.companyId}`;
+  const cacheKey = `${actor.userId}:${actor.companyId}:${actor.holdingId}:${actor.assignmentId}`;
   let pending = nativeExpenseSessions.get(cacheKey);
   if (!pending) {
     pending = setupNativeExpenseSession(actor).catch(error => { nativeExpenseSessions.delete(cacheKey); throw error; });
@@ -210,15 +210,26 @@ async function nativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSe
  * selection's revision/assignmentVersion so callers can enrich a
  * WorkContext from minted facts instead of inventing authority values.
  * Fails closed when the mint or its context facts are unavailable. */
-export async function fixtureNativeSession(actor: WorkContext): Promise<{ cookie: string; revision: number; assignmentVersion: number }> {
+export async function fixtureNativeSession(actor: WorkContext): Promise<{ cookie: string; host: string; revision: number; assignmentVersion: number; assignmentId: string; sessionId: string }> {
   const session = await nativeExpenseSession(actor);
   const cookie = nativeCookieString(new Map([...session.jar].filter(([name, value]) => name === '__Host-erpx-product' && value)));
   const revision = Number(session.context['x-erpx-context-revision']);
   const assignmentVersion = Number(session.context['x-erpx-context-assignment-version']);
-  if (!cookie || !Number.isSafeInteger(revision) || !Number.isSafeInteger(assignmentVersion)) {
-    throw nativeExpenseError(503, "NATIVE_FIXTURE_SESSION_CONTEXT_FAILED", "The native fixture session context is unavailable.");
+  const assignmentId = session.context['x-erpx-context-assignment'];
+  const holding = session.context['x-erpx-context-holding'];
+  if (!cookie || !session.host || !Number.isSafeInteger(revision) || !Number.isSafeInteger(assignmentVersion)
+    || assignmentId !== actor.assignmentId
+    || session.context['x-erpx-context-user'] !== actor.userId
+    || session.context['x-erpx-context-company'] !== actor.companyId
+    || holding !== String(actor.holdingId)) {
+    throw nativeExpenseError(503, "NATIVE_FIXTURE_SESSION_CONTEXT_FAILED", "The native fixture session context is unavailable or does not match the selected actor.");
   }
-  return { cookie, revision, assignmentVersion };
+  const holdingDb = actor.holdingId === "h002" ? env.H002_DB : actor.holdingId === "h003" ? env.H003_DB : env.H001_DB;
+  const sessionId = await holdingDb.prepare("SELECT session_id FROM active_work_contexts WHERE user_id=? AND company_id=? AND assignment_id=? AND revision=? AND assignment_version=? AND expires_at>? ORDER BY updated_at DESC LIMIT 1").bind(actor.userId, actor.companyId, assignmentId, revision, assignmentVersion, Date.now()).first<string>("session_id");
+  if (!sessionId) {
+    throw nativeExpenseError(503, "NATIVE_FIXTURE_SESSION_CONTEXT_FAILED", "The native fixture session context is unavailable or does not match the selected actor.");
+  }
+  return { cookie, host: session.host, revision, assignmentVersion, assignmentId, sessionId };
 }
 /** Full minted session facts (transport, host, cookie, signed-selection
  * context headers) for sibling native-read helpers such as the Inbox
@@ -230,8 +241,9 @@ export async function fixtureNativeContext(actor: WorkContext): Promise<{ base: 
 export const fixtureNativeHttp = nativeExpenseHttp;
 async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpenseSession> {
   const base = nativeExpenseTransport();
-  const target = nativeExpenseHosts[String(actor.holdingId)] ?? nativeExpenseHosts.h001;
-  const origin = `https://${target.host}`, accountOrigin = "https://account-dev-erpx.jesadakorn.com", productOrigin = "https://people-dev-erpx.jesadakorn.com";
+  const target = nativeExpenseHosts[String(actor.holdingId)];
+  if (!target) throw nativeExpenseError(409, "NATIVE_EXPENSE_CONFIRM_CONTEXT_FAILED", "The native fixture holding is unknown.");
+  const origin = `https://${target.host}`, accountOrigin = "https://account-dev-erpx.jesadakorn.com";
   process.env.ERPX_ENVIRONMENT = "local";
   process.env.ERPX_PRODUCT_ENVIRONMENT = "development";
   process.env.ERPX_PRODUCT_ROUTING = "enabled";
@@ -246,13 +258,13 @@ async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpe
   const fail = (status: number, label: string) => nativeExpenseError(status || 503, "NATIVE_EXPENSE_CONFIRM_SSO_FAILED", `${label} failed: ${status}`);
   const signIn = await nativeAccountHttp(request(accountOrigin, "/api/auth/sign-in/email", "", "POST", { email, password: nativeExpensePassword }));
   if (signIn.status !== 200) throw fail(signIn.status, "Native expense confirm sign-in");
-  const start = await nativeTestSsoRequest(request(productOrigin, "/sso/start?next=%2F"), "start");
+  const start = await nativeTestSsoRequest(request(origin, "/sso/start?next=%2F"), "start");
   if (start.status !== 303) throw fail(start.status, "Native expense confirm SSO start");
   const authorizeUrl = new URL(start.headers.get("location")!);
   const authorize = await nativeTestSsoRequest(request(accountOrigin, authorizeUrl.pathname + authorizeUrl.search, cookiesOf(signIn)), "authorize");
   if (authorize.status !== 303) throw fail(authorize.status, "Native expense confirm SSO authorize");
   const callbackUrl = new URL(authorize.headers.get("location")!);
-  const callback = await nativeTestSsoRequest(request(productOrigin, callbackUrl.pathname + callbackUrl.search, cookiesOf(start)), "callback");
+  const callback = await nativeTestSsoRequest(request(origin, callbackUrl.pathname + callbackUrl.search, cookiesOf(start)), "callback");
   if (callback.status !== 303) throw fail(callback.status, "Native expense confirm SSO callback");
   const jar = new Map<string, string>();
   for (const pair of cookiesOf(callback).split("; ")) {
@@ -268,16 +280,29 @@ async function setupNativeExpenseSession(actor: WorkContext): Promise<NativeExpe
   const slug = actor.holdingSlug;
   await call("POST", `/api/v1/holdings/${slug}/companies/active`, { companyId: actor.companyId });
   const facts = await call("GET", `/api/v1/holdings/${slug}/assignments/active`, undefined, { "x-erpx-requested-company": actor.companyId }) ?? {};
+  if (facts.userId !== actor.userId || facts.companyId !== actor.companyId) {
+    throw nativeExpenseError(409, "NATIVE_EXPENSE_CONFIRM_CONTEXT_FAILED", "The native fixture session does not match the selected actor.");
+  }
   const options = (Array.isArray(facts.options) ? facts.options : []) as Array<Record<string, unknown>>;
-  const selected = options.find(option => option.id === actor.assignmentId) ?? options.find(option => option.role === "treasury");
+  const selected = actor.assignmentId ? options.find(option => option.id === actor.assignmentId) : undefined;
   if (!selected) throw nativeExpenseError(409, "NATIVE_EXPENSE_CONFIRM_CONTEXT_FAILED", "The payer assignment is unavailable in the native context.");
-  await call("POST", `/api/v1/holdings/${slug}/assignments/active`, { assignmentId: selected.id, revision: facts.revision });
+  const activated = await call("POST", `/api/v1/holdings/${slug}/assignments/active`, { assignmentId: selected.id, revision: facts.revision }) ?? {};
+  if (activated.assignmentId !== selected.id || activated.userId !== actor.userId || activated.companyId !== actor.companyId) {
+    throw nativeExpenseError(409, "NATIVE_EXPENSE_CONFIRM_CONTEXT_FAILED", "The activated native assignment does not match the selected actor.");
+  }
   let context: Record<string, string> = {};
   try {
     const data = await call("GET", `/internal/session-context?holding=${target.slug}`, undefined, { "x-erpx-requested-company": actor.companyId }, `http://127.0.0.1:${new URL(base).port}`) ?? {};
     context = nativeContextFrom(data);
   } catch { /* assignments facts below carry the same selection when the internal read is unmounted */ }
-  if (!Object.keys(context).length) context = nativeContextFrom({ ...facts, assignmentId: selected.id, assignmentVersion: selected.version, companyId: actor.companyId });
+  context = { ...nativeContextFrom({ ...facts, assignmentId: selected.id, assignmentVersion: selected.version, companyId: actor.companyId }), ...context };
+  context["x-erpx-context-holding"] ??= String(actor.holdingId);
+  if (context["x-erpx-context-assignment"] !== selected.id
+    || context["x-erpx-context-user"] !== actor.userId
+    || context["x-erpx-context-company"] !== actor.companyId
+    || context["x-erpx-context-holding"] !== String(actor.holdingId)) {
+    throw nativeExpenseError(409, "NATIVE_EXPENSE_CONFIRM_CONTEXT_FAILED", "The native fixture session context does not match the selected actor.");
+  }
   return { base, host: target.host, jar, context };
 }
 
