@@ -123,7 +123,7 @@ fn screen_and_port_use_native_revise_route() {
     let plan_revision = include_str!("../src/plans/revise.rs");
     let facade = include_str!("../src/port.rs");
     let http = include_str!("../src/port/http.rs");
-    let model = include_str!("../src/port/model.rs");
+    let wire = include_str!("../src/port/wire.rs");
     assert!(catalog.contains("Publish dated plan revision"));
     assert!(plan_revision.contains("latest_revision(&workspace.plans, plan_id)"));
     assert!(catalog.contains("ReviseView::NoAccount"));
@@ -136,7 +136,7 @@ fn screen_and_port_use_native_revise_route() {
     assert!(http.contains("/plans/revise"));
     assert!(http.contains("idempotency-key"));
     assert!(plan_revision.contains("supportSatang"));
-    assert!(model.contains("pub fn parse_workspace"));
+    assert!(wire.contains("pub fn parse_workspace"));
 }
 
 #[test]

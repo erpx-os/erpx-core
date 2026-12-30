@@ -4,7 +4,16 @@ use dioxus::prelude::*;
 
 use crate::port::{FinanceError, FinancePort, InvoiceDetail, Voided, command_key};
 
-use super::{VoidPort, error_line};
+use super::error_line;
+
+#[derive(Clone)]
+pub(super) struct VoidPort(pub(super) Arc<dyn FinancePort>);
+
+impl PartialEq for VoidPort {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 fn void_shape(detail: &InvoiceDetail) -> bool {
     detail.invoice.state == "draft"

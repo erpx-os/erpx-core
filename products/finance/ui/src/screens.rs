@@ -165,7 +165,7 @@ mod invoice_void;
 
 pub use invoice_void::{can_void, void_notice, void_note};
 
-use invoice_void::InvoiceVoidView;
+use invoice_void::{InvoiceVoidView, VoidPort};
 
 pub use sales_receipts::{
     SALES_RECEIPT_EXPORT_UNAVAILABLE, SALES_RECEIPT_PRINT_CSP, SALES_RECEIPT_PRINT_OPENING,
@@ -11177,9 +11177,9 @@ fn JournalDetailView(detail: JournalDetail) -> Element {
 }
 
 #[derive(Clone)]
-struct VoidPort(Arc<dyn FinancePort>);
+struct InvoicePostPort(Arc<dyn FinancePort>);
 
-impl PartialEq for VoidPort {
+impl PartialEq for InvoicePostPort {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -11201,7 +11201,7 @@ async fn invoice_with_scope(
 
 #[component]
 fn InvoicePostView(
-    port: VoidPort,
+    port: InvoicePostPort,
     detail: InvoiceDetail,
     scope: String,
     done: Callback<()>,
@@ -20382,7 +20382,7 @@ fn InvoiceListBody(port: Arc<dyn FinancePort>, holding_slug: String, filter: Tod
                                     if let Some(stamp) = scope.as_ref().filter(|_| crate::port::can_post_invoice(detail)) {
                                         InvoicePostView {
                                             key: "{stamp}-{detail.invoice.id}-{detail.version}",
-                                            port: VoidPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed
+                                            port: InvoicePostPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed
                                         }
                                     } else if let Some(note) = invoice_post_note(detail, scope.is_some()) {
                                         p { class: "fin-muted", role: "status", "{note}" }
@@ -20457,7 +20457,7 @@ fn InvoiceRecordBody(port: Arc<dyn FinancePort>, holding_slug: String, id: Strin
                                 if let Some(stamp) = scope.as_ref().filter(|_| crate::port::can_post_invoice(detail)) {
                                     InvoicePostView {
                                         key: "{stamp}-{detail.invoice.id}-{detail.version}",
-                                        port: VoidPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed
+                                        port: InvoicePostPort(port.clone()), detail: detail.clone(), scope: stamp.clone(), done: refreshed
                                     }
                                 } else if let Some(note) = invoice_post_note(detail, scope.is_some()) {
                                     p { class: "fin-muted", role: "status", "{note}" }

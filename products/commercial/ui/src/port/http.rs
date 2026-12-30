@@ -5,8 +5,9 @@ use serde_json::Value;
 
 use crate::plans::revise::{ReviseInput, revise_body};
 
-use super::model::{malformed, parse_workspace, CatalogError, CatalogWorkspace};
+use super::model::{CatalogError, CatalogWorkspace};
 use super::traits::{CatalogCommand, CatalogQuery, Fut};
+use super::wire::{malformed, parse_workspace};
 
 fn map_status(status: u16, body: &str) -> CatalogError {
     let message = error_message(body)

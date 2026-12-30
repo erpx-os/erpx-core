@@ -1,7 +1,4 @@
-pub mod plans {
-    #[path = "revise.rs"]
-    pub mod revise;
-}
+pub mod plans;
 pub mod port;
 pub mod screens;
 

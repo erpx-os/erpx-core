@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use dioxus::prelude::*;
 
-use super::plan_revision::{ReviseIntent, ReviseView, revise_input_for, revise_view};
+use crate::plans::revise::revise_input_for;
+use crate::plans::view::{ReviseIntent, ReviseView, revise_view};
 use crate::port::{
     CatalogError, CatalogPlan, CatalogPort, PLAN_IDS, latest_plans, retryable, revise_key,
 };
