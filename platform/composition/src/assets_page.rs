@@ -81,6 +81,14 @@ pub(crate) fn assets_register_page_router(dir: PathBuf, hosts: Vec<(String, Stri
             axum::routing::get(assets_accounting_file),
         )
         .route(
+            "/holdings/{holding_slug}/services/assets/maintenance",
+            axum::routing::get(assets_register_list_file),
+        )
+        .route(
+            "/holdings/{holding_slug}/services/assets/maintenance/{work_id}",
+            axum::routing::get(assets_register_file),
+        )
+        .route(
             "/holdings/{holding_slug}/@record/services/assets/register/{asset_id}",
             axum::routing::get(assets_register_file),
         )
@@ -177,6 +185,10 @@ mod tests {
             "/holdings/acme/services/assets/accounting?x=1",
             "/holdings/acme/services/assets/accounting/f1",
             "/holdings/acme/services/assets/accounting/f1?x=1",
+            "/holdings/acme/services/assets/maintenance",
+            "/holdings/acme/services/assets/maintenance?x=1",
+            "/holdings/acme/services/assets/maintenance/w1",
+            "/holdings/acme/services/assets/maintenance/w1?x=1",
             "/holdings/acme/@record/services/assets/register/ast-1",
             "/holdings/acme/@record/services/assets/register/ast-1/overview",
         ] {
@@ -223,11 +235,59 @@ mod tests {
                 vec!["acme.jesadakorn.com"],
             ),
             (
-                "/holdings/acme/services/assets/maintenance/w1".to_owned(),
+                "/holdings/acme/services/assets/maintenance/w1/overview".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/w1/".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/w1/history".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/@record/services/assets/maintenance/w1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/@record/services/assets/maintenance".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/services/assets/maintenance/w1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/departments/ops/services/assets/maintenance/w1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/%2e%2e".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/a%2f1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/a%20b".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/plans".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (
                 "/holdings/acme/services/assets/plans/p1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/services/assets/plans/p1/overview".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (
@@ -271,6 +331,13 @@ mod tests {
                 vec!["acme.jesadakorn.com"],
             ),
             (overlong, vec!["acme.jesadakorn.com"]),
+            (
+                format!(
+                    "/holdings/acme/services/assets/maintenance/{}",
+                    "a".repeat(181)
+                ),
+                vec!["acme.jesadakorn.com"],
+            ),
             (
                 "/holdings/acme/services/assets/register/ast-1/".to_owned(),
                 vec!["acme.jesadakorn.com"],
@@ -344,6 +411,35 @@ mod tests {
             .unwrap();
         assert_eq!(
             accounting_list_response.status(),
+            StatusCode::METHOD_NOT_ALLOWED
+        );
+        let maintenance_response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/holdings/acme/services/assets/maintenance/w1")
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(maintenance_response.status(), StatusCode::METHOD_NOT_ALLOWED);
+        let maintenance_list_response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri("/holdings/acme/services/assets/maintenance")
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            maintenance_list_response.status(),
             StatusCode::METHOD_NOT_ALLOWED
         );
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
