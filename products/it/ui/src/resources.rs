@@ -684,12 +684,12 @@ pub fn parse_res_apply(body: &str) -> Result<ResApply, ItError> {
     })
 }
 
-pub fn resources_grant(data: Option<&Result<ResourcesData, ItError>>) -> crate::screens::Grant {
+pub fn resources_grant(data: Option<&Result<ResourcesData, ItError>>) -> crate::shared::Grant {
     match data {
-        None => crate::screens::Grant::Pending,
-        Some(Ok(_)) => crate::screens::Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
-        Some(Err(_)) => crate::screens::Grant::Unknown,
+        None => crate::shared::Grant::Pending,
+        Some(Ok(_)) => crate::shared::Grant::Granted,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::shared::Grant::Denied,
+        Some(Err(_)) => crate::shared::Grant::Unknown,
     }
 }
 

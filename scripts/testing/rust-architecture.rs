@@ -623,6 +623,29 @@ fn owner_server(name: &str) -> bool {
     name.starts_with("erpx_server_") || (name.starts_with("erpx_") && name.ends_with("_server"))
 }
 
+fn pure_platform_json(path: &[String]) -> bool {
+    if path.first().map(String::as_str) != Some("erpx_platform_runtime_server")
+        || path.get(1).map(String::as_str) != Some("public")
+        || path.get(2).map(String::as_str) != Some("http_support")
+    {
+        return false;
+    }
+    match (
+        path.get(3).map(String::as_str),
+        path.get(4).map(String::as_str),
+    ) {
+        (Some("Value" | "json"), None) => true,
+        (
+            Some("serde_json"),
+            Some(
+                "Value" | "Map" | "Number" | "json" | "from_str" | "to_string" | "from_value"
+                | "to_value",
+            ),
+        ) => path.len() == 5,
+        _ => false,
+    }
+}
+
 fn feature(module: &[String]) -> Option<&str> {
     match module.first()?.as_str() {
         "lib" | "main" | "bin" | "domain" | "application" | "adapters" | "public" | "shared"
@@ -718,6 +741,7 @@ impl BoundaryVisitor {
             first.as_str(),
             "axum"
                 | "dioxus"
+                | "http"
                 | "hyper"
                 | "postgres"
                 | "tokio_postgres"
@@ -747,6 +771,18 @@ impl BoundaryVisitor {
         {
             self.issues
                 .insert(format!("portable-core-clock:{}", path.join("::")));
+        }
+        if path.len() == 2
+            && first == "serde_json"
+            && path.get(1).is_some_and(|name| {
+                matches!(
+                    name.as_str(),
+                    "from_reader" | "to_writer" | "to_writer_pretty"
+                )
+            })
+        {
+            self.issues
+                .insert(format!("portable-core-effect:{}", path.join("::")));
         }
         if let Some(target) = local.as_deref() {
             let base = if feature(target).is_some() || target.first().is_some_and(|s| s == "shared")
@@ -779,7 +815,10 @@ impl BoundaryVisitor {
                     .insert(format!("inward-layer-violation:{}", path.join("::")));
             }
         }
-        if owner_server(first) && first != "erpx_platform_shared_server" {
+        if owner_server(first)
+            && first != "erpx_platform_shared_server"
+            && !pure_platform_json(path)
+        {
             self.issues.insert(format!(
                 "portable-cross-owner-contract-required:{}",
                 path.join("::")
@@ -898,6 +937,16 @@ impl<'ast> Visit<'ast> for BoundaryVisitor {
                     ));
                 }
             }
+            let pure_format_description = name == "time::macros::format_description"
+                && syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated
+                    .parse2(item.tokens.clone())
+                    .is_ok_and(|arguments| {
+                        arguments.len() == 1
+                            && matches!(
+                                arguments.first(),
+                                Some(syn::Expr::Lit(literal)) if matches!(literal.lit, syn::Lit::Str(_))
+                            )
+                    });
             if !matches!(
                 name.as_str(),
                 "format"
@@ -916,7 +965,8 @@ impl<'ast> Visit<'ast> for BoundaryVisitor {
                     | "json"
                     | "serde_json::json"
                     | "format_description"
-            ) {
+            ) && !pure_format_description
+            {
                 self.issues
                     .insert(format!("portable-core-macro-not-approved:{name}"));
             } else if name == "matches" {
@@ -989,6 +1039,146 @@ enum UiKind {
 
 fn http_port_name(name: &str) -> bool {
     name.len() > 8 && name.starts_with("Http") && name.ends_with("Port")
+}
+
+fn exact_http_use(item: &syn::ItemUse) -> Option<String> {
+    if !matches!(item.vis, Visibility::Public(_)) {
+        return None;
+    }
+    let syn::UseTree::Path(crate_path) = &item.tree else {
+        return None;
+    };
+    if crate_path.ident != "crate" {
+        return None;
+    }
+    let syn::UseTree::Path(port_path) = &*crate_path.tree else {
+        return None;
+    };
+    if port_path.ident != "port" {
+        return None;
+    }
+    let syn::UseTree::Name(name) = &*port_path.tree else {
+        return None;
+    };
+    let name = name.ident.to_string();
+    http_port_name(&name).then_some(name)
+}
+
+fn exact_http_type(item: &syn::ItemType) -> Option<String> {
+    if !matches!(item.vis, Visibility::Public(_))
+        || item.generics.where_clause.is_some()
+        || item.generics.params.len() != 1
+    {
+        return None;
+    }
+    let syn::GenericParam::Type(param) = &item.generics.params[0] else {
+        return None;
+    };
+    if !param.bounds.is_empty() || param.default.is_some() {
+        return None;
+    }
+    let syn::Type::Path(ty) = &*item.ty else {
+        return None;
+    };
+    if ty.qself.is_some()
+        || ty.path.leading_colon.is_some()
+        || ty.path.segments.len() != 3
+        || ty.path.segments[0].ident != "crate"
+        || ty.path.segments[1].ident != "port"
+        || !http_port_name(&ty.path.segments[2].ident.to_string())
+    {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &ty.path.segments[2].arguments else {
+        return None;
+    };
+    if args.colon2_token.is_some() || args.args.len() != 1 {
+        return None;
+    }
+    let syn::GenericArgument::Type(syn::Type::Path(arg)) = &args.args[0] else {
+        return None;
+    };
+    if arg.qself.is_some()
+        || arg.path.leading_colon.is_some()
+        || arg.path.segments.len() != 1
+        || arg.path.segments[0].ident.to_string() != param.ident.to_string()
+        || !arg.path.segments[0].arguments.is_empty()
+    {
+        return None;
+    }
+    Some(item.ident.to_string())
+}
+
+fn collect_http_use(tree: &syn::UseTree, edges: &mut Vec<(String, String)>) {
+    match tree {
+        syn::UseTree::Path(path) => collect_http_use(&path.tree, edges),
+        syn::UseTree::Name(name) => {
+            let binding = name.ident.to_string();
+            edges.push((binding.clone(), binding));
+        }
+        syn::UseTree::Rename(rename) => {
+            edges.push((rename.rename.to_string(), rename.ident.to_string()));
+        }
+        syn::UseTree::Glob(_) => {}
+        syn::UseTree::Group(group) => {
+            for item in &group.items {
+                collect_http_use(item, edges);
+            }
+        }
+    }
+}
+
+struct HttpAliases {
+    names: BTreeSet<String>,
+    edges: Vec<(String, String)>,
+}
+
+impl HttpAliases {
+    fn resolve(&mut self) {
+        for _ in 0..=self.edges.len() {
+            let mut changed = false;
+            for (binding, target) in &self.edges {
+                if (http_port_name(target) || self.names.contains(target))
+                    && self.names.insert(binding.clone())
+                {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for HttpAliases {
+    fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+        if !test_item(&item.attrs) {
+            syn::visit::visit_item_mod(self, item);
+        }
+    }
+    fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+        if !test_item(&item.attrs) {
+            syn::visit::visit_item_fn(self, item);
+        }
+    }
+    fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
+        if !test_item(&item.attrs) {
+            syn::visit::visit_impl_item_fn(self, item);
+        }
+    }
+    fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
+        if !test_item(&item.attrs) {
+            collect_http_use(&item.tree, &mut self.edges);
+        }
+        syn::visit::visit_item_use(self, item);
+    }
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        if !test_item(&item.attrs) && let Some(name) = type_last_name(&item.ty) {
+            self.edges.push((item.ident.to_string(), name));
+        }
+        syn::visit::visit_item_type(self, item);
+    }
 }
 
 fn typed_value(path: &[String]) -> bool {
@@ -1102,6 +1292,7 @@ struct UiVisitor {
     product: Option<String>,
     own: Option<String>,
     surface: bool,
+    aliases: BTreeSet<String>,
     adapter_depth: usize,
     issues: BTreeSet<String>,
 }
@@ -1178,7 +1369,10 @@ impl UiVisitor {
             {
                 self.issues.insert(format!("ui-direct-transport:{joined}"));
             }
-            if path.iter().any(|part| http_port_name(part)) {
+            if path
+                .iter()
+                .any(|part| http_port_name(part) || self.aliases.contains(part))
+            {
                 self.issues.insert(format!("ui-direct-http-port:{joined}"));
             }
         }
@@ -1259,12 +1453,24 @@ impl<'ast> Visit<'ast> for UiVisitor {
         if test_item(&item.attrs) {
             return;
         }
+        if exact_http_use(item).is_some() {
+            return;
+        }
         let mut imports = Vec::new();
         paths(&item.tree, Vec::new(), &mut imports);
         for path in imports {
             self.inspect_path(&path);
         }
         syn::visit::visit_item_use(self, item);
+    }
+    fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
+        if test_item(&item.attrs) {
+            return;
+        }
+        if exact_http_type(item).is_some() {
+            return;
+        }
+        syn::visit::visit_item_type(self, item);
     }
     fn visit_path(&mut self, path: &'ast syn::Path) {
         self.inspect_path(
@@ -1411,6 +1617,12 @@ pub fn inspect_ui_source(source: &str, relative: &str) -> Result<Vec<String>, St
     let (kind, module, product) = ui_layout(relative);
     let mut surface = UiSurface { found: false };
     surface.visit_file(&tree);
+    let mut aliases = HttpAliases {
+        names: BTreeSet::new(),
+        edges: Vec::new(),
+    };
+    aliases.visit_file(&tree);
+    aliases.resolve();
     let own = module.first().cloned();
     let mut visitor = UiVisitor {
         module,
@@ -1418,6 +1630,7 @@ pub fn inspect_ui_source(source: &str, relative: &str) -> Result<Vec<String>, St
         product,
         own,
         surface: surface.found,
+        aliases: aliases.names,
         adapter_depth: 0,
         issues: BTreeSet::new(),
     };

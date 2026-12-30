@@ -16,7 +16,7 @@ use crate::port::{
     PropertySettings, PropertySummary, RangeReport, RateOption, ReportEntriesFilter, ReportEntry,
     ReportFilter,
     Reservation, ReservationDetail, ReservationFilter, ReservationGuestInput,
-    ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage,
+    ReservationLineInput, ReservationPage, ROOM_STATUSES, Room, RoomFilter, RoomPage, SIGN_IN_TEXT,
     BookingEmail, BookingReadiness, BookingRoomContent, BookingSettings,
     SERVICE_STATES, SectionAction, SectionIntent, ServiceRequest, SettingsPage, Shift,
     StaffOption, STAY_STATUSES, Stay, StayAction, StayFilter, StayIntent, StayPage, Task,
@@ -48,9 +48,9 @@ use crate::port::{
     parse_signed_minor, prev_cursor, valid_email_ui, MAX_CASH_MOVE_MINOR,
 };
 
+pub use crate::port::{error_line, rates_for_type};
+
 const CSS: &str = include_str!("pms.css");
-const SIGN_IN_TEXT: &str =
-    "Sign-in required — your session has expired. Sign in again, then try again.";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Row {
@@ -96,17 +96,6 @@ fn grouped(value: u64) -> String {
         out.push(ch);
     }
     out
-}
-
-pub fn error_line(error: &PmsError) -> String {
-    match error {
-        PmsError::Unauthorized => SIGN_IN_TEXT.to_owned(),
-        PmsError::Forbidden => "Access denied — Your role cannot do this.".to_owned(),
-        PmsError::NotFound => "That record was not found.".to_owned(),
-        PmsError::Conflict(message) => message.clone(),
-        PmsError::Unavailable(message) => message.clone(),
-        PmsError::Invalid(message) => message.clone(),
-    }
 }
 
 pub fn retryable(error: &PmsError) -> bool {
@@ -11680,14 +11669,6 @@ pub const RESERVATION_SOURCES: &[&str] = &[
     "Expedia",
     "other_ota",
 ];
-
-pub fn rates_for_type(rates: &[RateOption], type_id: &str) -> Vec<RateOption> {
-    rates
-        .iter()
-        .filter(|rate| rate.active && (type_id.is_empty() || rate.type_id == type_id))
-        .cloned()
-        .collect()
-}
 
 #[allow(non_snake_case)]
 fn ReservationCreateForm(

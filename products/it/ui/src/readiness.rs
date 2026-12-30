@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
 use dioxus::prelude::*;
-use erpx_client::wire::{command_key, escape, valid_command_key};
-use erpx_client::{Context, Transport, TransportResponse};
+use erpx_client::wire::command_key;
 use serde_json::Value;
 
-use crate::approvals::{CSS, CTX_HEADERS, ctx_stamp, fail_block, map_status, stamp_guard};
+use crate::approvals::{CSS, fail_block, stamp_guard};
 use crate::port::{Fut, ItError, format_millis};
-use crate::screens::error_line;
+use crate::shared::error_line;
 
 const EXTRA: &str = ".rd-cap{border-top:1px solid var(--ui-line,#dce2e9);padding:12px 8px}.rd-gates{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}.rd-gate{font-size:12px;font-weight:600;background:var(--ui-brand-soft,#eaf0ff);border-radius:999px;padding:4px 10px}.rd-blockers{margin:8px 0;padding-left:20px}.rd-reason{font:inherit;font-size:14px;min-height:var(--ui-control-height,44px);width:min(100%,560px);padding:10px 12px;border:1px solid var(--ui-line-strong,#b9c4d1);border-radius:var(--ui-radius-md,9px);background:var(--ui-card,#fff);color:var(--ui-ink-strong,#182534)}.rd-reason:focus-visible{outline:3px solid var(--ui-brand,#2f69f5);outline-offset:2px}.rd-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}details.rd-obs{margin-top:8px}details.rd-obs summary{cursor:pointer;font-weight:600;font-size:14px;min-height:var(--ui-control-height,44px);display:flex;align-items:center}";
 const SIGN_IN_TEXT: &str = "Sign-in required — your session has expired, or this area is not open to your access. Sign in again, then try again.";
@@ -310,128 +309,7 @@ pub trait ReadinessPort: Send + Sync {
     }
 }
 
-pub struct HttpReadiness<T: Transport> {
-    base: String,
-    slug: String,
-    headers: Vec<(String, String)>,
-    context: Option<Context>,
-    origin: Option<String>,
-    platform_base: Option<String>,
-    transport: T,
-}
-
-impl<T: Transport> HttpReadiness<T> {
-    pub fn new(
-        base_url: impl Into<String>,
-        holding_slug: impl Into<String>,
-        headers: Vec<(String, String)>,
-        transport: T,
-    ) -> Self {
-        Self {
-            base: base_url.into().trim_end_matches('/').to_owned(),
-            slug: holding_slug.into(),
-            headers,
-            context: None,
-            origin: None,
-            platform_base: None,
-            transport,
-        }
-    }
-
-    pub fn with_context(mut self, context: Context) -> Self {
-        self.context = Some(context);
-        self
-    }
-
-    pub fn scope_stamp(&self) -> String {
-        ctx_stamp(&self.slug, self.context.as_ref())
-    }
-
-    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
-        self.origin = Some(origin.into());
-        self
-    }
-
-    pub fn with_platform_base(mut self, base: impl Into<String>) -> Self {
-        self.platform_base = Some(base.into().trim_end_matches('/').to_owned());
-        self
-    }
-
-    fn send_headers(&self, holding_scoped: bool) -> Vec<(String, String)> {
-        let mut scoped_out: Vec<(String, String)> = self
-            .headers
-            .iter()
-            .filter(|(name, _)| {
-                !CTX_HEADERS
-                    .iter()
-                    .any(|seen| seen.eq_ignore_ascii_case(name))
-                    && !(holding_scoped
-                        && (name.eq_ignore_ascii_case("x-erpx-context-branch")
-                            || name.eq_ignore_ascii_case("x-erpx-context-department")))
-            })
-            .cloned()
-            .collect();
-        if let Some(context) = &self.context {
-            scoped_out.push((
-                "x-erpx-context-company".to_owned(),
-                context.company().to_owned(),
-            ));
-            scoped_out.push((
-                "x-erpx-context-assignment".to_owned(),
-                context.assignment().to_owned(),
-            ));
-            scoped_out.push((
-                "x-erpx-context-revision".to_owned(),
-                context.revision().to_string(),
-            ));
-            scoped_out.push((
-                "x-erpx-context-assignment-version".to_owned(),
-                context.assignment_version().to_string(),
-            ));
-            if !holding_scoped {
-                if let Some(branch) = context.branch() {
-                    scoped_out.push(("x-erpx-workspace-branch".to_owned(), branch.to_owned()));
-                }
-                if let Some(department) = context.department() {
-                    scoped_out.push((
-                        "x-erpx-workspace-department".to_owned(),
-                        department.to_owned(),
-                    ));
-                }
-            }
-        }
-        if !scoped_out
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
-        {
-            scoped_out.push(("accept".to_owned(), "application/json".to_owned()));
-        }
-        scoped_out
-    }
-
-    fn url(&self, suffix: &str) -> String {
-        format!(
-            "{}/api/v1/holdings/{}{}",
-            self.base,
-            escape(&self.slug),
-            suffix
-        )
-    }
-
-    fn get(&self, url: &str, holding_scoped: bool) -> Result<TransportResponse, ItError> {
-        if holding_scoped && self.slug.is_empty() {
-            return Err(ItError::Invalid("holding slug is required".into()));
-        }
-        let reply = self
-            .transport
-            .get(url, &self.send_headers(holding_scoped))
-            .map_err(ItError::Unavailable)?;
-        if (200..300).contains(&reply.status) {
-            return Ok(reply);
-        }
-        Err(map_status(reply.status, &reply.body))
-    }
-}
+pub type HttpReadiness<T> = crate::port::HttpReadinessPort<T>;
 
 fn text_of(row: &Value, keys: &[&str]) -> String {
     keys.iter()
@@ -474,14 +352,6 @@ fn strs_of(row: &Value, keys: &[&str]) -> Vec<String> {
         }
     }
     Vec::new()
-}
-
-fn data_of(body: &str) -> Result<Value, ItError> {
-    let root: Value = serde_json::from_str(body)
-        .map_err(|_| ItError::Unavailable("malformed response".into()))?;
-    root.get("data")
-        .cloned()
-        .ok_or_else(|| ItError::Unavailable("malformed response".into()))
 }
 
 fn rows_req<'a>(row: &'a Value, key: &str) -> Result<&'a Vec<Value>, ItError> {
@@ -575,7 +445,7 @@ fn capability_of(row: &Value) -> Capability {
     }
 }
 
-fn readiness_of(data: &Value) -> Result<Readiness, ItError> {
+pub(crate) fn readiness_of(data: &Value) -> Result<Readiness, ItError> {
     let release = obj_req(data, "releaseAcceptance")?;
     let inputs = obj_req(release, "inputs")?;
     let company = obj_req(data, "companyAcceptance")?;
@@ -666,7 +536,7 @@ fn readiness_of(data: &Value) -> Result<Readiness, ItError> {
     })
 }
 
-fn feature_of(row: &Value) -> Option<Feature> {
+pub(crate) fn feature_of(row: &Value) -> Option<Feature> {
     Some(Feature {
         id: text_of(row, &["id"]),
         name: text_of(row, &["name"]),
@@ -685,7 +555,7 @@ fn feature_of(row: &Value) -> Option<Feature> {
     })
 }
 
-fn health_of(data: &Value) -> Result<PlatformHealth, ItError> {
+pub(crate) fn health_of(data: &Value) -> Result<PlatformHealth, ItError> {
     let totals = obj_req(data, "totals")?;
     let holdings = rows_req(data, "holdings")?
         .iter()
@@ -739,126 +609,8 @@ fn health_of(data: &Value) -> Result<PlatformHealth, ItError> {
     })
 }
 
-impl<T: Transport + Send + Sync> ReadinessPort for HttpReadiness<T> {
-    fn scope_stamp(&self) -> String {
-        HttpReadiness::scope_stamp(self)
-    }
 
-    fn readiness<'a>(&'a self) -> Fut<'a, Readiness> {
-        Box::pin(async move {
-            let reply = self.get(&self.url("/business-readiness"), true)?;
-            let data = data_of(&reply.body)?;
-            readiness_of(&data)
-        })
-    }
-
-    fn features<'a>(&'a self) -> Fut<'a, Vec<Feature>> {
-        Box::pin(async move {
-            let reply = self.get(&self.url("/feature-catalogue"), true)?;
-            let data = data_of(&reply.body)?;
-            let rows = data
-                .as_array()
-                .ok_or_else(|| ItError::Unavailable("malformed response".into()))?;
-            Ok(rows
-                .iter()
-                .map(feature_of)
-                .collect::<Option<Vec<Feature>>>()
-                .ok_or_else(|| ItError::Unavailable("malformed response".into()))?)
-        })
-    }
-
-    fn set_rollout<'a>(
-        &'a self,
-        feature: &'a Feature,
-        state: &'a str,
-        reason: &'a str,
-        key: &'a str,
-    ) -> Fut<'a, RolloutReceipt> {
-        Box::pin(async move {
-            if self.slug.is_empty() {
-                return Err(ItError::Invalid("holding slug is required".into()));
-            }
-            if !is_pilot(&feature.id) {
-                return Err(ItError::Invalid("pilot feature is required".into()));
-            }
-            if !feature.permitted {
-                return Err(ItError::Invalid(
-                    "rollout change is not permitted for this access".into(),
-                ));
-            }
-            if !matches!(state, "off" | "pilot") {
-                return Err(ItError::Invalid("rollout state is invalid".into()));
-            }
-            if !rollout_ok(reason) {
-                return Err(ItError::Invalid(
-                    "reason must be at least three characters".into(),
-                ));
-            }
-            if feature.version < 0 || !valid_command_key(key) {
-                return Err(ItError::Invalid("rollout version or key is invalid".into()));
-            }
-            let body = serde_json::json!({
-                "moduleId": feature.id,
-                "state": state,
-                "expectedVersion": feature.version,
-                "reason": reason.trim(),
-            })
-            .to_string();
-            let mut headers = self.send_headers(true);
-            headers.push(("content-type".to_owned(), "application/json".to_owned()));
-            headers.push(("idempotency-key".to_owned(), key.to_owned()));
-            if let Some(origin) = &self.origin {
-                headers.push(("origin".to_owned(), origin.clone()));
-            }
-            let reply = self
-                .transport
-                .post(&self.url("/feature-catalogue"), &headers, &body)
-                .map_err(|message| {
-                    ItError::Uncertain(format!(
-                        "rollout result is uncertain: {message}; reload pilot features before trying again"
-                    ))
-                })?;
-            if !(200..300).contains(&reply.status) {
-                return Err(map_status(reply.status, &reply.body));
-            }
-            let data = data_of(&reply.body).map_err(|_| {
-                ItError::Uncertain(
-                    "rollout receipt could not be read; reload pilot features before trying again"
-                        .into(),
-                )
-            })?;
-            let receipt = RolloutReceipt {
-                id: text_of(&data, &["id"]),
-                state: text_of(&data, &["state"]),
-                version: num_of(&data, &["version"]),
-            };
-            if receipt.id != feature.id
-                || receipt.state != state
-                || receipt.version != feature.version + 1
-            {
-                return Err(ItError::Uncertain(
-                    "rollout receipt did not confirm the change; reload pilot features before trying again".into(),
-                ));
-            }
-            Ok(receipt)
-        })
-    }
-
-    fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
-        Box::pin(async move {
-            let base = self
-                .platform_base
-                .clone()
-                .unwrap_or_else(|| self.base.clone());
-            let url = format!("{base}/api/v1/platform/operations");
-            let reply = self.get(&url, false)?;
-            let data = data_of(&reply.body)?;
-            health_of(&data)
-        })
-    }
-}
-
-use crate::screens::{View, view};
+use crate::shared::{View, view};
 
 #[derive(Clone)]
 struct RolloutAttempt {
@@ -1545,6 +1297,8 @@ fn ReadinessSuiteBody(port: Arc<dyn ReadinessPort>, holding_slug: String) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+    use erpx_client::wire::valid_command_key;
+    use erpx_client::{Context, Transport, TransportResponse};
     use std::future::Future;
     use std::task::{Context as TaskContext, Poll, Waker};
 

@@ -1634,17 +1634,17 @@ fn change_body(change: &DirChange, token: Option<&str>) -> String {
     body.to_string()
 }
 
-pub fn directory_grant(data: Option<&Result<DirectoryData, ItError>>) -> crate::screens::Grant {
+pub fn directory_grant(data: Option<&Result<DirectoryData, ItError>>) -> crate::shared::Grant {
     match data {
-        None => crate::screens::Grant::Pending,
-        Some(Ok(_)) => crate::screens::Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
-        Some(Err(_)) => crate::screens::Grant::Unknown,
+        None => crate::shared::Grant::Pending,
+        Some(Ok(_)) => crate::shared::Grant::Granted,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::shared::Grant::Denied,
+        Some(Err(_)) => crate::shared::Grant::Unknown,
     }
 }
 
 pub fn dir_revoked(data: Option<&Result<DirectoryData, ItError>>) -> bool {
-    matches!(directory_grant(data), crate::screens::Grant::Denied)
+    matches!(directory_grant(data), crate::shared::Grant::Denied)
 }
 
 fn stale() -> ItError {

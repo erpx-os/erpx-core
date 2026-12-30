@@ -621,14 +621,14 @@ pub fn gpo_publish_key(input: &GpoPolicyInput, token: &str) -> String {
     )
 }
 
-pub fn policies_grant(data: Option<&Result<GpoOverview, ItError>>) -> crate::screens::Grant {
+pub fn policies_grant(data: Option<&Result<GpoOverview, ItError>>) -> crate::shared::Grant {
     match data {
-        None => crate::screens::Grant::Pending,
-        Some(Ok(_)) => crate::screens::Grant::Granted,
+        None => crate::shared::Grant::Pending,
+        Some(Ok(_)) => crate::shared::Grant::Granted,
         Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => {
-            crate::screens::Grant::Denied
+            crate::shared::Grant::Denied
         }
-        Some(Err(_)) => crate::screens::Grant::Unknown,
+        Some(Err(_)) => crate::shared::Grant::Unknown,
     }
 }
 

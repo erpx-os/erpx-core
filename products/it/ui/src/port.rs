@@ -15,7 +15,7 @@ use crate::ai_admin::{
 };
 use crate::approvals::{
     ApprovalEvidence, ApprovalPort, ApprovalQueue, HttpApprovalPort, RerouteInput, RerouteReceipt,
-    evidence_query_ok, map_status, parse_evidence, parse_queue,
+    ctx_stamp, evidence_query_ok, map_status, parse_evidence, parse_queue,
 };
 use crate::executive::{
     ExecutiveFut, ExecutiveLibrary, ExecutivePort, HttpExecutivePort, PreviewContextChoice,
@@ -25,7 +25,8 @@ use crate::notifications::{
     HttpNotificationsPort, NotificationPort, PushFut, PushPreferenceInput, PushSettings,
 };
 use crate::readiness::{
-    Feature, HttpReadiness, PlatformHealth, Readiness, ReadinessPort, RolloutReceipt,
+    Feature, PlatformHealth, Readiness, ReadinessPort, RolloutReceipt, feature_of, health_of,
+    is_pilot, readiness_of, rollout_ok,
 };
 use crate::directory::{
     DirChange, DirConnection, DirConnectionInput, DirFut, DirJob, DirPreview, DirReceipt,
@@ -1074,6 +1075,248 @@ const IDENTITY_HEADERS: [&str; 4] = [
 
 const STALE_RECORD_HEADERS: [&str; 1] = ["x-erpx-context-record"];
 
+pub struct HttpReadinessPort<T: Transport> {
+    base: String,
+    slug: String,
+    headers: Vec<(String, String)>,
+    context: Option<Context>,
+    origin: Option<String>,
+    platform_base: Option<String>,
+    transport: T,
+}
+
+impl<T: Transport> HttpReadinessPort<T> {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        headers: Vec<(String, String)>,
+        transport: T,
+    ) -> Self {
+        Self {
+            base: base_url.into().trim_end_matches('/').to_owned(),
+            slug: holding_slug.into(),
+            headers,
+            context: None,
+            origin: None,
+            platform_base: None,
+            transport,
+        }
+    }
+
+    pub fn with_context(mut self, context: Context) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    pub fn scope_stamp(&self) -> String {
+        ctx_stamp(&self.slug, self.context.as_ref())
+    }
+
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = Some(origin.into());
+        self
+    }
+
+    pub fn with_platform_base(mut self, base: impl Into<String>) -> Self {
+        self.platform_base = Some(base.into().trim_end_matches('/').to_owned());
+        self
+    }
+
+    fn send_headers(&self, holding_scoped: bool) -> Vec<(String, String)> {
+        let mut scoped_out: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                !CTX_HEADERS
+                    .iter()
+                    .any(|seen| seen.eq_ignore_ascii_case(name))
+                    && !(holding_scoped
+                        && (name.eq_ignore_ascii_case("x-erpx-context-branch")
+                            || name.eq_ignore_ascii_case("x-erpx-context-department")))
+            })
+            .cloned()
+            .collect();
+        if let Some(context) = &self.context {
+            scoped_out.push((
+                "x-erpx-context-company".to_owned(),
+                context.company().to_owned(),
+            ));
+            scoped_out.push((
+                "x-erpx-context-assignment".to_owned(),
+                context.assignment().to_owned(),
+            ));
+            scoped_out.push((
+                "x-erpx-context-revision".to_owned(),
+                context.revision().to_string(),
+            ));
+            scoped_out.push((
+                "x-erpx-context-assignment-version".to_owned(),
+                context.assignment_version().to_string(),
+            ));
+            if !holding_scoped {
+                if let Some(branch) = context.branch() {
+                    scoped_out.push(("x-erpx-workspace-branch".to_owned(), branch.to_owned()));
+                }
+                if let Some(department) = context.department() {
+                    scoped_out.push((
+                        "x-erpx-workspace-department".to_owned(),
+                        department.to_owned(),
+                    ));
+                }
+            }
+        }
+        if !scoped_out
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            scoped_out.push(("accept".to_owned(), "application/json".to_owned()));
+        }
+        scoped_out
+    }
+
+    fn url(&self, suffix: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}{}",
+            self.base,
+            escape(&self.slug),
+            suffix
+        )
+    }
+
+    fn get(&self, url: &str, holding_scoped: bool) -> Result<TransportResponse, ItError> {
+        if holding_scoped && self.slug.is_empty() {
+            return Err(ItError::Invalid("holding slug is required".into()));
+        }
+        let reply = self
+            .transport
+            .get(url, &self.send_headers(holding_scoped))
+            .map_err(ItError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        Err(map_status(reply.status, &reply.body))
+    }
+}
+
+impl<T: Transport + Send + Sync> ReadinessPort for HttpReadinessPort<T> {
+    fn scope_stamp(&self) -> String {
+        HttpReadinessPort::scope_stamp(self)
+    }
+
+    fn readiness<'a>(&'a self) -> Fut<'a, Readiness> {
+        Box::pin(async move {
+            let reply = self.get(&self.url("/business-readiness"), true)?;
+            let data = readiness_data_of(&reply.body)?;
+            readiness_of(&data)
+        })
+    }
+
+    fn features<'a>(&'a self) -> Fut<'a, Vec<Feature>> {
+        Box::pin(async move {
+            let reply = self.get(&self.url("/feature-catalogue"), true)?;
+            let data = readiness_data_of(&reply.body)?;
+            let rows = data
+                .as_array()
+                .ok_or_else(|| ItError::Unavailable("malformed response".into()))?;
+            Ok(rows
+                .iter()
+                .map(feature_of)
+                .collect::<Option<Vec<Feature>>>()
+                .ok_or_else(|| ItError::Unavailable("malformed response".into()))?)
+        })
+    }
+
+    fn set_rollout<'a>(
+        &'a self,
+        feature: &'a Feature,
+        state: &'a str,
+        reason: &'a str,
+        key: &'a str,
+    ) -> Fut<'a, RolloutReceipt> {
+        Box::pin(async move {
+            if self.slug.is_empty() {
+                return Err(ItError::Invalid("holding slug is required".into()));
+            }
+            if !is_pilot(&feature.id) {
+                return Err(ItError::Invalid("pilot feature is required".into()));
+            }
+            if !feature.permitted {
+                return Err(ItError::Invalid(
+                    "rollout change is not permitted for this access".into(),
+                ));
+            }
+            if !matches!(state, "off" | "pilot") {
+                return Err(ItError::Invalid("rollout state is invalid".into()));
+            }
+            if !rollout_ok(reason) {
+                return Err(ItError::Invalid(
+                    "reason must be at least three characters".into(),
+                ));
+            }
+            if feature.version < 0 || !valid_command_key(key) {
+                return Err(ItError::Invalid("rollout version or key is invalid".into()));
+            }
+            let body = serde_json::json!({
+                "moduleId": feature.id,
+                "state": state,
+                "expectedVersion": feature.version,
+                "reason": reason.trim(),
+            })
+            .to_string();
+            let mut headers = self.send_headers(true);
+            headers.push(("content-type".to_owned(), "application/json".to_owned()));
+            headers.push(("idempotency-key".to_owned(), key.to_owned()));
+            if let Some(origin) = &self.origin {
+                headers.push(("origin".to_owned(), origin.clone()));
+            }
+            let reply = self
+                .transport
+                .post(&self.url("/feature-catalogue"), &headers, &body)
+                .map_err(|message| {
+                    ItError::Uncertain(format!(
+                        "rollout result is uncertain: {message}; reload pilot features before trying again"
+                    ))
+                })?;
+            if !(200..300).contains(&reply.status) {
+                return Err(map_status(reply.status, &reply.body));
+            }
+            let data = readiness_data_of(&reply.body).map_err(|_| {
+                ItError::Uncertain(
+                    "rollout receipt could not be read; reload pilot features before trying again"
+                        .into(),
+                )
+            })?;
+            let receipt = RolloutReceipt {
+                id: text_of(&data, &["id"]),
+                state: text_of(&data, &["state"]),
+                version: num_of(&data, &["version"]),
+            };
+            if receipt.id != feature.id
+                || receipt.state != state
+                || receipt.version != feature.version + 1
+            {
+                return Err(ItError::Uncertain(
+                    "rollout receipt did not confirm the change; reload pilot features before trying again".into(),
+                ));
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn platform_health<'a>(&'a self) -> Fut<'a, PlatformHealth> {
+        Box::pin(async move {
+            let base = self
+                .platform_base
+                .clone()
+                .unwrap_or_else(|| self.base.clone());
+            let url = format!("{base}/api/v1/platform/operations");
+            let reply = self.get(&url, false)?;
+            let data = readiness_data_of(&reply.body)?;
+            health_of(&data)
+        })
+    }
+}
+
 pub struct HttpItPort<T: Transport> {
     base: String,
     slug: String,
@@ -1226,8 +1469,8 @@ impl<T: Transport> HttpItPort<T> {
         }
     }
 
-    fn readiness_adapter<'a>(&'a self) -> HttpReadiness<SharedTransport<'a, T>> {
-        let port = HttpReadiness::new(
+    fn readiness_adapter<'a>(&'a self) -> HttpReadinessPort<SharedTransport<'a, T>> {
+        let port = HttpReadinessPort::new(
             self.base.clone(),
             self.slug.clone(),
             self.headers.clone(),
@@ -1547,6 +1790,10 @@ fn data_of(body: &str) -> Result<Value, ItError> {
     root.get("data")
         .cloned()
         .ok_or_else(|| ItError::Unavailable("missing data envelope".into()))
+}
+
+fn readiness_data_of(body: &str) -> Result<Value, ItError> {
+    data_of(body).map_err(|_| ItError::Unavailable("malformed response".into()))
 }
 
 fn nested<'a>(data: &'a Value, key: &str) -> &'a Value {

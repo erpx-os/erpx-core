@@ -898,7 +898,7 @@ pub fn error_line(error: &ItError) -> String {
 }
 
 pub(crate) fn error_line_with(error: &ItError, sign_in: &str, not_found: &str) -> String {
-    if let Some(text) = crate::screens::offline_text(error) {
+    if let Some(text) = crate::shared::offline_text(error) {
         return text;
     }
     match error {
@@ -914,7 +914,7 @@ pub(crate) fn error_line_with(error: &ItError, sign_in: &str, not_found: &str) -
 }
 
 pub fn retryable(error: &ItError) -> bool {
-    crate::screens::retryable(error)
+    crate::shared::retryable(error)
 }
 
 pub(crate) fn stale_text(text: &str) -> ItError {
@@ -2060,7 +2060,7 @@ mod tests {
         let outcome = run(port.reroute_approval(&input, &reroute_key(&input)));
         let error = outcome.expect_err("503 reroute");
         assert_eq!(error, reroute_uncertain());
-        assert!(crate::screens::write_locked(&error));
+        assert!(crate::shared::write_locked(&error));
         assert_eq!(seen.calls().len(), 1);
     }
 
@@ -2195,18 +2195,18 @@ mod tests {
     #[test]
     fn raw_transport_never_reaches_error_line() {
         let raw = "browser request failed: JsValue(NetworkError: Failed to execute 'send' on 'XMLHttpRequest')";
-        let read = crate::screens::error_line(&ItError::Unavailable(raw.to_owned()));
+        let read = crate::shared::error_line(&ItError::Unavailable(raw.to_owned()));
         assert_eq!(read, "You appear to be offline. Reconnect, then try again.");
         assert!(!read.contains("JsValue"));
         let write = error_line(&ItError::Uncertain(raw.to_owned()));
         assert!(write.contains("may not have completed"), "{write}");
         assert!(!write.contains("browser request failed"), "{write}");
         assert_eq!(
-            crate::screens::error_line(&ItError::Unavailable("http 503".to_owned())),
+            crate::shared::error_line(&ItError::Unavailable("http 503".to_owned())),
             "http 503"
         );
         assert_eq!(
-            crate::screens::error_line(&ItError::Denied("no access".to_owned())),
+            crate::shared::error_line(&ItError::Denied("no access".to_owned())),
             "no access"
         );
     }

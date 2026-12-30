@@ -924,7 +924,7 @@ pub fn error_line(error: &ItError) -> String {
 }
 
 pub fn retryable(error: &ItError) -> bool {
-    crate::screens::retryable(error)
+    crate::shared::retryable(error)
 }
 
 fn num_text(value: Option<i64>) -> String {

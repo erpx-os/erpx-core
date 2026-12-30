@@ -858,3 +858,153 @@ fn ui_test_only_out_of_line_files_are_excluded_runtime_files_are_not() {
         "{runtime_issues:?}"
     );
 }
+
+#[test]
+fn literal_time_format_and_public_json_value_are_pure_domain_inputs() {
+    for source in [
+        "fn x(){let _=time::macros::format_description!(\"[year]-[month]-[day]\");}",
+        "use erpx_platform_runtime_server::public::http_support::serde_json::Value; pub struct Dto { pub value: Value }",
+    ] {
+        assert!(
+            architecture::inspect_source(source, "domain/model.rs")
+                .unwrap()
+                .is_empty(),
+            "rejected {source}"
+        );
+    }
+    for source in [
+        "fn x(){let _=time::macros::format_description!(env!(\"HOME\"));}",
+        "fn x(){let _=time::macros::format_description!(\"[year]\", \"[month]\");}",
+        "fn x(){let _=time::format_description!(\"[year]\");}",
+        "fn x(){let _=mytime::macros::format_description!(\"[year]\");}",
+        "use erpx_platform_runtime_server::public::http_support::HeaderMap;",
+        "use axum::http::HeaderMap;",
+        "use http::HeaderMap;",
+        "fn x(r: sqlx::PgRow){}",
+        "use erpx_platform_runtime_server::adapters::http_support::serde_json::Value;",
+        "use erpx_platform_runtime_server::public_http::serde_json::Value;",
+    ] {
+        assert!(
+            !architecture::inspect_source(source, "domain/model.rs")
+                .unwrap()
+                .is_empty(),
+            "accepted {source}"
+        );
+    }
+}
+
+#[test]
+fn public_json_io_functions_are_not_pure_domain_inputs() {
+    let json = "erpx_platform_runtime_server::public::http_support::serde_json";
+    for source in [
+        format!("use {json}::from_reader;"),
+        format!("use {json}::to_writer;"),
+        format!("use {json}::to_writer_pretty;"),
+        format!("use {json}::{{from_reader, to_writer, to_writer_pretty}};"),
+        format!("use {json};"),
+        format!("use {json}::self;"),
+        format!("use {json}::{{self}};"),
+        format!("use {json}::*;"),
+        format!("use {json}::from_reader as read_json;"),
+        format!("use {json}::to_writer as write_json;"),
+        format!("use {json}::to_writer_pretty as write_json_pretty;"),
+        format!("use {json} as platform_json;"),
+        format!("use {json} as platform_json; fn x(){{let _=platform_json::to_writer(w,&v);}}"),
+        format!("fn x(){{let _={json}::from_reader(r);}}"),
+        format!("fn x(){{let _={json}::to_writer(w,&v);}}"),
+        format!("fn x(){{let _={json}::to_writer_pretty(w,&v);}}"),
+    ] {
+        assert!(
+            !architecture::inspect_source(&source, "domain/model.rs")
+                .unwrap()
+                .is_empty(),
+            "accepted {source}"
+        );
+    }
+}
+
+#[test]
+fn adapter_alias_declarations_legal_feature_calls_rejected() {
+    for (path, source) in [
+        (
+            "pms/ui/src/booking/mod.rs",
+            "pub use crate::port::HttpReservationChangePort;",
+        ),
+        (
+            "it/ui/src/readiness.rs",
+            "pub type HttpReadiness<T> = crate::port::HttpReadinessPort<T>;",
+        ),
+    ] {
+        let issues = architecture::inspect_ui_source(source, path).unwrap();
+        assert!(issues.is_empty(), "{path}: {issues:?}");
+    }
+    for (path, source) in [
+        (
+            "pms/ui/src/booking/mod.rs",
+            "fn f() { let _ = HttpReservationChangePort::new(fake); }",
+        ),
+        (
+            "pms/ui/src/booking/mod.rs",
+            "fn f() { let _ = crate::port::HttpReservationChangePort::new(fake); }",
+        ),
+        (
+            "it/ui/src/readiness.rs",
+            "pub type HttpReadiness<T> = crate::port::HttpReadinessPort<T>; fn f() { let _ = HttpReadiness::new(fake); }",
+        ),
+        (
+            "it/ui/src/readiness.rs",
+            "fn f() { let _ = crate::port::HttpReadinessPort::new(fake); }",
+        ),
+    ] {
+        let issues = architecture::inspect_ui_source(source, path).unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|found| found.starts_with("ui-direct-http-port")),
+            "{path}: {issues:?}"
+        );
+    }
+}
+
+#[test]
+fn http_alias_chains_and_use_bindings_flag_calls() {
+    for source in [
+        "pub type A<T> = B<T>; pub type B<T> = crate::port::HttpReadinessPort<T>; fn f() { let _ = A::new(fake); }",
+        "pub type A<T> = B<T>; use crate::port::HttpReadinessPort as B; fn f() { let _ = A::new(fake); }",
+        "pub type B<T> = crate::port::HttpReadinessPort<T>; pub type A<T> = B<T>; fn f() { let _ = A::new(fake); }",
+    ] {
+        let issues =
+            architecture::inspect_ui_source(source, "it/ui/src/readiness.rs").unwrap();
+        assert!(
+            issues
+                .iter()
+                .any(|found| found.starts_with("ui-direct-http-port:A::new")),
+            "{source}: {issues:?}"
+        );
+    }
+    for (source, call) in [
+        (
+            "use crate::port::HttpReadinessPort as Renamed; fn f() { let _ = Renamed::new(fake); }",
+            "ui-direct-http-port:Renamed::new",
+        ),
+        (
+            "use crate::port::{HttpReadinessPort as Renamed}; fn f() { let _ = Renamed::new(fake); }",
+            "ui-direct-http-port:Renamed::new",
+        ),
+        (
+            "use crate::port::{HttpReadinessPort}; fn f() { let _ = HttpReadinessPort::new(fake); }",
+            "ui-direct-http-port:HttpReadinessPort",
+        ),
+        (
+            "use crate::port::HttpReadinessPort; fn f() { let _ = HttpReadinessPort::new(fake); }",
+            "ui-direct-http-port:HttpReadinessPort",
+        ),
+    ] {
+        let issues =
+            architecture::inspect_ui_source(source, "it/ui/src/readiness.rs").unwrap();
+        assert!(
+            issues.iter().any(|found| found.starts_with(call)),
+            "{source}: {issues:?}"
+        );
+    }
+}

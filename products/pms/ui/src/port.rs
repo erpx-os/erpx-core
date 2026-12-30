@@ -433,6 +433,14 @@ pub struct RateOption {
     pub active: bool,
 }
 
+pub fn rates_for_type(rates: &[RateOption], type_id: &str) -> Vec<RateOption> {
+    rates
+        .iter()
+        .filter(|rate| rate.active && (type_id.is_empty() || rate.type_id == type_id))
+        .cloned()
+        .collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReservationPage {
     pub items: Vec<Reservation>,
@@ -918,6 +926,20 @@ impl fmt::Display for PmsError {
 impl std::error::Error for PmsError {}
 
 pub type Fut<'a, T> = Pin<Box<dyn Future<Output = Result<T, PmsError>> + Send + 'a>>;
+
+pub(crate) const SIGN_IN_TEXT: &str =
+    "Sign-in required — your session has expired. Sign in again, then try again.";
+
+pub fn error_line(error: &PmsError) -> String {
+    match error {
+        PmsError::Unauthorized => SIGN_IN_TEXT.to_owned(),
+        PmsError::Forbidden => "Access denied — Your role cannot do this.".to_owned(),
+        PmsError::NotFound => "That record was not found.".to_owned(),
+        PmsError::Conflict(message) => message.clone(),
+        PmsError::Unavailable(message) => message.clone(),
+        PmsError::Invalid(message) => message.clone(),
+    }
+}
 
 pub const STAY_STATUSES: &[&str] = &[
     "",
@@ -5383,6 +5405,161 @@ struct PendingPin {
     body: String,
     facts: Option<(String, i64, Option<i64>)>,
     acked: bool,
+}
+
+use crate::booking::{ChangeCommand, ChangeReceipt, ReservationChangePort, change_body, receipt_of};
+
+pub(crate) const CTX_HEADERS: [&str; 6] = [
+    "x-erpx-context-company",
+    "x-erpx-context-revision",
+    "x-erpx-context-assignment",
+    "x-erpx-context-assignment-version",
+    "x-erpx-workspace-branch",
+    "x-erpx-workspace-department",
+];
+
+pub struct HttpReservationChangePort<T: Transport> {
+    base: String,
+    slug: String,
+    origin: String,
+    headers: Vec<(String, String)>,
+    context: Option<Context>,
+    transport: T,
+}
+
+impl<T: Transport> HttpReservationChangePort<T> {
+    pub fn new(
+        base_url: impl Into<String>,
+        holding_slug: impl Into<String>,
+        origin: impl Into<String>,
+        headers: Vec<(String, String)>,
+        context: Option<Context>,
+        transport: T,
+    ) -> Result<Self, PmsError> {
+        let base = base_url.into().trim_end_matches('/').to_owned();
+        let slug = holding_slug.into();
+        let origin = origin.into();
+        if base.is_empty() || slug.is_empty() || !origin.starts_with("https://") {
+            return Err(PmsError::Invalid(
+                "reservation change destination is incomplete".to_owned(),
+            ));
+        }
+        Ok(Self {
+            base,
+            slug,
+            origin,
+            headers,
+            context,
+            transport,
+        })
+    }
+
+    fn url(&self) -> String {
+        let mut query = String::new();
+        if let Some(context) = &self.context {
+            let mut parts: Vec<String> = Vec::new();
+            if let Some(branch) = context.branch() {
+                parts.push(format!("branch={}", escape(branch)));
+            }
+            if let Some(department) = context.department() {
+                parts.push(format!("department={}", escape(department)));
+            }
+            if !parts.is_empty() {
+                query = format!("?{}", parts.join("&"));
+            }
+        }
+        format!(
+            "{}/api/v1/holdings/{}/pms/reservation{query}",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
+    fn send_headers(&self, key: &str) -> Vec<(String, String)> {
+        let blocked = ["cookie", "authorization", "origin", "content-type", "idempotency-key"];
+        let mut out: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                let lower = name.to_ascii_lowercase();
+                if blocked.contains(&lower.as_str()) {
+                    return false;
+                }
+                !CTX_HEADERS.contains(&lower.as_str())
+            })
+            .cloned()
+            .collect();
+        if let Some(context) = &self.context {
+            out.push((CTX_HEADERS[0].to_owned(), context.company().to_owned()));
+            out.push((CTX_HEADERS[1].to_owned(), context.revision().to_string()));
+            out.push((CTX_HEADERS[2].to_owned(), context.assignment().to_owned()));
+            out.push((
+                CTX_HEADERS[3].to_owned(),
+                context.assignment_version().to_string(),
+            ));
+        }
+        if !out.iter().any(|(name, _)| name.eq_ignore_ascii_case("accept")) {
+            out.push(("accept".to_owned(), "application/json".to_owned()));
+        }
+        out.push(("content-type".to_owned(), "application/json".to_owned()));
+        out.push(("origin".to_owned(), self.origin.clone()));
+        out.push(("idempotency-key".to_owned(), key.to_owned()));
+        out
+    }
+
+    fn post(&self, body: &str, key: &str) -> Result<TransportResponse, PmsError> {
+        if !valid_command_key(key) {
+            return Err(PmsError::Invalid(
+                "this change cannot start safely on this device".to_owned(),
+            ));
+        }
+        let reply = self
+            .transport
+            .post(&self.url(), &self.send_headers(key), body)
+            .map_err(PmsError::Unavailable)?;
+        if (200..300).contains(&reply.status) {
+            return Ok(reply);
+        }
+        let message =
+            error_message(&reply.body).unwrap_or_else(|| format!("http {}", reply.status));
+        Err(match reply.status {
+            401 => PmsError::Unauthorized,
+            403 => PmsError::Forbidden,
+            404 => PmsError::NotFound,
+            409 => PmsError::Conflict(match error_code(&reply.body) {
+                Some(code) if !code.is_empty() && code != message => {
+                    format!("{code}: {message}")
+                }
+                _ => message,
+            }),
+            400 | 422 => PmsError::Invalid(message),
+            _ => PmsError::Unavailable(message),
+        })
+    }
+}
+
+impl<T: Transport + Send + Sync> ReservationChangePort for HttpReservationChangePort<T> {
+    fn reservation_change<'a>(
+        &'a self,
+        command: &'a ChangeCommand,
+        key: &'a str,
+    ) -> Fut<'a, ChangeReceipt> {
+        Box::pin(async move {
+            let reply = self.post(&change_body(command).to_string(), key)?;
+            let root: Value = serde_json::from_str(&reply.body)
+                .map_err(|error| PmsError::Unavailable(error.to_string()))?;
+            let data = root
+                .get("data")
+                .cloned()
+                .ok_or_else(|| PmsError::Unavailable("missing data envelope".to_owned()))?;
+            receipt_of(
+                &data,
+                &command.request.reservation_id,
+                &command.property_id,
+                command.expected_version,
+            )
+        })
+    }
 }
 
 pub struct HttpPmsPort<T: Transport> {

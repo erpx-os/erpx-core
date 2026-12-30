@@ -498,12 +498,12 @@ pub fn parse_mapping_receipt(body: &str) -> Result<SetReceipt, ItError> {
     })
 }
 
-pub fn settings_grant(data: Option<&Result<SettingsData, ItError>>) -> crate::screens::Grant {
+pub fn settings_grant(data: Option<&Result<SettingsData, ItError>>) -> crate::shared::Grant {
     match data {
-        None => crate::screens::Grant::Pending,
-        Some(Ok(_)) => crate::screens::Grant::Granted,
-        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::screens::Grant::Denied,
-        Some(Err(_)) => crate::screens::Grant::Unknown,
+        None => crate::shared::Grant::Pending,
+        Some(Ok(_)) => crate::shared::Grant::Granted,
+        Some(Err(ItError::Unauthorized | ItError::Denied(_) | ItError::NotFound)) => crate::shared::Grant::Denied,
+        Some(Err(_)) => crate::shared::Grant::Unknown,
     }
 }
 

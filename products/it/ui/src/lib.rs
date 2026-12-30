@@ -9,6 +9,7 @@ pub mod readiness;
 pub mod resources;
 pub mod screens;
 pub mod settings;
+pub mod shared;
 pub mod usage;
 
 pub use ai_admin::{AiAdminPort, HttpAiAdminPort, ai_admin};
@@ -67,9 +68,10 @@ pub use resources::{
     new_res_provisioning, parse_res_apply, parse_res_preview, parse_resources, res_apply_key,
     res_can_retry, res_preview_key, res_provisioning_ready, res_retry_key, resources_grant,
 };
+pub use shared::Grant;
 pub use screens::{
     AccessSetup, AgentList, AgentRecord, AiAdminSection, ApprovalSection, AssignmentList,
-    AssignmentRecord, DirectorySection, EntryList, EntryRecord, ExecutiveSection, Grant, HeldApply, ItSuite,
+    AssignmentRecord, DirectorySection, EntryList, EntryRecord, ExecutiveSection, HeldApply, ItSuite,
     NotificationsSection, PlatformUsageSection, PoliciesSection, Probes, ReadinessSection, ResourcesSection, Section, SettingsSection, UsageSection, agent_row,
     dir_case_row, dir_case_rows, dir_connection_row, dir_connection_rows, dir_job_row, dir_job_rows,
     res_operation_row, res_operation_rows, res_package_row, res_package_rows,
