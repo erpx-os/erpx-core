@@ -1,5 +1,10 @@
 pub mod port;
+pub mod receipt_route;
 pub mod screens;
+
+pub use receipt_route::{
+    ReceiptRoute, ReceiptRouteError, ReceiptRouteForm, ReceiptRoutePolicy,
+};
 
 pub use port::{
     Access, AccountRef, AccountingProfile, AccountingProfilePrepareInput,
