@@ -1570,22 +1570,36 @@ fn finance_sales_receipt_id_ok(segment: &str) -> bool {
 
 fn finance_sales_receipt_decoded_shape(holding: &Holding, path: &str) -> bool {
     let segments: Vec<&str> = path.split('/').collect();
-    match segments.as_slice() {
-        ["", "holdings", slug, "finance", "documents", "sales", "receipts"]
-            if *slug == holding.slug =>
-        {
-            true
+    if segments.first() != Some(&"") || segments.get(1) != Some(&"holdings") {
+        return false;
+    }
+    let Some(slug) = segments.get(2) else {
+        return false;
+    };
+    if *slug != holding.slug || !sales_page_slug(slug) {
+        return false;
+    }
+    let mut index = 3;
+    if segments.get(index) == Some(&"branches") {
+        match segments.get(index + 1) {
+            Some(branch) if sales_page_slug(branch) => index += 2,
+            _ => return false,
         }
-        [
-            "",
-            "holdings",
-            slug,
-            "finance",
-            "documents",
-            "sales",
-            "receipts",
-            id,
-        ] if *slug == holding.slug && finance_sales_receipt_id_ok(id) => true,
+        if segments.get(index) == Some(&"departments") {
+            match segments.get(index + 1) {
+                Some(department) if sales_page_slug(department) => index += 2,
+                _ => return false,
+            }
+        }
+    } else if segments.get(index) == Some(&"departments") {
+        match segments.get(index + 1) {
+            Some(department) if sales_page_slug(department) => index += 2,
+            _ => return false,
+        }
+    }
+    match &segments[index..] {
+        ["finance", "documents", "sales", "receipts"] => true,
+        ["finance", "documents", "sales", "receipts", id] => finance_sales_receipt_id_ok(id),
         _ => false,
     }
 }
@@ -5184,8 +5198,6 @@ mod tests {
             "/holdings/northstar/finance/documents/sales/receipts/receipt-1",
             "/holdings/ACME/finance/documents/sales/receipts/receipt-1",
             "/holdings/acme/@record/finance/documents/sales/receipts/receipt-1",
-            "/holdings/acme/branches/bkk/finance/documents/sales/receipts/receipt-1",
-            "/holdings/acme/departments/ops/finance/documents/sales/receipts/receipt-1",
             "/holdings/acme/finance/documents/sales/receipts/.",
             "/holdings/acme/finance/documents/sales/receipts/..",
             "/holdings/acme/finance/documents/sales/receipts/%2e%2e",
@@ -5280,8 +5292,6 @@ mod tests {
             "/holdings/acme/finance/documents/sales/receipts/",
             "/holdings/northstar/finance/documents/sales/receipts",
             "/holdings/ACME/finance/documents/sales/receipts",
-            "/holdings/acme/branches/bkk/finance/documents/sales/receipts",
-            "/holdings/acme/departments/ops/finance/documents/sales/receipts",
             "/holdings/acme/finance/documents/sales/%72eceipts",
             "/holdings/%61cme/finance/documents/sales/receipts",
             "/holdings/acme/finance/documents/sales/receipts/%2e%2e",
@@ -5420,6 +5430,243 @@ mod tests {
         }
     }
 
+    #[test]
+    fn finance_sales_receipt_scoped_requires_cookie_for_get_head_only() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        let anon = cookie_headers(&[]);
+        for candidate in [
+            "/holdings/acme/branches/bkk/finance/documents/sales/receipts",
+            "/holdings/acme/branches/bkk/finance/documents/sales/receipts?view=full",
+            "/holdings/acme/branches/bkk/finance/documents/sales/receipts/receipt-1",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/receipt:2026.01_1-9",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts/r1",
+            "/holdings/acme/departments/main/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/bkk-1_2/departments/ops-3/finance/documents/sales/receipts/r1?view=full",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Native,
+                    "{method} {candidate}"
+                );
+                assert!(
+                    finance_sales_receipt_sso_location(holding.host, &method, candidate, &anon)
+                        .is_some(),
+                    "sso {method} {candidate}"
+                );
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &anon, false),
+                    Route::Fallback,
+                    "anon {method} {candidate}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, candidate, &authed, false),
+                    Route::Fallback,
+                    "{method} {candidate}"
+                );
+                assert_eq!(
+                    finance_sales_receipt_sso_location(holding.host, &method, candidate, &anon),
+                    None,
+                    "sso {method} {candidate}"
+                );
+            }
+            assert_eq!(
+                finance_sales_receipt_sso_location(holding.host, &Method::GET, candidate, &authed),
+                None,
+                "sso authed {candidate}"
+            );
+        }
+        assert_eq!(
+            select_route(
+                "northstar.jesadakorn.com",
+                "/holdings/northstar/branches/main/departments/ops/finance/documents/sales/receipts/r1",
+                &authed
+            ),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(
+                holding.host,
+                &format!(
+                    "/holdings/acme/branches/{}/finance/documents/sales/receipts",
+                    "b".repeat(128)
+                ),
+                &authed
+            ),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(
+                holding.host,
+                &format!(
+                    "/holdings/acme/branches/main/departments/{}/finance/documents/sales/receipts/r1",
+                    "d".repeat(128)
+                ),
+                &authed
+            ),
+            Route::Native
+        );
+        assert_eq!(
+            finance_sales_receipt_sso_location(
+                holding.host,
+                &Method::GET,
+                "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r1",
+                &anon
+            )
+            .as_deref(),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fdepartments%2Fops%2Ffinance%2Fdocuments%2Fsales%2Freceipts%2Fr1"
+            )
+        );
+        assert_eq!(
+            finance_sales_receipt_sso_location(
+                holding.host,
+                &Method::GET,
+                "/holdings/acme/branches/main/finance/documents/sales/receipts?view=full&code=x&state=y&token=z",
+                &anon
+            )
+            .as_deref(),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Ffinance%2Fdocuments%2Fsales%2Freceipts%3Fview%3Dfull"
+            )
+        );
+        assert_eq!(
+            finance_sales_receipt_sso_location(
+                "northstar.jesadakorn.com",
+                &Method::GET,
+                "/holdings/acme/branches/main/finance/documents/sales/receipts",
+                &anon
+            ),
+            None
+        );
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(
+                select_route(
+                    holding.host,
+                    "/holdings/acme/departments/ops/finance/documents/sales/receipts/r1",
+                    &headers
+                ),
+                Route::Fallback
+            );
+        }
+        assert_eq!(
+            decide(
+                holding.host,
+                Method::GET,
+                "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r1",
+                None
+            ),
+            Decision::ForwardHolding(holding)
+        );
+    }
+
+    #[test]
+    fn finance_sales_receipt_scoped_invalid_fallback_and_encoded_rejected() {
+        let holding = &HOLDINGS[0];
+        let authed = cookie_headers(&["__Host-erpx-product=tok-1"]);
+        let anon = cookie_headers(&[]);
+        let overlong_branch = format!(
+            "/holdings/acme/branches/{}/finance/documents/sales/receipts",
+            "b".repeat(129)
+        );
+        let overlong_department = format!(
+            "/holdings/acme/departments/{}/finance/documents/sales/receipts/r1",
+            "d".repeat(129)
+        );
+        let overlong_id = format!(
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/{}",
+            "x".repeat(129)
+        );
+        for candidate in [
+            "/holdings/acme/branches/MAIN/finance/documents/sales/receipts",
+            "/holdings/acme/departments/OPS/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/departments/OPS/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/branches/main/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/departments/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts/r1/",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/r1/extra",
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r1/overview",
+            "/holdings/acme/@record/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/@record/finance/documents/sales/receipts",
+            "/holdings/acme/departments/ops/@record/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/main/departments/ops/@record/finance/documents/sales/receipts/r1",
+            "/holdings/acme/companies/co-1/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/companies/co-1/finance/documents/sales/receipts/r1",
+            "/holdings/northstar/branches/main/finance/documents/sales/receipts",
+            "/holdings/northstar/branches/main/departments/ops/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/%2e%2e",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/a%2f1",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts/has%20space",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/a\\b",
+            "/holdings/acme/branches//main/finance/documents/sales/receipts",
+            overlong_branch.as_str(),
+            overlong_department.as_str(),
+            overlong_id.as_str(),
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Fallback,
+                "{candidate}"
+            );
+            assert_eq!(
+                finance_sales_receipt_sso_location(holding.host, &Method::GET, candidate, &anon),
+                None,
+                "sso {candidate}"
+            );
+        }
+        for candidate in [
+            "/holdings/acme/branches/%6dain/finance/documents/sales/receipts",
+            "/holdings/acme/branches/%6dain/finance/documents/sales/receipts/r1",
+            "/holdings/acme/departments/%6fps/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/departments/%6fps/finance/documents/sales/receipts/r1",
+            "/holdings/%61cme/branches/main/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/finance/documents/sales/%72eceipts",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/receipt%2d1",
+            "/holdings/acme/branches/main/finance/%2e/documents/sales/receipts",
+            "/holdings/acme/branches/%256dain/finance/documents/sales/receipts",
+        ] {
+            assert_eq!(
+                select_route(holding.host, candidate, &authed),
+                Route::Rejected,
+                "{candidate}"
+            );
+            assert_eq!(
+                select_route_with_identity(holding.host, &Method::POST, candidate, &authed, false),
+                Route::Rejected,
+                "POST {candidate}"
+            );
+            assert_eq!(
+                finance_sales_receipt_sso_location(holding.host, &Method::GET, candidate, &anon),
+                None,
+                "sso {candidate}"
+            );
+            assert_eq!(
+                decide(holding.host, Method::GET, candidate, None),
+                Decision::GenericNotFound,
+                "decide {candidate}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn finance_sales_receipt_cutover_sso_native_and_noncanonical_refused() {
         let native_calls = Arc::new(AtomicUsize::new(0));
@@ -5469,6 +5716,69 @@ mod tests {
             Method::GET,
             holding.host,
             "/holdings/%61cme/finance/documents/sales/receipts/receipt-1",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, "Not Found\n");
+        assert_eq!(native_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn finance_sales_receipt_scoped_cutover_sso_native_and_noncanonical_refused() {
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+        );
+        let holding = HOLDINGS[0];
+        let (status, headers, body) = call_cutover_headers(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r1?view=full&code=x",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers.get(header::LOCATION).and_then(|v| v.to_str().ok()),
+            Some(
+                "https://acme.jesadakorn.com/sso/start?next=%2Fholdings%2Facme%2Fbranches%2Fmain%2Fdepartments%2Fops%2Ffinance%2Fdocuments%2Fsales%2Freceipts%2Fr1%3Fview%3Dfull"
+            )
+        );
+        assert_eq!(body, "");
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "native"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::POST,
+            holding.host,
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/r1",
+            Some("__Host-erpx-product=tok-1"),
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        let (status, body) = call_cutover(
+            router.clone(),
+            Method::GET,
+            holding.host,
+            "/holdings/acme/branches/%6dain/finance/documents/sales/receipts/r1",
             Some("__Host-erpx-product=tok-1"),
         )
         .await;

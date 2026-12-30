@@ -5267,6 +5267,36 @@ fn local_web_bundle_router(
             axum::routing::get(local_web_bundle_finance_receipt_file)
                 .head(local_web_bundle_finance_receipt_file),
         )
+        .route(
+            "/holdings/{slug}/branches/{branch}/finance/documents/sales/receipts",
+            axum::routing::get(local_web_bundle_finance_receipt_list_branch_file)
+                .head(local_web_bundle_finance_receipt_list_branch_file),
+        )
+        .route(
+            "/holdings/{slug}/branches/{branch}/finance/documents/sales/receipts/{id}",
+            axum::routing::get(local_web_bundle_finance_receipt_branch_file)
+                .head(local_web_bundle_finance_receipt_branch_file),
+        )
+        .route(
+            "/holdings/{slug}/departments/{department}/finance/documents/sales/receipts",
+            axum::routing::get(local_web_bundle_finance_receipt_list_department_file)
+                .head(local_web_bundle_finance_receipt_list_department_file),
+        )
+        .route(
+            "/holdings/{slug}/departments/{department}/finance/documents/sales/receipts/{id}",
+            axum::routing::get(local_web_bundle_finance_receipt_department_file)
+                .head(local_web_bundle_finance_receipt_department_file),
+        )
+        .route(
+            "/holdings/{slug}/branches/{branch}/departments/{department}/finance/documents/sales/receipts",
+            axum::routing::get(local_web_bundle_finance_receipt_list_scope_file)
+                .head(local_web_bundle_finance_receipt_list_scope_file),
+        )
+        .route(
+            "/holdings/{slug}/branches/{branch}/departments/{department}/finance/documents/sales/receipts/{id}",
+            axum::routing::get(local_web_bundle_finance_receipt_scope_file)
+                .head(local_web_bundle_finance_receipt_scope_file),
+        )
         .with_state(Arc::new(LocalWebBundleFormsState {
             dir: root.join("dom"),
             hosts: forms_hosts.to_vec(),
@@ -5476,14 +5506,93 @@ fn local_web_bundle_finance_receipt_id(id: &str) -> bool {
         })
 }
 
+async fn local_web_bundle_finance_receipt_list_page(
+    state: &Arc<LocalWebBundleFormsState>,
+    headers: &axum::http::HeaderMap,
+    uri: &axum::http::Uri,
+    slug: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+) -> Response {
+    let valid = !uri.path().contains('%');
+    local_web_bundle_page_serve(state, headers, slug, branch, department, valid).await
+}
+
+async fn local_web_bundle_finance_receipt_page(
+    state: &Arc<LocalWebBundleFormsState>,
+    headers: &axum::http::HeaderMap,
+    uri: &axum::http::Uri,
+    slug: &str,
+    branch: Option<&str>,
+    department: Option<&str>,
+    id: &str,
+) -> Response {
+    let valid = !uri.path().contains('%') && local_web_bundle_finance_receipt_id(id);
+    local_web_bundle_page_serve(state, headers, slug, branch, department, valid).await
+}
+
 async fn local_web_bundle_finance_receipt_list_file(
     axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
     headers: axum::http::HeaderMap,
     uri: axum::http::Uri,
     axum::extract::Path(slug): axum::extract::Path<String>,
 ) -> Response {
-    let valid = !uri.path().contains('%');
-    local_web_bundle_page_serve(&state, &headers, &slug, None, None, valid).await
+    local_web_bundle_finance_receipt_list_page(&state, &headers, &uri, &slug, None, None).await
+}
+
+async fn local_web_bundle_finance_receipt_list_branch_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path((slug, branch)): axum::extract::Path<(String, String)>,
+) -> Response {
+    local_web_bundle_finance_receipt_list_page(
+        &state,
+        &headers,
+        &uri,
+        &slug,
+        Some(&branch),
+        None,
+    )
+    .await
+}
+
+async fn local_web_bundle_finance_receipt_list_department_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path((slug, department)): axum::extract::Path<(String, String)>,
+) -> Response {
+    local_web_bundle_finance_receipt_list_page(
+        &state,
+        &headers,
+        &uri,
+        &slug,
+        None,
+        Some(&department),
+    )
+    .await
+}
+
+async fn local_web_bundle_finance_receipt_list_scope_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path((slug, branch, department)): axum::extract::Path<(
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    local_web_bundle_finance_receipt_list_page(
+        &state,
+        &headers,
+        &uri,
+        &slug,
+        Some(&branch),
+        Some(&department),
+    )
+    .await
 }
 
 async fn local_web_bundle_finance_receipt_file(
@@ -5492,8 +5601,70 @@ async fn local_web_bundle_finance_receipt_file(
     uri: axum::http::Uri,
     axum::extract::Path((slug, id)): axum::extract::Path<(String, String)>,
 ) -> Response {
-    let valid = !uri.path().contains('%') && local_web_bundle_finance_receipt_id(&id);
-    local_web_bundle_page_serve(&state, &headers, &slug, None, None, valid).await
+    local_web_bundle_finance_receipt_page(&state, &headers, &uri, &slug, None, None, &id).await
+}
+
+async fn local_web_bundle_finance_receipt_branch_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path((slug, branch, id)): axum::extract::Path<(String, String, String)>,
+) -> Response {
+    local_web_bundle_finance_receipt_page(
+        &state,
+        &headers,
+        &uri,
+        &slug,
+        Some(&branch),
+        None,
+        &id,
+    )
+    .await
+}
+
+async fn local_web_bundle_finance_receipt_department_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path((slug, department, id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    local_web_bundle_finance_receipt_page(
+        &state,
+        &headers,
+        &uri,
+        &slug,
+        None,
+        Some(&department),
+        &id,
+    )
+    .await
+}
+
+async fn local_web_bundle_finance_receipt_scope_file(
+    axum::extract::State(state): axum::extract::State<Arc<LocalWebBundleFormsState>>,
+    headers: axum::http::HeaderMap,
+    uri: axum::http::Uri,
+    axum::extract::Path((slug, branch, department, id)): axum::extract::Path<(
+        String,
+        String,
+        String,
+        String,
+    )>,
+) -> Response {
+    local_web_bundle_finance_receipt_page(
+        &state,
+        &headers,
+        &uri,
+        &slug,
+        Some(&branch),
+        Some(&department),
+        &id,
+    )
+    .await
 }
 
 fn local_web_bundle_marketing_candidate_id(id: &str) -> bool {
@@ -49322,6 +49493,8 @@ mod local_web_bundle_tests {
         let hosts: Vec<(String, String)> = [
             ("acme.jesadakorn.com", "acme"),
             ("northstar.jesadakorn.com", "northstar"),
+            ("amb.example.test", "acme"),
+            ("amb.example.test", "northstar"),
         ]
         .iter()
         .map(|(host, slug)| (host.to_string(), slug.to_string()))
@@ -49342,6 +49515,8 @@ mod local_web_bundle_tests {
         assert!(!local_web_bundle_finance_receipt_id(&"x".repeat(129)));
         let record = "/holdings/acme/finance/documents/sales/receipts/receipt:2026.01_1-9";
         let list = "/holdings/acme/finance/documents/sales/receipts";
+        let scoped =
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts/r1";
         for uri in [
             record,
             list,
@@ -49349,6 +49524,16 @@ mod local_web_bundle_tests {
             "/holdings/northstar/finance/documents/sales/receipts",
             "/holdings/acme/finance/documents/sales/receipts/r1?x=1",
             "/holdings/northstar/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts",
+            "/holdings/acme/departments/main/finance/documents/sales/receipts",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/main/finance/documents/sales/receipts?x=1",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts",
+            "/holdings/acme/departments/ops/finance/documents/sales/receipts/r1",
+            "/holdings/acme/branches/main/departments/ops/finance/documents/sales/receipts",
+            scoped,
+            "/holdings/northstar/branches/main/departments/ops/finance/documents/sales/receipts/r1",
+            "/holdings/northstar/departments/ops/finance/documents/sales/receipts",
         ] {
             let host = if uri.contains("northstar") {
                 "northstar.jesadakorn.com"
@@ -49363,6 +49548,10 @@ mod local_web_bundle_tests {
         let overlong = format!(
             "/holdings/acme/finance/documents/sales/receipts/{}",
             "x".repeat(129)
+        );
+        let branched_overlong = format!(
+            "/holdings/acme/branches/{}/finance/documents/sales/receipts",
+            "b".repeat(129)
         );
         for (uri, present) in [
             (record.to_owned(), vec![]),
@@ -49390,12 +49579,83 @@ mod local_web_bundle_tests {
             ),
             (
                 "/holdings/acme/branches/main/finance/documents/sales/receipts".to_owned(),
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/departments/ops/finance/documents/sales/receipts".to_owned(),
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                "/holdings/northstar/branches/main/finance/documents/sales/receipts".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (
-                "/holdings/acme/departments/main/finance/documents/sales/receipts".to_owned(),
+                "/holdings/acme/branches/main/finance/documents/sales/receipts".to_owned(),
+                vec!["amb.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/main/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com", "northstar.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/MAIN/finance/documents/sales/receipts".to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
+            (
+                "/holdings/acme/departments/OPS/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/departments/OPS/finance/documents/sales/receipts"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/%6dain/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/departments/%6fps/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/branches/main/finance/documents/sales/receipts"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/departments/finance/documents/sales/receipts"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/finance/documents/sales/receipts/".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/companies/co-1/finance/documents/sales/receipts".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/companies/co-1/finance/documents/sales/receipts"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/@record/finance/documents/sales/receipts"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/departments/ops/@record/finance/documents/sales/receipts"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (branched_overlong, vec!["acme.jesadakorn.com"]),
             (
                 "/holdings/%61cme/finance/documents/sales/receipts".to_owned(),
                 vec!["acme.jesadakorn.com"],
@@ -49426,6 +49686,46 @@ mod local_web_bundle_tests {
             ),
             (
                 "/holdings/acme/branches/main/finance/documents/sales/receipts/r1".to_owned(),
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                scoped.to_owned(),
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                scoped.to_owned(),
+                vec!["amb.example.test"],
+            ),
+            (
+                "/holdings/acme/departments/ops/finance/documents/sales/receipts/r1".to_owned(),
+                vec!["northstar.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/departments/OPS/finance/documents/sales/receipts/r1"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/%6dain/finance/documents/sales/receipts/r1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/finance/documents/sales/receipts/r1/extra"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/companies/co-1/finance/documents/sales/receipts/r1".to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/@record/finance/documents/sales/receipts/r1"
+                    .to_owned(),
+                vec!["acme.jesadakorn.com"],
+            ),
+            (
+                "/holdings/acme/branches/main/departments/ops/@record/finance/documents/sales/receipts/r1"
+                    .to_owned(),
                 vec!["acme.jesadakorn.com"],
             ),
             (
@@ -49451,6 +49751,34 @@ mod local_web_bundle_tests {
         assert_eq!(status, StatusCode::NOT_FOUND);
         let (status, _, _) = get_with_hosts(&unscoped, list, &["acme.jesadakorn.com"]).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
+        let (status, _, _) = get_with_hosts(&unscoped, scoped, &["acme.jesadakorn.com"]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("HEAD")
+                    .uri(scoped)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = router
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .method("POST")
+                    .uri(scoped)
+                    .header("host", "acme.jesadakorn.com")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
         let response = router
             .clone()
             .oneshot(
