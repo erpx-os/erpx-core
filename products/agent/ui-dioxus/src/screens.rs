@@ -5,15 +5,15 @@ use dioxus::prelude::*;
 
 use crate::port::{
     AffectedField, DECISIONS, DEFAULT_SYNTHETIC_ROWS, GenerateInput, GenerationRecord,
-    MenuDefinition, MenuEditorError, MenuEditorPort, MenuField, PermissionImpact,
-    PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput, REVIEW_DECISIONS,
-    ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow, WorkspaceDocument,
-    WorkspaceDraftProvenance, WorkspaceGenerateInput, WorkspaceGenerationRecord, WorkspaceNode,
-    WorkspacePropValue, WorkspaceSubmissionInput, definition_value, parse_definition,
-    parse_workspace_document,
+    InvocationEvidence, MenuDefinition, MenuEditorError, MenuEditorPort, MenuField,
+    PermissionImpact, PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput,
+    REVIEW_DECISIONS, ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow,
+    WorkspaceDocument, WorkspaceDraftProvenance, WorkspaceGenerateInput, WorkspaceGenerationRecord,
+    WorkspaceNode, WorkspacePropValue, WorkspaceSubmissionInput, definition_value,
+    parse_definition, parse_workspace_document,
 };
 
-const CSS: &str = ".me-root{font-family:system-ui,sans-serif;max-width:56rem;margin:0 auto;padding:1rem;display:grid;gap:1rem}.me-card{border:1px solid #d4d4d8;border-radius:.5rem;padding:1rem;display:grid;gap:.75rem}.me-field{display:grid;gap:.25rem}.me-label{font-weight:600}.me-input{padding:.4rem;border:1px solid #a1a1aa;border-radius:.375rem}.me-area{min-height:7rem}.me-btn{padding:.5rem 1rem;border-radius:.375rem;border:1px solid #18181b;background:#18181b;color:#fff;cursor:pointer}.me-btn-ghost{background:#fff;color:#18181b}.me-btn[disabled]{opacity:.5;cursor:default}.me-error{color:#b91c1c}.me-muted{color:#52525b}.me-row{display:flex;justify-content:space-between;gap:1rem;border-top:1px solid #e4e4e7;padding:.5rem 0}.me-actions{display:flex;gap:.5rem;flex-wrap:wrap}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0}.me-drawer{position:fixed;top:0;right:0;height:100dvh;width:min(28rem,100vw);background:#fff;border-left:1px solid #d4d4d8;overflow-y:auto;padding:1rem;z-index:20;display:grid;gap:.75rem;align-content:start;box-shadow:-.5rem 0 1.5rem rgba(0,0,0,.18)}";
+const CSS: &str = ".me-root{font-family:system-ui,sans-serif;max-width:56rem;margin:0 auto;padding:1rem;display:grid;gap:1rem}.me-card{border:1px solid #d4d4d8;border-radius:.5rem;padding:1rem;display:grid;gap:.75rem}.me-field{display:grid;gap:.25rem}.me-label{font-weight:600}.me-input{padding:.4rem;border:1px solid #a1a1aa;border-radius:.375rem}.me-area{min-height:7rem}.me-btn{padding:.5rem 1rem;border-radius:.375rem;border:1px solid #18181b;background:#18181b;color:#fff;cursor:pointer}.me-btn-ghost{background:#fff;color:#18181b}.me-btn[disabled]{opacity:.5;cursor:default}.me-error{color:#b91c1c}.me-muted{color:#52525b}.me-row{display:flex;justify-content:space-between;gap:1rem;flex-wrap:wrap;border-top:1px solid #e4e4e7;padding:.5rem 0}.me-row>span{min-width:0;overflow-wrap:anywhere}.me-actions{display:flex;gap:.5rem;flex-wrap:wrap}h1{font-size:1.4rem}h2{font-size:1.1rem;margin:0}.me-drawer{position:fixed;top:0;right:0;height:100dvh;width:min(28rem,100vw);background:#fff;border-left:1px solid #d4d4d8;overflow-y:auto;padding:1rem;z-index:20;display:grid;gap:.75rem;align-content:start;box-shadow:-.5rem 0 1.5rem rgba(0,0,0,.18)}";
 const SIGN_IN_TEXT: &str =
     "Sign-in required — your session has expired. Sign in again, then try again.";
 const UNKNOWN_TEXT: &str = "Outcome unknown — the request may have reached the server and been recorded. Check before submitting again.";
@@ -2592,6 +2592,83 @@ pub fn SubmissionsPanel(port: Arc<dyn MenuEditorPort>) -> Element {
     }
 }
 
+pub fn invocation_line(row: &InvocationEvidence) -> String {
+    format!("{} · {}", row.outcome, row.turn_id)
+}
+
+pub fn InvocationEvidencePanel(port: Arc<dyn MenuEditorPort>) -> Element {
+    let mut live_port = use_signal(|| port.clone());
+    let mut applied_port = use_signal(|| port.clone());
+    let mut stamp = use_signal(|| 0u64);
+    if !Arc::ptr_eq(&live_port.read(), &port) {
+        live_port.set(port.clone());
+    }
+    let result = use_resource(move || async move {
+        let fetch = *stamp.read();
+        let p = live_port.read().clone();
+        (fetch, p.invocation_evidence().await)
+    });
+    use_effect(move || {
+        if Arc::ptr_eq(&applied_port.read().clone(), &live_port.read().clone()) {
+            return;
+        }
+        applied_port.set(live_port.read().clone());
+        let next = *stamp.read() + 1;
+        stamp.set(next);
+        let mut r = result;
+        r.restart();
+    });
+    let refresh = Callback::new(move |_: MouseEvent| {
+        let next = *stamp.read() + 1;
+        stamp.set(next);
+        let mut r = result;
+        r.restart();
+    });
+    let current = result.read();
+    let body = match scoped(current.as_ref(), *stamp.read()) {
+        Some(Ok(rows)) => {
+            let rows = rows.clone();
+            if rows.is_empty() {
+                rsx! {
+                    p { class: "me-muted", "No invocation evidence yet." }
+                }
+            } else {
+                rsx! {
+                    for row in rows.iter() {
+                        div { class: "me-row", key: "{row.id}",
+                            span { "{invocation_line(row)}" }
+                            span { class: "me-muted", "{row.created_at}" }
+                        }
+                    }
+                }
+            }
+        }
+        Some(Err(error)) => {
+            let message = error_line(error);
+            let retry = retryable(error);
+            rsx! {
+                p { class: "me-error", role: "alert", "{message}" }
+                if retry {
+                    button { class: "me-btn me-btn-ghost", onclick: refresh, "Retry" }
+                }
+            }
+        }
+        None => rsx! {
+            p { class: "me-muted", "Loading invocation evidence…" }
+        },
+    };
+    rsx! {
+        section { class: "me-card", aria_label: "Invocation evidence",
+            div { class: "me-row",
+                h2 { "Recent invocation evidence" }
+                button { class: "me-btn me-btn-ghost", onclick: refresh, "Refresh" }
+            }
+            p { class: "me-muted", "Immutable attributable agent activity for this Company." }
+            {body}
+        }
+    }
+}
+
 #[derive(Clone)]
 struct PortRef(Arc<dyn MenuEditorPort>);
 
@@ -2621,6 +2698,11 @@ fn SubmissionsView(port: PortRef) -> Element {
     SubmissionsPanel(port.0)
 }
 
+#[component]
+fn EvidenceView(port: PortRef) -> Element {
+    InvocationEvidencePanel(port.0)
+}
+
 #[allow(non_snake_case)]
 pub fn MenuEditor(port: Arc<dyn MenuEditorPort>, holding_slug: String) -> Element {
     rsx! {
@@ -2632,7 +2714,8 @@ pub fn MenuEditor(port: Arc<dyn MenuEditorPort>, holding_slug: String) -> Elemen
             GenerateView { port: PortRef(port.clone()) }
             ReviewView { port: PortRef(port.clone()) }
             ImpactView { port: PortRef(port.clone()) }
-            SubmissionsView { port: PortRef(port) }
+            SubmissionsView { port: PortRef(port.clone()) }
+            EvidenceView { port: PortRef(port) }
         }
     }
 }
@@ -3077,7 +3160,20 @@ mod tests {
         assert!(text.contains("Pending menu review"));
         assert!(text.contains("Menu permission impact"));
         assert!(text.contains("Menu submissions"));
+        assert!(text.contains("Recent invocation evidence"));
         assert!(!text.contains("Supplementary page"));
+    }
+
+    #[test]
+    fn invocation_line_uses_outcome_and_turn_only() {
+        let row = InvocationEvidence {
+            id: "ai-1".to_owned(),
+            turn_id: "turn-1".to_owned(),
+            outcome: "succeeded".to_owned(),
+            created_at: 1700000000000,
+            agent_version_id: Some("av-1".to_owned()),
+        };
+        assert_eq!(invocation_line(&row), "succeeded · turn-1");
     }
 
     #[test]

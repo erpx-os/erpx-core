@@ -392,6 +392,17 @@ pub struct PermissionImpact {
     pub records_examined: i64,
 }
 
+pub const MAX_INVOCATIONS: usize = 50;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InvocationEvidence {
+    pub id: String,
+    pub turn_id: String,
+    pub outcome: String,
+    pub created_at: i64,
+    pub agent_version_id: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MenuEditorError {
     Unauthorized,
@@ -553,6 +564,14 @@ pub trait MenuEditorPort: Send + Sync {
         Box::pin(async move {
             Err(unavailable(
                 "Menu submissions are not available in this workspace.",
+            ))
+        })
+    }
+
+    fn invocation_evidence<'a>(&'a self) -> Fut<'a, Vec<InvocationEvidence>> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Invocation evidence is not available in this workspace.",
             ))
         })
     }
@@ -1277,6 +1296,14 @@ impl<T: Transport> HttpMenuEditorPort<T> {
         )
     }
 
+    fn agents_url(&self) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/agents?view=evidence",
+            self.base,
+            escape(&self.slug)
+        )
+    }
+
     fn send_headers(&self) -> Vec<(String, String)> {
         let mut out = public_headers(
             &self.headers,
@@ -1320,6 +1347,16 @@ impl<T: Transport> HttpMenuEditorPort<T> {
         key: Option<&str>,
         body: Option<&str>,
     ) -> Result<TransportResponse, MenuEditorError> {
+        let url = self.url(suffix);
+        self.fetch_url(&url, key, body)
+    }
+
+    fn fetch_url(
+        &self,
+        url: &str,
+        key: Option<&str>,
+        body: Option<&str>,
+    ) -> Result<TransportResponse, MenuEditorError> {
         self.check_slug()?;
         let mut headers = self.send_headers();
         let reply = match body {
@@ -1335,12 +1372,12 @@ impl<T: Transport> HttpMenuEditorPort<T> {
                 headers.push(("content-type".to_owned(), "application/json".to_owned()));
                 headers.push(("idempotency-key".to_owned(), key.to_owned()));
                 self.transport
-                    .post(&self.url(suffix), &headers, body)
+                    .post(url, &headers, body)
                     .map_err(FetchError::Transport)
             }
             None => self
                 .transport
-                .get(&self.url(suffix), &headers)
+                .get(url, &headers)
                 .map_err(FetchError::Transport),
         };
         let reply = Self::bounded(reply.map_err(FetchError::into_error)?)?;
@@ -1845,6 +1882,52 @@ fn impact_of(
     })
 }
 
+fn invocations_of(data: &Value, scope: Option<&str>) -> Result<Vec<InvocationEvidence>, MenuEditorError> {
+    let rows = data
+        .get("invocations")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    if rows.len() > MAX_INVOCATIONS {
+        return Err(malformed());
+    }
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !row.is_object() {
+            return Err(malformed());
+        }
+        let id = text_of(row, "id").ok_or_else(malformed)?;
+        let turn_id = text_of(row, "turn_id").ok_or_else(malformed)?;
+        let outcome = text_of(row, "outcome").ok_or_else(malformed)?;
+        if !bounded(&id, 200)
+            || !bounded(&turn_id, 200)
+            || !matches!(outcome.as_str(), "succeeded" | "failed")
+            || !seen.insert(id.clone())
+        {
+            return Err(malformed());
+        }
+        if let Some(held) = scope {
+            if text_of(row, "company_id").as_deref() != Some(held) {
+                return Err(malformed());
+            }
+        }
+        let created_at = safe_int(row, "created_at").ok_or_else(malformed)?;
+        let agent_version_id = match row.get("agent_version_id") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(value)) if bounded(value, 200) => Some(value.clone()),
+            _ => return Err(malformed()),
+        };
+        out.push(InvocationEvidence {
+            id,
+            turn_id,
+            outcome,
+            created_at,
+            agent_version_id,
+        });
+    }
+    Ok(out)
+}
+
 impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
     fn generate<'a>(&'a self, input: &'a GenerateInput) -> Fut<'a, GenerationRecord> {
         Box::pin(async move {
@@ -1913,6 +1996,17 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
             let reply = self.fetch("/publish", Some(&key), Some(&body))?;
             let data = data_of(&reply.body)?;
             gate_of(&data, &draft.id, Some(&draft.company_id), scope.as_deref())
+        })
+    }
+
+    fn invocation_evidence<'a>(&'a self) -> Fut<'a, Vec<InvocationEvidence>> {
+        Box::pin(async move {
+            self.check_slug()?;
+            let scope = self.company_scope();
+            let url = self.agents_url();
+            let reply = self.fetch_url(&url, None, None)?;
+            let data = data_of(&reply.body)?;
+            invocations_of(&data, scope.as_deref())
         })
     }
 
@@ -3855,6 +3949,97 @@ mod tests {
                 "{error:?}"
             );
         }
+    }
+
+    fn evidence_reply() -> String {
+        serde_json::json!({
+            "data": {
+                "invocations": [{
+                    "id": "ai-1",
+                    "session_id": "as-1",
+                    "turn_id": "turn-1",
+                    "company_id": "company",
+                    "user_id": "user-1",
+                    "agent_version_id": "av-1",
+                    "question_digest": "q".repeat(64),
+                    "sources_digest": "s".repeat(64),
+                    "outcome": "succeeded",
+                    "input_tokens": 12,
+                    "output_tokens": 3,
+                    "error": null,
+                    "created_at": 1700000000000i64
+                }, {
+                    "id": "ai-2",
+                    "turn_id": "turn-2",
+                    "company_id": "company",
+                    "agent_version_id": null,
+                    "outcome": "failed",
+                    "created_at": 1700000001000i64
+                }],
+                "sessions": []
+            }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn invocation_evidence_gets_scoped_url_and_parses_rows() {
+        let stub = Stub::new(vec![reply(200, &evidence_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "company".to_owned())],
+            stub,
+        );
+        let rows = run(port.invocation_evidence()).expect("evidence rows");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].id, "ai-1");
+        assert_eq!(rows[0].outcome, "succeeded");
+        assert_eq!(rows[0].turn_id, "turn-1");
+        assert_eq!(rows[0].created_at, 1700000000000);
+        assert_eq!(rows[0].agent_version_id.as_deref(), Some("av-1"));
+        assert_eq!(rows[1].agent_version_id, None);
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agents?view=evidence"
+        );
+        assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
+    }
+
+    #[test]
+    fn invocation_evidence_rejects_bad_outcome_scope_and_overflow() {
+        for forged in [
+            evidence_reply().replace("\"succeeded\"", "\"cancelled\""),
+            evidence_reply().replace("\"company\"", "\"other\""),
+            evidence_reply().replace("\"ai-1\"", "\"ai-2\""),
+        ] {
+            let stub = Stub::new(vec![reply(200, &forged)]);
+            let port = HttpMenuEditorPort::new(
+                "http://127.0.0.1:4100",
+                "acme",
+                vec![("x-erpx-requested-company".to_owned(), "company".to_owned())],
+                stub,
+            );
+            let error = run(port.invocation_evidence()).expect_err("malformed evidence rejected");
+            assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        }
+        let many: Vec<Value> = (0..=MAX_INVOCATIONS)
+            .map(|n| serde_json::json!({"id": format!("ai-{n}"), "turn_id": "t", "company_id": "company", "agent_version_id": null, "outcome": "failed", "created_at": 1}))
+            .collect();
+        let body = serde_json::json!({"data": {"invocations": many}}).to_string();
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        assert!(run(port.invocation_evidence()).is_err());
+    }
+
+    #[test]
+    fn default_invocation_evidence_is_unavailable() {
+        let port = Down;
+        let error = run(port.invocation_evidence()).expect_err("unavailable");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
     }
 
     #[test]

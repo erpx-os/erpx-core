@@ -3,8 +3,8 @@ pub mod screens;
 
 pub use port::{
     AffectedField, DECISIONS, FUNDINGS, Fut, GenerateInput, GenerationRecord, HttpMenuEditorPort,
-    MenuDefinition, MenuDraftProvenance, MenuDraftRecord, MenuEditorError, MenuEditorPort,
-    MenuField, MenuFieldRule, MenuStorage, PendingReview, PermissionImpact,
+    InvocationEvidence, MenuDefinition, MenuDraftProvenance, MenuDraftRecord, MenuEditorError,
+    MenuEditorPort, MenuField, MenuFieldRule, MenuStorage, PendingReview, PermissionImpact,
     PermissionImpactChange, PermissionImpactInput, PublishGate, PublishInput, REVIEW_DECISIONS,
     ReviewInput, SubmissionInput, SubmissionReceipt, SubmissionRow, WorkspaceDraftProvenance,
     WorkspaceDraftRecord, WorkspaceGenerateInput, WorkspaceGenerationRecord, generate_body,
@@ -13,10 +13,10 @@ pub use port::{
     workspace_generate_body, workspace_generate_key,
 };
 pub use screens::{
-    DraftFieldRow, GeneratePanel, MenuEditor, PendingReviewPanel, PermissionImpactPanel,
-    SubmissionRowLine, SubmissionsPanel, View, access_change_line, affected_field_line,
-    affected_fields_line, decision_options, definition_line, draft_field_rows, error_line,
-    funding_line, gate_line, generate_ready, impact_headline, impact_records_line,
-    impact_reasons_line, parse_count, parse_version, receipt_line, retryable, submission_rows,
-    view,
+    DraftFieldRow, GeneratePanel, InvocationEvidencePanel, MenuEditor, PendingReviewPanel,
+    PermissionImpactPanel, SubmissionRowLine, SubmissionsPanel, View, access_change_line,
+    affected_field_line, affected_fields_line, decision_options, definition_line,
+    draft_field_rows, error_line, funding_line, gate_line, generate_ready, impact_headline,
+    impact_records_line, impact_reasons_line, invocation_line, parse_count, parse_version,
+    receipt_line, retryable, submission_rows, view,
 };
