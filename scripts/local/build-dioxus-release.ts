@@ -44,7 +44,7 @@ if (!output.startsWith(scratchRoot)) throw new Error('OUTPUT_MUST_BE_LANE_SCRATC
 if (existsSync(output) && (await readdir(output)).length) throw new Error('OUTPUT_NOT_EMPTY');
 await mkdir(output, { recursive: true, mode: 0o700 });
 
-const targetRoot = process.env.CARGO_TARGET_DIR ? resolve(process.env.CARGO_TARGET_DIR) : join(root, 'target');
+const targetRoot = join(root, 'target');
 const releaseRoot = join(targetRoot, 'dx/erpx-launcher/release');
 const publicDir = join(releaseRoot, 'web/public');
 
@@ -68,14 +68,14 @@ async function readManifest(platform: string, since: number) {
   if (!bundled.length) throw new Error(`DX_MANIFEST_EMPTY:${platform}`);
   return { manifest, bundled: [...new Set(bundled)].sort(), sha256: createHash('sha256').update(bytes).digest('hex') };
 }
-const environment = { ...process.env, CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '2' };
+const environment = { ...process.env, CARGO_TARGET_DIR: targetRoot, SCCACHE_DIR: join(targetRoot, 'sccache'), CARGO_BUILD_JOBS: process.env.CARGO_BUILD_JOBS ?? '2' };
 
 let bindValid = true;
 for (const variant of selected) {
   const start = snapshot();
   if (start.bundleDirty.length) throw new Error(`BUNDLE_TREE_DIRTY_REFUSE_BUILD:${start.bundleDirty.join(',')}`);
   const since = Date.now();
-  const child = Bun.spawn(['dx', ...variants[variant]], { cwd: root, env: environment, stdout: 'inherit', stderr: 'inherit' });
+  const child = Bun.spawn(['python3', join(root, 'scripts/local/workspace_build.py'), '--', 'dx', ...variants[variant]], { cwd: root, env: environment, stdout: 'inherit', stderr: 'inherit' });
   const exitCode = await child.exited;
   const end = snapshot();
   const valid = exitCode === 0 && start.head === end.head && !end.bundleDirty.length;

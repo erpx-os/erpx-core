@@ -57,6 +57,13 @@ export function cargoSuiteArguments(suite: Pick<Suite, 'id' | 'framework' | 'car
   return ['test', '--locked', '--package', suite.cargo.package, ...suite.cargo.targets.flatMap(target => ['--test', target]), ...(suite.cargo.features?.length ? ['--features', suite.cargo.features.join(',')] : [])];
 }
 
+export function cargoRunnerCommand(root: string, args: readonly string[]): string[] {
+  if (args[0] === 'python3' && args[1]?.endsWith('scripts/local/workspace_build.py')) return [...args];
+  return args[0] === 'cargo'
+    ? ['python3', resolve(root, 'scripts/local/workspace_build.py'), '--', ...args]
+    : ['python3', resolve(root, 'scripts/local/workspace_build.py'), '--', 'cargo', ...args];
+}
+
 export function cargoTargetInvocations(suite: Suite, root: string, forwarded: readonly string[] = []) {
   validateCargoSuite(suite, root);
   const manifest = suite.verificationInputs!.find(file => file.endsWith('/Cargo.toml') && cargoPackageName(readFileSync(resolve(root, file), 'utf8')) === suite.cargo!.package)!;

@@ -1,0 +1,396 @@
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+SCRIPT = ROOT / "scripts/local/workspace_build.py"
+FIXTURES = ROOT / ".scratch/dev/coordination/drain23/buildtests51"
+HELPER = "import sys,time\nlog=sys.argv[1]; delay=float(sys.argv[2])\nopen(log,'a').write(f'S {time.time():.3f}\\n')\ntime.sleep(delay)\nopen(log,'a').write(f'E {time.time():.3f}\\n')\n"
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location("workspace_build", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class FakeProc:
+    pid = 424242
+
+    def __init__(self, rc):
+        self.rc = rc
+
+    def wait(self):
+        return self.rc
+
+
+class WorkspaceBuild(unittest.TestCase):
+    def setUp(self):
+        FIXTURES.mkdir(parents=True, exist_ok=True)
+        self.tmp = tempfile.TemporaryDirectory(dir=FIXTURES)
+        self.addCleanup(self.tmp.cleanup)
+        self.ws = Path(self.tmp.name).resolve() / "ws"
+        (self.ws / "scripts/local").mkdir(parents=True)
+        (self.ws / ".cargo").mkdir()
+        (self.ws / ".cargo/config.toml").write_text("")
+        (self.ws / "Cargo.toml").write_text("")
+        self.script = self.ws / "scripts/local/workspace_build.py"
+        shutil.copyfile(SCRIPT, self.script)
+        self.mod = load(self.script)
+        self.old_cwd = Path.cwd()
+        self.addCleanup(os.chdir, self.old_cwd)
+        os.chdir(self.ws)
+        self.env_patch = mock.patch.dict(os.environ, {}, clear=False)
+        self.env_patch.start()
+        self.addCleanup(self.env_patch.stop)
+        for key in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+            os.environ.pop(key, None)
+        self.calls = []
+        self.ensure_calls = []
+
+    def fake_popen(self, rc=0):
+        def run(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            return FakeProc(rc)
+        return run
+
+    def run_main(self, args, rc=0):
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=self.fake_popen(rc)), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: self.ensure_calls.append((dict(env), sdir))):
+            return self.mod.main(args)
+
+    def target_root(self):
+        return (self.ws / "target").resolve()
+
+    def test_usage(self):
+        self.assertEqual(self.mod.main(["--help"]), 0)
+        self.assertEqual(self.mod.main(["-h"]), 0)
+        self.assertEqual(self.mod.main(["cargo", "check"]), 2)
+        self.assertEqual(self.mod.main(["--"]), 2)
+
+    def test_default_env(self):
+        self.assertEqual(self.run_main(["--", "echo", "hi"]), 0)
+        cmd, env = self.calls[0]
+        self.assertEqual(cmd, ["echo", "hi"])
+        tr = self.target_root()
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(tr))
+        self.assertEqual(env["SCCACHE_DIR"], str(tr / "sccache"))
+        self.assertNotIn("SCCACHE_START_SERVER", env)
+        self.assertEqual(self.ensure_calls, [])
+        self.assertTrue(tr.is_dir())
+        self.assertTrue((tr / ".workspace-build.lock").is_file())
+
+    def test_cargo_env_sets_start_server_and_uds(self):
+        (self.ws / ".cargo/config.toml").write_text('rustc-wrapper = "sccache"\n')
+        self.assertEqual(self.run_main(["--", "cargo", "check"]), 0)
+        env = self.calls[0][1]
+        tr = self.target_root()
+        self.assertNotIn("SCCACHE_START_SERVER", env)
+        uds = env.get("SCCACHE_SERVER_UDS", "")
+        if uds:
+            self.assertTrue(Path(uds).is_relative_to(tr))
+            self.assertNotIn("SCCACHE_SERVER_PORT", env)
+        else:
+            self.assertTrue(env.get("SCCACHE_SERVER_PORT", "").isdigit())
+        self.assertEqual(len(self.ensure_calls), 1)
+
+    def test_start_server_cleared_for_child(self):
+        (self.ws / ".cargo/config.toml").write_text('rustc-wrapper = "sccache"\n')
+        for value in ("0", "1"):
+            with self.subTest(value=value):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, {"SCCACHE_START_SERVER": value}):
+                    self.assertEqual(self.run_main(["--", "cargo", "check"]), 0)
+                self.assertNotIn("SCCACHE_START_SERVER", self.calls[0][1])
+        with mock.patch.dict(os.environ, {"SCCACHE_START_SERVER": "1"}):
+            self.assertEqual(self.run_main(["--", "echo"]), 0)
+        self.assertNotIn("SCCACHE_START_SERVER", self.calls[-1][1])
+
+    def test_wrapper_optout_skips_ensure_and_start_server(self):
+        (self.ws / ".cargo/config.toml").write_text('rustc-wrapper = "sccache"\n')
+        for key in ("RUSTC_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER"):
+            with self.subTest(key=key):
+                self.calls.clear()
+                self.ensure_calls.clear()
+                with mock.patch.dict(os.environ, {key: ""}):
+                    self.assertEqual(self.run_main(["--", "cargo", "check"]), 0)
+                self.assertEqual(self.ensure_calls, [])
+                self.assertNotIn("SCCACHE_START_SERVER", self.calls[0][1])
+
+    def test_external_port_overridden_when_needed(self):
+        (self.ws / ".cargo/config.toml").write_text('rustc-wrapper = "sccache"\n')
+        os.environ["SCCACHE_SERVER_PORT"] = "29999"
+        self.assertEqual(self.run_main(["--", "cargo", "check"]), 0)
+        env = self.calls[0][1]
+        self.assertNotEqual(env.get("SCCACHE_SERVER_PORT"), "29999")
+        self.assertTrue(env.get("SCCACHE_SERVER_PORT", "").isdigit() or bool(env.get("SCCACHE_SERVER_UDS")))
+
+    def test_custom_inside_env(self):
+        os.environ["CARGO_TARGET_DIR"] = "target/custom"
+        os.environ["CARGO_BUILD_TARGET_DIR"] = "target/other"
+        os.environ["SCCACHE_DIR"] = "target/cache"
+        self.assertEqual(self.run_main(["--", "echo"]), 0)
+        env = self.calls[0][1]
+        self.assertEqual(env["CARGO_TARGET_DIR"], str(self.target_root() / "custom"))
+        self.assertEqual(env["CARGO_BUILD_TARGET_DIR"], str(self.target_root() / "other"))
+        self.assertEqual(Path(env["SCCACHE_DIR"]), self.target_root() / "cache")
+        self.assertTrue((self.target_root() / "custom").is_dir())
+
+    def test_target_dir_arg_inside(self):
+        self.assertEqual(self.run_main(["--", "cargo", "--target-dir=target/td"]), 0)
+        self.assertEqual(self.run_main(["--", "cargo", "--target-dir", "target/td2"]), 0)
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[0][0], ["cargo", "--target-dir=" + str(self.target_root() / "td")])
+        self.assertEqual(self.calls[1][0], ["cargo", "--target-dir", str(self.target_root() / "td2")])
+
+    def test_cwd_subdir_canonicalizes(self):
+        sub = self.ws / "sub"
+        sub.mkdir()
+        os.chdir(sub)
+        with mock.patch.dict(os.environ, {"CARGO_BUILD_TARGET_DIR": "../target/other"}):
+            self.assertEqual(self.run_main(["--", "cargo", "--target-dir=../target/td"]), 0)
+        cmd, env = self.calls[0]
+        self.assertEqual(env["CARGO_BUILD_TARGET_DIR"], str(self.target_root() / "other"))
+        self.assertEqual(cmd, ["cargo", "--target-dir=" + str(self.target_root() / "td")])
+
+    def test_target_dir_after_separator_ignored(self):
+        self.assertEqual(self.run_main(["--", "cargo", "rustc", "--", "--target-dir=/tmp/evil"]), 0)
+        self.assertEqual(self.run_main(["--", "cargo", "rustc", "--", "--target-dir", "../evil"]), 0)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_escape_env(self):
+        cases = [
+            ("CARGO_TARGET_DIR", "/tmp/evil-target"),
+            ("CARGO_TARGET_DIR", "../evil"),
+            ("CARGO_TARGET_DIR", "target/../outside"),
+            ("CARGO_TARGET_DIR", str(self.ws / "target_evil")),
+            ("CARGO_BUILD_TARGET_DIR", "/tmp/evil"),
+            ("SCCACHE_DIR", "/tmp/evil-cache"),
+            ("SCCACHE_DIR", "../cache"),
+            ("SCCACHE_SERVER_UDS", "/tmp/evil.sock"),
+        ]
+        for key, value in cases:
+            with self.subTest(key=key, value=value):
+                self.calls.clear()
+                with mock.patch.dict(os.environ, {key: value}):
+                    with self.assertRaises(SystemExit) as cm:
+                        self.run_main(["--", "echo"])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_escape_target_dir_arg(self):
+        for args in (["--", "cargo", "--target-dir=/tmp/evil"], ["--", "cargo", "--target-dir", "../evil"], ["--", "cargo", "--target-dir=target/../../evil"]):
+            with self.subTest(args=args):
+                self.calls.clear()
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_main(args)
+                self.assertEqual(cm.exception.code, 2)
+                self.assertEqual(self.calls, [])
+
+    def test_symlink_escape(self):
+        outside = Path(self.tmp.name).resolve() / "outside"
+        outside.mkdir()
+        (self.target_root()).mkdir(parents=True, exist_ok=True)
+        (self.target_root() / "link").symlink_to(outside, target_is_directory=True)
+        with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": "target/link/sub"}):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "echo"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_post_lock_symlink_swap_rejected(self):
+        outside = Path(self.tmp.name).resolve() / "outside2"
+        outside.mkdir()
+        tr = self.target_root()
+        (tr / "real").mkdir(parents=True)
+        link = tr / "link"
+        link.symlink_to(tr / "real", target_is_directory=True)
+        orig_flock = self.mod.fcntl.flock
+        def swapping_flock(fd, op):
+            link.unlink()
+            link.symlink_to(outside, target_is_directory=True)
+            return orig_flock(fd, op)
+        with mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": "target/link/sub"}), mock.patch.object(self.mod.fcntl, "flock", side_effect=swapping_flock):
+            with self.assertRaises(SystemExit) as cm:
+                self.run_main(["--", "echo"])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertEqual(self.calls, [])
+
+    def test_exit_propagation(self):
+        self.assertEqual(self.run_main(["--", "echo"], rc=7), 7)
+        self.assertEqual(self.run_main(["--", "echo"], rc=-9), 137)
+
+    def test_root_and_inside(self):
+        self.assertEqual(self.mod.root(), self.ws.resolve())
+        tr = self.target_root()
+        self.assertTrue(self.mod.inside(tr, tr))
+        self.assertTrue(self.mod.inside(tr / "a/b", tr))
+        self.assertFalse(self.mod.inside(self.ws.resolve() / "target_evil", tr))
+        self.assertFalse(self.mod.inside(tr.parent, tr))
+
+    def test_needs_sccache(self):
+        (self.ws / ".cargo/config.toml").write_text('rustc-wrapper = "sccache"\n')
+        for argv0 in ("cargo", "rustc", "dx", "dioxus", "sccache"):
+            self.assertTrue(self.mod.needs_sccache([argv0], {}, self.ws))
+        self.assertFalse(self.mod.needs_sccache(["echo"], {}, self.ws))
+        self.assertTrue(self.mod.needs_sccache(["echo"], {"RUSTC_WRAPPER": "/x/sccache"}, self.ws))
+        self.assertTrue(self.mod.needs_sccache(["echo"], {"CARGO_BUILD_RUSTC_WRAPPER": "/x/sccache"}, self.ws))
+        self.assertFalse(self.mod.needs_sccache(["cargo"], {"RUSTC_WRAPPER": ""}, self.ws))
+        self.assertFalse(self.mod.needs_sccache(["cargo"], {"CARGO_BUILD_RUSTC_WRAPPER": ""}, self.ws))
+        self.assertFalse(self.mod.needs_sccache(["cargo"], {"RUSTC_WRAPPER": "/x/other-wrapper"}, self.ws))
+        (self.ws / ".cargo/config.toml").write_text('[build]\n# sccache mentioned in comment\n')
+        self.assertFalse(self.mod.needs_sccache(["cargo"], {}, self.ws))
+
+    def test_cache_location_parsing(self):
+        self.assertEqual(self.mod.cache_location('Cache location   Local disk: "/a/b"'), "/a/b")
+        self.assertEqual(self.mod.cache_location("Cache location: /plain"), "/plain")
+        self.assertEqual(self.mod.cache_location("Cache location: '/sq'"), "/sq")
+        self.assertEqual(self.mod.cache_location(r'Cache location   Local disk: "/with \"q\" path"'), '/with "q" path')
+        self.assertIsNone(self.mod.cache_location("no location"))
+        self.assertIsNone(self.mod.cache_location("Cache location: "))
+
+    def test_signal_before_spawn_forwarded_after(self):
+        def fake(cmd, **kw):
+            self.calls.append((list(cmd), dict(kw.get("env", {}))))
+            signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+            return FakeProc(0)
+        with mock.patch.object(self.mod.subprocess, "Popen", side_effect=fake), mock.patch.object(self.mod, "ensure_sccache", lambda env, sdir: None), mock.patch.object(os, "killpg") as killpg:
+            self.assertEqual(self.mod.main(["--", "echo"]), 0)
+        killpg.assert_called_once_with(FakeProc.pid, signal.SIGTERM)
+
+    def run_sccache(self, which, runs):
+        env = dict(os.environ)
+        env["PATH"] = "/fake"
+        env["SCCACHE_START_SERVER"] = "1"
+        self.sccache_envs = []
+        sdir = self.target_root() / "sccache"
+        results = iter(runs)
+        def fake_run(argv, **kw):
+            self.sccache_envs.append(dict(kw.get("env", {})))
+            return next(results)
+        with mock.patch.object(self.mod.shutil, "which", return_value=which), mock.patch.object(self.mod.subprocess, "run", side_effect=fake_run):
+            return self.mod.ensure_sccache(env, sdir), sdir
+
+    def test_ensure_sccache_missing(self):
+        with mock.patch.object(self.mod.shutil, "which", return_value=None), mock.patch.object(self.mod.subprocess, "run") as run:
+            with self.assertRaises(SystemExit) as cm:
+                self.mod.ensure_sccache(dict(os.environ), self.target_root() / "sccache")
+        self.assertEqual(cm.exception.code, 2)
+        run.assert_not_called()
+
+    def test_ensure_sccache_match_and_mismatch(self):
+        quoted = subprocess.CompletedProcess([], 0, f'Cache location   Local disk: "{self.target_root() / "sccache"}"\n', "")
+        self.run_sccache("/fake/sccache", [quoted])
+        bad = subprocess.CompletedProcess([], 0, "Cache location: /tmp/elsewhere\n", "")
+        with self.assertRaises(SystemExit) as cm:
+            self.run_sccache("/fake/sccache", [bad])
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_ensure_sccache_start_then_ok_and_address_in_use(self):
+        quoted = subprocess.CompletedProcess([], 0, f'Cache location   Local disk: "{self.target_root() / "sccache"}"\n', "")
+        down = subprocess.CompletedProcess([], 1, "", "connect failed")
+        started = subprocess.CompletedProcess([], 0, "", "")
+        self.run_sccache("/fake/sccache", [down, started, quoted])
+        in_use = subprocess.CompletedProcess([], 2, "", "sccache: error: Address already in use (os error 48)")
+        self.run_sccache("/fake/sccache", [down, in_use, quoted])
+        self.assertTrue(self.sccache_envs)
+        self.assertTrue(all("SCCACHE_START_SERVER" not in e for e in self.sccache_envs))
+
+    def test_ensure_sccache_all_fail_reports_stderr(self):
+        down = subprocess.CompletedProcess([], 1, "", "connect failed boom2")
+        in_use = subprocess.CompletedProcess([], 2, "", "start boom1 address in use")
+        buf = io.StringIO()
+        with contextlib.redirect_stderr(buf), self.assertRaises(SystemExit) as cm:
+            self.run_sccache("/fake/sccache", [down, in_use, down])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("boom1", buf.getvalue())
+        self.assertIn("boom2", buf.getvalue())
+
+    def test_concurrent_serialization(self):
+        helper = Path(self.tmp.name) / "helper.py"
+        helper.write_text(HELPER)
+        log = Path(self.tmp.name) / "order.log"
+        cmd = [sys.executable, str(self.script), "--", sys.executable, str(helper), str(log), "0.4"]
+        env = {k: v for k, v in os.environ.items() if k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")}
+        start = time.monotonic()
+        procs = [subprocess.Popen(cmd, cwd=self.ws, env=env) for _ in range(2)]
+        rcs = [p.wait(timeout=15) for p in procs]
+        elapsed = time.monotonic() - start
+        self.assertEqual(rcs, [0, 0])
+        self.assertGreaterEqual(elapsed, 0.75)
+        events = [line.split() for line in log.read_text().splitlines() if line.strip()]
+        self.assertEqual([e[0] for e in events], ["S", "E", "S", "E"])
+        times = [float(e[1]) for e in events]
+        self.assertLessEqual(times[1], times[2] + 0.02, json.dumps(events))
+
+    def test_integrated_main_subprocess(self):
+        tr = self.target_root()
+        bin_dir = Path(self.tmp.name) / "bin"
+        bin_dir.mkdir()
+        shim_log = Path(self.tmp.name) / "sccache.jsonl"
+        shim = (
+            "import fcntl,json,os,sys\n"
+            "from pathlib import Path\n"
+            "sdir = os.environ.get('SCCACHE_DIR', '')\n"
+            "lock_state = 'locked'\n"
+            "try:\n"
+            "    fd = os.open(str(Path(sdir).parent / '.workspace-build.lock'), os.O_RDWR)\n"
+            "    try:\n"
+            "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "        lock_state = 'free'\n"
+            "        fcntl.flock(fd, fcntl.LOCK_UN)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    os.close(fd)\n"
+            "except OSError:\n"
+            "    pass\n"
+            "open(os.environ['FAKE_SCCACHE_LOG'], 'a').write(json.dumps({'args': sys.argv[1:], 'start': os.environ.get('SCCACHE_START_SERVER'), 'lock': lock_state}) + '\\n')\n"
+            "if sys.argv[1:2] == ['--show-stats']:\n"
+            "    print(f'Cache location   Local disk: \"{sdir}\"')\n"
+        )
+        fake_sccache = bin_dir / "sccache"
+        fake_sccache.write_text("#!" + sys.executable + "\n" + shim)
+        fake_sccache.chmod(0o755)
+        child = Path(self.tmp.name) / "child.py"
+        child.write_text(
+            "import json,os,sys\n"
+            "keys = ('CARGO_TARGET_DIR', 'CARGO_BUILD_TARGET_DIR', 'SCCACHE_DIR', 'SCCACHE_START_SERVER', 'SCCACHE_SERVER_UDS')\n"
+            "data = {'argv': sys.argv[2:], 'env': {k: os.environ.get(k) for k in keys}}\n"
+            "open(sys.argv[1], 'w').write(json.dumps(data))\n"
+        )
+        out = Path(self.tmp.name) / "child.json"
+        sub = self.ws / "sub"
+        sub.mkdir(exist_ok=True)
+        env = {k: v for k, v in os.environ.items() if k not in ("CARGO_TARGET_DIR", "CARGO_BUILD_TARGET_DIR", "SCCACHE_DIR", "SCCACHE_SERVER_UDS", "SCCACHE_SERVER_PORT", "SCCACHE_START_SERVER", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "CARGO_BUILD_RUSTC_WRAPPER")}
+        env["PATH"] = str(bin_dir) + os.pathsep + env.get("PATH", "")
+        env["RUSTC_WRAPPER"] = "sccache"
+        env["SCCACHE_START_SERVER"] = "1"
+        env["CARGO_BUILD_TARGET_DIR"] = "../target/other"
+        env["FAKE_SCCACHE_LOG"] = str(shim_log)
+        run = subprocess.run([sys.executable, str(self.script), "--", sys.executable, str(child), str(out), "--target-dir=../target/td"], cwd=sub, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        data = json.loads(out.read_text())
+        self.assertEqual(data["argv"], ["--target-dir=" + str(tr / "td")])
+        self.assertEqual(data["env"]["CARGO_TARGET_DIR"], str(tr))
+        self.assertEqual(data["env"]["CARGO_BUILD_TARGET_DIR"], str(tr / "other"))
+        self.assertEqual(data["env"]["SCCACHE_DIR"], str(tr / "sccache"))
+        self.assertIsNone(data["env"]["SCCACHE_START_SERVER"])
+        entries = [json.loads(line) for line in shim_log.read_text().splitlines() if line.strip()]
+        self.assertTrue(any(e["args"] == ["--show-stats"] for e in entries), entries)
+        self.assertTrue(all(e["start"] is None for e in entries), entries)
+        self.assertTrue(all(e["lock"] == "locked" for e in entries), entries)
+
+
+if __name__ == "__main__":
+    unittest.main()
