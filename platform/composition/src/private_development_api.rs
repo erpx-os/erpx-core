@@ -16389,6 +16389,15 @@ async fn assemble_checked(
                         .then_some(company)
                 })
             {
+                let Some(approved_fields) = config
+                    .supplementary_menu_extension_fields
+                    .get(&(holding.registration.holding_id.clone(), company.clone()))
+                else {
+                    return Err("PRIVATE_API_WORKSPACE_PUBLICATION_CONFIGURATION_INVALID");
+                };
+                if approved_fields.is_empty() {
+                    return Err("PRIVATE_API_WORKSPACE_PUBLICATION_CONFIGURATION_INVALID");
+                }
                 let authorizer = Arc::new(
                     HoldingWorkAuthorizer::new(
                         pools[0].clone(),
@@ -16410,6 +16419,7 @@ async fn assemble_checked(
                         publications.clone(),
                         clock.clone(),
                     )
+                    .with_approved_fields(approved_fields.clone())
                     .into_target()
                     .map_err(|_| "PRIVATE_API_WORKSPACE_PUBLICATION_CONFIGURATION_INVALID")?,
                 );

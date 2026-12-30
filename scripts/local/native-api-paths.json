@@ -2685,7 +2685,15 @@
     },
     {
       "method": "POST",
+      "path": "workspaces/{id}/reopens"
+    },
+    {
+      "method": "POST",
       "path": "workspace/query"
+    },
+    {
+      "method": "POST",
+      "path": "workspace/binding"
     },
     {
       "method": "GET",

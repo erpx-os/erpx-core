@@ -1,10 +1,11 @@
 use crate::workspace_query::{
-    Actor, ActorAuthorityPort, Agg, AggKind, Answer, Broker, Cell, Decision, FieldAuth,
-    FieldFacts, Filter, Fut, MAX_GROUPS, MAX_ID_LEN, MAX_TARGET_LEN, MAX_TEXT_LEN, MenuAuth, MenuFacts,
-    MIN_CELL, Op, OwnerQuery, PublishedBindingPort, Query, RecordAuth, RecordFacts, Row, Sort,
-    Target, TrustedActor, Val, WorkspaceBindingKey, WorkspaceQueryAuthorizer,
+    Actor, ActorAuthorityPort, Agg, AggKind, Answer, Broker, Cell, Decision, DiscoveredBinding,
+    FieldAuth, FieldFacts, Filter, Fut, MenuAuth, MenuFacts, Op, OwnerQuery,
+    PublishedBindingPort, Query, RecordAuth, RecordFacts, Row, Sort, Target, TrustedActor, Val,
+    WorkspaceBindingKey, WorkspaceQueryAuthorizer,
     authority::{PgActorAuthorityPort, QUERY_DESTINATION, QUERY_READ},
 };
+use erpx_agent_server::public::supplementary_menu::MenuFieldKind;
 use crate::http_scope::BusinessScopeSlugs;
 use axum::{
     Json, Router,
@@ -28,7 +29,6 @@ use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgWorkFuture,
 };
 use erpx_platform_shared_server::public::{BusinessError, Clock, CompanyId, FailureKind, HoldingId};
-use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -56,14 +56,15 @@ fn invalid(message: &'static str) -> BusinessError {
     BusinessError::invalid("WORKSPACE_QUERY_HTTP_INVALID", message)
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(untagged)]
-pub enum ValDto {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Text(String),
-}
+pub use erpx_contracts::workspace::query::{
+    AggDto, AggKindDto, CellDto, DiscoveredFieldDto, FilterDto, MenuFieldKindDto, OpDto, RowDto,
+    SortDto, TargetDto, ValDto, WorkspaceBindingDiscoveryRequestDto,
+    WorkspaceBindingDiscoveryResponseDto, WorkspaceQueryRequestDto, WorkspaceQueryResponseDto,
+};
+use erpx_contracts::workspace::query::{
+    MAX_DISCOVERY_FIELDS, MAX_FIELD_LEN, MAX_GROUPS, MAX_ID_LEN, MAX_LABEL_LEN, MAX_TARGET_LEN,
+    MAX_TEXT_LEN, MIN_CELL,
+};
 
 impl From<ValDto> for Val {
     fn from(value: ValDto) -> Self {
@@ -87,17 +88,6 @@ impl From<&Val> for ValDto {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum OpDto {
-    Eq,
-    Gt,
-    Ge,
-    Lt,
-    Le,
-    In,
-}
-
 impl From<OpDto> for Op {
     fn from(value: OpDto) -> Self {
         match value {
@@ -111,15 +101,6 @@ impl From<OpDto> for Op {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum AggKindDto {
-    Count,
-    Sum,
-    Min,
-    Max,
-}
-
 impl From<AggKindDto> for AggKind {
     fn from(value: AggKindDto) -> Self {
         match value {
@@ -131,71 +112,18 @@ impl From<AggKindDto> for AggKind {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct TargetDto {
-    pub app: String,
-    pub module: String,
-    pub record_type: String,
-}
+impl TryFrom<WorkspaceQueryRequestDto> for Query {
+    type Error = BusinessError;
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct FilterDto {
-    pub field: String,
-    pub op: OpDto,
-    pub values: Vec<ValDto>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SortDto {
-    pub field: String,
-    pub descending: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct AggDto {
-    pub kind: AggKindDto,
-    #[serde(default)]
-    pub field: Option<String>,
-    #[serde(default)]
-    pub group_by: Option<String>,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct WorkspaceQueryRequestDto {
-    pub target: TargetDto,
-    #[serde(default)]
-    pub fields: Vec<String>,
-    #[serde(default)]
-    pub filters: Vec<FilterDto>,
-    #[serde(default)]
-    pub sorts: Vec<SortDto>,
-    #[serde(default = "default_limit")]
-    pub limit: u32,
-    #[serde(default)]
-    pub offset: u32,
-    #[serde(default)]
-    pub agg: Option<AggDto>,
-}
-
-fn default_limit() -> u32 {
-    100
-}
-
-impl WorkspaceQueryRequestDto {
-    pub fn into_query(self) -> Result<crate::workspace_query::Query, BusinessError> {
-        crate::workspace_query::Query::new(
+    fn try_from(dto: WorkspaceQueryRequestDto) -> Result<Self, BusinessError> {
+        Query::new(
             Target {
-                app: self.target.app,
-                module: self.target.module,
-                record_type: self.target.record_type,
+                app: dto.target.app,
+                module: dto.target.module,
+                record_type: dto.target.record_type,
             },
-            self.fields,
-            self.filters
+            dto.fields,
+            dto.filters
                 .into_iter()
                 .map(|f| Filter {
                     field: f.field,
@@ -203,44 +131,22 @@ impl WorkspaceQueryRequestDto {
                     values: f.values.into_iter().map(Val::from).collect(),
                 })
                 .collect(),
-            self.sorts
+            dto.sorts
                 .into_iter()
                 .map(|s| Sort {
                     field: s.field,
                     descending: s.descending,
                 })
                 .collect(),
-            self.limit,
-            self.offset,
-            self.agg.map(|a| Agg {
+            dto.limit,
+            dto.offset,
+            dto.agg.map(|a| Agg {
                 kind: a.kind.into(),
                 field: a.field,
                 group_by: a.group_by,
             }),
         )
     }
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct RowDto {
-    pub values: BTreeMap<String, ValDto>,
-    pub masked: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct CellDto {
-    pub group: Option<ValDto>,
-    pub count: u64,
-    pub value: Option<ValDto>,
-}
-
-#[derive(Clone, Debug, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase", tag = "kind")]
-pub enum WorkspaceQueryResponseDto {
-    Rows { rows: Vec<RowDto> },
-    Cells { cells: Vec<CellDto>, suppressed: bool },
 }
 
 fn apply_masks(row: &Row) -> RowDto {
@@ -280,6 +186,40 @@ impl From<Answer> for WorkspaceQueryResponseDto {
                     .collect(),
                 suppressed: cells.suppressed,
             },
+        }
+    }
+}
+
+fn menu_field_kind_dto(kind: MenuFieldKind) -> MenuFieldKindDto {
+    match kind {
+        MenuFieldKind::Text => MenuFieldKindDto::Text,
+        MenuFieldKind::Number => MenuFieldKindDto::Number,
+        MenuFieldKind::Money => MenuFieldKindDto::Money,
+        MenuFieldKind::Boolean => MenuFieldKindDto::Boolean,
+        MenuFieldKind::Date => MenuFieldKindDto::Date,
+    }
+}
+
+impl From<DiscoveredBinding> for WorkspaceBindingDiscoveryResponseDto {
+    fn from(binding: DiscoveredBinding) -> Self {
+        Self {
+            target: TargetDto {
+                app: binding.target.app,
+                module: binding.target.module,
+                record_type: binding.target.record_type,
+            },
+            workspace_id: binding.key.workspace_id,
+            menu_id: binding.key.menu_id,
+            fields: binding
+                .fields
+                .into_iter()
+                .map(|field| DiscoveredFieldDto {
+                    name: field.name,
+                    label: field.label,
+                    kind: menu_field_kind_dto(field.kind),
+                    masked: field.masked,
+                })
+                .collect(),
         }
     }
 }
@@ -883,6 +823,15 @@ struct Prepared {
     identity: RequestIdentity,
 }
 
+struct PreparedDiscovery {
+    actor: Actor,
+    target: Target,
+    key: WorkspaceBindingKey,
+    trusted: TrustedActor,
+    policy: Arc<dyn PublishedBindingPort>,
+    identity: RequestIdentity,
+}
+
 fn target_part_ok(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_TARGET_LEN
@@ -896,6 +845,61 @@ fn binding_part_ok(value: &str) -> bool {
         && value.chars().count() <= 180
         && !value.chars().any(char::is_control)
         && !value.chars().any(char::is_whitespace)
+}
+
+fn discovery_key(
+    dto: &WorkspaceBindingDiscoveryRequestDto,
+) -> Result<(Target, WorkspaceBindingKey), BusinessError> {
+    if !target_part_ok(&dto.target.app)
+        || !target_part_ok(&dto.target.module)
+        || !target_part_ok(&dto.target.record_type)
+        || !binding_part_ok(&dto.workspace_id)
+        || !binding_part_ok(&dto.menu_id)
+    {
+        return Err(invalid("Use a valid bounded workspace binding identity."));
+    }
+    Ok((
+        Target {
+            app: dto.target.app.clone(),
+            module: dto.target.module.clone(),
+            record_type: dto.target.record_type.clone(),
+        },
+        WorkspaceBindingKey {
+            workspace_id: dto.workspace_id.clone(),
+            menu_id: dto.menu_id.clone(),
+        },
+    ))
+}
+
+fn ensure_bound_discovery(
+    dto: &WorkspaceBindingDiscoveryResponseDto,
+) -> Result<(), BusinessError> {
+    if dto.fields.is_empty()
+        || dto.fields.len() > MAX_DISCOVERY_FIELDS
+        || !target_part_ok(&dto.target.app)
+        || !target_part_ok(&dto.target.module)
+        || !target_part_ok(&dto.target.record_type)
+        || !binding_part_ok(&dto.workspace_id)
+        || !binding_part_ok(&dto.menu_id)
+    {
+        return Err(owner_unavailable());
+    }
+    let mut names: BTreeSet<&str> = BTreeSet::new();
+    for field in &dto.fields {
+        let label_ok = !field.label.trim().is_empty()
+            && field.label.chars().count() <= MAX_LABEL_LEN
+            && !field.label.chars().any(char::is_control);
+        let name_ok = !field.name.is_empty()
+            && field.name.chars().count() <= MAX_FIELD_LEN
+            && field
+                .name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+        if !name_ok || !label_ok || !names.insert(field.name.as_str()) {
+            return Err(owner_unavailable());
+        }
+    }
+    Ok(())
 }
 
 fn require_bindings(bindings: &BTreeMap<Target, WorkspaceBindingKey>) -> Result<(), BusinessError> {
@@ -1020,7 +1024,7 @@ impl WorkspaceQueryHttpService {
         require_bindings(&self.bindings)?;
         let trusted = TrustedActor::from_context(current)?;
         let actor = Actor::from_work_context(current)?;
-        let query = dto.into_query()?;
+        let query = Query::try_from(dto)?;
         ensure_scope_selectors(
             actor.company_id(),
             actor.holding_id(),
@@ -1187,6 +1191,170 @@ impl WorkspaceQueryHttpService {
                     ensure_bound_answer(&answer, &prepared.query)
                         .map_err(PgTransactionError::Business)?;
                     Ok(WorkspaceQueryResponseDto::from(answer))
+                }
+            },
+        )
+        .await
+    }
+
+    fn prepare_discovery(
+        &self,
+        current: &AuthorizedWorkContext,
+        dto: WorkspaceBindingDiscoveryRequestDto,
+    ) -> Result<PreparedDiscovery, BusinessError> {
+        let identity = require_query_read(current)?;
+        if current.holding_id() != &self.holding
+            || current.selection().workspace().company_id != self.company
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "WORKSPACE_QUERY_SCOPE_REQUIRED",
+                "Use the current Company.",
+            ));
+        }
+        let policy = require_policy(&self.binding_port)?;
+        require_bindings(&self.bindings)?;
+        let trusted = TrustedActor::from_context(current)?;
+        let actor = Actor::from_work_context(current)?;
+        let (target, key) = discovery_key(&dto)?;
+        Ok(PreparedDiscovery {
+            actor,
+            target,
+            key,
+            trusted,
+            policy,
+            identity,
+        })
+    }
+
+    pub async fn discover<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        workspace: Input,
+        dto: WorkspaceBindingDiscoveryRequestDto,
+    ) -> Result<WorkspaceBindingDiscoveryResponseDto, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        discovery_key(&dto).map_err(PgTransactionError::Business)?;
+        let expected_company = self.company.clone();
+        let service = self.clone();
+        let module = dto.target.module.clone();
+        let host = host.to_owned();
+        let proof_live = proof.clone();
+        let proof_fresh = proof.clone();
+        let selected_slot: Arc<Mutex<Option<HoldingWorkspaceRequest>>> =
+            Arc::new(Mutex::new(None));
+        after_tx(
+            service.authorizer.execute_with_sources_deferred(
+                &host,
+                proof,
+                {
+                    let slot = selected_slot.clone();
+                    let expected = expected_company.clone();
+                    move || {
+                        let selected = validated_workspace(workspace()?, &expected)?;
+                        let mut slot = slot.lock().map_err(|_| authority_denied())?;
+                        *slot = Some(selected.clone());
+                        Ok(selected)
+                    }
+                },
+                query_access(module.clone()),
+                WorkspaceQuerySources,
+                {
+                    let service = service.clone();
+                    move |_connection, current| {
+                        let service = service.clone();
+                        let dto = dto.clone();
+                        let prepared = service.prepare_discovery(current, dto);
+                        Box::pin(async move {
+                            prepared.map_err(PgTransactionError::Business)
+                        })
+                    }
+                },
+            ),
+            {
+                let service = service.clone();
+                let slot = selected_slot.clone();
+                let expected = expected_company.clone();
+                let host = host.clone();
+                move |prepared| async move {
+                    let selected = {
+                        let mut slot = slot
+                            .lock()
+                            .map_err(|_| PgTransactionError::Business(authority_denied()))?;
+                        slot.take()
+                            .ok_or_else(|| PgTransactionError::Business(authority_denied()))?
+                    };
+                    let live: Arc<dyn ActorAuthorityPort> = Arc::new(
+                        PgActorAuthorityPort::new(
+                            service.authorizer.clone(),
+                            service.holding.clone(),
+                            host.clone(),
+                            proof_live,
+                            selected.clone(),
+                        )
+                        .map_err(PgTransactionError::Business)?,
+                    );
+                    let authorizer = WorkspaceQueryAuthorizer::new_with_live_authority(
+                        prepared.trusted.clone(),
+                        service.bindings.clone(),
+                        prepared.policy.clone(),
+                        live,
+                    )
+                    .map_err(PgTransactionError::Business)?;
+                    let identity = prepared.identity.clone();
+                    let fresh_identity = service
+                        .authorizer
+                        .execute_with_sources_deferred(
+                            &host,
+                            proof_fresh,
+                            {
+                                let selected = selected.clone();
+                                let expected = expected.clone();
+                                move || validated_workspace(selected, &expected)
+                            },
+                            query_access(module),
+                            WorkspaceQuerySources,
+                            |_connection, current| {
+                                Box::pin(async move {
+                                    require_query_read(current)
+                                        .map_err(PgTransactionError::Business)
+                                })
+                            },
+                        )
+                        .await?;
+                    identity
+                        .ensure_same(&fresh_identity)
+                        .map_err(PgTransactionError::Business)?;
+                    let first = authorizer
+                        .discover(
+                            &prepared.actor,
+                            &prepared.target,
+                            &prepared.key,
+                            service.clock.now().get(),
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                    let Some(first) = first else {
+                        return Err(PgTransactionError::Business(menu_denied()));
+                    };
+                    let second = authorizer
+                        .discover(
+                            &prepared.actor,
+                            &prepared.target,
+                            &prepared.key,
+                            service.clock.now().get(),
+                        )
+                        .await
+                        .map_err(PgTransactionError::Business)?;
+                    if second.as_ref() != Some(&first) {
+                        return Err(PgTransactionError::Business(stale_scope()));
+                    }
+                    let dto = WorkspaceBindingDiscoveryResponseDto::from(first);
+                    ensure_bound_discovery(&dto).map_err(PgTransactionError::Business)?;
+                    Ok(dto)
                 }
             },
         )
@@ -1382,6 +1550,10 @@ pub fn workspace_query_http_router(
             "/api/v1/holdings/{holding_slug}/workspace/query",
             post(read),
         )
+        .route(
+            "/api/v1/holdings/{holding_slug}/workspace/binding",
+            post(discover_binding),
+        )
         .with_state(Arc::new(QueryState {
             policy,
             scopes,
@@ -1433,6 +1605,84 @@ async fn read(
     respond(result)
 }
 
+async fn discover_binding(
+    State(state): State<Arc<QueryState>>,
+    Path(slug): Path<String>,
+    headers: HeaderMap,
+    body: Result<Json<WorkspaceBindingDiscoveryRequestDto>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let result = async {
+        let dto = body
+            .map(|Json(dto)| dto)
+            .map_err(|_| invalid("Use a valid bounded workspace binding identity."))?;
+        let host = unique_request_header(&headers, "host")?.ok_or_else(missing)?;
+        let (target, target_selection) =
+            pick_target_deferred(&state.targets, host, &slug, &headers)?;
+        let inbound = parse_inbound_account_request(&state.policy, &headers)?;
+        let hint = ensure_scope_headers(&headers);
+        if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+            return Err(missing().into());
+        }
+        if unique_request_header(&headers, "origin")?
+            .is_some_and(|value| value != inbound.expected_origin())
+        {
+            return Err(BusinessError::new(
+                FailureKind::Forbidden,
+                "ORIGIN_FORBIDDEN",
+                "Use the application origin.",
+            )
+            .into());
+        }
+        reject_conditional_headers(&headers)?;
+        let (branch, department) = state.scopes.slugs(&headers)?.clone();
+        let captured = CapturedHoldingMutation::capture(&headers, branch, department);
+        let company = target.service.company_id().clone();
+        let service = target.service.clone();
+        service
+            .discover(host, inbound.into_proof(), move || {
+                deferred_scope(target_selection, hint, company.as_str())?;
+                captured.resolve_read(company)
+            }, dto)
+            .await
+    }
+    .await;
+    respond_binding(result)
+}
+
+fn respond_binding(result: Result<WorkspaceBindingDiscoveryResponseDto, Error>) -> Response {
+    let mut response = match result {
+        Ok(data) => Json(data).into_response(),
+        Err(PgTransactionError::Business(error)) => {
+            let status = match error.kind {
+                FailureKind::InvalidInput => StatusCode::UNPROCESSABLE_ENTITY,
+                FailureKind::Unauthenticated => StatusCode::UNAUTHORIZED,
+                FailureKind::Forbidden => StatusCode::FORBIDDEN,
+                FailureKind::NotFound => StatusCode::NOT_FOUND,
+                FailureKind::Conflict => StatusCode::CONFLICT,
+                FailureKind::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            let body = Json(serde_json::json!({
+                "error": {"code": error.code, "message": error.message}
+            }))
+            .into_response();
+            let mut response = Response::new(body.into_body());
+            *response.status_mut() = status;
+            response
+        }
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    for (name, value) in [
+        (header::CACHE_CONTROL, "private, no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+    ] {
+        response
+            .headers_mut()
+            .insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
 fn respond(result: Result<WorkspaceQueryResponseDto, Error>) -> Response {
     let mut response = match result {
         Ok(data) => Json(data).into_response(),
@@ -1481,7 +1731,7 @@ mod tests {
     #[test]
     fn valid_dto_converts_to_bounded_query() {
         let dto: WorkspaceQueryRequestDto = serde_json::from_str(&dto_json("")).unwrap();
-        let query = dto.into_query().unwrap();
+        let query = Query::try_from(dto).unwrap();
         assert_eq!(query.fields(), ["total", "secret"]);
         assert_eq!(query.filters()[0].op, Op::In);
         assert_eq!(
@@ -1489,6 +1739,29 @@ mod tests {
             [Val::Text("open".into()), Val::Text("closed".into())]
         );
         assert_eq!(query.limit(), 10);
+    }
+
+    #[test]
+    fn shared_query_constants_match_domain_constants() {
+        use erpx_contracts::workspace::query as shared;
+        assert_eq!(shared::MAX_FIELDS, crate::workspace_query::MAX_FIELDS);
+        assert_eq!(shared::MAX_FILTERS, crate::workspace_query::MAX_FILTERS);
+        assert_eq!(shared::MAX_SORTS, crate::workspace_query::MAX_SORTS);
+        assert_eq!(shared::MAX_IN, crate::workspace_query::MAX_IN);
+        assert_eq!(shared::MAX_LIMIT, crate::workspace_query::MAX_LIMIT);
+        assert_eq!(shared::MAX_OFFSET, crate::workspace_query::MAX_OFFSET);
+        assert_eq!(shared::MAX_GROUPS, crate::workspace_query::MAX_GROUPS);
+        assert_eq!(shared::MIN_CELL, crate::workspace_query::MIN_CELL);
+        assert_eq!(shared::MAX_ID_LEN, crate::workspace_query::MAX_ID_LEN);
+        assert_eq!(shared::MAX_TARGET_LEN, crate::workspace_query::MAX_TARGET_LEN);
+        assert_eq!(shared::MAX_FIELD_LEN, crate::workspace_query::MAX_FIELD_LEN);
+        assert_eq!(shared::MAX_TEXT_LEN, crate::workspace_query::MAX_TEXT_LEN);
+        assert_eq!(shared::MAX_ROLES, crate::workspace_query::MAX_ROLES);
+        assert_eq!(shared::MAX_LABEL_LEN, crate::workspace_query::MAX_LABEL_LEN);
+        assert_eq!(
+            shared::MAX_DISCOVERY_FIELDS,
+            crate::workspace_query::MAX_DISCOVERY_FIELDS
+        );
     }
 
     #[test]
@@ -1518,12 +1791,12 @@ mod tests {
             &dto_json("").replace("\"limit\":10", "\"limit\":101"),
         )
         .unwrap();
-        assert!(dto.into_query().is_err());
+        assert!(Query::try_from(dto).is_err());
         let empty_fields: WorkspaceQueryRequestDto = serde_json::from_str(
             r#"{"target":{"app":"a","module":"m","recordType":"r"},"fields":[],"limit":1}"#,
         )
         .unwrap();
-        assert!(empty_fields.into_query().is_err());
+        assert!(Query::try_from(empty_fields).is_err());
     }
 
     #[test]
@@ -1720,9 +1993,7 @@ mod tests {
             effective_at: 42,
         };
         let rows_query = |json: &str| {
-            serde_json::from_str::<WorkspaceQueryRequestDto>(json)
-                .unwrap()
-                .into_query()
+            Query::try_from(serde_json::from_str::<WorkspaceQueryRequestDto>(json).unwrap())
                 .unwrap()
         };
         let detail = rows_query(
@@ -1795,9 +2066,7 @@ mod tests {
             }
         }
         fn query(json: &str) -> Query {
-            serde_json::from_str::<WorkspaceQueryRequestDto>(json)
-                .unwrap()
-                .into_query()
+            Query::try_from(serde_json::from_str::<WorkspaceQueryRequestDto>(json).unwrap())
                 .unwrap()
         }
         let before_menu = menu();
@@ -2084,7 +2353,7 @@ mod tests {
             ),
         ] {
             let dto: WorkspaceQueryRequestDto = serde_json::from_str(&forged).unwrap();
-            assert!(dto.into_query().is_err(), "forged target must be rejected");
+            assert!(Query::try_from(dto).is_err(), "forged target must be rejected");
         }
     }
 
@@ -2182,6 +2451,199 @@ mod tests {
             expected: None,
             mutation,
         }
+    }
+
+    fn discovery_json(workspace_id: &str, menu_id: &str) -> String {
+        format!(
+            r#"{{"target":{{"app":"ops","module":"visits","recordType":"visit"}},"workspaceId":"{workspace_id}","menuId":"{menu_id}"}}"#
+        )
+    }
+
+    #[test]
+    fn discovery_dto_rejects_caller_supplied_authority() {
+        let valid: WorkspaceBindingDiscoveryRequestDto =
+            serde_json::from_str(&discovery_json("ws1", "menu1")).unwrap();
+        assert_eq!(valid.workspace_id, "ws1");
+        assert_eq!(valid.menu_id, "menu1");
+        assert_eq!(valid.target.record_type, "visit");
+        for claim in [
+            r#","companyId":"c1""#,
+            r#","holdingId":"h1""#,
+            r#","userId":"u1""#,
+            r#","sessionId":"s1""#,
+            r#","roles":["admin"]"#,
+            r#","permissions":["workspace.query.read"]"#,
+        ] {
+            let raw = discovery_json("ws1", "menu1");
+            let mut tampered = raw[..raw.len() - 1].to_string();
+            tampered.push_str(claim);
+            tampered.push('}');
+            assert!(
+                serde_json::from_str::<WorkspaceBindingDiscoveryRequestDto>(&tampered).is_err(),
+                "claim must be rejected: {claim}"
+            );
+        }
+        let nested = discovery_json("ws1", "menu1")
+            .replace("\"recordType\":\"visit\"", "\"recordType\":\"visit\",\"companyId\":\"c1\"");
+        assert!(serde_json::from_str::<WorkspaceBindingDiscoveryRequestDto>(&nested).is_err());
+    }
+
+    #[test]
+    fn discovery_key_rejects_malformed_target_and_identity() {
+        let dto: WorkspaceBindingDiscoveryRequestDto =
+            serde_json::from_str(&discovery_json("ws1", "menu1")).unwrap();
+        let (target, key) = discovery_key(&dto).unwrap();
+        assert_eq!(
+            target,
+            Target {
+                app: "ops".to_string(),
+                module: "visits".to_string(),
+                record_type: "visit".to_string(),
+            }
+        );
+        assert_eq!(
+            key,
+            WorkspaceBindingKey {
+                workspace_id: "ws1".to_string(),
+                menu_id: "menu1".to_string(),
+            }
+        );
+        for (workspace_id, menu_id) in [
+            ("".to_string(), "menu1".to_string()),
+            ("ws 1".to_string(), "menu1".to_string()),
+            ("ws1".to_string(), "".to_string()),
+            ("ws1".to_string(), "menu 1".to_string()),
+            ("w".repeat(181), "menu1".to_string()),
+            ("ws1".to_string(), "m".repeat(181)),
+        ] {
+            let dto: WorkspaceBindingDiscoveryRequestDto =
+                serde_json::from_str(&discovery_json(&workspace_id, &menu_id)).unwrap();
+            let error = discovery_key(&dto).unwrap_err();
+            assert_eq!(error.kind, FailureKind::InvalidInput);
+            assert_eq!(error.code, "WORKSPACE_QUERY_HTTP_INVALID");
+        }
+        for forged in [
+            discovery_json("ws1", "menu1")
+                .replace("\"app\":\"ops\"", "\"app\":\"../ops\""),
+            discovery_json("ws1", "menu1")
+                .replace("\"module\":\"visits\"", "\"module\":\"visits\\nadmin\""),
+            discovery_json("ws1", "menu1")
+                .replace("\"recordType\":\"visit\"", "\"recordType\":\"\""),
+        ] {
+            let dto: WorkspaceBindingDiscoveryRequestDto =
+                serde_json::from_str(&forged).unwrap();
+            assert!(discovery_key(&dto).is_err(), "forged target must be rejected");
+        }
+    }
+
+    #[test]
+    fn discovery_response_omits_privileged_metadata() {
+        use crate::workspace_query::{DiscoveredBinding, DiscoveredField};
+        let binding = DiscoveredBinding {
+            target: Target {
+                app: "ops".to_string(),
+                module: "visits".to_string(),
+                record_type: "visit".to_string(),
+            },
+            key: WorkspaceBindingKey {
+                workspace_id: "ws1".to_string(),
+                menu_id: "menu1".to_string(),
+            },
+            fields: vec![
+                DiscoveredField {
+                    name: "title".to_string(),
+                    label: "Title".to_string(),
+                    kind: MenuFieldKind::Text,
+                    masked: false,
+                },
+                DiscoveredField {
+                    name: "amount".to_string(),
+                    label: "Amount".to_string(),
+                    kind: MenuFieldKind::Money,
+                    masked: true,
+                },
+            ],
+            document_version: 2,
+            menu_version: 3,
+            pointer_version: 4,
+            effective_at: 50,
+        };
+        let dto = WorkspaceBindingDiscoveryResponseDto::from(binding);
+        assert!(ensure_bound_discovery(&dto).is_ok());
+        assert_eq!(dto.workspace_id, "ws1");
+        assert_eq!(dto.menu_id, "menu1");
+        assert_eq!(dto.fields[0].kind, MenuFieldKindDto::Text);
+        assert_eq!(dto.fields[1].kind, MenuFieldKindDto::Money);
+        assert!(dto.fields[1].masked);
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["target"]["recordType"], "visit");
+        assert_eq!(json["fields"][0]["name"], "title");
+        assert_eq!(json["fields"][1]["kind"], "money");
+        let text = json.to_string();
+        for denied in [
+            "storage",
+            "collection",
+            "extensionField",
+            "audience",
+            "readAudience",
+            "companyId",
+            "holdingId",
+            "documentVersion",
+            "pointerVersion",
+            "effectiveAt",
+            "SELECT",
+            "sql",
+        ] {
+            assert!(!text.contains(denied), "response must omit {denied}");
+        }
+    }
+
+    #[test]
+    fn bound_discovery_rejects_empty_duplicate_and_malformed_fields() {
+        fn response(fields: Vec<DiscoveredFieldDto>) -> WorkspaceBindingDiscoveryResponseDto {
+            WorkspaceBindingDiscoveryResponseDto {
+                target: TargetDto {
+                    app: "ops".to_string(),
+                    module: "visits".to_string(),
+                    record_type: "visit".to_string(),
+                },
+                workspace_id: "ws1".to_string(),
+                menu_id: "menu1".to_string(),
+                fields,
+            }
+        }
+        fn field(name: &str, label: &str) -> DiscoveredFieldDto {
+            DiscoveredFieldDto {
+                name: name.to_string(),
+                label: label.to_string(),
+                kind: MenuFieldKindDto::Text,
+                masked: false,
+            }
+        }
+        assert!(ensure_bound_discovery(&response(vec![field("title", "Title")])).is_ok());
+        for bad in [
+            response(vec![]),
+            response(vec![field("title", "Title"), field("title", "Again")]),
+            response(vec![field("bad name", "Title")]),
+            response(vec![field("", "Title")]),
+            response(vec![field("title", "")]),
+            response(vec![field("title", "Bad\u{1}label")]),
+            response(vec![field("title", &"l".repeat(121))]),
+            WorkspaceBindingDiscoveryResponseDto {
+                workspace_id: "ws 1".to_string(),
+                ..response(vec![field("title", "Title")])
+            },
+        ] {
+            let error = ensure_bound_discovery(&bad).unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unavailable);
+            assert_eq!(error.code, "WORKSPACE_QUERY_OWNER_UNAVAILABLE");
+        }
+        let many = response(
+            (0..101)
+                .map(|index| field(&format!("field_{index}"), "Label"))
+                .collect(),
+        );
+        assert!(ensure_bound_discovery(&many).is_err());
     }
 
     #[test]
@@ -2316,10 +2778,7 @@ mod tests {
         let json = format!(
             r#"{{"target":{{"app":"finance","module":"invoices","recordType":"invoice"}},"fields":["total"],"filters":[{filter}],"limit":10,"offset":5}}"#
         );
-        serde_json::from_str::<WorkspaceQueryRequestDto>(&json)
-            .unwrap()
-            .into_query()
-            .unwrap()
+        Query::try_from(serde_json::from_str::<WorkspaceQueryRequestDto>(&json).unwrap()).unwrap()
     }
 
     #[test]
@@ -2391,12 +2850,11 @@ mod tests {
                     .unwrap_err();
             assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_CONFLICT", "{filter}");
         }
-        let agg: Query = serde_json::from_str::<WorkspaceQueryRequestDto>(
+        let agg = serde_json::from_str::<WorkspaceQueryRequestDto>(
             r#"{"target":{"app":"finance","module":"invoices","recordType":"invoice"},"fields":[],"filters":[{"field":"branch_id","op":"gt","values":["b1"]}],"agg":{"kind":"sum","field":"amount","groupBy":"status"},"limit":10}"#,
         )
-        .unwrap()
-        .into_query()
         .unwrap();
+        let agg = Query::try_from(agg).unwrap();
         let error = ensure_scope_selectors("c1", "h1", None, None, &agg).unwrap_err();
         assert_eq!(error.code, "WORKSPACE_QUERY_SCOPE_CONFLICT");
         for (filter, branch, department) in [
@@ -2735,9 +3193,7 @@ mod tests {
     #[test]
     fn typed_response_rejects_unbound_raw_fields_and_bad_cells() {
         fn query(json: &str) -> Query {
-            serde_json::from_str::<WorkspaceQueryRequestDto>(json)
-                .unwrap()
-                .into_query()
+            Query::try_from(serde_json::from_str::<WorkspaceQueryRequestDto>(json).unwrap())
                 .unwrap()
         }
         fn row(pairs: &[(&str, Val)], masked: &[&str]) -> Row {

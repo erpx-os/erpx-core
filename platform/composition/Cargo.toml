@@ -60,6 +60,7 @@ erpx-maintenance-server = { workspace = true, optional = true }
 erpx-manufacturing-server = { workspace = true, optional = true }
 erpx-planning-server = { workspace = true }
 erpx-agent-server = { workspace = true }
+erpx-contracts.workspace = true
 erpx-marketing-server = { workspace = true, optional = true }
 erpx-customer-360-server = { workspace = true, optional = true }
 erpx-customer-authority-server = { workspace = true, optional = true }

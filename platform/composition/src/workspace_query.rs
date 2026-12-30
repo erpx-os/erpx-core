@@ -45,6 +45,8 @@ pub const MAX_TARGET_LEN: usize = 128;
 pub const MAX_FIELD_LEN: usize = 64;
 pub const MAX_TEXT_LEN: usize = 500;
 pub const MAX_ROLES: usize = 32;
+pub const MAX_LABEL_LEN: usize = 120;
+pub const MAX_DISCOVERY_FIELDS: usize = 100;
 
 fn invalid() -> BusinessError {
     BusinessError::invalid(
@@ -894,6 +896,25 @@ fn validated_binding(
     Some(approved)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredField {
+    pub name: String,
+    pub label: String,
+    pub kind: MenuFieldKind,
+    pub masked: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiscoveredBinding {
+    pub target: Target,
+    pub key: WorkspaceBindingKey,
+    pub fields: Vec<DiscoveredField>,
+    pub document_version: i64,
+    pub menu_version: i64,
+    pub pointer_version: i64,
+    pub effective_at: i64,
+}
+
 pub struct WorkspaceQueryAuthorizer {
     trusted: TrustedActor,
     bindings: BTreeMap<Target, WorkspaceBindingKey>,
@@ -1023,6 +1044,68 @@ impl WorkspaceQueryAuthorizer {
             return Ok(None);
         }
         Ok(Some((binding, fresh)))
+    }
+
+    pub async fn discover(
+        &self,
+        actor: &Actor,
+        target: &Target,
+        expected: &WorkspaceBindingKey,
+        now: i64,
+    ) -> Result<Option<DiscoveredBinding>, BusinessError> {
+        if now <= 0 || !expected.valid() || !target.valid() {
+            return Err(invalid());
+        }
+        actor.current(now)?;
+        let Some(configured) = self.bindings.get(target) else {
+            return Ok(None);
+        };
+        if configured != expected {
+            return Ok(None);
+        }
+        let Some((binding, fresh)) = self.load(actor, target).await? else {
+            return Ok(None);
+        };
+        if binding.key != *expected || !Self::visible(&fresh, &binding.menu.id) {
+            return Ok(None);
+        }
+        let mut menu = binding.menu.clone();
+        menu.materialize_audiences();
+        let money_read = Self::money_read(&fresh);
+        let mut fields: Vec<DiscoveredField> = Vec::new();
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for field in &menu.fields {
+            if !field.read_permitted(&fresh.roles) {
+                continue;
+            }
+            let label_ok = !field.label.trim().is_empty()
+                && field.label.chars().count() <= MAX_LABEL_LEN
+                && !field.label.chars().any(char::is_control);
+            if !valid_field(&field.name) || !label_ok || !names.insert(field.name.as_str()) {
+                return Ok(None);
+            }
+            fields.push(DiscoveredField {
+                name: field.name.clone(),
+                label: field.label.clone(),
+                kind: field.kind,
+                masked: field.kind == MenuFieldKind::Money && !money_read,
+            });
+            if fields.len() > MAX_DISCOVERY_FIELDS {
+                return Ok(None);
+            }
+        }
+        if fields.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(DiscoveredBinding {
+            target: target.clone(),
+            key: expected.clone(),
+            fields,
+            document_version: binding.document_version,
+            menu_version: binding.menu.version,
+            pointer_version: binding.pointer_version,
+            effective_at: binding.effective_at,
+        }))
     }
 }
 
@@ -3859,6 +3942,161 @@ mod tests {
             }),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn discovery_returns_only_authorized_fields_for_exact_identity() {
+        let auth = authorizer(trusted_actor(), Some(published_binding()), false);
+        let found = block_on(auth.discover(&actor(), &target(), &binding_key(), 100))
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.key, binding_key());
+        assert_eq!(found.target, target());
+        let names: Vec<&str> = found.fields.iter().map(|field| field.name.as_str()).collect();
+        assert_eq!(names, ["title", "amount"]);
+        assert!(!found.fields[0].masked);
+        assert!(!found.fields[1].masked);
+        assert_eq!(found.fields[0].kind, MenuFieldKind::Text);
+        assert_eq!(found.fields[1].kind, MenuFieldKind::Money);
+        let wrong_menu = WorkspaceBindingKey {
+            workspace_id: "ws1".to_string(),
+            menu_id: "menu2".to_string(),
+        };
+        assert!(
+            block_on(auth.discover(&actor(), &target(), &wrong_menu, 100))
+                .unwrap()
+                .is_none()
+        );
+        let wrong_workspace = WorkspaceBindingKey {
+            workspace_id: "ws2".to_string(),
+            menu_id: "menu1".to_string(),
+        };
+        assert!(
+            block_on(auth.discover(&actor(), &target(), &wrong_workspace, 100))
+                .unwrap()
+                .is_none()
+        );
+        let other_target = Target {
+            app: "ops".to_string(),
+            module: "people".to_string(),
+            record_type: "person".to_string(),
+        };
+        assert!(
+            block_on(auth.discover(&actor(), &other_target, &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+        let mut other_actor = actor();
+        other_actor.user_id = "u2".to_string();
+        assert!(
+            block_on(auth.discover(&other_actor, &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn discovery_masks_money_and_denies_narrowed_permissions() {
+        let mut no_money = trusted_actor();
+        no_money.permissions.remove(MENU_MONEY_READ_PERMISSION);
+        let auth = authorizer(no_money, Some(published_binding()), false);
+        let found = block_on(auth.discover(&actor(), &target(), &binding_key(), 100))
+            .unwrap()
+            .unwrap();
+        assert!(found
+            .fields
+            .iter()
+            .find(|field| field.name == "amount")
+            .unwrap()
+            .masked);
+        assert!(!found
+            .fields
+            .iter()
+            .find(|field| field.name == "title")
+            .unwrap()
+            .masked);
+        let mut no_visible = trusted_actor();
+        no_visible
+            .permissions
+            .remove(&format!("{MENU_VISIBLE_PREFIX}menu1"));
+        let denied = authorizer(no_visible, Some(published_binding()), false);
+        assert!(
+            block_on(denied.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+        let mut no_query = trusted_actor();
+        no_query.permissions.remove("workspace.query.read");
+        let denied = authorizer(no_query, Some(published_binding()), false);
+        assert!(
+            block_on(denied.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn discovery_denies_revoked_expired_unpublished_and_propagates_failure() {
+        let revoked = authorizer_with_live(trusted_actor(), Some(published_binding()), None);
+        assert!(
+            block_on(revoked.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+        let mut bindings = BTreeMap::new();
+        bindings.insert(target(), binding_key());
+        let without_live = WorkspaceQueryAuthorizer::new(
+            trusted_actor(),
+            bindings,
+            Arc::new(FakePort {
+                binding: Some(published_binding()),
+                fail: false,
+            }),
+        )
+        .unwrap();
+        assert!(
+            block_on(without_live.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+        let auth = authorizer(trusted_actor(), Some(published_binding()), false);
+        let expired = block_on(auth.discover(&actor(), &target(), &binding_key(), 1000))
+            .unwrap_err();
+        assert_eq!(expired.code, "WORKSPACE_QUERY_CONTEXT_EXPIRED");
+        let mut draft = published_binding();
+        draft.menu.state = MenuDefinitionState::Draft;
+        let unpublished = authorizer(trusted_actor(), Some(draft), false);
+        assert!(
+            block_on(unpublished.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+        let failing = authorizer(trusted_actor(), None, true);
+        let down = block_on(failing.discover(&actor(), &target(), &binding_key(), 100))
+            .unwrap_err();
+        assert_eq!(down.code, "WORKSPACE_QUERY_OWNER_UNAVAILABLE");
+    }
+
+    #[test]
+    fn discovery_denies_tampered_labels_and_bindings_without_authorized_fields() {
+        let mut tampered = published_binding();
+        tampered.menu.fields[0].label = "Bad\u{1}label".to_string();
+        let auth = authorizer(trusted_actor(), Some(tampered), false);
+        assert!(
+            block_on(auth.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
+        let mut unavailable = published_binding();
+        for field in &mut unavailable.menu.fields {
+            field.read_audience = vec!["managers".to_string()];
+        }
+        let auth = authorizer(trusted_actor(), Some(unavailable), false);
+        assert!(
+            block_on(auth.discover(&actor(), &target(), &binding_key(), 100))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

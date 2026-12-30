@@ -12,6 +12,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
+use erpx_agent_server::public::supplementary_menu::{
+    ApprovedFields, MenuDefinitionState, PgSupplementaryMenu, SupplementaryMenuPorts,
+};
+use erpx_agent_server::public::workspace_revision::{PgWorkspaceRevision, WorkspaceDocument};
 use erpx_identity_access_server::public::{
     AccountPolicy, DeviceProof, RequestAudience,
     account_inbound_http::{
@@ -31,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
@@ -91,6 +95,45 @@ fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
 }
 
+fn draft_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "WORKSPACE_DRAFT_NOT_FOUND",
+        "Not found.",
+    )
+}
+
+fn draft_menu_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "WORKSPACE_DRAFT_MENU_NOT_FOUND",
+        "Not found.",
+    )
+}
+
+fn draft_not_draft() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_DRAFT_NOT_REOPENABLE",
+        "Reopen only a saved draft workspace document revision.",
+    )
+}
+
+fn draft_owner_forbidden() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_DRAFT_ACTOR_FORBIDDEN",
+        "Reopen only your own saved draft.",
+    )
+}
+
+fn tx_business(error: PgTransactionError<BusinessError>) -> BusinessError {
+    match error {
+        PgTransactionError::Business(error) => error,
+        PgTransactionError::Persistence(_) => unavailable(),
+    }
+}
+
 fn bounded_id(value: &str) -> bool {
     !value.trim().is_empty()
         && value.chars().count() <= MAX_ID_CHARS
@@ -137,6 +180,25 @@ fn parse_body(body: &[u8], rollback: bool) -> Result<PublicationInput, BusinessE
     })
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct ReopenBody {
+    candidate_version: Value,
+}
+
+fn parse_reopen_body(body: &[u8]) -> Result<i64, BusinessError> {
+    if body.len() > MAX_BODY {
+        return Err(invalid("Provide a bounded workspace draft reopen request."));
+    }
+    let parsed: ReopenBody = serde_json::from_slice(body)
+        .map_err(|_| invalid("Provide a valid workspace draft reopen request."))?;
+    let candidate_version = integer(&parsed.candidate_version)?;
+    if !(1..=MAX_SAFE).contains(&candidate_version) {
+        return Err(invalid("Provide a bounded workspace draft version."));
+    }
+    Ok(candidate_version)
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkspacePublicationReceiptDto {
@@ -179,6 +241,50 @@ fn receipt(
         baseline_hash: value.baseline_hash.clone(),
         pointer_version: value.pointer_version,
         actor_id: value.actor_id.clone(),
+    })
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceDraftReopenDto {
+    pub company_id: String,
+    pub workspace_id: String,
+    pub menu_id: String,
+    pub version: i64,
+    pub document: WorkspaceDocument,
+    pub created_by: String,
+    pub created_at: i64,
+    pub actor_id: String,
+}
+
+fn draft_reopen(
+    document: WorkspaceDocument,
+    created_by: String,
+    created_at: i64,
+    company: &CompanyId,
+    actor_id: &str,
+) -> Result<WorkspaceDraftReopenDto, BusinessError> {
+    if document.company_id != company.as_str() {
+        return Err(scope_required());
+    }
+    if !bounded_id(&document.id)
+        || !bounded_id(&document.menu_id)
+        || !bounded_id(&created_by)
+        || !bounded_id(actor_id)
+        || !(1..=MAX_SAFE).contains(&document.version)
+        || !(1..=MAX_SAFE).contains(&created_at)
+    {
+        return Err(unavailable());
+    }
+    Ok(WorkspaceDraftReopenDto {
+        company_id: document.company_id.clone(),
+        workspace_id: document.id.clone(),
+        menu_id: document.menu_id.clone(),
+        version: document.version,
+        document,
+        created_by,
+        created_at,
+        actor_id: actor_id.to_owned(),
     })
 }
 
@@ -244,6 +350,7 @@ pub struct WorkspacePublicationHttpService {
     pub company: CompanyId,
     pub holding_slug: String,
     pub publications: Arc<WorkspacePublicationService>,
+    pub approved_fields: Option<BTreeSet<String>>,
     pub clock: Arc<dyn Clock + Send + Sync>,
 }
 
@@ -262,6 +369,7 @@ impl WorkspacePublicationHttpService {
             company,
             holding_slug,
             publications,
+            approved_fields: None,
             clock,
         }
     }
@@ -415,6 +523,185 @@ impl WorkspacePublicationHttpService {
             .map_err(PgTransactionError::Business)?;
         receipt(&published, &service.company).map_err(PgTransactionError::Business)
     }
+
+    async fn prepare_reopen(
+        &self,
+        current: &AuthorizedWorkContext,
+        workspace_id: &str,
+        version: i64,
+        context_user: Option<&str>,
+    ) -> Result<VerifiedWorkspacePublisher, BusinessError> {
+        current.require_permission(PUBLICATION_PERMISSION)?;
+        if current.holding_id() != &self.holding
+            || current.selection().workspace().company_id != self.company
+        {
+            return Err(scope_required());
+        }
+        verify_context_user(context_user, current.user_id().as_str())?;
+        if !bounded_id(workspace_id)
+            || !bounded_id(&self.holding_slug)
+            || !(1..=MAX_SAFE).contains(&version)
+        {
+            return Err(invalid("Provide a bounded scoped workspace draft reopen request."));
+        }
+        let mut port = TrustedWorkspacePublisher::from_context(current, self.holding_slug.clone());
+        port.fresh_publisher(self.clock.now().get()).await
+    }
+
+    async fn load_reopen(
+        &self,
+        connection: &mut PgConnection,
+        workspace_id: &str,
+        version: i64,
+        actor_id: &str,
+    ) -> Result<WorkspaceDraftReopenDto, BusinessError> {
+        let Some(approved) = self.approved_fields.as_ref() else {
+            return Err(unavailable());
+        };
+        let fields = ApprovedFields::new(approved.iter().cloned());
+        if fields.len() != approved.len() {
+            return Err(unavailable());
+        }
+        let company_id = self.company.as_str().to_owned();
+        let record = {
+            let mut revisions = PgWorkspaceRevision::new(&mut *connection);
+            revisions
+                .revision(&company_id, workspace_id, version)
+                .await
+                .map_err(tx_business)?
+        }
+        .ok_or_else(draft_not_found)?;
+        let created_by = record.created_by;
+        let created_at = record.created_at;
+        let document = record.document;
+        if document.company_id != company_id || document.id != workspace_id {
+            return Err(unavailable());
+        }
+        if document.state != MenuDefinitionState::Draft {
+            return Err(draft_not_draft());
+        }
+        if created_by != actor_id {
+            return Err(draft_owner_forbidden());
+        }
+        let menu = {
+            let mut menus = PgSupplementaryMenu::new(&mut *connection);
+            let pending = menus
+                .pending_review(&document.menu_id, &company_id)
+                .await
+                .map_err(tx_business)?;
+            match pending {
+                Some((menu, _gate)) => menu,
+                None => menus
+                    .published(&document.menu_id, &company_id)
+                    .await
+                    .map_err(tx_business)?
+                    .ok_or_else(draft_menu_not_found)?,
+            }
+        };
+        if menu.company_id != company_id || menu.id != document.menu_id {
+            return Err(unavailable());
+        }
+        menu.validate_approved(&fields)?;
+        document.validate_for_version(&menu, &fields, version)?;
+        draft_reopen(document, created_by, created_at, &self.company, actor_id)
+    }
+
+    pub async fn reopen<Input>(
+        &self,
+        host: &str,
+        proof: DeviceProof,
+        workspace: Input,
+        workspace_id: String,
+        version: i64,
+        context_user: Option<String>,
+    ) -> Result<WorkspaceDraftReopenDto, Error>
+    where
+        Input: FnOnce() -> Result<HoldingWorkspaceRequest, BusinessError> + Send + 'static,
+    {
+        let expected_company = self.company.clone();
+        let service = self.clone();
+        let slot: Arc<Mutex<Option<HoldingWorkspaceRequest>>> = Arc::new(Mutex::new(None));
+        let prepared_workspace_id = workspace_id.clone();
+        let verified = service
+            .authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof.clone(),
+                {
+                    let slot = slot.clone();
+                    let expected = expected_company.clone();
+                    move || {
+                        let selected = validated_workspace(workspace()?, &expected)?;
+                        let mut slot = slot.lock().map_err(|_| actor_forbidden())?;
+                        *slot = Some(selected.clone());
+                        Ok(selected)
+                    }
+                },
+                publication_access(),
+                WorkspacePublicationSources,
+                {
+                    let service = service.clone();
+                    move |_connection, current| {
+                        let service = service.clone();
+                        let workspace_id = prepared_workspace_id.clone();
+                        let context_user = context_user.clone();
+                        let version = version;
+                        Box::pin(async move {
+                            service
+                                .prepare_reopen(
+                                    current,
+                                    &workspace_id,
+                                    version,
+                                    context_user.as_deref(),
+                                )
+                                .await
+                                .map_err(PgTransactionError::Business)
+                        })
+                    }
+                },
+            )
+            .await?;
+        let selected = {
+            let mut slot = slot
+                .lock()
+                .map_err(|_| PgTransactionError::Business(actor_forbidden()))?;
+            slot.take()
+                .ok_or_else(|| PgTransactionError::Business(actor_forbidden()))?
+        };
+        service
+            .authorizer
+            .execute_with_sources_deferred(
+                host,
+                proof,
+                {
+                    let expected = expected_company.clone();
+                    move || validated_workspace(selected, &expected)
+                },
+                publication_access(),
+                WorkspacePublicationSources,
+                {
+                    let service = service.clone();
+                    move |connection, current| {
+                        let service = service.clone();
+                        let verified = verified.clone();
+                        let workspace_id = workspace_id.clone();
+                        let actor_id = current.user_id().as_str().to_owned();
+                        let version = version;
+                        Box::pin(async move {
+                            service
+                                .require_same_publisher(current, &verified)
+                                .await
+                                .map_err(PgTransactionError::Business)?;
+                            service
+                                .load_reopen(&mut *connection, &workspace_id, version, &actor_id)
+                                .await
+                                .map_err(PgTransactionError::Business)
+                        })
+                    }
+                },
+            )
+            .await
+    }
 }
 
 pub struct WorkspacePublicationHttpTarget {
@@ -430,6 +717,7 @@ pub struct WorkspacePublicationRegistration {
     pub company: CompanyId,
     pub authorizer: Arc<HoldingWorkAuthorizer>,
     pub publications: Arc<WorkspacePublicationService>,
+    pub approved_fields: Option<BTreeSet<String>>,
     pub clock: Arc<dyn Clock + Send + Sync>,
 }
 
@@ -450,15 +738,21 @@ impl WorkspacePublicationRegistration {
             company,
             authorizer,
             publications,
+            approved_fields: None,
             clock,
         }
+    }
+
+    pub fn with_approved_fields(mut self, approved_fields: BTreeSet<String>) -> Self {
+        self.approved_fields = Some(approved_fields);
+        self
     }
 
     pub fn into_target(self) -> Result<WorkspacePublicationHttpTarget, BusinessError> {
         if self.host.is_empty() || self.holding_slug.is_empty() {
             return Err(configuration());
         }
-        let service = WorkspacePublicationHttpService::new(
+        let mut service = WorkspacePublicationHttpService::new(
             self.authorizer,
             self.holding,
             self.company,
@@ -466,6 +760,7 @@ impl WorkspacePublicationRegistration {
             self.publications,
             self.clock,
         );
+        service.approved_fields = self.approved_fields;
         Ok(WorkspacePublicationHttpTarget {
             host: self.host,
             holding_slug: self.holding_slug,
@@ -513,6 +808,10 @@ pub fn workspace_publication_http_router(
             "/api/v1/holdings/{holding}/workspaces/{workspace}/rollbacks",
             post(rollback_workspace),
         )
+        .route(
+            "/api/v1/holdings/{holding}/workspaces/{workspace}/reopens",
+            post(reopen_workspace),
+        )
         .with_state(Arc::new(PublicationState {
             policy,
             scopes,
@@ -538,27 +837,41 @@ async fn rollback_workspace(
     respond(dispatch(state, slug, workspace_id, headers, body, true).await)
 }
 
-async fn dispatch(
-    state: Arc<PublicationState>,
-    slug: String,
-    workspace_id: String,
+async fn reopen_workspace(
+    State(state): State<Arc<PublicationState>>,
+    Path((slug, workspace_id)): Path<(String, String)>,
     headers: HeaderMap,
     body: Bytes,
-    rollback: bool,
-) -> Result<WorkspacePublicationReceiptDto, Error> {
-    let input = parse_body(&body, rollback).map_err(PgTransactionError::Business)?;
-    let host = unique_request_header(&headers, "host")
+) -> Response {
+    respond(reopen_dispatch(state, slug, workspace_id, headers, body).await)
+}
+
+fn admitted_target(
+    state: &Arc<PublicationState>,
+    slug: &str,
+    headers: &HeaderMap,
+) -> Result<
+    (
+        String,
+        Arc<WorkspacePublicationHttpService>,
+        DeviceProof,
+        Option<String>,
+        CapturedHoldingMutation,
+    ),
+    Error,
+> {
+    let host = unique_request_header(headers, "host")
         .map_err(PgTransactionError::Business)?
         .ok_or_else(|| PgTransactionError::Business(missing()))?;
-    let target = selected_company_target(&state.targets, &host, &slug, &headers)
+    let target = selected_company_target(&state.targets, &host, slug, headers)
         .map_err(PgTransactionError::Business)?
         .clone();
-    let inbound = parse_inbound_account_request(&state.policy, &headers)
-        .map_err(PgTransactionError::Business)?;
+    let inbound =
+        parse_inbound_account_request(&state.policy, headers).map_err(PgTransactionError::Business)?;
     if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
         return Err(PgTransactionError::Business(missing()));
     }
-    if unique_request_header(&headers, "origin")
+    if unique_request_header(headers, "origin")
         .map_err(PgTransactionError::Business)?
         .is_some_and(|value| value != inbound.expected_origin())
     {
@@ -568,17 +881,31 @@ async fn dispatch(
             "Use the application origin.",
         )));
     }
-    let context_user = supplied_context_user(&headers).map_err(PgTransactionError::Business)?;
+    let context_user = supplied_context_user(headers).map_err(PgTransactionError::Business)?;
     let (branch, department) = state
         .scopes
-        .slugs(&headers)
+        .slugs(headers)
         .map_err(PgTransactionError::Business)?
         .clone();
-    let captured = CapturedHoldingMutation::capture(&headers, branch, department);
+    let captured = CapturedHoldingMutation::capture(headers, branch, department);
+    Ok((host.to_string(), target, inbound.into_proof(), context_user, captured))
+}
+
+async fn dispatch(
+    state: Arc<PublicationState>,
+    slug: String,
+    workspace_id: String,
+    headers: HeaderMap,
+    body: Bytes,
+    rollback: bool,
+) -> Result<WorkspacePublicationReceiptDto, Error> {
+    let input = parse_body(&body, rollback).map_err(PgTransactionError::Business)?;
+    let (host, target, proof, context_user, captured) =
+        admitted_target(&state, &slug, &headers)?;
     target
         .publish(
             &host,
-            inbound.into_proof(),
+            proof,
             move || captured.resolve(),
             workspace_id,
             input,
@@ -587,7 +914,29 @@ async fn dispatch(
         .await
 }
 
-fn respond(result: Result<WorkspacePublicationReceiptDto, Error>) -> Response {
+async fn reopen_dispatch(
+    state: Arc<PublicationState>,
+    slug: String,
+    workspace_id: String,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<WorkspaceDraftReopenDto, Error> {
+    let version = parse_reopen_body(&body).map_err(PgTransactionError::Business)?;
+    let (host, target, proof, context_user, captured) =
+        admitted_target(&state, &slug, &headers)?;
+    target
+        .reopen(
+            &host,
+            proof,
+            move || captured.resolve(),
+            workspace_id,
+            version,
+            context_user,
+        )
+        .await
+}
+
+fn respond<T: Serialize>(result: Result<T, Error>) -> Response {
     let mut response = match result {
         Ok(data) => {
             let mut response = Json(serde_json::json!({ "data": data })).into_response();
@@ -794,6 +1143,158 @@ mod tests {
             parse_body(oversized.as_bytes(), false).unwrap_err().code,
             "WORKSPACE_PUBLICATION_HTTP_INVALID"
         );
+    }
+
+    #[test]
+    fn parse_reopen_body_accepts_bounded_draft_version() {
+        assert_eq!(parse_reopen_body(br#"{"candidateVersion":2}"#).unwrap(), 2);
+        assert_eq!(parse_reopen_body(br#"{"candidateVersion":1}"#).unwrap(), 1);
+    }
+
+    #[test]
+    fn parse_reopen_body_rejects_claims_types_bounds_and_duplicates() {
+        for body in [
+            r#"{"candidateVersion":2,"actorId":"user-1"}"#,
+            r#"{"candidateVersion":2,"companyId":"c1"}"#,
+            r#"{"candidateVersion":2,"expectedPointerVersion":2}"#,
+            r#"{"candidateVersion":"2"}"#,
+            r#"{"candidateVersion":2.0}"#,
+            r#"{}"#,
+            r#"{"candidateVersion":0}"#,
+            r#"{"candidateVersion":-1}"#,
+            r#"{"candidateVersion":9007199254740992}"#,
+            r#"{"candidateVersion":2,"candidateVersion":3}"#,
+        ] {
+            let error = parse_reopen_body(body.as_bytes()).unwrap_err();
+            assert_eq!(error.code, "WORKSPACE_PUBLICATION_HTTP_INVALID", "{body}");
+            assert_eq!(error.kind, FailureKind::InvalidInput, "{body}");
+        }
+        let oversized = "x".repeat(MAX_BODY + 1);
+        assert_eq!(
+            parse_reopen_body(oversized.as_bytes()).unwrap_err().code,
+            "WORKSPACE_PUBLICATION_HTTP_INVALID"
+        );
+    }
+
+    fn draft_document(company: &str) -> WorkspaceDocument {
+        use erpx_agent_server::public::workspace_revision::PageDocument;
+        WorkspaceDocument {
+            id: "workspace-1".to_owned(),
+            company_id: company.to_owned(),
+            title: "Draft".to_owned(),
+            version: 2,
+            state: MenuDefinitionState::Draft,
+            menu_id: "menu-1".to_owned(),
+            pages: vec![PageDocument {
+                id: "page-1".to_owned(),
+                title: "Main".to_owned(),
+                route: "ext/shift-record".to_owned(),
+                children: Vec::new(),
+            }],
+        }
+    }
+
+    #[test]
+    fn draft_reopen_is_company_pinned_with_exact_keys() {
+        let company = CompanyId::new("c1").unwrap();
+        let dto = draft_reopen(
+            draft_document("c1"),
+            "user-1".to_owned(),
+            10,
+            &company,
+            "user-1",
+        )
+        .unwrap();
+        let json = serde_json::to_value(&dto).unwrap();
+        let keys: BTreeSet<&str> = json
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            BTreeSet::from([
+                "actorId",
+                "companyId",
+                "createdAt",
+                "createdBy",
+                "document",
+                "menuId",
+                "version",
+                "workspaceId",
+            ])
+        );
+        assert_eq!(json["version"], 2);
+        assert_eq!(json["document"]["state"], "draft");
+        assert_eq!(json["document"]["companyId"], "c1");
+        let error = draft_reopen(draft_document("c2"), "user-1".to_owned(), 10, &company, "user-1")
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PUBLICATION_SCOPE_REQUIRED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let error = draft_reopen(draft_document("c1"), "user-1".to_owned(), 0, &company, "user-1")
+            .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PUBLICATION_UNAVAILABLE");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn registration_approved_fields_default_absent_until_wired() {
+        let target = registration("acme.example.test", "acme", "c1")
+            .into_target()
+            .unwrap();
+        assert_eq!(target.service.approved_fields, None);
+        let approved: BTreeSet<String> = ["shift.note".to_owned()].into_iter().collect();
+        let target = registration("acme.example.test", "acme", "c1")
+            .with_approved_fields(approved.clone())
+            .into_target()
+            .unwrap();
+        assert_eq!(target.service.approved_fields, Some(approved));
+    }
+
+    #[tokio::test]
+    async fn reopen_dispatch_rejects_invalid_body_before_auth() {
+        let result = reopen_dispatch(
+            state(),
+            "acme".to_owned(),
+            "workspace-1".to_owned(),
+            HeaderMap::new(),
+            Bytes::from_static(br#"{"candidateVersion":0}"#),
+        )
+        .await;
+        let error = match result {
+            Err(PgTransactionError::Business(error)) => error,
+            Err(PgTransactionError::Persistence(_)) => panic!("persistence error must not occur"),
+            Ok(_) => panic!("reopen dispatch must be denied"),
+        };
+        assert_eq!(error.code, "WORKSPACE_PUBLICATION_HTTP_INVALID");
+        assert_eq!(error.kind, FailureKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    async fn success_response_wraps_exact_draft_reopen_data_only() {
+        let company = CompanyId::new("c1").unwrap();
+        let dto = draft_reopen(
+            draft_document("c1"),
+            "user-1".to_owned(),
+            10,
+            &company,
+            "user-1",
+        )
+        .unwrap();
+        let response = respond(Ok(dto));
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        let data = json.as_object().unwrap();
+        assert_eq!(data.len(), 1);
+        assert_eq!(data["data"]["workspaceId"], "workspace-1");
+        assert_eq!(data["data"]["version"], 2);
+        assert_eq!(data["data"]["createdBy"], "user-1");
+        assert!(data["data"].as_object().unwrap().get("pointerVersion").is_none());
+        assert!(data["data"].as_object().unwrap().get("candidateHash").is_none());
     }
 
     #[test]
@@ -1047,11 +1548,13 @@ mod tests {
 
     #[tokio::test]
     async fn business_error_response_maps_status_without_extra_fields() {
-        let response = respond(Err(PgTransactionError::Business(BusinessError::new(
-            FailureKind::Conflict,
-            "WORKSPACE_PUBLICATION_STALE_POINTER",
-            "The active workspace document pointer changed; reload it and retry.",
-        ))));
+        let response = respond::<WorkspacePublicationReceiptDto>(Err(
+            PgTransactionError::Business(BusinessError::new(
+                FailureKind::Conflict,
+                "WORKSPACE_PUBLICATION_STALE_POINTER",
+                "The active workspace document pointer changed; reload it and retry.",
+            )),
+        ));
         assert_eq!(response.status(), StatusCode::CONFLICT);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await

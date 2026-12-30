@@ -3123,6 +3123,7 @@ dependencies = [
  "erpx-collaboration-server",
  "erpx-commerce-server",
  "erpx-commercial-server",
+ "erpx-contracts",
  "erpx-crm-server",
  "erpx-customer-360-server",
  "erpx-customer-authority-server",
