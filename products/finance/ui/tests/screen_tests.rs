@@ -9848,7 +9848,8 @@ fn statement_package_record_pane_section_identity_section_and_fallbacks() {
             &texts,
             "This edition is issued. Download the retained statement from the workspace app."
         ));
-        assert!(case_has(&texts, "not available on this connection"));
+        assert!(case_has(&texts, "Prepare retained HTML"));
+        assert!(!case_has(&texts, "not available on this connection"));
         assert!(!case_has(&texts, "Financial statement edition not found"));
     }
     let allowed_texts = render_port_record(
