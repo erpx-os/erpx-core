@@ -117,14 +117,15 @@ fn plan_row_names_revision_price_and_effective_month() {
 
 #[test]
 fn screen_and_port_use_native_revise_route() {
-    let screens = include_str!("../src/screens.rs");
+    let catalog = include_str!("../src/pages/catalog.rs");
+    let plan_revision = include_str!("../src/pages/plan_revision.rs");
     let facade = include_str!("../src/port.rs");
     let http = include_str!("../src/port/http.rs");
     let model = include_str!("../src/port/model.rs");
-    assert!(screens.contains("Publish dated plan revision"));
-    assert!(screens.contains("latest_revision(&workspace.plans, plan_id)"));
-    assert!(screens.contains("ReviseView::NoAccount"));
-    assert!(screens.contains(
+    assert!(catalog.contains("Publish dated plan revision"));
+    assert!(plan_revision.contains("latest_revision(&workspace.plans, plan_id)"));
+    assert!(catalog.contains("ReviseView::NoAccount"));
+    assert!(catalog.contains(
         "No billing account is available for this workspace, so plan revisions cannot be published. Catalog plans are shown read-only."
     ));
     assert!(facade.contains("pub use http::HttpCatalogPort;"));
