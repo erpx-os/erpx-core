@@ -1,5 +1,16 @@
 pub mod port;
 pub mod screens;
+pub mod shared;
+pub mod home;
+pub mod jobs;
+pub mod agreements;
+pub mod parts;
+pub mod initial;
+pub mod issue;
+pub mod visits;
+pub mod exceptions;
+pub mod inbox;
+pub mod executive;
 
 use dioxus::prelude::*;
 

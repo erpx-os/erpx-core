@@ -1,5 +1,16 @@
 pub mod port;
 pub mod screens;
+pub mod applications;
+pub mod candidates;
+pub mod documents;
+pub mod hire;
+pub mod home;
+pub mod offers;
+pub mod pipeline;
+pub mod privacy;
+pub mod proposals;
+pub mod requisitions;
+pub mod shared;
 
 use dioxus::prelude::*;
 
