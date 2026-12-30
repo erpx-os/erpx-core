@@ -4,6 +4,14 @@
 use erpx_platform_shared_server::public::BusinessError;
 use serde::Serialize;
 use std::collections::HashMap;
+/// Presence is retained independently of JSON null, matching saved JS actors.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CommandField<T> {
+    Omitted,
+    Null,
+    Value(T),
+}
+
 pub(crate) const LIMIT: usize = 2 * 1024 * 1024;
 const DEPTH: usize = 128;
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

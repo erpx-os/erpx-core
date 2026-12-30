@@ -3,6 +3,7 @@
 use erpx_platform_shared_server::public::BusinessError;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
+use crate::domain::command_json::CommandField;
 fn invalid() -> BusinessError {
     BusinessError::invalid("SOURCE_ORDERED_JSON_INVALID", "Provide a valid JSON value.")
 }
@@ -591,52 +592,6 @@ impl Default for SourceOrderedObject<'_> {
     }
 }
 
-/// Fingerprint metadata in the retained Workflow property order. A
-/// `CommandActor` is metadata, not proof of authority: composition must obtain
-/// it from the current Identity owner and validate it in the protected unit.
-pub fn source_ordered_command_fingerprint(
-    actor: &crate::application::commands::CommandActor,
-    operation: &str,
-    record_id: &str,
-    input: &SourceOrderedJson,
-) -> Result<String, BusinessError> {
-    use crate::application::commands::CommandField;
-    actor.validate()?;
-    let branch = match &actor.branch_id {
-        CommandField::Omitted => CommandField::Omitted,
-        CommandField::Null => CommandField::Null,
-        CommandField::Value(v) => CommandField::Value(v.as_str()),
-    };
-    let department = match &actor.department_id {
-        CommandField::Omitted => CommandField::Omitted,
-        CommandField::Null => CommandField::Null,
-        CommandField::Value(v) => CommandField::Value(v.as_str()),
-    };
-    let authority = match &actor.authority {
-        CommandField::Omitted => CommandField::Omitted,
-        CommandField::Null => CommandField::Null,
-        CommandField::Value(a) => CommandField::Value(ScopedWorkAuthority {
-            session_id: &a.session_id,
-            revision: a.revision,
-            assignment_version: a.assignment_version,
-        }),
-    };
-    Ok(source_ordered_fingerprint_metadata(
-        &SourceOrderedFingerprintActor {
-            user_id: actor.user_id.as_str(),
-            assignment_id: actor.assignment_id.as_str(),
-            role: &actor.role,
-            company_id: actor.company_id.as_str(),
-            branch,
-            department,
-            authority,
-        },
-        operation,
-        record_id,
-        input,
-    ))
-}
-
 /// Hash inputs only: never proof of a session, role, scope or permission.
 pub struct ScopedWorkAuthority<'a> {
     pub session_id: &'a str,
@@ -650,9 +605,9 @@ pub struct SourceOrderedFingerprintActor<'a> {
     pub assignment_id: &'a str,
     pub role: &'a str,
     pub company_id: &'a str,
-    pub branch: crate::application::commands::CommandField<&'a str>,
-    pub department: crate::application::commands::CommandField<&'a str>,
-    pub authority: crate::application::commands::CommandField<ScopedWorkAuthority<'a>>,
+    pub branch: crate::domain::command_json::CommandField<&'a str>,
+    pub department: crate::domain::command_json::CommandField<&'a str>,
+    pub authority: crate::domain::command_json::CommandField<ScopedWorkAuthority<'a>>,
 }
 pub fn source_ordered_fingerprint_metadata(
     actor: &SourceOrderedFingerprintActor<'_>,
@@ -660,7 +615,6 @@ pub fn source_ordered_fingerprint_metadata(
     record_id: &str,
     input: &SourceOrderedJson,
 ) -> String {
-    use crate::application::commands::CommandField;
     use std::fmt::Write;
     struct Sink(Sha256);
     impl std::fmt::Write for Sink {

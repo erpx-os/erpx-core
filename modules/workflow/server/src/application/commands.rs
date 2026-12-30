@@ -1,16 +1,14 @@
 use crate::domain::{
     command_json::{CommandJson, OrderedJson},
     record_identity::WorkflowRecordIdentity,
+    source_ordered_json::{
+        ScopedWorkAuthority, SourceOrderedFingerprintActor, SourceOrderedJson,
+        source_ordered_fingerprint_metadata,
+    },
 };
 use erpx_platform_shared_server::public::{AssignmentId, BusinessError, CompanyId, UserId};
 use sha2::{Digest, Sha256};
-/// Presence is retained independently of JSON null, matching saved JS actors.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CommandField<T> {
-    Omitted,
-    Null,
-    Value(T),
-}
+pub use crate::domain::command_json::CommandField;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkAuthority {
     pub session_id: String,
@@ -196,6 +194,51 @@ pub fn command_fingerprint_source_ordered(
 ) -> Result<String, BusinessError> {
     command_fingerprint_value(actor, operation, record_id.logical_json()?.value()?, input)
 }
+/// Fingerprint metadata in the retained Workflow property order. A
+/// `CommandActor` is metadata, not proof of authority: composition must obtain
+/// it from the current Identity owner and validate it in the protected unit.
+pub fn source_ordered_command_fingerprint(
+    actor: &CommandActor,
+    operation: &str,
+    record_id: &str,
+    input: &SourceOrderedJson,
+) -> Result<String, BusinessError> {
+    actor.validate()?;
+    let branch = match &actor.branch_id {
+        CommandField::Omitted => CommandField::Omitted,
+        CommandField::Null => CommandField::Null,
+        CommandField::Value(v) => CommandField::Value(v.as_str()),
+    };
+    let department = match &actor.department_id {
+        CommandField::Omitted => CommandField::Omitted,
+        CommandField::Null => CommandField::Null,
+        CommandField::Value(v) => CommandField::Value(v.as_str()),
+    };
+    let authority = match &actor.authority {
+        CommandField::Omitted => CommandField::Omitted,
+        CommandField::Null => CommandField::Null,
+        CommandField::Value(a) => CommandField::Value(ScopedWorkAuthority {
+            session_id: &a.session_id,
+            revision: a.revision,
+            assignment_version: a.assignment_version,
+        }),
+    };
+    Ok(source_ordered_fingerprint_metadata(
+        &SourceOrderedFingerprintActor {
+            user_id: actor.user_id.as_str(),
+            assignment_id: actor.assignment_id.as_str(),
+            role: &actor.role,
+            company_id: actor.company_id.as_str(),
+            branch,
+            department,
+            authority,
+        },
+        operation,
+        record_id,
+        input,
+    ))
+}
+
 fn command_fingerprint_value(
     actor: &CommandActor,
     operation: &str,
