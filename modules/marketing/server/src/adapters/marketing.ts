@@ -74,8 +74,8 @@ async sourceForm(formId,formVersion){
       return row&&typeof row.configuration_json==='string'?{configuration_json:row.configuration_json}:null;},
 async asset(id){return nativeMarketingReadFirst<Row>('marketing-asset-point',{assetId:id,companyId:a.companyId},write);},
 candidate:async(id,lock=false)=>{
-   if(!lock)return nativeMarketingReadFirst<Row>('marketing-candidate-point',{recordId:id,companyId:a.companyId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions},write);
-   const plan=await nativeMarketingPlan('marketing-candidate-point',{recordId:id,companyId:a.companyId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions});
+   if(!lock)return nativeMarketingReadFirst<Row>('marketing-candidate-point',{recordId:id,companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions},write);
+   const plan=await nativeMarketingPlan('marketing-candidate-point',{recordId:id,companyId:a.companyId,branchId:a.branchId,departmentId:a.departmentId,userId:a.userId,assignmentId:a.assignmentId,permissions:a.iam?.permissions});
    return executeNativeFirst<Row>(write,{sql:`${plan.sql}${contract.candidatePointLockTail}`,values:plan.values});},
 async detail(id){return (await readMarketingLane40(LANE40_CANDIDATE_DETAIL, a, {
       recordId: id,

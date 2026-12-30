@@ -228,10 +228,12 @@ export async function nativeMarketingPlan(
     if (scope.branchId) headers.set('x-erpx-workspace-branch', scope.branchId);
     if (scope.departmentId) headers.set('x-erpx-workspace-department', scope.departmentId);
     if (scope.permissions?.length) headers.set('x-erpx-context-permissions', scope.permissions.join(','));
+    const wireScope = { ...scope };
+    delete wireScope.permissions;
     response = await fetch(url, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ kind, scope }),
+      body: JSON.stringify({ kind, scope: wireScope }),
       cache: 'no-store',
       redirect: 'error',
       signal: AbortSignal.timeout(config.timeoutMs),
