@@ -195,6 +195,11 @@ path = "../../tests/integration/procurement/rust-supplier-promise-staged-composi
 required-features = ["existing-business"]
 
 [[test]]
+name = "ecommerce_route_composition_postgres"
+path = "../../tests/integration/ecommerce/rust-ecommerce-route-composition-postgres.test.rs"
+required-features = ["existing-business"]
+
+[[test]]
 name = "marketing_work_context_postgres"
 path = "../../tests/integration/marketing/rust-marketing-work-context-postgres.test.rs"
 required-features = ["existing-business"]

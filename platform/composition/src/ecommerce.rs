@@ -451,6 +451,13 @@ impl<C: Clock + Send + Sync + 'static> EcommerceBackend<C> {
     }
 }
 
+fn authentication_probed<'c>(
+    _: &'c mut PgConnection,
+    _: &'c AuthorizedWorkContext,
+) -> PgWorkFuture<'c, (), BusinessError> {
+    Box::pin(async { Ok(()) })
+}
+
 impl<C: Clock + Send + Sync + 'static> EcommerceHttpBackend for EcommerceBackend<C> {
     fn catalog<'a>(
         &'a self,
@@ -520,6 +527,43 @@ impl<C: Clock + Send + Sync + 'static> EcommerceHttpBackend for EcommerceBackend
                 )
                 .await
                 .map_err(business)
+        })
+    }
+
+    fn authenticate<'a>(
+        &'a self,
+        request: EcommerceCatalogHttpRequest<'a>,
+    ) -> EcommerceHttpFuture<'a, ()> {
+        Box::pin(async move {
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            const PROBED: &'static str = "ECOMMERCE_AUTHENTICATION_PROBED";
+            let probed = self
+                .service
+                .authorizer
+                .execute_with_sources_deferred(
+                    request.host,
+                    inbound.into_proof(),
+                    move || {
+                        Err::<HoldingWorkspaceRequest, BusinessError>(BusinessError::new(
+                            FailureKind::Conflict,
+                            PROBED,
+                            "Authentication verified.",
+                        ))
+                    },
+                    EcommerceService::<C>::access(),
+                    EcommerceSources,
+                    authentication_probed,
+                )
+                .await;
+            match probed {
+                Ok(()) => Ok(()),
+                Err(PgTransactionError::Business(error)) if error.code == PROBED => Ok(()),
+                Err(PgTransactionError::Business(error)) => Err(error),
+                Err(PgTransactionError::Persistence(_)) => Err(unavailable()),
+            }
         })
     }
 }

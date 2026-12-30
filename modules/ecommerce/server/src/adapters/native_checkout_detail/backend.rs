@@ -50,7 +50,10 @@ impl CheckoutDetailSessionPort for HeaderCheckoutDetailSession {
         headers: &'a HeaderMap,
         checkout_id: &'a str,
     ) -> CheckoutDetailFuture<'a, CheckoutDetailScope> {
-        Box::pin(async move { scope_from_headers(headers, checkout_id) })
+        Box::pin(async move {
+            scope_from_headers(headers, checkout_id)?;
+            Err(unavailable())
+        })
     }
 }
 
@@ -277,6 +280,15 @@ mod tests {
         assert_eq!(scope.company_id, "company-1");
         assert_eq!(scope.branch_id.as_deref(), Some("branch-1"));
         assert_eq!(scope.department_id, None);
+    }
+
+    #[tokio::test]
+    async fn valid_selectors_alone_do_not_authorize_a_checkout() {
+        let error = HeaderCheckoutDetailSession
+            .scope(&good_headers(), "checkout-1")
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, unavailable().code);
     }
 
     #[tokio::test]

@@ -120,6 +120,7 @@ fn target(backend: Arc<dyn EcommerceHttpBackend>) -> EcommerceHttpTarget {
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend,
     }
 }
@@ -361,24 +362,28 @@ fn bad_command_receipts_and_invalid_configuration_fail_closed() {
             host: "".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe::default()),
         },
         EcommerceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "ACME".into(),
             origin: "https://acme.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe::default()),
         },
         EcommerceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "http://acme.example.test".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe::default()),
         },
         EcommerceHttpTarget {
             host: "acme.example.test".into(),
             holding_slug: "acme".into(),
             origin: "https://acme.example.test/path".into(),
+            company_id: "company".into(),
             backend: Arc::new(Probe::default()),
         },
     ] {

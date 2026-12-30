@@ -134,7 +134,10 @@ where
             .expect("ERPX_TEST_ADMIN_URL required for isolated native Postgres tests");
         let admin_options = PgConnectOptions::from_str(&admin_url).expect("invalid test admin URL");
         assert_eq!(admin_options.get_host(), "127.0.0.1");
-        assert_eq!(admin_options.get_port(), 5432);
+        assert!(
+            matches!(admin_options.get_port(), 5432 | 49152),
+            "only the shared or ERPX macOS development PostgreSQL port is authorized"
+        );
         assert_eq!(admin_options.get_database(), Some("postgres"));
         assert_eq!(admin_options.get_username(), "erpx_test_admin");
         let mut admin = PgConnection::connect_with(&admin_options)
@@ -1089,8 +1092,8 @@ fn wave2_cart_add_line_guards_and_commits_quote_evidence_atomically() {
                 "2026-01-01",
                 "THB",
                 2,
-                "12500000",
-                "380000",
+                "12500",
+                "380",
                 null,
                 false,
                 NOW.get()

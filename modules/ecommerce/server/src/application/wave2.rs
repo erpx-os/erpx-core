@@ -5,6 +5,8 @@
 //! owner write together with the command receipt, audit event and outbox event
 //! in the same unit. It never opens a transaction and never touches another
 //! owner's business rows.
+use crate::domain::actor::EcommerceActor;
+use crate::domain::cart::ValidatedCheckoutCreate;
 use crate::domain::wave2::{OwnerWrite, WAVE2_OPERATION, invalid, parse_owner_write};
 use erpx_platform_runtime_server::public::postgres::PgTransactionError;
 use erpx_platform_shared_server::public::{
@@ -125,6 +127,28 @@ pub async fn execute_owner_write<R: OwnerWriteRepository>(
         "id": write.record_id,
         "kind": write.kind,
     });
+    persist_write(
+        repository,
+        actor_id,
+        key,
+        &write,
+        &request_hash,
+        &result,
+        now,
+    )
+    .await?;
+    Ok(result)
+}
+
+pub(crate) async fn persist_write<R: OwnerWriteRepository>(
+    repository: &mut R,
+    actor_id: &str,
+    key: &CommandKey,
+    write: &OwnerWrite,
+    request_hash: &str,
+    result: &Value,
+    now: TimestampMillis,
+) -> Result<(), R::Error> {
     repository
         .ledger(&LedgerEntry {
             key: key.as_str(),
@@ -132,13 +156,62 @@ pub async fn execute_owner_write<R: OwnerWriteRepository>(
             record_type: write.record_type,
             record_id: &write.record_id,
             actor_id,
-            request_hash: &request_hash,
-            result: &result,
+            request_hash,
+            result,
             now: now.get(),
         })
         .await?;
-    repository.apply(&write).await?;
-    Ok(result)
+    repository.apply(write).await
+}
+
+pub(crate) fn checkout_identity(actor: &EcommerceActor, input: &ValidatedCheckoutCreate) -> String {
+    serde_json::json!({
+        "operation": "ecommerce.checkout.create.v1",
+        "holding": actor.holding_id.as_str(),
+        "company": actor.company_id.as_str(),
+        "branch": actor.branch_id.as_ref().map(|id| id.as_str()),
+        "department": actor.department_id.as_ref().map(|id| id.as_str()),
+        "assignment": actor.assignment_id.as_str(),
+        "actor": actor.user_id.as_str(),
+        "cartId": input.cart_id,
+        "expectedVersion": input.expected_version,
+        "orderDate": input.order_date,
+        "dueDate": input.due_date,
+    })
+    .to_string()
+}
+
+pub(crate) fn checkout_owner_result(input: &ValidatedCheckoutCreate) -> Value {
+    serde_json::json!({"id": input.id, "kind": "checkout_create"})
+}
+
+pub(crate) fn checkout_result(input: &ValidatedCheckoutCreate) -> Value {
+    serde_json::json!({"id": input.id, "status": "submitted", "version": 1})
+}
+
+pub(crate) fn checkout_replay(
+    input: &ValidatedCheckoutCreate,
+    hash: &str,
+    receipt: StoredReceipt,
+) -> Result<Value, BusinessError> {
+    if receipt.request_hash != hash {
+        return Err(BusinessError::new(
+            FailureKind::Conflict,
+            "IDEMPOTENCY_CONFLICT",
+            "This command was already used for a different E-commerce write.",
+        ));
+    }
+    receipt
+        .result
+        .filter(|value| *value == checkout_owner_result(input))
+        .map(|_| checkout_result(input))
+        .ok_or_else(|| {
+            BusinessError::new(
+                FailureKind::Conflict,
+                "COMMAND_INCOMPLETE",
+                "The stored checkout receipt could not be verified.",
+            )
+        })
 }
 
 #[cfg(test)]
@@ -150,5 +223,83 @@ mod tests {
         assert!(command_key(None).is_err());
         let key = CommandKey::new("ecommerce-wave2-key-1").unwrap();
         assert!(command_key(Some(&key)).is_ok());
+    }
+
+    #[test]
+    fn checkout_replay_binds_original_intent_and_authorized_scope() {
+        use erpx_platform_shared_server::public::{
+            AssignmentId, CompanyId, HoldingId, RecordId, UserId,
+        };
+        let mut actor = EcommerceActor {
+            user_id: UserId::new("user-1").unwrap(),
+            holding_id: HoldingId::new("holding-1").unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            assignment_id: AssignmentId::new("assignment-1").unwrap(),
+            role: None,
+            authority_revision: None,
+            assignment_version: None,
+            permissions: vec!["commerce.read".into(), "commerce.sales".into()],
+            modules: vec!["ecommerce".into()],
+            expires_at: 200,
+        };
+        let input = ValidatedCheckoutCreate {
+            id: "ecommerce-checkout-cart-1".into(),
+            cart_id: "cart-1".into(),
+            expected_version: 3,
+            order_date: "2026-03-01".into(),
+            due_date: "2026-03-05".into(),
+        };
+        let identity = checkout_identity(&actor, &input);
+        actor.expires_at += 100;
+        assert_eq!(identity, checkout_identity(&actor, &input));
+        for changed in [
+            ValidatedCheckoutCreate {
+                expected_version: 4,
+                ..input.clone()
+            },
+            ValidatedCheckoutCreate {
+                order_date: "2026-03-02".into(),
+                ..input.clone()
+            },
+            ValidatedCheckoutCreate {
+                due_date: "2026-03-06".into(),
+                ..input.clone()
+            },
+            ValidatedCheckoutCreate {
+                cart_id: "cart-2".into(),
+                ..input.clone()
+            },
+        ] {
+            assert_ne!(identity, checkout_identity(&actor, &changed));
+        }
+        actor.branch_id = Some(RecordId::new("branch-1").unwrap());
+        assert_ne!(identity, checkout_identity(&actor, &input));
+        actor.branch_id = None;
+        actor.user_id = UserId::new("user-2").unwrap();
+        assert_ne!(identity, checkout_identity(&actor, &input));
+        let receipt = StoredReceipt {
+            request_hash: "original".into(),
+            result: Some(checkout_owner_result(&input)),
+        };
+        assert_eq!(
+            checkout_replay(&input, "original", receipt.clone()).unwrap(),
+            checkout_result(&input)
+        );
+        assert!(checkout_replay(&input, "different", receipt.clone()).is_err());
+        for result in [None, Some(serde_json::json!({"id":"other"}))] {
+            assert!(
+                checkout_replay(
+                    &input,
+                    "original",
+                    StoredReceipt {
+                        result,
+                        ..receipt.clone()
+                    }
+                )
+                .is_err()
+            );
+        }
     }
 }

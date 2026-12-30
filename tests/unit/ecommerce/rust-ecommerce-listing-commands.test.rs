@@ -935,6 +935,7 @@ fn http_target(backend: Arc<dyn EcommerceListingHttpBackend>) -> EcommerceListin
         host: "acme.example.test".into(),
         holding_slug: "acme".into(),
         origin: "https://acme.example.test".into(),
+        company_id: "company".into(),
         backend,
     }
 }

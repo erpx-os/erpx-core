@@ -7,11 +7,15 @@
 //! positional values (data only), never to caller-supplied SQL text.
 use crate::application::wave2::{
     LedgerEntry, MoneySnapshotWriter, OwnerWriteFuture, OwnerWriteRepository, StoredReceipt,
+    checkout_identity, checkout_owner_result, checkout_replay, checkout_result, persist_write,
 };
-use crate::domain::cart::{added_subtotal_units, empty_cart};
-use crate::domain::wave2::{OwnerWrite, WAVE2_OPERATION, unavailable};
+use crate::domain::actor::EcommerceActor;
+use crate::domain::cart::{
+    CreateCheckout, ValidatedCheckout, added_subtotal_units, checkout_create_values, empty_cart,
+};
+use crate::domain::wave2::{OwnerWrite, WAVE2_OPERATION, parse_owner_write, unavailable};
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
-use erpx_platform_shared_server::public::{BusinessError, FailureKind};
+use erpx_platform_shared_server::public::{BusinessError, FailureKind, TimestampMillis};
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, Row};
 use std::sync::Arc;
@@ -57,7 +61,7 @@ fn tenant(values: &[Value], index: usize, company: &str) -> Result<String, Error
     Ok(supplied)
 }
 
-const RECEIPT_SQL: &str = "SELECT request_hash,result_json,operation,authority_json \
+const RECEIPT_SQL: &str = "SELECT request_hash,result_json::jsonb AS result_json,operation,authority_json \
      FROM command_receipts WHERE command_id=$1";
 
 fn snapshot_matches(
@@ -125,7 +129,11 @@ const CHECKOUT_CART_SQL: &str =
     "UPDATE ecommerce_carts SET status='checked_out',version=version+1,updated_at=$1 \
      WHERE id=$2 AND company_id=$4 AND version=$3 AND status='open'";
 const CHECKOUT_ORDER_SQL: &str =
-    "SELECT EXISTS(SELECT 1 FROM commerce_orders WHERE id=$1 AND company_id=$2)";
+    "INSERT INTO ecommerce_checkouts \
+     (id,cart_id,cart_version,sales_order_id,sales_order_version,status,created_by,version,created_at,updated_at) \
+     SELECT $3,$4,$5,o.id,o.version,'submitted',$6,1,$7,$8 FROM commerce_orders o \
+     WHERE o.id=$1 AND o.company_id=$2 AND o.kind='sales' AND o.state='submitted' AND o.version=$9 \
+     ON CONFLICT DO NOTHING RETURNING sales_order_version";
 const CHECKOUT_VERSION_SQL: &str =
     "SELECT co.version,co.sales_order_id FROM ecommerce_checkouts co \
      JOIN ecommerce_carts c ON c.id=co.cart_id WHERE co.id=$1 AND c.company_id=$2";
@@ -191,8 +199,68 @@ impl<'c> PgOwnerWrite<'c> {
         Ok(())
     }
 
+    pub async fn replay_checkout_create(
+        &mut self,
+        actor: &EcommerceActor,
+        command: &CreateCheckout,
+        now: TimestampMillis,
+    ) -> Result<Option<Value>, Error> {
+        actor.require_read(now)?;
+        actor.require_write(now)?;
+        if actor.company_id.as_str() != self.company {
+            return Err(invalid().into());
+        }
+        let input = command.validate()?;
+        self.lock_command(command.key.as_str()).await?;
+        let Some(receipt) = self.receipt(command.key.as_str()).await? else {
+            return Ok(None);
+        };
+        let hash = self.request_hash(&checkout_identity(actor, &input)).await?;
+        Ok(Some(checkout_replay(&input, &hash, receipt)?))
+    }
+
+    pub async fn persist_checkout_create(
+        &mut self,
+        actor: &EcommerceActor,
+        command: &CreateCheckout,
+        sales_order_id: String,
+        sales_order_version: i64,
+        now: TimestampMillis,
+    ) -> Result<Value, Error> {
+        actor.require_read(now)?;
+        actor.require_write(now)?;
+        if actor.company_id.as_str() != self.company {
+            return Err(invalid().into());
+        }
+        let input = command.validate()?;
+        let hash = self.request_hash(&checkout_identity(actor, &input)).await?;
+        let result = checkout_result(&input);
+        let owner_result = checkout_owner_result(&input);
+        let checkout = ValidatedCheckout {
+            id: input.id,
+            cart_id: input.cart_id,
+            expected_version: input.expected_version,
+            sales_order_id,
+        };
+        let user = actor.user_id.as_str();
+        let write = parse_owner_write(&serde_json::json!({
+            "kind": "checkout.create",
+            "recordId": checkout.id,
+            "values": checkout_create_values(&checkout, user, now.get()),
+        }))?;
+        if n(&write.values, 6)? != sales_order_version {
+            return Err(conflict(
+                "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",
+                "The submitted order version changed.",
+            )
+            .into());
+        }
+        persist_write(self, user, &command.key, &write, &hash, &owner_result, now).await?;
+        Ok(result)
+    }
+
     async fn insert_ledger(&mut self, entry: &LedgerEntry<'_>) -> Result<(), Error> {
-        let authority = serde_json::json!({"companyId": &self.company});
+        let authority = serde_json::json!({"companyId": &self.company}).to_string();
         let changed = sqlx::query(
             "INSERT INTO command_receipts\
              (command_id,operation,actor_id,request_hash,record_id,result_json,created_at,authority_json) \
@@ -203,7 +271,7 @@ impl<'c> PgOwnerWrite<'c> {
         .bind(entry.actor_id)
         .bind(entry.request_hash)
         .bind(entry.record_id)
-        .bind(entry.result)
+        .bind(entry.result.to_string())
         .bind(entry.now)
         .bind(&authority)
         .execute(&mut *self.connection)
@@ -241,7 +309,7 @@ impl<'c> PgOwnerWrite<'c> {
         .bind(entry.operation)
         .bind(entry.record_type)
         .bind(entry.record_id)
-        .bind(&payload)
+        .bind(payload.to_string())
         .bind(entry.now)
         .execute(&mut *self.connection)
         .await?;
@@ -491,41 +559,26 @@ impl<'c> PgOwnerWrite<'c> {
                 if !has_lines {
                     return Err(empty_cart().into());
                 }
-                let order_current: bool = sqlx::query_scalar(CHECKOUT_ORDER_SQL)
+                let submitted_version = n(v, 6)?;
+                let inserted_version: Option<i64> = sqlx::query_scalar(CHECKOUT_ORDER_SQL)
                     .bind(s(v, 5)?)
                     .bind(&company)
-                    .fetch_one(&mut *self.connection)
+                    .bind(s(v, 2)?)
+                    .bind(s(v, 3)?)
+                    .bind(n(v, 4)?)
+                    .bind(s(v, 7)?)
+                    .bind(n(v, 8)?)
+                    .bind(n(v, 9)?)
+                    .bind(submitted_version)
+                    .fetch_optional(&mut *self.connection)
                     .await?;
-                if !order_current {
+                if inserted_version != Some(submitted_version) {
                     return Err(conflict(
                         "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",
-                        "Checkout requires an order in the current Company.",
+                        "Checkout requires the current submitted sales order version.",
                     )
                     .into());
                 }
-                let inserted = sqlx::query(
-                    "INSERT INTO ecommerce_checkouts\
-                     (id,cart_id,cart_version,sales_order_id,status,created_by,version,created_at,updated_at) \
-                     VALUES($1,$2,$3,$4,'submitted',$5,1,$6,$7) ON CONFLICT(id) DO NOTHING",
-                )
-                .bind(s(v, 2)?)
-                .bind(s(v, 3)?)
-                .bind(n(v, 4)?)
-                .bind(s(v, 5)?)
-                .bind(s(v, 7)?)
-                .bind(n(v, 8)?)
-                .bind(n(v, 9)?)
-                .execute(&mut *self.connection)
-                .await?
-                .rows_affected();
-                if inserted != 1 {
-                    return Err(conflict(
-                        "ECOMMERCE_CHECKOUT_SOURCE_CHANGED",
-                        "Checkout identity already belongs to another request.",
-                    )
-                    .into());
-                }
-                let _ = n(v, 6)?; // fixed settlement version witness
             }
             "checkout_confirm" => {
                 let company = self.company.clone();
@@ -998,6 +1051,10 @@ mod tests {
     #[test]
     fn cross_owner_sources_are_bound_to_the_checkout_order() {
         assert!(CHECKOUT_ORDER_SQL.contains("FROM commerce_orders"));
+        assert!(CHECKOUT_ORDER_SQL.contains("sales_order_id,sales_order_version"));
+        assert!(CHECKOUT_ORDER_SQL.contains("o.id,o.version"));
+        assert!(CHECKOUT_ORDER_SQL.contains("o.kind='sales' AND o.state='submitted' AND o.version=$9"));
+        assert!(CHECKOUT_ORDER_SQL.contains("RETURNING sales_order_version"));
         assert!(FULFILLMENT_EXISTS_SQL.contains("FROM commerce_fulfillments"));
         assert!(RETURN_EXISTS_SQL.contains("FROM commerce_returns"));
         assert!(RETURN_EXISTS_SQL.contains("order_id=$3"));

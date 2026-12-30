@@ -16892,19 +16892,25 @@ async fn assemble_checked(
         #[cfg(feature = "existing-business")]
         let mut customer_identity_targets = Vec::new();
         #[cfg(feature = "existing-business")]
-        let mut ecommerce_targets = Vec::new();
+        let mut ecommerce_targets: Vec<
+            erpx_ecommerce_server::public::ecommerce_http::EcommerceHttpTarget,
+        > = Vec::new();
         let mut ecom_exec_metric_targets: Vec<(
             erpx_ecommerce_server::public::native_exec_metric::ExecMetricTarget,
             erpx_platform_runtime_server::public::postgres::DatabasePool,
         )> = Vec::new();
         #[cfg(feature = "existing-business")]
-        let mut ecommerce_listing_targets = Vec::new();
+        let mut ecommerce_listing_targets: Vec<
+            erpx_ecommerce_server::public::ecommerce_http::EcommerceListingHttpTarget,
+        > = Vec::new();
         #[cfg(feature = "existing-business")]
-        let mut ecommerce_route_command_targets = Vec::new();
+        let mut ecommerce_route_command_targets: Vec<
+            erpx_ecommerce_server::public::ecommerce_route_command_http::EcommerceRouteCommandHttpTarget,
+        > = Vec::new();
         #[cfg(feature = "existing-business")]
-        let mut ecommerce_route_targets = Vec::new();
-        #[cfg(feature = "existing-business")]
-        let mut ecommerce_cart_detail_targets = Vec::new();
+        let mut ecommerce_route_targets: Vec<
+            erpx_ecommerce_server::public::ecommerce_route_http::EcommerceRouteHttpTarget,
+        > = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut crm_targets = Vec::new();
         #[cfg(feature = "existing-business")]
@@ -17076,11 +17082,6 @@ async fn assemble_checked(
         let mut collaboration_inbox_write_targets = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut collaboration_work_targets = Vec::new();
-        #[cfg(feature = "existing-business")]
-        let mut ecommerce_checkout_targets: Vec<(
-            erpx_ecommerce_server::public::native_checkout_detail::CheckoutDetailTarget,
-            DatabasePool,
-        )> = Vec::new();
         #[cfg(feature = "existing-business")]
         let mut planning_obligations_targets: Vec<
             erpx_planning_server::public::package_obligations::PlanningPackageObligationsTarget,
@@ -19609,13 +19610,6 @@ async fn assemble_checked(
                             ),
                         },
                     );
-                    ecommerce_checkout_targets.push((
-                        erpx_ecommerce_server::public::native_checkout_detail::CheckoutDetailTarget {
-                            host: holding.host.clone(),
-                            holding_slug: holding.registration.slug.clone(),
-                        },
-                        pools[i + 1].clone(),
-                    ));
                     planning_obligations_targets.push(
                         erpx_planning_server::public::package_obligations::PlanningPackageObligationsTarget {
                             host: holding.host.clone(),
@@ -20068,13 +20062,12 @@ async fn assemble_checked(
                     },
                 );
                 #[cfg(feature = "existing-business")]
-                #[cfg(feature = "existing-business")]
-                #[cfg(feature = "existing-business")]
                 ecommerce_targets.push(
                     erpx_ecommerce_server::public::ecommerce_http::EcommerceHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: Arc::new(crate::ecommerce::EcommerceBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
@@ -20096,11 +20089,13 @@ async fn assemble_checked(
                     },
                     pools[i + 1].clone(),
                 ));
+                #[cfg(feature = "existing-business")]
                 ecommerce_listing_targets.push(
                     erpx_ecommerce_server::public::ecommerce_http::EcommerceListingHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         backend: Arc::new(crate::ecommerce_listing::EcommerceListingBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
@@ -20115,11 +20110,13 @@ async fn assemble_checked(
                         )),
                     },
                 );
+                #[cfg(feature = "existing-business")]
                 ecommerce_route_command_targets.push(
                     erpx_ecommerce_server::public::ecommerce_route_command_http::EcommerceRouteCommandHttpTarget {
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         channel_backend: Arc::new(crate::ecommerce::EcommerceBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
@@ -20144,17 +20141,6 @@ async fn assemble_checked(
                                 Arc::new(SharedClock(clock.clone())),
                             )),
                         )),
-                        cart_backend: Arc::new(
-                            erpx_ecommerce_server::public::cart::EcommerceCartPostgresBackend::new(
-                                pools[i + 1].clone(),
-                                Arc::new(SharedClock(clock.clone())),
-                            )
-                            .with_money(Arc::new(crate::ecommerce_wave2::FinanceMoneySnapshot))
-                            .with_quote(Arc::new(crate::ecommerce_route::CartQuoteBackend::new(
-                                pools[i + 1].clone(),
-                                Arc::new(SharedClock(clock.clone())),
-                            ))),
-                        ),
                         route_backend: Arc::new(crate::ecommerce_route::EcommerceRouteCommandBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
@@ -20175,6 +20161,7 @@ async fn assemble_checked(
                         host: holding.host.clone(),
                         holding_slug: holding.registration.slug.clone(),
                         origin: format!("https://{}", holding.host),
+                        company_id: company.as_str().to_owned(),
                         route_backend: Arc::new(crate::ecommerce_route::EcommerceRouteReadBackend::new(
                             config.policy.clone(),
                             Arc::new(FinanceJournalReadScopeHeaders),
@@ -20188,28 +20175,6 @@ async fn assemble_checked(
                                 pools[i + 1].clone(),
                             )),
                         )),
-                        checkout_backend: Arc::new(
-                            erpx_ecommerce_server::public::native_checkout_detail::LocalCheckoutDetailBackend::pg(
-                                pools[i + 1].clone(),
-                                Arc::new(
-                                    erpx_ecommerce_server::public::native_checkout_detail::HeaderCheckoutDetailSession,
-                                ),
-                            ),
-                        ),
-                    },
-                );
-                #[cfg(feature = "existing-business")]
-                ecommerce_cart_detail_targets.push(
-                    erpx_ecommerce_server::public::ecommerce_http::EcommerceCartHttpTarget {
-                        host: holding.host.clone(),
-                        holding_slug: holding.registration.slug.clone(),
-                        origin: format!("https://{}", holding.host),
-                        backend: Arc::new(
-                            erpx_ecommerce_server::public::cart::EcommerceCartPostgresBackend::new(
-                                pools[i + 1].clone(),
-                                Arc::new(SharedClock(clock.clone())),
-                            ),
-                        ),
                     },
                 );
                 #[cfg(feature = "existing-business")]
@@ -27415,15 +27380,6 @@ if !finance_payment_export_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
-        if !ecommerce_cart_detail_targets.is_empty() {
-            router = router.merge(
-                erpx_ecommerce_server::public::ecommerce_http::ecommerce_cart_detail_router(
-                    ecommerce_cart_detail_targets,
-                )
-                .map_err(|_| "PRIVATE_API_ECOMMERCE_CART_DETAIL_ROUTER_INVALID")?,
-            );
-        }
-        #[cfg(feature = "existing-business")]
         if !crm_targets.is_empty() {
             router = router.merge(
                 erpx_crm_server::public::pipeline_http::crm_pipeline_http_router(crm_targets)
@@ -27631,15 +27587,6 @@ if !finance_payment_export_targets.is_empty() {
                     collaboration_work_targets,
                 )
                 .map_err(|_| "PRIVATE_API_COLLABORATION_CONFIGURATION_INVALID")?,
-            );
-        }
-        #[cfg(feature = "existing-business")]
-        if !ecommerce_checkout_targets.is_empty() {
-            router = router.merge(
-                erpx_ecommerce_server::public::native_checkout_detail::router_for_holdings(
-                    ecommerce_checkout_targets,
-                )
-                .map_err(|_| "PRIVATE_API_ECOMMERCE_CHECKOUT_CONFIGURATION_INVALID")?,
             );
         }
         #[cfg(feature = "existing-business")]

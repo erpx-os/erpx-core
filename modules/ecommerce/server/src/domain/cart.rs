@@ -322,9 +322,15 @@ pub struct CreateCheckout {
     pub expected_version: i64,
     pub order_date: String,
     pub due_date: String,
-    /// Commerce-created sales order id (TS `saveOrder` result). The fixed
-    /// settlement-version witness `2` is the retained TS value.
-    pub sales_order_id: RecordId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ValidatedCheckoutCreate {
+    pub id: String,
+    pub cart_id: String,
+    pub expected_version: i64,
+    pub order_date: String,
+    pub due_date: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -336,10 +342,8 @@ pub struct ValidatedCheckout {
 }
 
 impl CreateCheckout {
-    pub fn validate(&self) -> Result<ValidatedCheckout, BusinessError> {
-        if !valid_cart_identifier(self.cart_id.as_str())
-            || !valid_cart_identifier(self.sales_order_id.as_str())
-        {
+    pub fn validate(&self) -> Result<ValidatedCheckoutCreate, BusinessError> {
+        if !valid_cart_identifier(self.cart_id.as_str()) {
             return Err(request_invalid());
         }
         if !valid_version(self.expected_version)
@@ -348,11 +352,12 @@ impl CreateCheckout {
         {
             return Err(request_invalid());
         }
-        Ok(ValidatedCheckout {
+        Ok(ValidatedCheckoutCreate {
             id: format!("ecommerce-checkout-{}", self.cart_id.as_str()),
             cart_id: self.cart_id.as_str().to_owned(),
             expected_version: self.expected_version,
-            sales_order_id: self.sales_order_id.as_str().to_owned(),
+            order_date: self.order_date.clone(),
+            due_date: self.due_date.clone(),
         })
     }
 }
@@ -756,17 +761,24 @@ mod tests {
 
     #[test]
     fn checkout_values_match_ts_wave2_payloads() {
-        let checkout = CreateCheckout {
+        let validated = CreateCheckout {
             key: key(),
             cart_id: RecordId::new("cart-1").unwrap(),
             expected_version: 3,
             order_date: "2026-01-02".into(),
             due_date: "2026-01-09".into(),
-            sales_order_id: RecordId::new("order-1").unwrap(),
         }
         .validate()
         .unwrap();
-        assert_eq!(checkout.id, "ecommerce-checkout-cart-1");
+        assert_eq!(validated.id, "ecommerce-checkout-cart-1");
+        assert_eq!(validated.order_date, "2026-01-02");
+        assert_eq!(validated.due_date, "2026-01-09");
+        let checkout = ValidatedCheckout {
+            id: validated.id.clone(),
+            cart_id: validated.cart_id.clone(),
+            expected_version: validated.expected_version,
+            sales_order_id: "order-1".into(),
+        };
         let values = checkout_create_values(&checkout, "user-1", 7);
         assert_eq!(
             values,
@@ -1071,7 +1083,6 @@ mod tests {
                 expected_version: 3,
                 order_date: "2026-01-02".into(),
                 due_date: "2026-01-09".into(),
-                sales_order_id: RecordId::new("order-1").unwrap(),
             }
             .validate()
             .unwrap_err();
@@ -1090,20 +1101,6 @@ mod tests {
                 bad_listing.code, "ECOMMERCE_REQUEST_INVALID",
                 "listing {value:?}"
             );
-            let bad_order = CreateCheckout {
-                key: key(),
-                cart_id: RecordId::new("cart-1").unwrap(),
-                expected_version: 3,
-                order_date: "2026-01-02".into(),
-                due_date: "2026-01-09".into(),
-                sales_order_id: RecordId::new(value).unwrap(),
-            }
-            .validate()
-            .unwrap_err();
-            assert_eq!(
-                bad_order.code, "ECOMMERCE_REQUEST_INVALID",
-                "order {value:?}"
-            );
         }
         let unicode_listing = AddCartLine {
             key: key(),
@@ -1116,17 +1113,16 @@ mod tests {
         .validate()
         .unwrap();
         assert_eq!(unicode_listing.listing_id, "目録-0");
-        let unicode_order = CreateCheckout {
+        let unicode_checkout = CreateCheckout {
             key: key(),
-            cart_id: RecordId::new("cart-1").unwrap(),
+            cart_id: RecordId::new("かご-ü-1").unwrap(),
             expected_version: 3,
             order_date: "2026-01-02".into(),
             due_date: "2026-01-09".into(),
-            sales_order_id: RecordId::new("注文-ü-1").unwrap(),
         }
         .validate()
         .unwrap();
-        assert_eq!(unicode_order.sales_order_id, "注文-ü-1");
+        assert_eq!(unicode_checkout.id, "ecommerce-checkout-かご-ü-1");
         let now = TimestampMillis::new(100);
         let actor = cart_actor("公司-ü-1", Some("支店-東京-1"), Some("café-dépt-1"));
         let mut unicode_record = cart_record();

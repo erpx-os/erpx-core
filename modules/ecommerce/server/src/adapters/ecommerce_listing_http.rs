@@ -45,6 +45,12 @@ pub struct EcommerceListingChangeHttpRequest<'a> {
     pub headers: &'a HeaderMap,
 }
 
+pub struct EcommerceListingAuthHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+}
+
 /// Composition-owned Account session, authority, Commerce/Finance source and
 /// owner-unit adapter. The router never mints a session, actor, Company,
 /// permission, product, currency or Money snapshot.
@@ -58,6 +64,13 @@ pub trait EcommerceListingHttpBackend: Send + Sync {
         &'a self,
         request: EcommerceListingChangeHttpRequest<'a>,
     ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse>;
+
+    fn authenticate<'a>(
+        &'a self,
+        _request: EcommerceListingAuthHttpRequest<'a>,
+    ) -> EcommerceHttpFuture<'a, ()> {
+        Box::pin(async move { Err(unauthenticated()) })
+    }
 }
 
 pub struct EcommerceListingHttpTarget {
@@ -66,16 +79,60 @@ pub struct EcommerceListingHttpTarget {
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn EcommerceListingHttpBackend>,
 }
 
 pub struct EcommerceListingHttpState {
-    targets: BTreeMap<(String, String), EcommerceListingHttpTarget>,
+    targets: BTreeMap<(String, String, String), EcommerceListingHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
     target: &'a EcommerceListingHttpTarget,
     host: &'a str,
+    selection: Result<(), BusinessError>,
+}
+
+impl ParsedTarget<'_> {
+    async fn require_selection(&self, headers: &HeaderMap) -> Result<(), BusinessError> {
+        let Err(selection) = &self.selection else {
+            return Ok(());
+        };
+        let selection = selection.clone();
+        self.target
+            .backend
+            .authenticate(EcommerceListingAuthHttpRequest {
+                host: self.host,
+                holding_slug: &self.target.holding_slug,
+                headers,
+            })
+            .await?;
+        Err(selection)
+    }
+}
+
+fn unauthenticated() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unauthenticated,
+        "UNAUTHENTICATED",
+        "Sign in required.",
+    )
+}
+
+fn context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+fn company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_COMPANY_REQUIRED",
+        "Select the Company before reading this Holding workspace.",
+    )
 }
 
 fn missing() -> BusinessError {
@@ -125,8 +182,16 @@ impl EcommerceListingHttpState {
                         || matches!(byte, b'_' | b'-')
                 })
                 || !valid_origin(&target.origin)
+                || target.company_id.is_empty()
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(configuration_invalid());
@@ -145,15 +210,36 @@ impl EcommerceListingHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let mut candidates = self
             .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+            .iter()
+            .filter(|((h, slug, _), _)| h == host && slug == holding_slug);
+        let Some((_, fallback)) = candidates.next() else {
+            return Err(missing());
+        };
+        let ambiguous = candidates.next().is_some();
+        let (target, selection) = match requested {
+            Some(company) => match self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            )) {
+                Some(target) => (target, Ok(())),
+                None => (fallback, Err(context_changed())),
+            },
+            None if ambiguous => (fallback, Err(company_required())),
+            None => (fallback, Ok(())),
+        };
         let origin = unique_header(headers, "origin")?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
-        Ok(ParsedTarget { target, host })
+        Ok(ParsedTarget {
+            target,
+            host,
+            selection,
+        })
     }
 
     fn content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -212,6 +298,7 @@ impl EcommerceListingHttpState {
         }
         let listing = parse_create(body, key)?;
         let validated = listing.validate()?;
+        target.require_selection(headers).await?;
         let response = target
             .target
             .backend
@@ -271,6 +358,7 @@ impl EcommerceListingHttpState {
         let listing_id = RecordId::new(listing_id).map_err(|_| request_invalid())?;
         let change = parse_change(body, key, listing_id)?;
         let validated = change.validate()?;
+        target.require_selection(headers).await?;
         let response = target
             .target
             .backend
@@ -393,4 +481,275 @@ async fn change_listing_handler(
     state
         .change_listing(&parts.headers, &slug, &listing_id, parts.uri.query(), &body)
         .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_platform_runtime_server::public::http_support::{HeaderValue, StatusCode};
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct GateProbe {
+        company: &'static str,
+        calls: Arc<Mutex<Vec<String>>>,
+        actions: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl GateProbe {
+        fn gate(&self, headers: &HeaderMap) -> Result<(), BusinessError> {
+            self.calls.lock().unwrap().push(self.company.into());
+            let cookie = headers
+                .get("cookie")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default();
+            let Some(session) = cookie.strip_prefix("__Host-erpx-product=session") else {
+                return Err(BusinessError::new(
+                    FailureKind::Unauthenticated,
+                    "UNAUTHENTICATED",
+                    "Sign in required.",
+                ));
+            };
+            if let Some(selected) = session.strip_prefix(':') {
+                if selected != self.company {
+                    return Err(BusinessError::new(
+                        FailureKind::Forbidden,
+                        "WORK_SCOPE_MISMATCH",
+                        "Session company does not match this target.",
+                    ));
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl EcommerceListingHttpBackend for GateProbe {
+        fn create_listing<'a>(
+            &'a self,
+            request: EcommerceListingCreateHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async move {
+                self.gate(request.headers)?;
+                self.actions.lock().unwrap().push(self.company.into());
+                Ok(EcommerceHttpResponse {
+                    data: serde_json::json!({"id":"listing-1","status":"draft","version":1}),
+                    context: serde_json::json!({"userId":"user"}),
+                })
+            })
+        }
+
+        fn change_listing<'a>(
+            &'a self,
+            request: EcommerceListingChangeHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async move {
+                self.gate(request.headers)?;
+                self.actions.lock().unwrap().push(self.company.into());
+                Ok(EcommerceHttpResponse {
+                    data: serde_json::json!({"id":"listing-1","status":"draft","version":2}),
+                    context: serde_json::json!({"userId":"user"}),
+                })
+            })
+        }
+
+        fn authenticate<'a>(
+            &'a self,
+            request: EcommerceListingAuthHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, ()> {
+            Box::pin(async move {
+                self.gate(request.headers)?;
+                Ok(())
+            })
+        }
+    }
+
+    fn probe(company: &'static str) -> Arc<GateProbe> {
+        Arc::new(GateProbe {
+            company,
+            ..Default::default()
+        })
+    }
+
+    fn target(company: &str, backend: Arc<GateProbe>) -> EcommerceListingHttpTarget {
+        EcommerceListingHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company.into(),
+            backend,
+        }
+    }
+
+    fn multi() -> (EcommerceListingHttpState, Arc<GateProbe>, Arc<GateProbe>) {
+        let a = probe("company-a");
+        let b = probe("company-b");
+        let state = EcommerceListingHttpState::new(vec![
+            target("company-a", a.clone()),
+            target("company-b", b.clone()),
+        ])
+        .unwrap();
+        (state, a, b)
+    }
+
+    fn headers(company: Option<&str>, session: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        for (name, value) in [
+            ("host", "acme.example.test"),
+            ("content-type", "application/json"),
+            ("idempotency-key", "ecommerce-command-0001"),
+            ("origin", "https://acme.example.test"),
+        ] {
+            headers.insert(name, HeaderValue::from_static(value));
+        }
+        if let Some(company) = company {
+            headers.insert(
+                "x-erpx-context-company",
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        if let Some(session) = session {
+            let cookie = format!("__Host-erpx-product=session:{session}");
+            headers.insert("cookie", HeaderValue::from_str(&cookie).unwrap());
+        }
+        headers
+    }
+
+    async fn code(response: Response) -> (StatusCode, String) {
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        (
+            status,
+            value["error"]["code"].as_str().unwrap_or_default().into(),
+        )
+    }
+
+    fn seen(probe: &GateProbe) -> Vec<String> {
+        probe.actions.lock().unwrap().clone()
+    }
+
+    fn calls(probe: &GateProbe) -> Vec<String> {
+        probe.calls.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn company_hint_errors_defer_until_authentication() {
+        sqlx::test_block_on(async {
+            let body = br#"{"channelId":"channel-1","productId":"product-1","title":"Online product","currency":"THB","price":"12.5"}"#;
+
+            let (state, a, b) = multi();
+            let (status, error) = code(
+                state
+                    .create_listing(
+                        &headers(Some("company-unknown"), None),
+                        "acme",
+                        None,
+                        body,
+                    )
+                    .await,
+            )
+            .await;
+            assert_eq!(error, "UNAUTHENTICATED");
+            assert_ne!(error, "WORK_CONTEXT_CHANGED");
+            assert_eq!(calls(&a), ["company-a"]);
+            assert!(calls(&b).is_empty());
+            assert!(seen(&a).is_empty() && seen(&b).is_empty());
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+            let (state, a, b) = multi();
+            let (_, error) = code(
+                state
+                    .create_listing(&headers(None, None), "acme", None, body)
+                    .await,
+            )
+            .await;
+            assert_eq!(error, "UNAUTHENTICATED");
+            assert!(seen(&a).is_empty() && seen(&b).is_empty());
+
+            for (company, expected) in [
+                (None, "WORK_COMPANY_REQUIRED"),
+                (Some("company-unknown"), "WORK_CONTEXT_CHANGED"),
+                (Some(""), "WORK_CONTEXT_CHANGED"),
+            ] {
+                let (state, a, b) = multi();
+                let (status, error) = code(
+                    state
+                        .create_listing(
+                            &headers(company, Some("company-a")),
+                            "acme",
+                            None,
+                            body,
+                        )
+                        .await,
+                )
+                .await;
+                assert_eq!(status, StatusCode::CONFLICT);
+                assert_eq!(error, expected);
+                assert!(seen(&a).is_empty() && seen(&b).is_empty());
+            }
+
+            let (state, a, b) = multi();
+            let mut duplicate = headers(Some("company-a"), Some("company-a"));
+            duplicate.insert(
+                "x-erpx-context-company",
+                HeaderValue::from_static("company-b"),
+            );
+            duplicate.append(
+                "x-erpx-context-company",
+                HeaderValue::from_static("company-a"),
+            );
+            let (status, _) = code(
+                state
+                    .create_listing(&duplicate, "acme", None, body)
+                    .await,
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(calls(&a).is_empty() && calls(&b).is_empty());
+
+            let (state, a, b) = multi();
+            let response = state
+                .create_listing(
+                    &headers(Some("company-b"), Some("company-a")),
+                    "acme",
+                    None,
+                    body,
+                )
+                .await;
+            let (_, error) = code(response).await;
+            assert_eq!(error, "WORK_SCOPE_MISMATCH");
+            assert!(seen(&a).is_empty() && seen(&b).is_empty());
+
+            let (state, a, b) = multi();
+            let response = state
+                .create_listing(&headers(Some("company-b"), Some("company-b")), "acme", None, body)
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(seen(&a).is_empty());
+            assert_eq!(seen(&b), ["company-b"]);
+
+            let single = EcommerceListingHttpState::new(vec![target("company-a", probe("company-a"))])
+                .unwrap();
+            let response = single
+                .create_listing(&headers(None, Some("company-a")), "acme", None, body)
+                .await;
+            assert_eq!(response.status(), StatusCode::OK);
+
+            let (state, a, b) = multi();
+            let (_, error) = code(
+                state
+                    .change_listing(
+                        &headers(Some("company-unknown"), Some("company-a")),
+                        "acme",
+                        "listing-1",
+                        None,
+                        br#"{"expectedVersion":1,"title":"Revised online product"}"#,
+                    )
+                    .await,
+            )
+            .await;
+            assert_eq!(error, "WORK_CONTEXT_CHANGED");
+            assert!(seen(&a).is_empty() && seen(&b).is_empty());
+        });
+    }
 }

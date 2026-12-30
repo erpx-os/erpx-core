@@ -12,7 +12,8 @@ pub use crate::domain::cart::{
     CHECKOUT_CREATE_OPERATION, CHECKOUT_FULFILLMENT_OPERATION, CHECKOUT_RETURN_OPERATION,
     CartDetail, CartDetailLine, CartLineRecord, CartRecord, CreateCart, CreateCheckout,
     ValidatedAbandonCart, ValidatedCart, ValidatedCartLine, ValidatedCheckout,
-    ValidatedCheckoutAction, ValidatedFulfillmentLink, added_subtotal_units, cart_abandon_values,
+    ValidatedCheckoutAction, ValidatedCheckoutCreate, ValidatedFulfillmentLink,
+    added_subtotal_units, cart_abandon_values,
     cart_add_line_values, cart_create_values, cart_detail, checkout_create_values, empty_cart,
     quantity_milli, require_non_empty_cart, valid_date,
 };

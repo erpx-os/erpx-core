@@ -83,6 +83,13 @@ pub trait EcommerceHttpBackend: Send + Sync {
         &'a self,
         request: EcommerceReviewHttpRequest<'a>,
     ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse>;
+
+    fn authenticate<'a>(
+        &'a self,
+        request: EcommerceCatalogHttpRequest<'a>,
+    ) -> EcommerceHttpFuture<'a, ()> {
+        Box::pin(async move { self.catalog(request).await.map(|_| ()) })
+    }
 }
 
 pub struct EcommerceHttpTarget {
@@ -91,20 +98,56 @@ pub struct EcommerceHttpTarget {
     /// Exact browser origin for this registered Holding, for example
     /// `https://acme.jesadakorn.com`.
     pub origin: String,
+    pub company_id: String,
     pub backend: Arc<dyn EcommerceHttpBackend>,
 }
 
 pub struct EcommerceHttpState {
-    targets: BTreeMap<(String, String), EcommerceHttpTarget>,
+    targets: BTreeMap<(String, String, String), EcommerceHttpTarget>,
 }
 
 struct ParsedTarget<'a> {
     target: &'a EcommerceHttpTarget,
     host: &'a str,
+    selection: Result<(), BusinessError>,
+}
+
+impl ParsedTarget<'_> {
+    async fn require_selection(&self, headers: &HeaderMap) -> Result<(), BusinessError> {
+        let Err(selection) = &self.selection else {
+            return Ok(());
+        };
+        let selection = selection.clone();
+        self.target
+            .backend
+            .authenticate(EcommerceCatalogHttpRequest {
+                host: self.host,
+                holding_slug: &self.target.holding_slug,
+                headers,
+            })
+            .await?;
+        Err(selection)
+    }
 }
 
 fn missing() -> BusinessError {
     BusinessError::new(FailureKind::NotFound, "NOT_FOUND", "Not found.")
+}
+
+fn context_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_CONTEXT_CHANGED",
+        "Your work role changed. Reload and review before submitting.",
+    )
+}
+
+fn company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORK_COMPANY_REQUIRED",
+        "Select the Company before reading this Holding workspace.",
+    )
 }
 
 fn origin_forbidden() -> BusinessError {
@@ -167,8 +210,16 @@ impl EcommerceHttpState {
                         || matches!(byte, b'_' | b'-')
                 })
                 || !valid_origin(&target.origin)
+                || target.company_id.is_empty()
                 || configured
-                    .insert((target.host.clone(), target.holding_slug.clone()), target)
+                    .insert(
+                        (
+                            target.host.clone(),
+                            target.holding_slug.clone(),
+                            target.company_id.clone(),
+                        ),
+                        target,
+                    )
                     .is_some()
             {
                 return Err(BusinessError::invalid(
@@ -190,15 +241,40 @@ impl EcommerceHttpState {
         let host = unique_header(headers, "host")?
             .filter(|value| !value.is_empty())
             .ok_or_else(missing)?;
-        let target = self
+        let requested = unique_header(headers, "x-erpx-context-company")?;
+        let mut candidates = self
             .targets
-            .get(&(host.to_owned(), holding_slug.to_owned()))
-            .ok_or_else(missing)?;
+            .iter()
+            .filter(|((h, slug, _), _)| h == host && slug == holding_slug);
+        let Some((_, first)) = candidates.next() else {
+            return Err(missing());
+        };
+        let (target, selection) = match requested {
+            Some(company) => match self.targets.get(&(
+                host.to_owned(),
+                holding_slug.to_owned(),
+                company.to_owned(),
+            )) {
+                Some(target) => (target, Ok(())),
+                None => (first, Err(context_changed())),
+            },
+            None => {
+                if candidates.next().is_some() {
+                    (first, Err(company_required()))
+                } else {
+                    (first, Ok(()))
+                }
+            }
+        };
         let origin = unique_header(headers, "origin")?;
         if origin.is_some_and(|value| value != target.origin) {
             return Err(origin_forbidden());
         }
-        Ok(ParsedTarget { target, host })
+        Ok(ParsedTarget {
+            target,
+            host,
+            selection,
+        })
     }
 
     fn content_type(headers: &HeaderMap) -> Result<(), BusinessError> {
@@ -245,6 +321,7 @@ impl EcommerceHttpState {
             return Err(request_invalid());
         }
         let target = self.target(headers, holding_slug)?;
+        target.require_selection(headers).await?;
         let response = target
             .target
             .backend
@@ -298,6 +375,7 @@ impl EcommerceHttpState {
             return Err(request_invalid());
         }
         let (name, channel_type, configuration) = parse_channel(body)?;
+        target.require_selection(headers).await?;
         let response = target
             .target
             .backend
@@ -352,6 +430,7 @@ impl EcommerceHttpState {
             return Err(request_invalid());
         }
         let review = parse_review(body, key)?;
+        target.require_selection(headers).await?;
         let response = target
             .target
             .backend
@@ -598,6 +677,154 @@ async fn review_handler(
 mod tests {
     use super::*;
 
+    struct Probe;
+
+    impl EcommerceHttpBackend for Probe {
+        fn catalog<'a>(
+            &'a self,
+            _request: EcommerceCatalogHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn create_channel<'a>(
+            &'a self,
+            _request: EcommerceChannelHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+
+        fn review<'a>(
+            &'a self,
+            _request: EcommerceReviewHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async { Err(missing()) })
+        }
+    }
+
+    struct Gate {
+        unauthenticated: bool,
+        calls: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl Gate {
+        fn receipt() -> EcommerceHttpResponse {
+            EcommerceHttpResponse {
+                data: serde_json::json!({"id":"channel-1","status":"draft","version":1}),
+                context: serde_json::json!({}),
+            }
+        }
+    }
+
+    impl EcommerceHttpBackend for Gate {
+        fn catalog<'a>(
+            &'a self,
+            _request: EcommerceCatalogHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push("catalog");
+                if self.unauthenticated {
+                    return Err(BusinessError::new(
+                        FailureKind::Unauthenticated,
+                        "UNAUTHENTICATED",
+                        "Sign in before continuing.",
+                    ));
+                }
+                Ok(EcommerceHttpResponse {
+                    data: serde_json::json!({"channels":[],"listings":[]}),
+                    context: serde_json::json!({}),
+                })
+            })
+        }
+
+        fn create_channel<'a>(
+            &'a self,
+            _request: EcommerceChannelHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push("create");
+                Ok(Self::receipt())
+            })
+        }
+
+        fn review<'a>(
+            &'a self,
+            _request: EcommerceReviewHttpRequest<'a>,
+        ) -> EcommerceHttpFuture<'a, EcommerceHttpResponse> {
+            Box::pin(async move {
+                self.calls.lock().unwrap().push("review");
+                Ok(Self::receipt())
+            })
+        }
+    }
+
+    fn gate_state(
+        unauthenticated: bool,
+    ) -> (EcommerceHttpState, Arc<std::sync::Mutex<Vec<&'static str>>>) {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let backend: Arc<dyn EcommerceHttpBackend> = Arc::new(Gate {
+            unauthenticated,
+            calls: calls.clone(),
+        });
+        (
+            shop_state_with(&["company-1", "company-2"], backend),
+            calls,
+        )
+    }
+
+    fn shop_target(company_id: &str) -> EcommerceHttpTarget {
+        shop_target_with(company_id, Arc::new(Probe))
+    }
+
+    fn shop_target_with(
+        company_id: &str,
+        backend: Arc<dyn EcommerceHttpBackend>,
+    ) -> EcommerceHttpTarget {
+        EcommerceHttpTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            origin: "https://acme.example.test".into(),
+            company_id: company_id.into(),
+            backend,
+        }
+    }
+
+    fn shop_state(companies: &[&str]) -> EcommerceHttpState {
+        EcommerceHttpState::new(companies.iter().map(|c| shop_target(c)).collect()).unwrap()
+    }
+
+    fn shop_state_with(
+        companies: &[&str],
+        backend: Arc<dyn EcommerceHttpBackend>,
+    ) -> EcommerceHttpState {
+        EcommerceHttpState::new(
+            companies
+                .iter()
+                .map(|c| shop_target_with(c, backend.clone()))
+                .collect(),
+        )
+        .unwrap()
+    }
+
+    fn shop_headers(company: Option<&str>) -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("acme.example.test"));
+        if let Some(company) = company {
+            headers.insert(
+                header::HeaderName::from_static("x-erpx-context-company"),
+                HeaderValue::from_str(company).unwrap(),
+            );
+        }
+        headers
+    }
+
+    fn shop_err(result: Result<ParsedTarget<'_>, BusinessError>) -> BusinessError {
+        match result {
+            Err(error) => error,
+            Ok(_) => panic!("expected target selection error"),
+        }
+    }
+
     #[test]
     fn origin_port_bound_counts_unicode_scalars() {
         assert!(valid_origin("https://acme.example.test"));
@@ -613,5 +840,159 @@ mod tests {
             "https://acme.example.test:{}",
             "😀".repeat(3)
         )));
+    }
+
+    #[test]
+    fn configuration_keys_by_exact_host_holding_company_triple() {
+        assert!(EcommerceHttpState::new(vec![shop_target("company-1")]).is_ok());
+        assert!(
+            EcommerceHttpState::new(vec![shop_target("company-1"), shop_target("company-2")])
+                .is_ok()
+        );
+        assert!(
+            EcommerceHttpState::new(vec![shop_target("company-1"), shop_target("company-1")])
+                .is_err()
+        );
+        assert!(EcommerceHttpState::new(vec![shop_target("")]).is_err());
+    }
+
+    #[test]
+    fn selection_picks_exact_company_and_preserves_single_target() {
+        let multi = shop_state(&["company-1", "company-2"]);
+        let exact_headers = shop_headers(Some("company-2"));
+        let exact = multi.target(&exact_headers, "acme").unwrap();
+        assert_eq!(exact.target.company_id, "company-2");
+        assert!(exact.selection.is_ok());
+        let single = shop_state(&["company-1"]);
+        let only_headers = shop_headers(None);
+        let only = single.target(&only_headers, "acme").unwrap();
+        assert_eq!(only.target.company_id, "company-1");
+        assert!(only.selection.is_ok());
+    }
+
+    #[test]
+    fn selection_defers_mismatch_or_ambiguity_to_fallback_target() {
+        let multi = shop_state(&["company-1", "company-2"]);
+        let ambiguous_headers = shop_headers(None);
+        let ambiguous = multi.target(&ambiguous_headers, "acme").unwrap();
+        assert_eq!(ambiguous.target.company_id, "company-1");
+        let missing_company = ambiguous.selection.unwrap_err();
+        assert_eq!(missing_company.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(missing_company.kind, FailureKind::Conflict);
+        let forged_headers = shop_headers(Some("company-unknown"));
+        let forged = multi.target(&forged_headers, "acme").unwrap();
+        assert_eq!(forged.target.company_id, "company-1");
+        let forged = forged.selection.unwrap_err();
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let single = shop_state(&["company-1"]);
+        let mismatched_headers = shop_headers(Some("company-unknown"));
+        let mismatched = single.target(&mismatched_headers, "acme").unwrap();
+        assert_eq!(mismatched.target.company_id, "company-1");
+        let mismatched = mismatched.selection.unwrap_err();
+        assert_eq!(mismatched.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(mismatched.kind, FailureKind::Conflict);
+        let mut duplicate = shop_headers(Some("company-1"));
+        duplicate.append(
+            header::HeaderName::from_static("x-erpx-context-company"),
+            HeaderValue::from_static("company-2"),
+        );
+        assert_eq!(
+            shop_err(multi.target(&duplicate, "acme")).kind,
+            FailureKind::InvalidInput
+        );
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_forged_or_ambiguous_selection_never_reveals_409() {
+        let (state, calls) = gate_state(true);
+        for company in [Some("company-unknown"), None] {
+            let error = state
+                .catalog_inner(&shop_headers(company), "acme", None)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind, FailureKind::Unauthenticated);
+            assert_ne!(error.code, "WORK_CONTEXT_CHANGED");
+            assert_ne!(error.code, "WORK_COMPANY_REQUIRED");
+        }
+        assert_eq!(calls.lock().unwrap().as_slice(), ["catalog", "catalog"]);
+    }
+
+    #[tokio::test]
+    async fn authenticated_forged_or_ambiguous_selection_defers_then_conflicts() {
+        let (state, calls) = gate_state(false);
+        let forged = state
+            .catalog_inner(&shop_headers(Some("company-unknown")), "acme", None)
+            .await
+            .unwrap_err();
+        assert_eq!(forged.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(forged.kind, FailureKind::Conflict);
+        let ambiguous = state
+            .catalog_inner(&shop_headers(None), "acme", None)
+            .await
+            .unwrap_err();
+        assert_eq!(ambiguous.code, "WORK_COMPANY_REQUIRED");
+        assert_eq!(ambiguous.kind, FailureKind::Conflict);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["catalog", "catalog"]);
+        calls.lock().unwrap().clear();
+        assert!(
+            state
+                .catalog_inner(&shop_headers(Some("company-2")), "acme", None)
+                .await
+                .is_ok()
+        );
+        assert_eq!(calls.lock().unwrap().as_slice(), ["catalog"]);
+    }
+
+    #[tokio::test]
+    async fn forged_command_selection_never_reaches_owner_action() {
+        let body =
+            br#"{"name":"Storefront","channelType":"web","configuration":{"storefront":"https://shop.example"}}"#;
+        let mut headers = shop_headers(Some("company-unknown"));
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        headers.insert(
+            header::HeaderName::from_static("idempotency-key"),
+            HeaderValue::from_static("ecommerce-command-0001"),
+        );
+        let (state, calls) = gate_state(true);
+        let error = state
+            .create_channel_inner(&headers, "acme", None, body)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind, FailureKind::Unauthenticated);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["catalog"]);
+        let (state, calls) = gate_state(false);
+        let error = state
+            .create_channel_inner(&headers, "acme", None, body)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "WORK_CONTEXT_CHANGED");
+        assert_eq!(error.kind, FailureKind::Conflict);
+        assert_eq!(calls.lock().unwrap().as_slice(), ["catalog"]);
+    }
+
+    #[test]
+    fn selection_404s_unknown_host_or_slug() {
+        let known = shop_state(&["company-1"]);
+        let mut wrong_host = shop_headers(Some("company-1"));
+        wrong_host.insert(
+            header::HOST,
+            HeaderValue::from_static("unknown.example.test"),
+        );
+        assert_eq!(
+            shop_err(known.target(&wrong_host, "acme")).code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            shop_err(known.target(&shop_headers(Some("company-1")), "unknown")).code,
+            "NOT_FOUND"
+        );
+        assert_eq!(
+            shop_err(known.target(&shop_headers(None), "unknown")).code,
+            "NOT_FOUND"
+        );
     }
 }

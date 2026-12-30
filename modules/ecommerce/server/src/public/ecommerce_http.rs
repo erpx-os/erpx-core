@@ -12,7 +12,7 @@ pub use crate::adapters::ecommerce_http::{
     EcommerceReviewHttpRequest, ecommerce_router,
 };
 pub use crate::adapters::ecommerce_listing_http::{
-    EcommerceListingChangeHttpRequest, EcommerceListingCreateHttpRequest,
-    EcommerceListingHttpBackend, EcommerceListingHttpState, EcommerceListingHttpTarget,
-    ecommerce_listing_router,
+    EcommerceListingAuthHttpRequest, EcommerceListingChangeHttpRequest,
+    EcommerceListingCreateHttpRequest, EcommerceListingHttpBackend,
+    EcommerceListingHttpState, EcommerceListingHttpTarget, ecommerce_listing_router,
 };

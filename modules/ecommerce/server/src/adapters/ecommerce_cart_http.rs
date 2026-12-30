@@ -82,7 +82,8 @@ pub struct EcommerceCheckoutCreateHttpRequest<'a> {
     pub key: &'a str,
     pub cart_id: &'a str,
     pub expected_version: i64,
-    pub sales_order_id: &'a str,
+    pub order_date: &'a str,
+    pub due_date: &'a str,
     pub headers: &'a HeaderMap,
 }
 
@@ -173,7 +174,7 @@ fn configuration_invalid() -> BusinessError {
     )
 }
 
-fn receipt_invalid() -> BusinessError {
+pub(super) fn receipt_invalid() -> BusinessError {
     BusinessError::new(
         FailureKind::Unavailable,
         "ECOMMERCE_SOURCE_INVALID",
@@ -443,7 +444,8 @@ impl EcommerceCartHttpState {
                 key: checkout.key.as_str(),
                 cart_id: &validated.cart_id,
                 expected_version: validated.expected_version,
-                sales_order_id: &validated.sales_order_id,
+                order_date: &validated.order_date,
+                due_date: &validated.due_date,
                 headers,
             })
             .await?;
@@ -565,7 +567,7 @@ fn wire_record_id(value: &str) -> Result<RecordId, BusinessError> {
     }
 }
 
-fn cart_wire_record_id(value: &str) -> Result<RecordId, BusinessError> {
+pub(super) fn cart_wire_record_id(value: &str) -> Result<RecordId, BusinessError> {
     if valid_cart_wire_id(value) {
         RecordId::new(value).map_err(|_| request_invalid())
     } else {
@@ -573,11 +575,30 @@ fn cart_wire_record_id(value: &str) -> Result<RecordId, BusinessError> {
     }
 }
 
-fn valid_cart_detail_context(value: &Value) -> bool {
+pub(super) fn valid_cart_detail_context(value: &Value) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
-    object.len() == 2
+    let scoped = |id: &str, slug: &str| match (object.get(id), object.get(slug)) {
+        (Some(Value::Null), Some(Value::Null)) => true,
+        (Some(Value::String(id)), Some(Value::String(slug))) => {
+            valid_cart_wire_id(id) && valid_cart_wire_id(slug)
+        }
+        _ => false,
+    };
+    let full = object.len() == 15
+        && ["holdingId", "assignmentId", "role", "assignmentScopeKind"].iter().all(|key| {
+            object.get(*key).and_then(Value::as_str).is_some_and(valid_cart_wire_id)
+        })
+        && ["assignmentVersion", "revision", "expiresAt"].iter().all(|key| {
+            object.get(*key).and_then(Value::as_i64).is_some_and(|v| v > 0)
+        })
+        && ["modules", "permissions"].iter().all(|key| {
+            object.get(*key).and_then(Value::as_array).is_some_and(|items| items.iter().all(Value::is_string))
+        })
+        && scoped("branchId", "branchSlug")
+        && scoped("departmentId", "departmentSlug");
+    (object.len() == 2 || full)
         && object
             .get("userId")
             .and_then(Value::as_str)
@@ -588,7 +609,7 @@ fn valid_cart_detail_context(value: &Value) -> bool {
             .is_some_and(valid_cart_wire_id)
 }
 
-fn valid_cart_detail(value: &Value, cart_id: &str) -> bool {
+pub(super) fn valid_cart_detail(value: &Value, cart_id: &str) -> bool {
     let Some(object) = value.as_object() else {
         return false;
     };
@@ -792,12 +813,11 @@ pub(crate) fn parse_abandon(
 
 fn parse_checkout(body: &[u8], key: CommandKey) -> Result<CreateCheckout, BusinessError> {
     let object = exact_object(body)?;
-    if object.len() != 5
+    if object.len() != 4
         || !object.contains_key("cartId")
         || !object.contains_key("expectedVersion")
         || !object.contains_key("orderDate")
         || !object.contains_key("dueDate")
-        || !object.contains_key("salesOrderId")
     {
         return Err(request_invalid());
     }
@@ -807,7 +827,6 @@ fn parse_checkout(body: &[u8], key: CommandKey) -> Result<CreateCheckout, Busine
         expected_version: version(&object, "expectedVersion")?,
         order_date: text(&object, "orderDate")?.to_owned(),
         due_date: text(&object, "dueDate")?.to_owned(),
-        sales_order_id: record(&object, "salesOrderId")?,
     })
 }
 
@@ -1248,8 +1267,8 @@ mod tests {
             ok(
                 &self.seen,
                 format!(
-                    "checkout|{}|{}|{}",
-                    r.cart_id, r.expected_version, r.sales_order_id
+                    "checkout|{}|{}|{}|{}",
+                    r.cart_id, r.expected_version, r.order_date, r.due_date
                 ),
                 self.bad,
                 self.error(),
@@ -1378,10 +1397,12 @@ mod tests {
                     &headers(),
                     "acme",
                     None,
-                    br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09","salesOrderId":"order-1"}"#,
+                    br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09"}"#,
                 )
                 .await;
-            assert_eq!(response.status(), StatusCode::OK);
+            let (status, body) = body_text(response).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, SUCCESS_BODY);
 
             let response = state
                 .checkout_action(
@@ -1421,7 +1442,7 @@ mod tests {
                 [
                     "cart|ecommerce-command-0001|channel-1|USD",
                     "line|ecommerce-cart-ecommerce-command-0001|listing-1|2|1|2500",
-                    "checkout|cart-1|2|order-1",
+                    "checkout|cart-1|2|2026-01-02|2026-01-09",
                     "approve|5",
                     "sync|fulfilled|1",
                     "return|fulfillment-1",
@@ -1454,7 +1475,8 @@ mod tests {
                 );
             }
             for body in [
-                br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2023-02-29","dueDate":"2026-01-09","salesOrderId":"order-1"}"#.to_vec(),
+                br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2023-02-29","dueDate":"2026-01-09"}"#.to_vec(),
+                br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09","salesOrderId":"order-1"}"#.to_vec(),
             ] {
                 assert_eq!(
                     state.create_checkout(&headers(), "acme", None, &body).await.status(),
@@ -1749,7 +1771,7 @@ mod tests {
             ),
             (
                 "/api/v1/holdings/acme/ecommerce/checkouts".to_owned(),
-                r#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09","salesOrderId":"order-1"}"#.to_owned(),
+                r#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09"}"#.to_owned(),
             ),
             (
                 "/api/v1/holdings/acme/ecommerce/checkouts/ecommerce-checkout-cart-1/actions".to_owned(),
@@ -1778,7 +1800,7 @@ mod tests {
                 "cart|ecommerce-command-0001|channel-1|USD",
                 "line|ecommerce-cart-ecommerce-command-0001|listing-1|2|1|2500",
                 "abandon|cart-1|2",
-                "checkout|cart-1|2|order-1",
+                "checkout|cart-1|2|2026-01-02|2026-01-09",
                 "approve|5",
                 "sync|fulfilled|1",
                 "return|fulfillment-1",
@@ -1902,7 +1924,7 @@ mod tests {
                 "/api/v1/holdings/acme/ecommerce/checkouts",
                 key,
                 origin,
-                r#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09","salesOrderId":"order-1"}"#,
+                r#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09"}"#,
             ),
         )
         .await;
@@ -1958,19 +1980,16 @@ mod tests {
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(body, INVALID_BODY);
 
-            let (status, body) = body_text(
-                state
-                    .create_checkout(
-                        &headers(),
-                        "acme",
-                        None,
-                        br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09"}"#,
-                    )
-                    .await,
-            )
-            .await;
-            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(body, INVALID_BODY);
+            for raw in [
+                br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02"}"#.as_slice(),
+                br#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","salesOrderId":"order-1"}"#.as_slice(),
+                br#"{"cartId":"cart-1","expectedVersion":"2","orderDate":"2026-01-02","dueDate":"2026-01-09"}"#.as_slice(),
+            ] {
+                let (status, body) =
+                    body_text(state.create_checkout(&headers(), "acme", None, raw).await).await;
+                assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{raw:?}");
+                assert_eq!(body, INVALID_BODY);
+            }
 
             let (status, body) = body_text(
                 state
@@ -2178,7 +2197,7 @@ mod tests {
             ),
             (
                 "/api/v1/holdings/acme/ecommerce/checkouts".to_owned(),
-                r#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09","salesOrderId":"order-1"}"#
+                r#"{"cartId":"cart-1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09"}"#
                     .to_owned(),
                 404,
             ),
@@ -2393,6 +2412,25 @@ mod tests {
     }
 
     #[test]
+    fn cart_detail_context_distinguishes_workspace_slugs_and_ids() {
+        let mut context = json!({
+            "userId":"user-1", "holdingId":"holding-1", "companyId":"company-1",
+            "branchId":"branch-9", "branchSlug":"main",
+            "departmentId":null, "departmentSlug":null,
+            "assignmentId":"assignment-1", "assignmentVersion":1, "revision":2,
+            "role":"sales", "assignmentScopeKind":"branch",
+            "modules":["ecommerce"], "permissions":["commerce.read"], "expiresAt":100
+        });
+        assert!(valid_cart_detail_context(&context));
+        context["departmentId"] = json!("department-1");
+        assert!(!valid_cart_detail_context(&context));
+        context["departmentSlug"] = json!("ops");
+        assert!(valid_cart_detail_context(&context));
+        context["branchId"] = Value::Null;
+        assert!(!valid_cart_detail_context(&context));
+    }
+
+    #[test]
     fn wire_ids_reject_embedded_space_in_receipts_and_requests() {
         sqlx::test_block_on(async {
             let probe = Arc::new(Probe::default());
@@ -2499,7 +2537,7 @@ mod tests {
                         &headers(),
                         "acme",
                         None,
-                        br#"{"cartId":"cart/1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09","salesOrderId":"order-1"}"#,
+                        br#"{"cartId":"cart/1","expectedVersion":2,"orderDate":"2026-01-02","dueDate":"2026-01-09"}"#,
                     )
                     .await
                     .status(),
