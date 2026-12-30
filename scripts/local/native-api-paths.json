@@ -273,6 +273,10 @@
     },
     {
       "method": "GET",
+      "path": "ecommerce/carts/{cart_id}"
+    },
+    {
+      "method": "GET",
       "path": "ecommerce/checkouts/{checkout_id}"
     },
     {
@@ -1745,6 +1749,14 @@
     },
     {
       "method": "GET",
+      "path": "finance/reports"
+    },
+    {
+      "method": "GET",
+      "path": "finance/reports/account-lines"
+    },
+    {
+      "method": "GET",
       "path": "finance/payments"
     },
     {
@@ -2621,6 +2633,10 @@
     },
     {
       "method": "GET",
+      "path": "agent/supplementary-menus/{id}/workspace-preview"
+    },
+    {
+      "method": "GET",
       "path": "agent/supplementary-menus/{id}/pending-review"
     },
     {
@@ -2662,6 +2678,14 @@
     {
       "method": "POST",
       "path": "workspaces/{id}/publications"
+    },
+    {
+      "method": "POST",
+      "path": "workspaces/{id}/rollbacks"
+    },
+    {
+      "method": "POST",
+      "path": "workspace/query"
     },
     {
       "method": "GET",
