@@ -8176,6 +8176,37 @@ fn block_receipt(
     Ok(())
 }
 
+fn reservation_receipt(
+    data: &Value,
+    property_id: &str,
+    property_version: i64,
+    expect_id: Option<&str>,
+) -> Result<(), PmsError> {
+    let id = data
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed reservation receipt in PMS response"))?;
+    let receipt_property = data
+        .get("propertyId")
+        .and_then(Value::as_str)
+        .filter(|value| valid_id(value))
+        .ok_or_else(|| bad("malformed reservation receipt in PMS response"))?;
+    let version = data
+        .get("version")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| bad("malformed reservation receipt in PMS response"))?;
+    if receipt_property != property_id || version != property_version + 1 {
+        return Err(bad("malformed reservation receipt in PMS response"));
+    }
+    if let Some(expected) = expect_id {
+        if id != expected {
+            return Err(bad("malformed reservation receipt in PMS response"));
+        }
+    }
+    Ok(())
+}
+
 fn room_receipt(
     data: &Value,
     property_id: &str,
@@ -9075,7 +9106,9 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 .map_err(|error| self.acked_error(&intent.key, error))?;
             if matches!(
                 intent.action,
-                StayAction::CheckOut { .. } | StayAction::PreviewCheckout
+                StayAction::CheckIn
+                    | StayAction::CheckOut { .. }
+                    | StayAction::PreviewCheckout
             ) {
                 stay_receipt(&data, &property_id, property_version, &intent.stay_id)
                     .map_err(|error| self.acked_error(&intent.key, error))?;
@@ -9279,6 +9312,7 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                 &data,
                 &command.request.reservation_id,
                 &command.property_id,
+                command.expected_version,
             )
             .map_err(|error| self.acked_error(key, error))?;
             self.drop_pin(key);
@@ -10073,6 +10107,25 @@ impl<T: Transport + Send + Sync> PmsPort for HttpPmsPort<T> {
                         "verified",
                         expected_version + 1,
                         Some(bank_transaction_id),
+                    )?;
+                }
+                SectionAction::ReservationCreate { .. } => {
+                    reservation_receipt(&data, &property_id, property_version, None)?;
+                }
+                SectionAction::ReservationCancel { reservation_id, .. } => {
+                    reservation_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(reservation_id),
+                    )?;
+                }
+                SectionAction::ReservationNoShow { reservation_id, .. } => {
+                    reservation_receipt(
+                        &data,
+                        &property_id,
+                        property_version,
+                        Some(reservation_id),
                     )?;
                 }
                 _ => {}
@@ -10886,6 +10939,7 @@ mod tests {
         property_version: Arc<Mutex<i64>>,
         stay_version: Arc<Mutex<i64>>,
         night_version: Arc<Mutex<i64>>,
+        good_stay_receipt: bool,
     }
 
     impl Script {
@@ -10896,6 +10950,7 @@ mod tests {
                 property_version: Arc::new(Mutex::new(3)),
                 stay_version: Arc::new(Mutex::new(2)),
                 night_version: Arc::new(Mutex::new(2)),
+                good_stay_receipt: false,
             }
         }
 
@@ -10937,7 +10992,20 @@ mod tests {
             }
             Ok(TransportResponse {
                 status: 200,
-                body: r#"{"data":{"ok":true}}"#.to_owned(),
+                body: if self.good_stay_receipt && body.contains("\"operation\":\"stay.") {
+                    let expected = serde_json::from_str::<Value>(body)
+                        .ok()
+                        .and_then(|value| {
+                            value.get("expectedVersion").and_then(Value::as_i64)
+                        })
+                        .unwrap_or_default();
+                    format!(
+                        r#"{{"data":{{"id":"stay1","propertyId":"prop1","version":{}}}}}"#,
+                        expected + 1
+                    )
+                } else {
+                    r#"{"data":{"ok":true}}"#.to_owned()
+                },
             })
         }
 
@@ -10960,7 +11028,8 @@ mod tests {
 
     #[test]
     fn stay_retry_replays_pinned_body_after_lost_response() {
-        let script = Script::new();
+        let mut script = Script::new();
+        script.good_stay_receipt = true;
         let port = script_port(script.clone());
         let intent = StayIntent {
             stay_id: "stay1".to_owned(),
@@ -10970,7 +11039,8 @@ mod tests {
         let first = run(port.stay_action(&intent));
         assert!(matches!(first, Err(PmsError::Unavailable(_))));
         let retry = run(port.stay_action(&intent)).expect("retry");
-        assert_eq!(retry.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(retry.get("id"), Some(&Value::String("stay1".to_owned())));
+        assert_eq!(retry.get("version"), Some(&Value::from(4)));
         let posts = script.posts.lock().expect("posts lock");
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0].1, posts[1].1);
@@ -10983,7 +11053,8 @@ mod tests {
         drop(posts);
         assert_eq!(*script.gets.lock().expect("gets lock"), 1);
         let again = run(port.stay_action(&intent)).expect("fresh attempt");
-        assert_eq!(again.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(again.get("id"), Some(&Value::String("stay1".to_owned())));
+        assert_eq!(again.get("version"), Some(&Value::from(5)));
         let posts = script.posts.lock().expect("posts lock");
         assert_eq!(posts.len(), 3);
         assert!(posts[2].1.contains("\"expectedStayVersion\":3"));
@@ -10993,7 +11064,8 @@ mod tests {
 
     #[test]
     fn pinned_key_rejects_different_payload_without_sending() {
-        let script = Script::new();
+        let mut script = Script::new();
+        script.good_stay_receipt = true;
         let port = script_port(script.clone());
         let intent = StayIntent {
             stay_id: "stay1".to_owned(),
@@ -11015,7 +11087,8 @@ mod tests {
         assert_eq!(script.posts.lock().expect("posts lock").len(), 1);
         assert_eq!(*script.gets.lock().expect("gets lock"), 1);
         let retry = run(port.stay_action(&intent)).expect("retry");
-        assert_eq!(retry.get("ok"), Some(&Value::Bool(true)));
+        assert_eq!(retry.get("id"), Some(&Value::String("stay1".to_owned())));
+        assert_eq!(retry.get("version"), Some(&Value::from(4)));
         let posts = script.posts.lock().expect("posts lock");
         assert_eq!(posts.len(), 2);
         assert_eq!(posts[0].1, posts[1].1);
@@ -11141,6 +11214,56 @@ mod tests {
         assert!(matches!(again, Err(PmsError::Conflict(_))));
         assert_eq!(script.posts.lock().expect("posts lock").len(), 2);
         assert_eq!(*script.gets.lock().expect("gets lock"), 1);
+    }
+
+    #[test]
+    fn checkin_ack_bad_receipt_settles_without_resending() {
+        let script = Script::new();
+        let port = script_port(script.clone());
+        let intent = StayIntent {
+            stay_id: "stay1".to_owned(),
+            action: StayAction::CheckIn,
+            key: "checkin-key-01".to_owned(),
+        };
+        let first = run(port.stay_action(&intent));
+        assert!(matches!(first, Err(PmsError::Unavailable(_))));
+        let retry = run(port.stay_action(&intent));
+        assert!(matches!(retry, Err(PmsError::Conflict(_))));
+        let posts = script.posts.lock().expect("posts lock");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0].1, posts[1].1);
+        assert!(posts[0].1.contains("\"operation\":\"stay.check_in\""));
+        drop(posts);
+        let again = run(port.stay_action(&intent));
+        assert!(matches!(again, Err(PmsError::Conflict(_))));
+        assert_eq!(script.posts.lock().expect("posts lock").len(), 2);
+        assert_eq!(*script.gets.lock().expect("gets lock"), 1);
+    }
+
+    #[test]
+    fn reservation_receipts_reject_wrong_partial_and_missing_data() {
+        let created = serde_json::json!({"id":"res9","propertyId":"prop1","version":4});
+        assert!(reservation_receipt(&created, "prop1", 3, None).is_ok());
+        assert!(reservation_receipt(&created, "prop1", 3, Some("res9")).is_ok());
+        for bad in [
+            serde_json::json!({"id":"res8","propertyId":"prop1","version":4}),
+            serde_json::json!({"id":"res9","propertyId":"prop2","version":4}),
+            serde_json::json!({"id":"res9","propertyId":"prop1","version":3}),
+            serde_json::json!({"id":"res9","propertyId":"prop1","version":5}),
+            serde_json::json!({"id":"res9","propertyId":"prop1"}),
+            serde_json::json!({"id":"res9","version":4}),
+            serde_json::json!({"propertyId":"prop1","version":4}),
+            serde_json::json!({"ok":true}),
+            serde_json::json!({}),
+        ] {
+            assert!(
+                matches!(
+                    reservation_receipt(&bad, "prop1", 3, Some("res9")),
+                    Err(PmsError::Unavailable(_))
+                ),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

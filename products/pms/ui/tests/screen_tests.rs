@@ -1944,7 +1944,10 @@ fn http_stay_action_uses_detail_facts() {
     let detail = detail_body(&format!("[{}]", stay_row("s1", stay_data())), "[]");
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"s1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let intent = StayIntent {
@@ -1953,7 +1956,15 @@ fn http_stay_action_uses_detail_facts() {
         key: "key-12345678".to_owned(),
     };
     let data = run(port.stay_action(&intent)).expect("action");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        data.get("id").and_then(|value| value.as_str()),
+        Some("s1")
+    );
+    assert_eq!(
+        data.get("propertyId").and_then(|value| value.as_str()),
+        Some("prop1")
+    );
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].0, "GET");
@@ -1978,7 +1989,10 @@ fn http_stay_action_uses_detail_facts() {
                 r#"{"error":{"code":"PMS_RECORD_NOT_FOUND","message":"Hotel item not found in this workspace."}}"#,
             ),
         )],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"s1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     assert_eq!(
@@ -5321,7 +5335,10 @@ fn http_section_action_reservation_cancel_no_show_use_detail_facts() {
     let detail = detail_body(&format!("[{}]", reservation_json("res1")), "[]");
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"res1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let want = section_intent(
@@ -5332,7 +5349,15 @@ fn http_section_action_reservation_cancel_no_show_use_detail_facts() {
         },
     );
     let data = run(port.section_action(&want)).expect("reservation cancel");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        data.get("id").and_then(|value| value.as_str()),
+        Some("res1")
+    );
+    assert_eq!(
+        data.get("propertyId").and_then(|value| value.as_str()),
+        Some("prop1")
+    );
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert_eq!(
@@ -5353,7 +5378,10 @@ fn http_section_action_reservation_cancel_no_show_use_detail_facts() {
     assert!(calls[1].0.contains(r#""expectedVersion":1"#), "{}", calls[1].0);
     let rec = RouteRec::new(
         vec![("view=detail".to_owned(), ok(200, &detail))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"res1","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let want = section_intent(
@@ -5364,7 +5392,15 @@ fn http_section_action_reservation_cancel_no_show_use_detail_facts() {
         },
     );
     let data = run(port.section_action(&want)).expect("reservation no-show");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        data.get("id").and_then(|value| value.as_str()),
+        Some("res1")
+    );
+    assert_eq!(
+        data.get("propertyId").and_then(|value| value.as_str()),
+        Some("prop1")
+    );
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert!(
@@ -5480,7 +5516,10 @@ fn http_section_action_reservation_create_uses_list_facts() {
     );
     let rec = RouteRec::new(
         vec![("section=reservations".to_owned(), ok(200, &list_body))],
-        ok(200, r#"{"data":{"ok":true},"context":{}}"#),
+        ok(
+            200,
+            r#"{"data":{"id":"res2","propertyId":"prop1","version":2},"context":{}}"#,
+        ),
     );
     let port = route_http(rec.clone());
     let want = section_intent(
@@ -5500,7 +5539,15 @@ fn http_section_action_reservation_create_uses_list_facts() {
         },
     );
     let data = run(port.section_action(&want)).expect("reservation create");
-    assert_eq!(data.get("ok").and_then(|value| value.as_bool()), Some(true));
+    assert_eq!(
+        data.get("id").and_then(|value| value.as_str()),
+        Some("res2")
+    );
+    assert_eq!(
+        data.get("propertyId").and_then(|value| value.as_str()),
+        Some("prop1")
+    );
+    assert_eq!(data.get("version").and_then(|value| value.as_i64()), Some(2));
     let calls = rec.calls();
     assert_eq!(calls.len(), 2);
     assert!(calls[0].1.contains("section=reservations"), "{}", calls[0].1);

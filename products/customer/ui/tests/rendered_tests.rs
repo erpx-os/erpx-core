@@ -12,7 +12,7 @@ use erpx_customer_product_ui::booking::{
     BookingPort, GuestInput, Hotel, ManagedBooking, OfferGroup, PaymentStatus, Quoted, Receipt,
     RoomSelection, SearchInput,
 };
-use erpx_customer_product_ui::notes::{NoteHistory, NoteRow, NoteSource, NotesView};
+use erpx_customer_product_ui::notes::{NoteHistory, NoteOrder, NoteRow, NoteSource, NotesView};
 use erpx_customer_product_ui::port::{
     AckOutcome, Customer, CustomerError, CustomerPage, CustomerPort, Doc, DocPage, Fut,
     OrgChoice, OrgList, OrgSwitch, TimelineDetail, TimelineItem, TimelinePage,
@@ -1873,6 +1873,7 @@ fn late_page_error_after_department_scope_change_is_not_rendered() {
 struct OrgSwitchState {
     active: String,
     timeline_calls: Vec<(String, String)>,
+    order_note_calls: Vec<(String, String)>,
     switch_calls: Vec<String>,
 }
 
@@ -1967,8 +1968,22 @@ impl CustomerPort for OrgSwitchPort {
         Box::pin(async move { Ok(DocPage { items: Vec::new() }) })
     }
 
-    fn get_doc<'a>(&'a self, _id: &'a str) -> Fut<'a, Option<Doc>> {
-        Box::pin(async move { Ok(None) })
+    fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>> {
+        let found = (id == "b1").then(|| Doc {
+            id: "b1".to_owned(),
+            number: "INV-9".to_owned(),
+            kind: "invoice".to_owned(),
+            state: "fulfilled".to_owned(),
+            due_date: "2026-01-15".to_owned(),
+            currency: "THB".to_owned(),
+            shared_files: 2,
+            binding_version: 1,
+            order_id: "o1".to_owned(),
+            fulfillments: Vec::new(),
+            pending_refunds: Vec::new(),
+            actions: Vec::new(),
+        });
+        Box::pin(async move { Ok(found) })
     }
 
     fn list_organizations<'a>(&'a self) -> Fut<'a, OrgList> {
@@ -2047,6 +2062,56 @@ impl CustomerPort for OrgSwitchPort {
             })
         })
     }
+
+    fn list_notes_for_order<'a>(&'a self, order_id: &'a str) -> Fut<'a, NotesView> {
+        let state = self.state.clone();
+        let org = self.state.lock().unwrap().active.clone();
+        let order = order_id.to_owned();
+        let (customer, _) = org_customer(&org);
+        let body = if org == "org2" {
+            "Beta-only order note"
+        } else {
+            "Alpha-only order note"
+        };
+        Box::pin(async move {
+            state
+                .lock()
+                .unwrap()
+                .order_note_calls
+                .push((order.clone(), org.clone()));
+            Ok(NotesView {
+                customer: NoteSource {
+                    id: customer.id.clone(),
+                    name: customer.name.clone(),
+                    code: customer.code.clone(),
+                    version: 1,
+                },
+                order: Some(NoteOrder {
+                    id: order.clone(),
+                    party_id: customer.id.clone(),
+                    party_name: customer.name,
+                    number: "SO-1".to_owned(),
+                    version: 1,
+                }),
+                notes: vec![NoteRow {
+                    id: "on1".to_owned(),
+                    customer_id: customer.id,
+                    order_id: Some(order),
+                    channel: "phone".to_owned(),
+                    occurred_at: 1_700_000_000_000,
+                    body: body.to_owned(),
+                    status: "active".to_owned(),
+                    version: 1,
+                    created_by: "u1".to_owned(),
+                    created_at: 1_700_000_000_000,
+                    updated_at: 1_700_000_000_000,
+                    can_change: true,
+                }],
+                history: Vec::new(),
+                can_create: true,
+            })
+        })
+    }
 }
 
 #[test]
@@ -2055,6 +2120,7 @@ fn customer_record_switches_org_while_timeline_pending_denies_stale_and_clears_p
     let state = Arc::new(Mutex::new(OrgSwitchState {
         active: "org1".to_owned(),
         timeline_calls: Vec::new(),
+        order_note_calls: Vec::new(),
         switch_calls: Vec::new(),
     }));
     let org_port: Arc<dyn CustomerPort> = Arc::new(OrgSwitchPort {
@@ -2128,6 +2194,81 @@ fn customer_record_switches_org_while_timeline_pending_denies_stale_and_clears_p
         locked.timeline_calls.iter().any(|(_, org)| org == "org2"),
         "{:?}",
         locked.timeline_calls
+    );
+}
+
+#[test]
+fn doc_record_order_notes_switch_org_same_order_clears_old_and_reads_new_scope() {
+    let state = Arc::new(Mutex::new(OrgSwitchState {
+        active: "org1".to_owned(),
+        timeline_calls: Vec::new(),
+        order_note_calls: Vec::new(),
+        switch_calls: Vec::new(),
+    }));
+    let org_port: Arc<dyn CustomerPort> = Arc::new(OrgSwitchPort {
+        state: state.clone(),
+        gate: Arc::new(AckGate::default()),
+    });
+    let mut dom = VirtualDom::new_with_props(
+        doc_record_root,
+        RootProps {
+            port: Port(org_port),
+            holding_slug: "acme".to_owned(),
+            id: "b1".to_owned(),
+        },
+    );
+    let mut tree = Tree::new();
+    tree.apply(dom.rebuild_to_vec());
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Order contact notes"), "{shown}");
+    assert!(shown.contains("Alpha-only order note"), "{shown}");
+    assert!(!shown.contains("Beta-only order note"), "{shown}");
+    {
+        let locked = state.lock().unwrap();
+        assert!(
+            !locked.order_note_calls.is_empty()
+                && locked
+                    .order_note_calls
+                    .iter()
+                    .all(|(order, org)| order == "o1" && org == "org1"),
+            "{:?}",
+            locked.order_note_calls
+        );
+    }
+    click_live(&mut dom, &tree, "Beta Org");
+    pump_live(&mut dom, &mut tree);
+    let shown = tree.text_of(0);
+    assert!(shown.contains("Order contact notes"), "{shown}");
+    assert!(shown.contains("Beta-only order note"), "{shown}");
+    assert!(!shown.contains("Alpha-only order note"), "{shown}");
+    assert!(!shown.contains("Alpha-only note"), "{shown}");
+    let locked = state.lock().unwrap();
+    assert!(
+        !locked.switch_calls.is_empty()
+            && locked.switch_calls.iter().all(|org| org == "org2"),
+        "{:?}",
+        locked.switch_calls
+    );
+    assert!(
+        locked
+            .order_note_calls
+            .iter()
+            .all(|(order, _)| order == "o1"),
+        "{:?}",
+        locked.order_note_calls
+    );
+    assert_eq!(
+        locked.order_note_calls.first().map(|(_, org)| org.as_str()),
+        Some("org1")
+    );
+    assert!(
+        locked
+            .order_note_calls
+            .iter()
+            .any(|(order, org)| order == "o1" && org == "org2"),
+        "{:?}",
+        locked.order_note_calls
     );
 }
 

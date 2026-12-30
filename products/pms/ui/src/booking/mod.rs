@@ -343,6 +343,7 @@ pub fn receipt_of(
     data: &Value,
     reservation_id: &str,
     property_id: &str,
+    expected_version: i64,
 ) -> Result<ChangeReceipt, PmsError> {
     let text = |key: &str| {
         data.get(key)
@@ -356,7 +357,7 @@ pub fn receipt_of(
     let version = data
         .get("version")
         .and_then(Value::as_i64)
-        .filter(|version| *version >= 1)
+        .filter(|version| *version == expected_version + 1)
         .ok_or_else(|| bad("missing reservation change receipt"))?;
     Ok(ChangeReceipt {
         reservation_id: reservation_id.to_owned(),
@@ -547,6 +548,7 @@ impl<T: Transport + Send + Sync> ReservationChangePort for HttpReservationChange
                 &data,
                 &command.request.reservation_id,
                 &command.property_id,
+                command.expected_version,
             )
         })
     }
@@ -1134,14 +1136,20 @@ mod tests {
     #[test]
     fn receipt_ok_and_mismatch() {
         let data = serde_json::json!({"id": "res1", "propertyId": "prop1", "version": 4});
-        let receipt = receipt_of(&data, "res1", "prop1").expect("receipt");
+        let receipt = receipt_of(&data, "res1", "prop1", 3).expect("receipt");
         assert_eq!(receipt.version, 4);
         let wrong = serde_json::json!({"id": "res2", "propertyId": "prop1", "version": 4});
-        assert!(receipt_of(&wrong, "res1", "prop1").is_err());
+        assert!(receipt_of(&wrong, "res1", "prop1", 3).is_err());
         let wrong = serde_json::json!({"id": "res1", "propertyId": "prop2", "version": 4});
-        assert!(receipt_of(&wrong, "res1", "prop1").is_err());
+        assert!(receipt_of(&wrong, "res1", "prop1", 3).is_err());
         let wrong = serde_json::json!({"id": "res1", "propertyId": "prop1", "version": 0});
-        assert!(receipt_of(&wrong, "res1", "prop1").is_err());
+        assert!(receipt_of(&wrong, "res1", "prop1", 3).is_err());
+        let wrong = serde_json::json!({"id": "res1", "propertyId": "prop1", "version": 3});
+        assert!(receipt_of(&wrong, "res1", "prop1", 3).is_err());
+        let wrong = serde_json::json!({"id": "res1", "propertyId": "prop1", "version": 5});
+        assert!(receipt_of(&wrong, "res1", "prop1", 3).is_err());
+        let wrong = serde_json::json!({"id": "res1", "propertyId": "prop1"});
+        assert!(receipt_of(&wrong, "res1", "prop1", 3).is_err());
     }
 
     #[test]

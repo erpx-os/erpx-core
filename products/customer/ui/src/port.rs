@@ -123,6 +123,31 @@ pub struct DocPage {
     pub items: Vec<Doc>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct CustomerProfile {
+    pub followups: Vec<TimelineItem>,
+    pub open_orders: Vec<TimelineItem>,
+    pub support_restricted: bool,
+    pub complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NextFollowup {
+    pub id: String,
+    pub due_date: String,
+    pub action: String,
+    pub order_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SalesSummary {
+    pub customer: Customer,
+    pub next_followup: Option<NextFollowup>,
+    pub open_orders: i64,
+    pub open_opportunities: Option<i64>,
+    pub open_support: Option<i64>,
+}
+
 pub type PortalOutcome = AckOutcome;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -204,6 +229,14 @@ pub trait CustomerPort: Send + Sync {
         id: &'a str,
         cursor: Option<&'a str>,
     ) -> Fut<'a, Option<TimelineDetail>>;
+    fn sales_summary<'a>(&'a self, customer_id: &'a str) -> Fut<'a, SalesSummary> {
+        let _ = customer_id;
+        Box::pin(async move {
+            Err(CustomerError::Invalid(
+                "Customer sales summary is not available for this account.".into(),
+            ))
+        })
+    }
     fn list_docs<'a>(&'a self) -> Fut<'a, DocPage>;
     fn get_doc<'a>(&'a self, id: &'a str) -> Fut<'a, Option<Doc>>;
     fn acknowledge_delivery<'a>(&'a self, doc: &'a Doc, key: &'a str) -> Fut<'a, AckOutcome> {
@@ -1821,6 +1854,85 @@ fn timeline_detail_of(data: &Value, customer_id: &str) -> Result<TimelineDetail,
     })
 }
 
+pub fn customer_profile_of(detail: &TimelineDetail) -> CustomerProfile {
+    let covered = |name: &str| detail.coverage.iter().any(|entry| entry == name);
+    let by_type = |source_type: &str| {
+        detail
+            .items
+            .iter()
+            .filter(|item| item.source_type == source_type)
+            .cloned()
+            .collect::<Vec<TimelineItem>>()
+    };
+    CustomerProfile {
+        followups: by_type("followup"),
+        open_orders: by_type("order")
+            .into_iter()
+            .filter(|item| {
+                !matches!(
+                    item.status.as_str(),
+                    "fulfilled" | "converted" | "cancelled"
+                )
+            })
+            .collect(),
+        support_restricted: !covered("Support case history"),
+        complete: !detail.has_more,
+    }
+}
+
+fn opt_count_of(row: &Value, keys: &[&str]) -> Option<Option<i64>> {
+    let value = keys.iter().find_map(|key| row.get(*key))?;
+    match value {
+        Value::Null => Some(None),
+        _ => value
+            .as_i64()
+            .filter(|count| (0..=1_000_000_000).contains(count))
+            .map(Some),
+    }
+}
+
+fn next_followup_of(row: &Value) -> Option<Option<NextFollowup>> {
+    let value = row.get("nextFollowup").or_else(|| row.get("next_followup"))?;
+    match value {
+        Value::Null => Some(None),
+        Value::Object(_) => {
+            let followup = NextFollowup {
+                id: req_text(value, &["id"])?,
+                due_date: req_text(value, &["due_date", "dueDate"])?,
+                action: req_text(value, &["action"])?,
+                order_id: req_text(value, &["order_id", "orderId"])?,
+            };
+            (valid_id(&followup.id)
+                && valid_id(&followup.order_id)
+                && bounded_text(&followup.due_date, 1, 64)
+                && bounded_text(&followup.action, 1, 500))
+            .then_some(followup)
+            .map(Some)
+        }
+        _ => None,
+    }
+}
+
+pub fn sales_summary_of(data: &Value, customer_id: &str) -> Result<SalesSummary, CustomerError> {
+    let bad = || CustomerError::Unavailable("invalid customer sales summary".into());
+    let customer = data
+        .get("customer")
+        .and_then(customer_of)
+        .filter(|parsed| parsed.id == customer_id)
+        .ok_or_else(bad)?;
+    let open_orders = req_int(data, &["openOrders", "open_orders"])
+        .filter(|count| (0..=1_000_000_000).contains(count))
+        .ok_or_else(bad)?;
+    Ok(SalesSummary {
+        customer,
+        next_followup: next_followup_of(data).ok_or_else(bad)?,
+        open_orders,
+        open_opportunities: opt_count_of(data, &["openOpportunities", "open_opportunities"])
+            .ok_or_else(bad)?,
+        open_support: opt_count_of(data, &["openSupport", "open_support"]).ok_or_else(bad)?,
+    })
+}
+
 fn docs_of(data: &Value) -> Result<Vec<Doc>, CustomerError> {
     let bad = || CustomerError::Unavailable("invalid customer portal projection".into());
     let mut docs = Vec::new();
@@ -1897,6 +2009,18 @@ impl<T: Transport + Send + Sync + 'static> CustomerPort for HttpCustomerPort<T> 
             };
             let data = data_of(&reply.body)?;
             Ok(Some(timeline_detail_of(&data, id)?))
+        })
+    }
+
+    fn sales_summary<'a>(&'a self, customer_id: &'a str) -> Fut<'a, SalesSummary> {
+        Box::pin(async move {
+            self.check(customer_id, "customer id is required")?;
+            let stamp = self.capture_stamp();
+            let suffix = format!("/customers/{}/sales-summary", escape(customer_id));
+            let reply = self.get(&suffix)?;
+            self.check_stamp(&stamp)?;
+            let data = data_of(&reply.body)?;
+            sales_summary_of(&data, customer_id)
         })
     }
 
@@ -3583,6 +3707,207 @@ mod tests {
             assert_eq!(timeline_detail_of(&page(&cursor, &one), "c1"), Err(bad()));
         }
         assert_eq!(timeline_detail_of(&page(&good, "[]"), "c1"), Err(bad()));
+    }
+
+    fn profile_item(id: &str, source_type: &str, status: &str, href: &str) -> TimelineItem {
+        TimelineItem {
+            id: id.to_owned(),
+            source_id: id.split(':').nth(1).unwrap_or(id).to_owned(),
+            source_type: source_type.to_owned(),
+            title: id.to_owned(),
+            status: status.to_owned(),
+            version: 1,
+            at: 5,
+            href: href.to_owned(),
+        }
+    }
+
+    fn profile_detail(items: Vec<TimelineItem>, coverage: Vec<&str>, has_more: bool) -> TimelineDetail {
+        TimelineDetail {
+            customer: Customer {
+                id: "c1".to_owned(),
+                name: "Ada".to_owned(),
+                code: "A1".to_owned(),
+            },
+            items,
+            has_more,
+            coverage: coverage.into_iter().map(str::to_owned).collect(),
+            limitations: String::new(),
+            next_cursor: None,
+        }
+    }
+
+    #[test]
+    fn customer_profile_derives_working_sections_from_detail_only() {
+        let detail = profile_detail(
+            vec![
+                profile_item("followup:f1", "followup", "Call back", "/customer-followups/f1"),
+                profile_item("order:o1", "order", "confirmed", "/commerce/orders/o1"),
+                profile_item("order:o2", "order", "fulfilled", "/commerce/orders/o2"),
+                profile_item("crm:l1", "crm", "discovery", "/crm/l1"),
+                profile_item("support:t1", "support", "open", "/support/t1"),
+            ],
+            vec!["Support case history"],
+            false,
+        );
+        let profile = customer_profile_of(&detail);
+        assert_eq!(profile.followups.len(), 1);
+        assert_eq!(profile.followups[0].href, "/customer-followups/f1");
+        assert_eq!(profile.open_orders.len(), 1);
+        assert_eq!(profile.open_orders[0].source_id, "o1");
+        assert_eq!(profile.open_orders[0].href, "/commerce/orders/o1");
+        assert!(!profile.support_restricted);
+        assert!(profile.complete);
+    }
+
+    #[test]
+    fn customer_profile_marks_support_restricted_and_partial() {
+        let detail = profile_detail(
+            vec![profile_item("order:o1", "order", "draft", "/commerce/orders/o1")],
+            vec![],
+            true,
+        );
+        let profile = customer_profile_of(&detail);
+        assert!(profile.support_restricted);
+        assert!(!profile.complete);
+        assert_eq!(profile.open_orders.len(), 1);
+        assert_eq!(profile.followups.len(), 0);
+    }
+
+    fn summary_data() -> Value {
+        serde_json::json!({
+            "customer": {"id": "c1", "name": "Ada", "code": "A1"},
+            "nextFollowup": {"id": "f1", "dueDate": "2026-01-05", "action": "Call", "orderId": "o1"},
+            "openOrders": 2,
+            "openOpportunities": null,
+            "openSupport": 1
+        })
+    }
+
+    #[test]
+    fn sales_summary_preserves_null_restricted_counts() {
+        let summary = sales_summary_of(&summary_data(), "c1").expect("summary");
+        assert_eq!(summary.customer.id, "c1");
+        assert_eq!(summary.open_orders, 2);
+        assert_eq!(summary.open_opportunities, None);
+        assert_eq!(summary.open_support, Some(1));
+        let followup = summary.next_followup.expect("followup");
+        assert_eq!(followup.due_date, "2026-01-05");
+        assert_eq!(followup.order_id, "o1");
+    }
+
+    #[test]
+    fn sales_summary_rejects_missing_or_invalid_server_fields() {
+        let bad = || CustomerError::Unavailable("invalid customer sales summary".into());
+        let mut missing = summary_data();
+        missing.as_object_mut().expect("object").remove("openSupport");
+        assert_eq!(sales_summary_of(&missing, "c1"), Err(bad()));
+        let mut negative = summary_data();
+        negative["openOrders"] = serde_json::json!(-1);
+        assert_eq!(sales_summary_of(&negative, "c1"), Err(bad()));
+        let mut wrong = summary_data();
+        wrong["customer"]["id"] = serde_json::json!("c2");
+        assert_eq!(sales_summary_of(&wrong, "c1"), Err(bad()));
+    }
+
+    #[test]
+    fn http_sales_summary_reads_server_summary() {
+        let body = format!("{{\"data\":{}}}", summary_data());
+        let port = reply_swap_port(false, 200, &body, None);
+        let summary = futures_block(port.sales_summary("c1")).expect("summary");
+        assert_eq!(summary.open_orders, 2);
+        assert_eq!(summary.open_opportunities, None);
+        assert_eq!(summary.open_support, Some(1));
+    }
+
+    #[test]
+    fn sales_summary_accepts_canonical_space_unicode_and_percent_ids() {
+        for id in ["c 1", "ลูกค้า ๑", "c%1", "100% ค้า", "a%20b"] {
+            let mut data = summary_data();
+            data["customer"]["id"] = serde_json::json!(id);
+            data["nextFollowup"]["id"] = serde_json::json!("f ๑%1");
+            data["nextFollowup"]["orderId"] = serde_json::json!("o ๑%1");
+            let summary = sales_summary_of(&data, id).expect("summary");
+            assert_eq!(summary.customer.id, id);
+            let followup = summary.next_followup.expect("followup");
+            assert_eq!(followup.id, "f ๑%1");
+            assert_eq!(followup.order_id, "o ๑%1");
+        }
+    }
+
+    #[test]
+    fn sales_summary_rejects_encoded_form_of_canonical_id() {
+        let bad = || CustomerError::Unavailable("invalid customer sales summary".into());
+        let mut spaced = summary_data();
+        spaced["customer"]["id"] = serde_json::json!("a b");
+        assert_eq!(sales_summary_of(&spaced, "a%20b"), Err(bad()));
+        let mut encoded = summary_data();
+        encoded["customer"]["id"] = serde_json::json!("a%20b");
+        assert_eq!(sales_summary_of(&encoded, "a b"), Err(bad()));
+    }
+
+    struct UrlRec {
+        url: Arc<Mutex<Option<String>>>,
+        body: String,
+    }
+
+    impl Transport for UrlRec {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(String, String)],
+        ) -> Result<TransportResponse, String> {
+            *self.url.lock().unwrap() = Some(url.to_owned());
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn post(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+
+        fn patch(
+            &self,
+            _url: &str,
+            _headers: &[(String, String)],
+            _body: &str,
+        ) -> Result<TransportResponse, String> {
+            Ok(TransportResponse {
+                status: 200,
+                body: self.body.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn http_sales_summary_escapes_canonical_id_without_decoding() {
+        let id = "ลูกค้า ๑ %20";
+        let mut data = summary_data();
+        data["customer"]["id"] = serde_json::json!(id);
+        let seen = Arc::new(Mutex::new(None));
+        let stub = UrlRec {
+            url: seen.clone(),
+            body: format!("{{\"data\":{data}}}"),
+        };
+        let port = HttpCustomerPort::new("http://127.0.0.1:4100", "acme", Vec::new(), stub);
+        let summary = futures_block(port.sales_summary(id)).expect("summary");
+        assert_eq!(summary.customer.id, id);
+        let url = seen.lock().unwrap().clone().expect("url");
+        assert!(url.ends_with("/sales-summary"), "{url}");
+        assert!(!url.contains(' '), "{url}");
+        assert!(!url.contains("ลูกค้า"), "{url}");
+        assert!(url.contains("%20"), "{url}");
+        assert!(url.contains("%25"), "{url}");
     }
 
     struct Denied;
