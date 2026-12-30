@@ -207,6 +207,7 @@ fn path_allowed(value: &str) -> bool {
         | ["refunds"]
         | ["checkout", "sessions"]
         | ["billing_portal", "sessions"]
+        | ["payment_intents"]
         | ["payment_methods"] => true,
         ["accounts", id] => stripe_id(id, "acct_"),
         ["accounts", id, "external_accounts"] => stripe_id(id, "acct_"),
@@ -2039,6 +2040,25 @@ mod tests {
             "/accounts",
             "accounts/",
             "accounts//acct_Test123",
+        ] {
+            assert!(!path_allowed(path), "{path}");
+        }
+    }
+    #[test]
+    fn promptpay_create_path_is_admitted_without_broadening() {
+        assert!(path_allowed("payment_intents"));
+        for path in [
+            "payment_intents/",
+            "payment_intents/pi_",
+            "payment_intents/pi_Test-123",
+            "payment_intents/pi_Test123/confirm",
+            "payment_intents/pi_Test123/extra",
+            "payment_intents/cancel",
+            "payment_intent",
+            "payment_intentss",
+            "payment_intents?currency=thb",
+            "/payment_intents",
+            "PAYMENT_INTENTS",
         ] {
             assert!(!path_allowed(path), "{path}");
         }

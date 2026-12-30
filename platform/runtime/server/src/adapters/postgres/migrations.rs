@@ -603,6 +603,7 @@ const HOLDING_WRITE_MIGRATIONS: &[(&str, &str)] = &[
     ("1151_manufacturing_inventory_return.sql", include_str!("../../../../../../migrations/postgres/holding-write/1151_manufacturing_inventory_return.sql")),
     ("1152_ecommerce_sales_module_permission.sql", include_str!("../../../../../../migrations/postgres/holding-write/1152_ecommerce_sales_module_permission.sql")),
     ("1153_ecommerce_owner_delegation.sql", include_str!("../../../../../../migrations/postgres/holding-write/1153_ecommerce_owner_delegation.sql")),
+    ("1154_pos_stripe_promptpay_provider_evidence.sql", include_str!("../../../../../../migrations/postgres/holding-write/1154_pos_stripe_promptpay_provider_evidence.sql")),
 ];
 const HOLDING_READ_MIGRATIONS: &[(&str, &str)] = &[
     ("0001_baseline.sql", include_str!("../../../../../../migrations/postgres/holding-read/0001_baseline.sql")),
