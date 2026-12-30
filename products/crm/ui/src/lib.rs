@@ -37,6 +37,7 @@ pub use screens::{
     AttachmentPolicyPanel,
     CalendarPanel,
     CaseHistoryPanel, CrmHome, CrmRedirect, MarketingCandidatePanel,
+    CandidateEngagementAccess, CandidateEngagementSlot,
     MarketingReportsPanel, CRM_PIPELINE_VIEW, CRM_REPORTS_VIEW, crm_redirect_href, crm_redirect_label, crm_redirect_view,
     IdentitiesPanel, LeadCapture, LeadGuestLinkPanel, LeadList, LeadRecord, OpportunitiesPanel,
     OpportunityPanel,

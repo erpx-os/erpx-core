@@ -16560,7 +16560,31 @@ fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: St
         ),
         _ => (None, None),
     };
-    erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()), campaign_cost_port, campaign_id)
+    let engagement_port = engagement.0.clone();
+    let render_engagement = Callback::new(move |slot: erpx_crm_product_ui::screens::CandidateEngagementSlot| {
+        let campaign_cost_port = campaign_cost_port.clone();
+        let campaign_id = campaign_id.clone();
+        rsx! {
+            erpx_marketing_product_ui::EngagementReportEntry {
+                port: erpx_marketing_product_ui::feature_engagement::EngagementPort(engagement_port.clone()),
+                access: erpx_marketing_product_ui::EngagementAccess {
+                    company_id: slot.access.company_id,
+                    can_read: slot.access.can_read,
+                    can_write: slot.access.can_write,
+                },
+                journey: erpx_marketing_product_ui::EngagementJourney::MarketingPanel,
+                holding_slug: slot.holding_slug,
+                candidate_id: slot.candidate_id,
+                candidate_version: slot.candidate_version,
+                candidate_status: slot.candidate_status,
+                revoked: slot.revoked,
+                on_recorded_version: Some(slot.on_recorded_version),
+                campaign_cost_port,
+                campaign_id,
+            }
+        }
+    });
+    erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(render_engagement))
 }
 
 #[component]
@@ -48383,7 +48407,9 @@ mod tests {
         assert!(source.contains("permission.as_str() == \"records.read\""));
         assert!(source.contains("fn CandidateView(port: CrmPort, engagement: EngagementPort, slug: String, id: String, candidate_cost: bool)"));
         assert!(source.contains("Some(campaign) if candidate_cost =>"));
-        assert!(source.contains("erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(engagement.0.clone()), campaign_cost_port, campaign_id)"));
+        assert!(source.contains("erpx_crm_product_ui::screens::MarketingCandidatePanel(port.0, slug, id, Some(render_engagement))"));
+        assert!(source.contains("erpx_marketing_product_ui::EngagementReportEntry"));
+        assert!(source.contains("on_recorded_version: Some(slot.on_recorded_version)"));
         assert!(source.contains("erpx_marketing_product_ui::CostPort(engagement.2.clone())"));
         assert!(source.contains("Arc<dyn erpx_marketing_product_ui::MarketingCampaignCostPort>"));
         assert!(source.contains("candidate_campaign(&rows, &want)"));

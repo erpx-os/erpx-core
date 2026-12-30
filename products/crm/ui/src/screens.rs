@@ -2039,36 +2039,35 @@ pub fn candidate_engagement_revoked(error: Option<&CrmError>) -> bool {
     )
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateEngagementAccess {
+    pub company_id: String,
+    pub can_read: bool,
+    pub can_write: bool,
+}
+
 pub fn candidate_engagement_access(
     company_id: String,
     detail: Option<&MarketingCandidateDetail>,
     error: Option<&CrmError>,
-) -> erpx_marketing_product_ui::EngagementAccess {
+) -> CandidateEngagementAccess {
     let revoked = candidate_engagement_revoked(error);
-    erpx_marketing_product_ui::EngagementAccess {
+    CandidateEngagementAccess {
         can_read: detail.is_some() || revoked,
         can_write: !revoked && detail.is_some_and(|held| held.can_write == Some(true)),
         company_id,
     }
 }
 
-pub fn candidate_cost_link(
-    port: Option<erpx_marketing_product_ui::CostPort>,
-    campaign_id: Option<String>,
-) -> (
-    Option<erpx_marketing_product_ui::CostPort>,
-    Option<String>,
-) {
-    let valid = campaign_id.as_ref().is_some_and(|held| {
-        !held.trim().is_empty()
-            && held.trim() == held.as_str()
-            && held.chars().count() <= 200
-            && !held.chars().any(char::is_control)
-    });
-    match (port, campaign_id) {
-        (Some(port), Some(campaign_id)) if valid => (Some(port), Some(campaign_id)),
-        _ => (None, None),
-    }
+#[derive(Clone)]
+pub struct CandidateEngagementSlot {
+    pub access: CandidateEngagementAccess,
+    pub holding_slug: String,
+    pub candidate_id: String,
+    pub candidate_version: i64,
+    pub candidate_status: String,
+    pub revoked: bool,
+    pub on_recorded_version: Callback<i64>,
 }
 
 const REASSIGN_MANAGER_BLOCKED: &str =
@@ -3372,7 +3371,8 @@ pub fn marketing_candidate_href(holding_slug: &str, candidate_id: &str) -> Strin
 }
 
 pub fn marketing_report_candidate_href(holding_slug: &str, candidate_id: &str) -> Option<String> {
-    if candidate_id.trim() != candidate_id
+    if !erpx_client::slug(holding_slug)
+        || candidate_id.trim() != candidate_id
         || candidate_id.is_empty()
         || candidate_id == "."
         || candidate_id == ".."
@@ -3383,7 +3383,11 @@ pub fn marketing_report_candidate_href(holding_slug: &str, candidate_id: &str) -
     {
         return None;
     }
-    let href = erpx_marketing_product_ui::engagement_report_href(holding_slug, candidate_id)?;
+    let href = format!(
+        "/holdings/{}/customers-sales/sales/pipeline/{}",
+        erpx_client::wire::escape(holding_slug),
+        erpx_client::wire::escape(candidate_id)
+    );
     if href.rsplit('/').next() != Some(candidate_id) {
         return None;
     }
@@ -8158,9 +8162,7 @@ pub fn MarketingCandidatePanel(
     port: Arc<dyn CrmPort>,
     holding_slug: String,
     candidate_id: String,
-    engagement_port: Option<Arc<dyn erpx_marketing_product_ui::MarketingEngagementPort>>,
-    campaign_cost_port: Option<erpx_marketing_product_ui::CostPort>,
-    campaign_id: Option<String>,
+    engagement: Option<Callback<CandidateEngagementSlot, Element>>,
 ) -> Element {
     let stamp_now = source_fingerprint(&[
         tenant_key(&holding_slug, port.company_id().as_deref(), None, None, None),
@@ -8321,7 +8323,12 @@ pub fn MarketingCandidatePanel(
         detail_error,
     );
     let engagement_revoked = candidate_engagement_revoked(detail_error);
-    let (campaign_cost_port, campaign_id) = candidate_cost_link(campaign_cost_port, campaign_id);
+    let engagement_version = detail_owned
+        .as_ref()
+        .map_or(0, |detail| detail.candidate.version);
+    let engagement_status = detail_owned.as_ref().map_or_else(String::new, |detail| {
+        detail.candidate.status.clone()
+    });
     rsx! {
         div { class: "crm-root",
             style { "{CSS}" }
@@ -8352,33 +8359,23 @@ pub fn MarketingCandidatePanel(
                 }
             }
             if detail_owned.is_some() || engagement_revoked {
-                if let Some(engagement) = &engagement_port {
-                    erpx_marketing_product_ui::EngagementReportEntry {
-                        port: erpx_marketing_product_ui::feature_engagement::EngagementPort(
-                            engagement.clone(),
-                        ),
+                if let Some(render_engagement) = &engagement {
+                    {render_engagement.call(CandidateEngagementSlot {
                         access: engagement_access.clone(),
-                        journey: erpx_marketing_product_ui::EngagementJourney::MarketingPanel,
                         holding_slug: holding_slug.clone(),
                         candidate_id: candidate_id.clone(),
-                        candidate_version: detail_owned
-                            .as_ref()
-                            .map_or(0, |detail| detail.candidate.version),
-                        candidate_status: detail_owned.as_ref().map_or_else(String::new, |detail| {
-                            detail.candidate.status.clone()
-                        }),
+                        candidate_version: engagement_version,
+                        candidate_status: engagement_status.clone(),
                         revoked: engagement_revoked,
                         on_recorded_version: engaged_reported,
-                        campaign_cost_port: campaign_cost_port,
-                        campaign_id: campaign_id,
-                    }
+                    })}
                 }
             }
             if let Some(result_lead) = &h_result_lead {
                 p { class: "crm-muted", role: "status", "Handed off as CRM lead {result_lead}." }
             }
             if detail_now.is_some() && detail_now.map(|detail| detail.candidate.status.as_str()) == Some("pending") {
-                if engagement_port.is_none() {
+                if engagement.is_none() {
                 section { class: "crm-card", aria_label: "Qualify lead candidate",
                     h2 { class: "crm-h2", "Qualify candidate" }
                     p { class: "crm-muted", "Record engagement evidence for this pending candidate. The server re-checks your role, branch scope and candidate version." }
@@ -15880,10 +15877,6 @@ mod tests {
         assert!(granted.can_read);
         assert!(granted.can_write);
         assert!(!super::candidate_engagement_revoked(None));
-        assert_eq!(
-            erpx_marketing_product_ui::engagement_entry_state(&granted, false),
-            erpx_marketing_product_ui::EngagementEntryState::Ready
-        );
         let mut read_only = candidate_detail("pending", Some(true));
         read_only.can_write = Some(false);
         let limited = super::candidate_engagement_access("co1".to_owned(), Some(&read_only), None);
@@ -15900,10 +15893,6 @@ mod tests {
             let cleared = super::candidate_engagement_access("co1".to_owned(), None, Some(&error));
             assert!(super::candidate_engagement_revoked(Some(&error)));
             assert!(!cleared.can_write);
-            assert_eq!(
-                erpx_marketing_product_ui::engagement_entry_state(&cleared, true),
-                erpx_marketing_product_ui::EngagementEntryState::Cleared
-            );
         }
         let transient = super::candidate_engagement_access(
             "co1".to_owned(),
@@ -15913,53 +15902,6 @@ mod tests {
         assert!(!transient.can_read);
         assert!(!transient.can_write);
         assert!(!super::candidate_engagement_revoked(Some(&CrmError::Unavailable("down".to_owned()))));
-        assert_eq!(
-            erpx_marketing_product_ui::engagement_entry_state(&transient, false),
-            erpx_marketing_product_ui::EngagementEntryState::Hidden
-        );
-    }
-
-    #[test]
-    fn candidate_cost_link_forwards_only_a_validated_pair() {
-        use std::sync::Arc;
-
-        struct StubCostPort;
-
-        impl erpx_marketing_product_ui::MarketingCampaignCostPort for StubCostPort {
-            fn link_campaign_cost<'a>(
-                &'a self,
-                input: &'a erpx_marketing_product_ui::LinkCampaignCost,
-            ) -> erpx_marketing_product_ui::Fut<'a, erpx_marketing_product_ui::CampaignCostReceipt>
-            {
-                let _ = input;
-                Box::pin(async {
-                    Ok(erpx_marketing_product_ui::CampaignCostReceipt {
-                        id: "cost-1".to_owned(),
-                        version: 1,
-                    })
-                })
-            }
-        }
-
-        let port = || {
-            Some(erpx_marketing_product_ui::CostPort(Arc::new(
-                StubCostPort,
-            )))
-        };
-        let (fwd_port, fwd_id) = super::candidate_cost_link(port(), Some("camp-1".to_owned()));
-        assert!(fwd_port.is_some());
-        assert_eq!(fwd_id.as_deref(), Some("camp-1"));
-        for (held_port, held_id) in [
-            super::candidate_cost_link(None, Some("camp-1".to_owned())),
-            super::candidate_cost_link(port(), None),
-            super::candidate_cost_link(port(), Some(" camp-1".to_owned())),
-            super::candidate_cost_link(port(), Some("camp\n1".to_owned())),
-            super::candidate_cost_link(port(), Some("c".repeat(201))),
-            super::candidate_cost_link(None, None),
-        ] {
-            assert!(held_port.is_none());
-            assert!(held_id.is_none());
-        }
     }
 
 }

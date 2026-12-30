@@ -2511,7 +2511,6 @@ version = "0.1.0"
 dependencies = [
  "dioxus",
  "erpx-client",
- "erpx-marketing-product-ui",
  "serde",
  "serde_json",
 ]

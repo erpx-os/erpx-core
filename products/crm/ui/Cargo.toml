@@ -15,7 +15,6 @@ blitz = ["erpx-client/blitz"]
 [dependencies]
 dioxus = { workspace = true }
 erpx-client = { path = "../../../platform/client" }
-erpx-marketing-product-ui = { path = "../../marketing/ui-dioxus" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
