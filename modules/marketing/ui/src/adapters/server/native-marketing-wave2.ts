@@ -87,13 +87,6 @@ async function post(a: WorkContext, key: string, path: string, body: Record<stri
   return value.data;
 }
 
-export const nativeCreateCampaign = (a: WorkContext, raw: unknown, key: string) =>
-  exposed(async () => {
-    const input = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
-    const body = { code: String(input.code ?? ''), name: String(input.name ?? '') };
-    return post(a, key, '/marketing/campaigns', body);
-  });
-
 export const nativeCreateCandidate = (a: WorkContext, raw: unknown, key: string) =>
   exposed(async () => {
     const input = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};

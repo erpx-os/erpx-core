@@ -2921,7 +2921,6 @@
       ],
       "source": [
         "modules/marketing/server/src/**",
-        "modules/marketing/server/src/public/marketing-campaigns.ts",
         "modules/marketing/server/src/public/marketing-public-form.ts",
         "modules/marketing/server/src/public/marketing.ts"
       ],

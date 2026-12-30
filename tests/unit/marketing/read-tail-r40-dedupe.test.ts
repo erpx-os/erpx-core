@@ -136,10 +136,27 @@ describe('marketing projection-source and point-read head dedupe (r40)', () => {
     }
 
     // Lane 210: the public-submission TS route retired to the native route.
+    // The legacy campaign command retired from TS, so its campaign-exists
+    // consumer in this adapter is gone; the native link-cost path asserts it.
     await expect(src('public-submission.ts')).rejects.toThrow();
     const campaigns = await src('campaigns.ts');
-    expect(campaigns).toContain("nativeMarketingPlan('campaign-exists')");
-    expect(campaigns).toContain('fill(contract.campaignExistsFrame,{plan:exists.sql})');
+    expect(campaigns).not.toContain('changeMarketingCampaign');
+    expect(campaigns).not.toContain('marketingCampaignCommand');
+    expect(campaigns).not.toContain('nativeCreateCampaign');
+    expect(campaigns).not.toContain('nativeCampaignCostLink');
+    expect(campaigns).not.toContain('withMarketingPurchasedCommand');
+    expect(campaigns).not.toContain('campaignExistsFrame');
+    expect(campaigns).not.toContain("nativeMarketingPlan('campaign-exists')");
+    expect(campaigns).not.toContain('campaign-exists');
+    // Retained reads keep the native owner statement, purchase gate and
+    // permission/module boundaries.
+    expect(campaigns).toContain("nativeMarketingStatement('marketing_campaigns_read',{actor:a})");
+    expect(campaigns).toContain('export async function marketingCampaigns');
+    expect(campaigns).toContain('export async function marketingCostSources');
+    expect(campaigns).toContain('requireMarketingPurchasedRead(db,a)');
+    expect(campaigns).toContain("requirePermission(a,write?'records.write':'records.read')");
+    expect(campaigns).toContain("hasModuleAccess(a.modules,'marketing')");
+    expect(campaigns).toContain("requirePermission(a,'finance.read')");
 
     const purchases = await src('record-purchases.ts');
     expect(purchases).not.toContain("'marketing-record-point'");

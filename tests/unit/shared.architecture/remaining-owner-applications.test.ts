@@ -2,7 +2,6 @@ import {describe,expect,test} from "vitest";
 import {createAssetApplication,type AssetPorts} from "@erpx/marketing-server/application/asset";
 import {formRequiresConsent} from "@erpx/marketing-server/domain/asset";
 import {createMarketingApplication,type MarketingRepository,type MarketingMutation} from "@erpx/marketing-server/application/marketing";
-import {createMarketingCampaignApplication} from "@erpx/marketing-server/application/campaigns";
 import {createMarketingPresentationApplication} from "@erpx/marketing-server/application/public-form";
 type MarketingPresentationPorts = Parameters<typeof createMarketingPresentationApplication>[0];
 
@@ -95,11 +94,6 @@ describe("Marketing owner application ports",()=>{
   const f=marketingFixture();delete f.repository.transaction;
   await expect(f.app.change("candidate","candidate",{action:"handoff",expectedVersion:1,reason:"Consent independently reviewed"},"key")).rejects.toMatchObject({status:503,code:"MARKETING_TRANSACTION_REQUIRED"});
   expect(f.mutations).toEqual([]);
- });
- test("campaign cost linking requires Finance access before receipt replay",async()=>{
-  const calls:string[]=[];const app=createMarketingCampaignApplication({clock:{now(){throw new Error("replay must not read the clock");}},authorize(){calls.push("marketing");},authorizeFinance(){calls.push("finance");throw new Error("finance revoked");},async campaigns(){return [];},async costSources(){return [];},async replay<Result>(){calls.push("receipt");return {id:"saved"} as Result;},async commit(){throw new Error("no commit");}});
-  await expect(app.change({action:"link-cost",campaignId:"campaign",journalLineId:"line",evidence:"Approved expense allocation"},"key")).rejects.toThrow("finance revoked");
-  expect(calls).toEqual(["marketing","finance"]);
  });
 });
 

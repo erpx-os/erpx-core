@@ -1419,7 +1419,6 @@
 @source "../../../../modules/marketing/server/src/adapters/materialized-clock-body-sql.ts";
 @source "../../../../modules/marketing/server/src/adapters/module-membership.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-lane-40/client.ts";
-@source "../../../../modules/marketing/server/src/adapters/native-marketing-commit.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-marketing-guard.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-marketing-read.ts";
 @source "../../../../modules/marketing/server/src/adapters/native-public-form-source.ts";
@@ -1435,7 +1434,6 @@
 @source "../../../../modules/marketing/server/src/application/marketing.ts";
 @source "../../../../modules/marketing/server/src/application/public-form.ts";
 @source "../../../../modules/marketing/server/src/domain/asset.ts";
-@source "../../../../modules/marketing/server/src/domain/campaigns.ts";
 @source "../../../../modules/marketing/server/src/domain/marketing.ts";
 @source "../../../../modules/marketing/server/src/domain/presentation.ts";
 @source "../../../../modules/marketing/server/src/public/attachment-purchases.ts";

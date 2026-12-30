@@ -32,7 +32,6 @@
     "./public/executive-evidence-sources": "./src/public/executive-evidence-sources.ts",
     "./public/executive-metric-projections": "./src/public/executive-metric-projections.ts",
     "./public/attachment-purchases": "./src/public/attachment-purchases.ts",
-    "./public/marketing-campaigns": "./src/public/marketing-campaigns.ts",
     "./public/crm-purchase-sources": "./src/public/crm-purchase-sources.ts",
     "./public/hospitality-owner-projection-sources": "./src/public/hospitality-owner-projection-sources.ts",
     "./public/presentation-queries": "./src/public/presentation-queries.ts",

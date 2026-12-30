@@ -44,26 +44,62 @@ async function ownerTokens(): Promise<{ spaced: number; bare: number }> {
 }
 
 describe('marketing read-tail r56 native campaign-existence cutover', () => {
-  it('deletes the campaign-existence TS wrapper and wires both consumers to the owner port', async () => {
+  it('retires the campaign-existence wrapper and legacy campaign command; retained reads stay on the owner port', async () => {
     await expect(src('campaign-existence.ts')).rejects.toThrow();
-    const submission = await src('public-submission.ts');
+    await expect(src('public-submission.ts')).rejects.toThrow(); // lane 210 retired to the native route
+    await expect(
+      readFile(new URL('../../../modules/marketing/server/src/public/marketing-campaigns.ts', import.meta.url), 'utf8'),
+    ).rejects.toThrow();
+    const submission = await readFile(
+      new URL('../../../modules/marketing/ui/src/adapters/server/native-marketing-public.ts', import.meta.url),
+      'utf8',
+    );
     const campaigns = await src('campaigns.ts');
-    expect(submission).toContain('submitNativeMarketingPublicSubmission');
+    const transport = await src('native-marketing-read.ts');
+    const registry = await readFile(new URL('../../../modules/marketing/server/src/public/native_read.rs', import.meta.url), 'utf8');
+    const linkCost = await src('link_cost.rs');
+    expect(submission).toContain('export async function submitNativeMarketingPublicSubmission');
+    expect(submission).toContain('process.env.ERPX_NATIVE_MARKETING_PUBLIC_CONFIG !== undefined');
     expect(submission).not.toContain('MARKETING_RD_CAMPAIGN_EXISTS');
-    expect(campaigns).toContain("const exists=await nativeMarketingPlan('campaign-exists')");
-    expect(campaigns).toContain('fill(contract.campaignExistsFrame,{plan:exists.sql})');
-    for (const consumer of [submission, campaigns]) {
-      expect(consumer).not.toContain('campaign-existence');
-      expect(consumer).not.toContain('marketingCampaignExistsSql');
-    }
+    expect(campaigns).not.toContain('changeMarketingCampaign');
+    expect(campaigns).not.toContain('marketingCampaignCommand');
+    expect(campaigns).not.toContain('nativeCreateCampaign');
+    expect(campaigns).not.toContain('nativeCampaignCostLink');
+    expect(campaigns).not.toContain('withMarketingPurchasedCommand');
+    expect(campaigns).not.toContain('campaignExistsFrame');
+    expect(campaigns).not.toContain("nativeMarketingPlan('campaign-exists')");
+    expect(campaigns).not.toContain('MARKETING_RD_CAMPAIGN_EXISTS');
+    expect(campaigns).not.toContain('campaign-existence');
+    expect(campaigns).not.toContain('marketingCampaignExistsSql');
+    // Retained reads keep the native owner statement, purchase gate and
+    // permission/module boundaries; the owner read plan stays registered.
+    expect(campaigns).toContain("nativeMarketingStatement('marketing_campaigns_read',{actor:a})");
+    expect(campaigns).toContain('export async function marketingCampaigns');
+    expect(campaigns).toContain('export async function marketingCostSources');
+    expect(campaigns).toContain('requireMarketingPurchasedRead(db,a)');
+    expect(campaigns).toContain("requirePermission(a,write?'records.write':'records.read')");
+    expect(campaigns).toContain("hasModuleAccess(a.modules,'marketing')");
+    expect(campaigns).toContain("requirePermission(a,'finance.read')");
+    expect(transport).toContain("'campaign-exists'");
+    expect(registry).toContain('pub const RD_CAMPAIGN_EXISTS');
+    expect(registry).toContain('pub const CAMPAIGN_EXISTS_READ');
+    expect(linkCost).toContain('campaign-exists assertion, the Finance guard port');
   });
 
-  it('renders the analytics touch source from the shared owner head', async () => {
+  it('supplies only the enforced-mode binds for the CRM-owned analytics touch source', async () => {
     const source = await src('analytics-sources.ts');
+    const crm = await readFile(new URL('../../../modules/crm/server/src/adapters/analytics.ts', import.meta.url), 'utf8');
     expect(source.match(/SELECT /g)).toBeNull();
-    expect(source).toContain("marketingSelectHeadSql('touch.*',` FROM marketing_touches touch");
-    expect(source).toContain('touch:marketingAnalyticsTouchSql(true,touchRows)');
-    expect(source).toContain('touch:marketingAnalyticsTouchSql(false,touchRows)');
+    expect(source).not.toContain('marketingSelectHeadSql(');
+    expect(source).not.toContain('marketingAnalyticsTouchSql');
+    expect(source).toContain('export async function marketingAnalyticsSource');
+    expect(source).toContain("kind:'campaign'|'candidate'|'touch'|'cost'");
+    expect(source).toContain("commercePackageEnforcementMode()!=='enforced'");
+    expect(source).toContain("{args:[] as unknown[]}");
+    expect(source).toContain("...(kind==='touch'?[actor.assignmentId,actor.userId,actor.role]:[])");
+    expect(crm).toContain("marketingAnalyticsSource(write,a,'touch')");
+    expect(crm).toContain("'crm_rd_analytics_touches'");
+    expect(crm).toContain("'crm_rd_analytics_touches_enforced'");
   });
 
   it('leaves the shared owner point head and the retained settlement/lock reads intact', async () => {
