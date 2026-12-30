@@ -83,6 +83,8 @@ use erpx_files_server::public::native_r3_attachment_sets::{SetsRoute, classify};
 #[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_http::AttachmentLinkHttpRequest;
 #[cfg(feature = "existing-business")]
+use erpx_files_server::public::attachment_http::AttachmentGenericBindHttpRequest;
+#[cfg(feature = "existing-business")]
 use erpx_files_server::public::attachment_link::{
     LinkExistingInput, PostgresAttachmentLink, link_environment, link_existing_attachment,
 };
@@ -1878,6 +1880,150 @@ impl<C: Clock + Send + Sync + 'static> FilesService<C> {
         })
     }
 
+    #[cfg(feature = "existing-business")]
+    async fn bind_bank_statement(
+        &self,
+        proof: DeviceProof,
+        selection: erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation,
+        host: String,
+        set_id: String,
+        expected: i64,
+        key: String,
+    ) -> Result<AttachmentReadHttpReply, Error> {
+        use erpx_files_server::public::attachment_create_set::attachment_policy;
+        use erpx_files_server::public::field_visit_bind::read_generic_bind_set;
+        use erpx_files_server::public::finance_attachment_command::{
+            FinanceAttachmentActor, FinanceAttachmentCommand, bind_finance_attachment,
+        };
+        use erpx_platform_shared_server::public::CommandKey;
+
+        let holding = self.configuration.holding.clone();
+        let clock = self.clock.clone();
+        self.authorizer
+            .execute_with_sources_deferred(
+                &host,
+                proof,
+                move || selection.resolve(),
+                WorkAuthorizationRequest {
+                    permission: "finance.write".into(),
+                    module: None,
+                    destination: "finance".into(),
+                    api: true,
+                },
+                FilesSources,
+                move |connection, current| {
+                    let holding = holding.clone();
+                    let clock = clock.clone();
+                    let set_id = set_id.clone();
+                    let key = key.clone();
+                    Box::pin(async move {
+                        if current.holding_id() != &holding {
+                            return Err(scope().into());
+                        }
+                        let now = clock.now().get();
+                        require_selected_actor_current(connection, current, now).await?;
+                        current.require_permission("finance.write")?;
+                        erpx_files_server::public::attachment_features::require_attachments_v2()?;
+                        erpx_files_server::public::attachment_features::require_attachment_uploads_not_frozen_binding()?;
+                        let company = current.selection().workspace().company_id.clone();
+                        let source = read_generic_bind_set(connection, &company, &set_id).await?;
+                        let set = source.data().clone();
+                        if !bank_statement_content_fence(
+                            &set.target_type,
+                            &set.purpose_key,
+                            &set.component_kind,
+                        ) {
+                            return Err(not_found().into());
+                        }
+                        if set.expected_version != expected {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "ATTACHMENT_SET_STALE",
+                                "Create a record-document set for the current record version.",
+                            )
+                            .into());
+                        }
+                        let (link_ids, manifest) = if bank_statement_bind_replay(&set, &key) {
+                            let manifest =
+                                bank_statement_bound_manifest(&set).ok_or_else(bank_statement_bind_changed)?;
+                            let link_ids: Vec<String> =
+                                manifest.iter().map(|item| item.link_id.clone()).collect();
+                            (link_ids, manifest)
+                        } else if set.state == "draft" {
+                            let policy = attachment_policy(
+                                &set.target_type,
+                                &set.purpose_key,
+                                &set.component_kind,
+                            )?;
+                            let manifest = source.prepare(connection, policy.version).await?;
+                            let link_ids: Vec<String> =
+                                manifest.iter().map(|item| item.link_id.clone()).collect();
+                            (link_ids, manifest)
+                        } else {
+                            return Err(BusinessError::new(
+                                FailureKind::Conflict,
+                                "ATTACHMENT_SET_LOCKED",
+                                "A file set was already bound or closed.",
+                            )
+                            .into());
+                        };
+                        let dispatch = crate::generic_attachment_bind::dispatch_actor(current);
+                        let catalogue: Vec<&str> = crate::generic_attachment_bind::permission_ids()
+                            .iter()
+                            .map(String::as_str)
+                            .collect();
+                        let actor = FinanceAttachmentActor {
+                            user_id: dispatch.user_id.clone(),
+                            assignment_id: dispatch.assignment_id.clone(),
+                            company_id: dispatch.company_id.clone(),
+                            role: dispatch.role.clone(),
+                            scope_kind: dispatch.scope_kind.clone(),
+                            permissions: catalogue
+                                .iter()
+                                .filter(|id| dispatch.permissions.iter().any(|value| value == *id))
+                                .map(|id| (*id).to_owned())
+                                .collect(),
+                        };
+                        let command_key = CommandKey::new(&key)?;
+                        let finance = crate::finance_attachment_binding::FinanceVersionPort;
+                        let bound = bind_finance_attachment(
+                            connection,
+                            &finance,
+                            &FinanceAttachmentCommand {
+                                actor: &actor,
+                                command: &command_key,
+                                company_id: company.as_str(),
+                                target_type: &set.target_type,
+                                target_id: &set.target_id,
+                                expected_version: expected,
+                                link_ids: &link_ids,
+                                now,
+                            },
+                        )
+                        .await?;
+                        if bound.set_id != set.id
+                            || bound.target_type != set.target_type
+                            || bound.target_id != set.target_id
+                            || expected.checked_add(1) != Some(bound.version)
+                        {
+                            return Err(bank_statement_bind_changed().into());
+                        }
+                        let result = crate::generic_attachment_bind::GenericBindResult {
+                            set_id: set.id.clone(),
+                            version: bound.version,
+                            manifest,
+                        };
+                        let data = serde_json::to_value(&result).map_err(|_| unavailable())?;
+                        Ok(AttachmentReadHttpReply {
+                            data,
+                            context: context(current),
+                        })
+                    })
+                },
+            )
+            .await
+    }
+
     pub async fn withdraw<Input>(
         &self,
         host: &str,
@@ -3074,6 +3220,49 @@ fn bank_statement_expected_attachment_denial(
 #[cfg(feature = "existing-business")]
 fn bank_statement_revoked_actor_denial() -> BusinessError {
     attachment_read_changed()
+}
+
+#[cfg(feature = "existing-business")]
+use erpx_files_server::public::field_visit_bind::{FieldBindManifestItem, FieldBindSet};
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_bind_replay(set: &FieldBindSet, key: &str) -> bool {
+    set.state == "bound" && set.bound_command_id.as_deref() == Some(key)
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_bound_manifest(set: &FieldBindSet) -> Option<Vec<FieldBindManifestItem>> {
+    if !bank_statement_content_fence(&set.target_type, &set.purpose_key, &set.component_kind) {
+        return None;
+    }
+    let manifest: Option<Vec<FieldBindManifestItem>> = set
+        .links
+        .iter()
+        .filter(|link| link.state == "bound")
+        .map(|link| {
+            Some(FieldBindManifestItem {
+                link_id: link.id.clone(),
+                source_id: link.source_id.clone()?,
+                purpose_key: set.purpose_key.clone(),
+                checksum_sha256: link.checksum.clone()?,
+                media_type: link.media_type.clone()?,
+                bytes: link.bytes?,
+            })
+        })
+        .collect();
+    match manifest {
+        Some(items) if !items.is_empty() => Some(items),
+        _ => None,
+    }
+}
+
+#[cfg(feature = "existing-business")]
+fn bank_statement_bind_changed() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "ATTACHMENT_BINDING_CHANGED",
+        "The Finance attachment set changed. Reload the files and try again.",
+    )
 }
 
 #[cfg(feature = "existing-business")]
@@ -4923,6 +5112,34 @@ impl<C: Clock + Send + Sync + 'static> AttachmentReadHttpBackend for FilesBacken
         })
     }
 
+    #[cfg(feature = "existing-business")]
+    fn bind_generic_set<'a>(
+        &'a self,
+        request: AttachmentGenericBindHttpRequest<'a>,
+    ) -> AttachmentReadHttpFuture<'a, AttachmentReadHttpReply> {
+        Box::pin(async move {
+            use erpx_identity_access_server::public::account_inbound_http::CapturedHoldingMutation;
+
+            let inbound = parse_inbound_account_request(&self.policy, request.headers)?;
+            if !matches!(inbound.audience(), RequestAudience::Holding { .. }) {
+                return Err(not_found());
+            }
+            let (branch, department) = self.scopes.slugs(request.headers)?;
+            let selection = CapturedHoldingMutation::capture(request.headers, branch, department);
+            self.service
+                .bind_bank_statement(
+                    inbound.into_proof(),
+                    selection,
+                    request.host.to_owned(),
+                    request.set_id.to_owned(),
+                    request.expected_target_version,
+                    request.command_key.to_owned(),
+                )
+                .await
+                .map_err(business)
+        })
+    }
+
     fn withdraw<'a>(
         &'a self,
         request: AttachmentCommandHttpWithdrawRequest<'a>,
@@ -5476,12 +5693,20 @@ impl AttachmentReadHttpBackend for GenericUploadMountBackend {
 }
 
 #[cfg(all(test, feature = "existing-business"))]
+#[path = "../../../tests/support/rust-postgres.rs"]
+mod fixture;
+
+#[cfg(all(test, feature = "existing-business"))]
 mod tests {
     use super::{
-        BANK_STATEMENT_TARGET, CompanyId, FailureKind, bank_statement_content_fence,
-        bank_statement_expected_attachment_denial, bank_statement_permission_and_record_denial,
-        bank_statement_revoked_actor_denial, generic_content_target, reserve_snapshot,
+        BANK_STATEMENT_TARGET, BusinessError, CompanyId, FailureKind, FieldBindSet, fixture,
+        bank_statement_bind_changed, bank_statement_bind_replay, bank_statement_bound_manifest,
+        bank_statement_content_fence, bank_statement_expected_attachment_denial,
+        bank_statement_permission_and_record_denial, bank_statement_revoked_actor_denial,
+        generic_content_target, reserve_snapshot,
     };
+
+    use erpx_files_server::public::field_visit_bind::FieldBindLink;
 
     #[test]
     fn bank_statement_fence_is_exact_and_generic_stays_excluded() {
@@ -5562,6 +5787,105 @@ mod tests {
         assert_eq!(denial.code, "ATTACHMENT_FILE_READ_CHANGED");
     }
 
+    fn bank_link(id: &str, state: &str) -> FieldBindLink {
+        FieldBindLink {
+            id: id.to_owned(),
+            state: state.to_owned(),
+            source_id: Some("src-1".to_owned()),
+            source_state: Some("available".to_owned()),
+            checksum: Some("a".repeat(64)),
+            media_type: Some("application/pdf".to_owned()),
+            bytes: Some(10),
+            binding_type: None,
+            binding_id: None,
+        }
+    }
+
+    fn bank_set(state: &str, bound: Option<&str>, links: Vec<FieldBindLink>) -> FieldBindSet {
+        FieldBindSet {
+            id: "set-1".to_owned(),
+            branch_id: None,
+            department_id: None,
+            target_id: "statement-1".to_owned(),
+            target_type: BANK_STATEMENT_TARGET.to_owned(),
+            component_kind: "record".to_owned(),
+            component_ref: None,
+            purpose_key: "bank_statement".to_owned(),
+            expected_version: 3,
+            policy_version: 1,
+            required_count: 0,
+            state: state.to_owned(),
+            bound_command_id: bound.map(str::to_owned),
+            links,
+        }
+    }
+
+    #[test]
+    fn bank_statement_bind_replay_requires_bound_state_and_exact_key() {
+        let links = vec![bank_link("link-1", "bound")];
+        assert!(bank_statement_bind_replay(
+            &bank_set("bound", Some("key-1"), links.clone()),
+            "key-1"
+        ));
+        for (state, bound) in [
+            ("bound", Some("key-other")),
+            ("bound", None),
+            ("draft", Some("key-1")),
+            ("closed", Some("key-1")),
+        ] {
+            assert!(
+                !bank_statement_bind_replay(&bank_set(state, bound, links.clone()), "key-1"),
+                "{state}/{bound:?} must not replay"
+            );
+        }
+    }
+
+    #[test]
+    fn bank_statement_bound_manifest_keeps_only_complete_bound_links() {
+        let set = bank_set(
+            "bound",
+            Some("key-1"),
+            vec![
+                bank_link("link-1", "bound"),
+                bank_link("link-2", "withdrawn"),
+                bank_link("link-3", "bound"),
+            ],
+        );
+        let manifest = bank_statement_bound_manifest(&set).expect("complete bound manifest");
+        assert_eq!(manifest.len(), 2);
+        assert_eq!(manifest[0].link_id, "link-1");
+        assert_eq!(manifest[0].source_id, "src-1");
+        assert_eq!(manifest[0].purpose_key, "bank_statement");
+        assert_eq!(manifest[0].checksum_sha256, "a".repeat(64));
+        assert_eq!(manifest[0].media_type, "application/pdf");
+        assert_eq!(manifest[0].bytes, 10);
+        assert_eq!(manifest[1].link_id, "link-3");
+    }
+
+    #[test]
+    fn bank_statement_bound_manifest_fails_closed() {
+        let mut incomplete = bank_link("link-1", "bound");
+        incomplete.source_id = None;
+        assert!(bank_statement_bound_manifest(&bank_set(
+            "bound",
+            Some("key-1"),
+            vec![incomplete],
+        ))
+        .is_none());
+        assert!(bank_statement_bound_manifest(&bank_set(
+            "bound",
+            Some("key-1"),
+            vec![bank_link("link-1", "draft")],
+        ))
+        .is_none());
+        let mut wrong = bank_set("bound", Some("key-1"), vec![bank_link("link-1", "bound")]);
+        wrong.purpose_key = "invoice_document".to_owned();
+        assert!(bank_statement_bound_manifest(&wrong).is_none());
+        let mut wrong = bank_set("bound", Some("key-1"), vec![bank_link("link-1", "bound")]);
+        wrong.component_kind = "action".to_owned();
+        assert!(bank_statement_bound_manifest(&wrong).is_none());
+    }
+
     #[test]
     fn reserve_storage_policy_snapshot_keeps_explicit_limits() {
         let company = CompanyId::new("co-1").unwrap();
@@ -5576,5 +5900,237 @@ mod tests {
         let capped = reserve_snapshot(&company, Some(42)).unwrap();
         assert!(capped.contains_company("co-1"));
         assert_eq!(capped.limit("co-1"), Some(42));
+    }
+
+    async fn bank_pg_setup(pool: &super::DatabasePool) {
+        use erpx_platform_runtime_server::public::postgres::{
+            MigrationTrack, load_migrations, migrate_database,
+        };
+        let migrations = load_migrations(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../migrations/postgres"),
+            MigrationTrack::HoldingWrite,
+        )
+        .await
+        .unwrap();
+        migrate_database(pool, MigrationTrack::HoldingWrite, &migrations)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO finance_bank_statements(id,company_id,bank_account,statement_number,statement_date,opening_minor,closing_minor,closing_fx_rate_micros,base_closing_minor,source_hash,version,imported_by,created_at) \
+             VALUES('statement-1','company','bank-1','ST-1','2026-11-23',0,10,1000000,10,repeat('a',64),3,'user-1',1000),\
+             ('statement-2','company','bank-1','ST-2','2026-11-24',10,20,1000000,20,repeat('b',64),3,'user-1',1000);\
+             INSERT INTO upload_intents(id,owner_type,owner_id,purpose,original_name,media_type,declared_bytes,staging_key,status,created_by,expires_at,created_at,updated_at) \
+             VALUES('upload-1','finance_bank_statement','statement-1','bank_statement','proof.pdf','application/pdf',10,'stage-1','ready','user-1',4102444800000,1000,1000),\
+             ('upload-2','finance_bank_statement','statement-2','bank_statement','proof2.pdf','application/pdf',10,'stage-2','ready','user-1',4102444800000,1000,1000);\
+             INSERT INTO attachments(id,upload_id,owner_type,owner_id,purpose,object_key,revision,original_name,media_type,bytes,checksum_sha256,created_by,created_at,company_id,detected_media_type,source_state,scanned_at,scanner_definition_at) \
+             VALUES('source-1','upload-1','finance_bank_statement','statement-1','bank_statement','object-1',1,'proof.pdf','application/pdf',10,repeat('a',64),'user-1',1000,'company','application/pdf','available',1000,1000),\
+             ('source-2','upload-2','finance_bank_statement','statement-2','bank_statement','object-2',1,'proof2.pdf','application/pdf',10,repeat('b',64),'user-1',1000,'company','application/pdf','available',1000,1000);\
+             INSERT INTO attachment_sets(id,company_id,target_type,target_id,component_kind,purpose_key,expected_target_version,policy_version,classification,audience_json,required_count,max_files,state,created_by,created_at,updated_at) \
+             VALUES('set-1','company','finance_bank_statement','statement-1','record','bank_statement',3,1,'internal','{}',1,10,'draft','user-1',1000,1000),\
+             ('set-2','company','finance_bank_statement','statement-2','record','bank_statement',3,1,'internal','{}',1,10,'draft','user-1',1000,1000);\
+             INSERT INTO attachment_links(id,set_id,attachment_id,state,created_by,created_at,expires_at) \
+             VALUES('link-1','set-1','source-1','draft','user-1',1000,4102444800000),\
+             ('link-2','set-2','source-2','draft','user-1',1000,4102444800000);",
+        )
+        .execute(pool.raw())
+        .await
+        .unwrap();
+    }
+
+    struct BankPgBind {
+        actor: erpx_files_server::public::finance_attachment_command::FinanceAttachmentActor,
+        key: erpx_platform_shared_server::public::CommandKey,
+        company: String,
+        target_id: String,
+        link_id: String,
+    }
+
+    impl BankPgBind {
+        fn new(target_id: &str, link_id: &str, key: &str, permissions: Vec<String>) -> Self {
+            Self {
+                actor: erpx_files_server::public::finance_attachment_command::FinanceAttachmentActor {
+                    user_id: "user-1".into(),
+                    assignment_id: "grant-1".into(),
+                    company_id: "company".into(),
+                    role: "finance_writer".into(),
+                    scope_kind: "company".into(),
+                    permissions,
+                },
+                key: erpx_platform_shared_server::public::CommandKey::new(key).unwrap(),
+                company: "company".into(),
+                target_id: target_id.into(),
+                link_id: link_id.into(),
+            }
+        }
+
+        fn view(&self, now: i64) -> erpx_files_server::public::finance_attachment_command::FinanceAttachmentCommand<'_> {
+            erpx_files_server::public::finance_attachment_command::FinanceAttachmentCommand {
+                actor: &self.actor,
+                command: &self.key,
+                company_id: &self.company,
+                target_type: BANK_STATEMENT_TARGET,
+                target_id: &self.target_id,
+                expected_version: 3,
+                link_ids: std::slice::from_ref(&self.link_id),
+                now,
+            }
+        }
+    }
+
+    async fn bank_pg_run<T, F>(
+        pool: &super::DatabasePool,
+        work: F,
+    ) -> Result<T, super::PgTransactionError<BusinessError>>
+    where
+        T: Send + 'static,
+        F: for<'a> FnOnce(&'a mut sqlx::PgConnection) -> super::PgWorkFuture<'a, T, BusinessError> + Send,
+    {
+        super::PgUnitOfWork::new(pool.clone())
+            .run_once::<T, BusinessError, _>(super::TransactionOptions::default(), work)
+            .await
+    }
+
+    fn bank_pg_denied<T: std::fmt::Debug>(result: &Result<T, super::PgTransactionError<BusinessError>>) -> &'static str {
+        match result {
+            Err(super::PgTransactionError::Business(error)) => error.code,
+            _ => panic!("expected an owner denial, got {result:?}"),
+        }
+    }
+
+    async fn bank_pg_count(pool: &super::DatabasePool, query: &'static str) -> i64 {
+        sqlx::query_scalar(query)
+            .fetch_one(pool.raw())
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn bank_statement_bind_commits_replays_and_rolls_back_denials_over_postgres() {
+        fixture::with_database(2, |pool| async move {
+            use erpx_files_server::public::finance_attachment_command::execute_on_unit;
+            use sqlx::Row;
+            bank_pg_setup(&pool).await;
+            let company = CompanyId::new("company").unwrap();
+            let key1 = "bank-statement-bind-0001";
+            let key2 = "bank-statement-bind-0002";
+            let key3 = "bank-statement-bind-0003";
+            let key4 = "bank-statement-bind-0004";
+
+            let happy = bank_pg_run(&pool, {
+                let company = company.clone();
+                let bind = BankPgBind::new("statement-1", "link-1", key1, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        let source = erpx_files_server::public::field_visit_bind::read_generic_bind_set(c, &company, "set-1").await?;
+                        let set = source.data();
+                        if !bank_statement_content_fence(&set.target_type, &set.purpose_key, &set.component_kind)
+                            || set.expected_version != 3
+                        {
+                            return Err(bank_statement_bind_changed().into());
+                        }
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(500))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(happy.set_id, "set-1");
+            assert_eq!(happy.link_ids, ["link-1"]);
+            assert_eq!(happy.version, 4);
+            assert!(happy.changed);
+            assert!(!happy.replay);
+            assert_eq!(happy.command_id, key1);
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await, 4);
+            let set = sqlx::query("SELECT state,bound_at,bound_command_id FROM attachment_sets WHERE id='set-1'")
+                .fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(set.get::<String, _>("state"), "bound");
+            assert_eq!(set.get::<i64, _>("bound_at"), 500);
+            assert_eq!(set.get::<String, _>("bound_command_id"), key1);
+            let link = sqlx::query("SELECT state,binding_type,binding_id FROM attachment_links WHERE id='link-1'")
+                .fetch_one(pool.raw()).await.unwrap();
+            assert_eq!(link.get::<String, _>("state"), "bound");
+            assert_eq!(link.get::<String, _>("binding_type"), "record_document");
+            assert_eq!(link.get::<String, _>("binding_id"), "statement-1");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1, "command_receipts receipt");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM audit_events WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1, "audit_events receipt");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM outbox_events WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1, "outbox_events receipt");
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-1' AND action='set.bound'").await, 1);
+
+            let replay = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-1", "link-1", key1, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(501))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await
+            .unwrap();
+            assert!(replay.replay);
+            assert_eq!(replay.version, 4);
+            assert_eq!(replay.command_id, key1);
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await, 4);
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key1).fetch_one(pool.raw()).await.unwrap(), 1);
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-1' AND action='set.bound'").await, 1);
+
+            let wrong_key = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-1", "link-1", key2, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(502))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await;
+            assert_eq!(bank_pg_denied(&wrong_key), "ATTACHMENT_BINDING_CHANGED");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key2).fetch_one(pool.raw()).await.unwrap(), 0);
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-1'").await, 4);
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT bound_command_id FROM attachment_sets WHERE id='set-1'").fetch_one(pool.raw()).await.unwrap(), key1);
+
+            let denied = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-2", "link-2", key3, vec![]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(500))
+                            .await
+                            .map_err(super::PgTransactionError::Business)
+                    })
+                }
+            })
+            .await;
+            assert_eq!(bank_pg_denied(&denied), "PERMISSION_REQUIRED");
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-2'").await, 3);
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_sets WHERE id='set-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_links WHERE id='link-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key3).fetch_one(pool.raw()).await.unwrap(), 0);
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-2'").await, 0);
+
+            let rollback: Result<(), super::PgTransactionError<BusinessError>> = bank_pg_run(&pool, {
+                let bind = BankPgBind::new("statement-2", "link-2", key4, vec!["finance.write".into()]);
+                move |c| {
+                    Box::pin(async move {
+                        execute_on_unit(c, &crate::finance_attachment_binding::FinanceVersionPort, &bind.view(500))
+                            .await
+                            .map_err(super::PgTransactionError::Business)?;
+                        Err(BusinessError::new(FailureKind::Conflict, "FORCED_ROLLBACK", "Caller aborts this unit.").into())
+                    })
+                }
+            })
+            .await;
+            assert_eq!(bank_pg_denied(&rollback), "FORCED_ROLLBACK");
+            assert_eq!(bank_pg_count(&pool, "SELECT version FROM finance_bank_statements WHERE id='statement-2'").await, 3);
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_sets WHERE id='set-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, String>("SELECT state FROM attachment_links WHERE id='link-2'").fetch_one(pool.raw()).await.unwrap(), "draft");
+            assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM command_receipts WHERE command_id=$1").bind(key4).fetch_one(pool.raw()).await.unwrap(), 0);
+            assert_eq!(bank_pg_count(&pool, "SELECT count(*) FROM attachment_events WHERE set_id='set-2'").await, 0);
+        })
+        .await;
     }
 }
