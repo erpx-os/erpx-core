@@ -648,6 +648,51 @@ pub struct ExecutiveData {
     pub mode: String,
 }
 
+pub const EXECUTIVE_DOWNTIME_METRIC: &str = "asset-downtime";
+pub const EXECUTIVE_DOWNTIME_PROVIDER: &str = "maintenance-downtime-work-orders";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveDowntimeQuery {
+    pub filters: ExecutiveFilters,
+    pub query: String,
+    pub cursor: Option<String>,
+    pub limit: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveDowntimeItem {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub asset_code: String,
+    pub asset_name: String,
+    pub downtime_started_at: i64,
+    pub downtime_ended_at: i64,
+    pub version: i64,
+    pub href: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveDowntimePage {
+    pub items: Vec<ExecutiveDowntimeItem>,
+    pub has_more: bool,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecutiveDowntimeRecord {
+    pub id: String,
+    pub title: String,
+    pub status: String,
+    pub asset_code: String,
+    pub asset_name: String,
+    pub downtime_started_at: i64,
+    pub downtime_ended_at: i64,
+    pub duration_ms: String,
+    pub version: i64,
+    pub href: String,
+}
+
 pub const PLAN_MAX_VERSION: i64 = 9_007_199_254_740_991;
 
 pub const PLAN_MAX_ITEMS: usize = 40;
@@ -2348,6 +2393,31 @@ pub trait AppsPort: Send + Sync {
         id: &'a str,
         filters: Option<&'a ExecutiveFilters>,
     ) -> Fut<'a, ExecutiveData>;
+
+    fn search_executive_downtime<'a>(
+        &'a self,
+        _report_id: &'a str,
+        _query: &'a ExecutiveDowntimeQuery,
+    ) -> Fut<'a, ExecutiveDowntimePage> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "asset downtime evidence is unavailable on this access path".to_owned(),
+            ))
+        })
+    }
+
+    fn read_executive_downtime<'a>(
+        &'a self,
+        _report_id: &'a str,
+        _record_id: &'a str,
+        _filters: &'a ExecutiveFilters,
+    ) -> Fut<'a, ExecutiveDowntimeRecord> {
+        Box::pin(async move {
+            Err(AppsError::Unavailable(
+                "asset downtime evidence is unavailable on this access path".to_owned(),
+            ))
+        })
+    }
 
     fn branch_scoped(&self) -> bool {
         false
@@ -6725,6 +6795,273 @@ fn executive_data_of(data: &Value) -> Result<ExecutiveData, AppsError> {
     })
 }
 
+const DOWNTIME_FIELDS: [&str; 7] = [
+    "title",
+    "status",
+    "asset_code",
+    "asset_name",
+    "downtime_started_at",
+    "downtime_ended_at",
+    "version",
+];
+
+fn downtime_query_check(query: &ExecutiveDowntimeQuery) -> Result<(), AppsError> {
+    let invalid = || AppsError::Invalid("asset downtime evidence request is invalid".into());
+    executive_filters_check(&query.filters)?;
+    let text_ok = query.query.trim().chars().count() <= 100
+        && !query.query.chars().any(char::is_control);
+    let cursor_ok = query.cursor.as_ref().is_none_or(|cursor| {
+        !cursor.trim().is_empty()
+            && cursor.chars().count() <= 2000
+            && !cursor.chars().any(char::is_control)
+    });
+    if !text_ok || !cursor_ok || !(1..=50).contains(&query.limit) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn downtime_report_check(port_id: &str) -> Result<(), AppsError> {
+    if !bounded_text(port_id, 180) {
+        return Err(AppsError::Invalid(
+            "a valid executive report is required".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn downtime_href(id: &str) -> String {
+    let encoded: String = id
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'_'
+            | b'.'
+            | b'!'
+            | b'~'
+            | b'*'
+            | b'\''
+            | b'('
+            | b')' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("/maintenance/{encoded}")
+}
+
+fn downtime_safe_int(value: i64) -> bool {
+    (-EXECUTIVE_MAX_VERSION..=EXECUTIVE_MAX_VERSION).contains(&value)
+}
+
+fn downtime_head_ok(data: &Value, keys: &[&str]) -> bool {
+    let Some(object) = data.as_object() else {
+        return false;
+    };
+    object.len() == keys.len()
+        && keys.iter().all(|key| object.contains_key(*key))
+        && req_str(data, "provider").as_deref() == Some(EXECUTIVE_DOWNTIME_PROVIDER)
+        && req_str(data, "metric").as_deref() == Some(EXECUTIVE_DOWNTIME_METRIC)
+        && data["fields"]
+            == Value::Array(
+                DOWNTIME_FIELDS
+                    .iter()
+                    .map(|field| Value::String(field.to_string()))
+                    .collect(),
+            )
+        && req_str(data, "queryHash").is_some_and(|hash| {
+            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+}
+
+fn downtime_exact_keys(row: &Value, known: &[&str]) -> bool {
+    row.as_object().is_some_and(|object| {
+        object.len() == known.len() && object.keys().all(|key| known.contains(&key.as_str()))
+    })
+}
+
+fn downtime_item_of(row: &Value) -> Option<ExecutiveDowntimeItem> {
+    let known = [
+        "id",
+        "title",
+        "status",
+        "asset_code",
+        "asset_name",
+        "downtime_started_at",
+        "downtime_ended_at",
+        "version",
+        "href",
+        "label",
+        "summary",
+    ];
+    if !downtime_exact_keys(row, &known) {
+        return None;
+    }
+    let id = req_str(row, "id")?;
+    let title = req_str(row, "title")?;
+    let status = req_str(row, "status")?;
+    let asset_code = req_str(row, "asset_code")?;
+    let asset_name = req_str(row, "asset_name")?;
+    let href = req_str(row, "href")?;
+    let started = req_int(row, "downtime_started_at")?;
+    let ended = req_int(row, "downtime_ended_at")?;
+    let version = executive_version_of(row, "version")?;
+    let expected_summary =
+        format!("{asset_code} \u{00b7} {asset_name} \u{00b7} {status}");
+    if id.is_empty()
+        || title.is_empty()
+        || status.is_empty()
+        || asset_code.is_empty()
+        || asset_name.is_empty()
+        || !downtime_safe_int(started)
+        || !downtime_safe_int(ended)
+        || ended < started
+        || href != downtime_href(&id)
+        || req_str(row, "label").as_deref() != Some(title.as_str())
+        || req_str(row, "summary").as_deref() != Some(expected_summary.as_str())
+    {
+        return None;
+    }
+    Some(ExecutiveDowntimeItem {
+        id,
+        title,
+        status,
+        asset_code,
+        asset_name,
+        downtime_started_at: started,
+        downtime_ended_at: ended,
+        version,
+        href,
+    })
+}
+
+fn executive_downtime_search_of(
+    data: &Value,
+    limit: usize,
+) -> Result<ExecutiveDowntimePage, AppsError> {
+    let malformed = || AppsError::Unavailable("malformed asset downtime evidence".into());
+    if !downtime_head_ok(
+        data,
+        &[
+            "provider",
+            "metric",
+            "fields",
+            "items",
+            "hasMore",
+            "nextCursor",
+            "queryHash",
+        ],
+    ) {
+        return Err(malformed());
+    }
+    let rows = data
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(malformed)?;
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .ok_or_else(malformed)?;
+    let next_cursor = match data.get("nextCursor") {
+        Some(Value::Null) if !has_more => None,
+        Some(Value::String(cursor))
+            if has_more
+                && !cursor.trim().is_empty()
+                && cursor.chars().count() <= 2000
+                && !cursor.chars().any(char::is_control) =>
+        {
+            Some(cursor.clone())
+        }
+        _ => return Err(malformed()),
+    };
+    if rows.len() > limit || (has_more && rows.len() != limit) {
+        return Err(malformed());
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    let mut seen = std::collections::HashSet::new();
+    for row in rows {
+        let item = downtime_item_of(row).ok_or_else(malformed)?;
+        if !seen.insert(item.id.clone()) {
+            return Err(malformed());
+        }
+        items.push(item);
+    }
+    Ok(ExecutiveDowntimePage {
+        items,
+        has_more,
+        next_cursor,
+    })
+}
+
+fn executive_downtime_read_of(
+    data: &Value,
+    record_id: &str,
+) -> Result<ExecutiveDowntimeRecord, AppsError> {
+    let malformed = || AppsError::Unavailable("malformed asset downtime evidence".into());
+    if !downtime_head_ok(
+        data,
+        &["provider", "metric", "fields", "record", "queryHash"],
+    ) {
+        return Err(malformed());
+    }
+    let row = &data["record"];
+    let known = [
+        "id",
+        "title",
+        "status",
+        "asset_code",
+        "asset_name",
+        "downtime_started_at",
+        "downtime_ended_at",
+        "duration_ms",
+        "version",
+        "href",
+    ];
+    if !downtime_exact_keys(row, &known) {
+        return Err(malformed());
+    }
+    let id = req_str(row, "id").ok_or_else(malformed)?;
+    let title = req_str(row, "title").ok_or_else(malformed)?;
+    let status = req_str(row, "status").ok_or_else(malformed)?;
+    let asset_code = req_str(row, "asset_code").ok_or_else(malformed)?;
+    let asset_name = req_str(row, "asset_name").ok_or_else(malformed)?;
+    let href = req_str(row, "href").ok_or_else(malformed)?;
+    let duration_ms = req_str(row, "duration_ms").ok_or_else(malformed)?;
+    let started = req_int(row, "downtime_started_at").ok_or_else(malformed)?;
+    let ended = req_int(row, "downtime_ended_at").ok_or_else(malformed)?;
+    let version = executive_version_of(row, "version").ok_or_else(malformed)?;
+    let expected_duration = i128::from(ended)
+        .checked_sub(i128::from(started))
+        .map(|value| value.to_string());
+    if id != record_id
+        || title.is_empty()
+        || status.is_empty()
+        || asset_code.is_empty()
+        || asset_name.is_empty()
+        || !downtime_safe_int(started)
+        || !downtime_safe_int(ended)
+        || ended < started
+        || href != downtime_href(&id)
+        || expected_duration.as_deref() != Some(duration_ms.as_str())
+    {
+        return Err(malformed());
+    }
+    Ok(ExecutiveDowntimeRecord {
+        id,
+        title,
+        status,
+        asset_code,
+        asset_name,
+        downtime_started_at: started,
+        downtime_ended_at: ended,
+        duration_ms,
+        version,
+        href,
+    })
+}
+
 fn data_of(body: &str) -> Result<Value, AppsError> {
     data_envelope(body).map_err(AppsError::Unavailable)
 }
@@ -7521,6 +7858,70 @@ impl<T: Transport + Send + Sync> AppsPort for HttpAppsPort<T> {
             let reply = self.get(&suffix)?;
             let data = data_of(&reply.body)?;
             executive_data_of(&data)
+        })
+    }
+
+    fn search_executive_downtime<'a>(
+        &'a self,
+        report_id: &'a str,
+        query: &'a ExecutiveDowntimeQuery,
+    ) -> Fut<'a, ExecutiveDowntimePage> {
+        Box::pin(async move {
+            self.check_record(report_id, "executive report id is required")?;
+            downtime_report_check(report_id)?;
+            downtime_query_check(query)?;
+            let mut suffix = format!(
+                "/executive/{}/evidence?metric={}&from={}&to={}&currency={}&query={}&limit={}",
+                escape(report_id),
+                EXECUTIVE_DOWNTIME_METRIC,
+                escape(&query.filters.from),
+                escape(&query.filters.to),
+                escape(&query.filters.currency),
+                escape(query.query.trim()),
+                query.limit
+            );
+            if let Some(cursor) = &query.cursor {
+                suffix.push_str(&format!("&cursor={}", escape(cursor)));
+            }
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            executive_downtime_search_of(&data, query.limit)
+        })
+    }
+
+    fn read_executive_downtime<'a>(
+        &'a self,
+        report_id: &'a str,
+        record_id: &'a str,
+        filters: &'a ExecutiveFilters,
+    ) -> Fut<'a, ExecutiveDowntimeRecord> {
+        Box::pin(async move {
+            self.check_record(report_id, "executive report id is required")?;
+            downtime_report_check(report_id)?;
+            executive_filters_check(filters)?;
+            let record_id = record_id.trim();
+            if record_id.is_empty()
+                || record_id.chars().count() > 320
+                || record_id
+                    .chars()
+                    .any(|ch| ch.is_control() || ch.is_whitespace())
+            {
+                return Err(AppsError::Invalid(
+                    "a valid downtime record is required".into(),
+                ));
+            }
+            let suffix = format!(
+                "/executive/{}/evidence/{}/{}?from={}&to={}&currency={}",
+                escape(report_id),
+                EXECUTIVE_DOWNTIME_METRIC,
+                escape(record_id),
+                escape(&filters.from),
+                escape(&filters.to),
+                escape(&filters.currency)
+            );
+            let reply = self.get(&suffix)?;
+            let data = data_of(&reply.body)?;
+            executive_downtime_read_of(&data, record_id)
         })
     }
 
@@ -14296,6 +14697,114 @@ mod executive_port_tests {
             run(port(down).get_executive_data("report-1", None)),
             Err(AppsError::Unavailable(_))
         ));
+    }
+
+    fn downtime_query() -> ExecutiveDowntimeQuery {
+        ExecutiveDowntimeQuery {
+            filters: ExecutiveFilters {
+                from: "2026-01-01".to_owned(),
+                to: "2026-01-31".to_owned(),
+                currency: "THB".to_owned(),
+            },
+            query: "Pump".to_owned(),
+            cursor: None,
+            limit: 25,
+        }
+    }
+
+    const DOWNTIME_SEARCH_BODY: &str = r#"{"data":{"provider":"maintenance-downtime-work-orders","metric":"asset-downtime","fields":["title","status","asset_code","asset_name","downtime_started_at","downtime_ended_at","version"],"items":[{"id":"work-1","title":"Fix pump","status":"completed","asset_code":"AST-1","asset_name":"Pump","downtime_started_at":1000,"downtime_ended_at":4600,"version":3,"href":"/maintenance/work-1","label":"Fix pump","summary":"AST-1 · Pump · completed"}],"hasMore":false,"nextCursor":null,"queryHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}"#;
+
+    const DOWNTIME_READ_BODY: &str = r#"{"data":{"provider":"maintenance-downtime-work-orders","metric":"asset-downtime","fields":["title","status","asset_code","asset_name","downtime_started_at","downtime_ended_at","version"],"record":{"id":"work-1","title":"Fix pump","status":"completed","asset_code":"AST-1","asset_name":"Pump","downtime_started_at":1000,"downtime_ended_at":4600,"duration_ms":"3600","version":3,"href":"/maintenance/work-1"},"queryHash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}"#;
+
+    #[test]
+    fn downtime_search_parses_and_sends_report_scoped_url() {
+        let stub = Stub::new(vec![reply(200, DOWNTIME_SEARCH_BODY)]);
+        let calls = stub.calls.clone();
+        let page = run(port(stub).search_executive_downtime("report-1", &downtime_query()))
+            .expect("downtime page");
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].id, "work-1");
+        assert_eq!(page.items[0].downtime_ended_at, 4600);
+        assert!(!page.has_more);
+        assert_eq!(page.next_cursor, None);
+        let calls = calls.lock().expect("calls lock");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/executive/report-1/evidence?metric=asset-downtime&from=2026-01-01&to=2026-01-31&currency=THB&query=Pump&limit=25"
+        );
+    }
+
+    #[test]
+    fn downtime_search_rejects_wrong_provider_and_bad_cursor_without_partial_items() {
+        let wrong = DOWNTIME_SEARCH_BODY.replace(
+            "maintenance-downtime-work-orders",
+            "field-service-orders",
+        );
+        assert!(matches!(
+            run(port(Stub::new(vec![reply(200, &wrong)]))
+                .search_executive_downtime("report-1", &downtime_query())),
+            Err(AppsError::Unavailable(_))
+        ));
+        let bad_cursor = DOWNTIME_SEARCH_BODY.replace(
+            "\"hasMore\":false,\"nextCursor\":null",
+            "\"hasMore\":true,\"nextCursor\":null",
+        );
+        assert!(matches!(
+            run(port(Stub::new(vec![reply(200, &bad_cursor)]))
+                .search_executive_downtime("report-1", &downtime_query())),
+            Err(AppsError::Unavailable(_))
+        ));
+        let extra = DOWNTIME_SEARCH_BODY.replace(
+            "\"label\":\"Fix pump\"",
+            "\"label\":\"Fix pump\",\"completion_evidence\":\"secret\"",
+        );
+        assert!(matches!(
+            run(port(Stub::new(vec![reply(200, &extra)]))
+                .search_executive_downtime("report-1", &downtime_query())),
+            Err(AppsError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn downtime_read_parses_detail_and_sends_record_url() {
+        let stub = Stub::new(vec![reply(200, DOWNTIME_READ_BODY)]);
+        let calls = stub.calls.clone();
+        let query = downtime_query();
+        let record = run(port(stub).read_executive_downtime(
+            "report-1",
+            "work-1",
+            &query.filters,
+        ))
+        .expect("downtime record");
+        assert_eq!(record.id, "work-1");
+        assert_eq!(record.duration_ms, "3600");
+        assert_eq!(record.href, "/maintenance/work-1");
+        let calls = calls.lock().expect("calls lock");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/executive/report-1/evidence/asset-downtime/work-1?from=2026-01-01&to=2026-01-31&currency=THB"
+        );
+    }
+
+    #[test]
+    fn downtime_validates_before_send_and_maps_forbidden() {
+        let mut bad = downtime_query();
+        bad.limit = 51;
+        let stub = Stub::new(vec![]);
+        let calls = stub.calls.clone();
+        assert!(matches!(
+            run(port(stub).search_executive_downtime("report-1", &bad)),
+            Err(AppsError::Invalid(_))
+        ));
+        assert_eq!(calls.lock().expect("calls lock").len(), 0);
+        let denied = Stub::new(vec![reply(
+            403,
+            r#"{"error":{"code":"EVIDENCE_FORBIDDEN","message":"no"}}"#,
+        )]);
+        assert_eq!(
+            run(port(denied).search_executive_downtime("report-1", &downtime_query())),
+            Err(AppsError::Forbidden("no".to_owned()))
+        );
     }
 
 }

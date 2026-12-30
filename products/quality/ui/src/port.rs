@@ -782,7 +782,7 @@ impl<T: Transport> HttpQualityPort<T> {
         out
     }
 
-    fn detail_at(&self, config: &Config, hold_id: &str) -> Result<Detail, QualityError> {
+    fn detail_body(&self, config: &Config, hold_id: &str) -> Result<String, QualityError> {
         config.checked(false)?;
         if !valid_id(hold_id) {
             return Err(QualityError::Invalid(
@@ -799,11 +799,41 @@ impl<T: Transport> HttpQualityPort<T> {
         if !(200..300).contains(&reply.status) {
             return Err(map_status(reply.status, &reply.body));
         }
-        let detail = parse_detail(&reply.body, self.company_id())?;
+        Ok(reply.body)
+    }
+
+    fn detail_at(&self, config: &Config, hold_id: &str) -> Result<Detail, QualityError> {
+        let body = self.detail_body(config, hold_id)?;
+        let detail = parse_detail(&body, self.company_id())?;
         if detail.hold.id != hold_id {
             return Err(bad());
         }
         Ok(detail)
+    }
+
+    fn detail_at_with_cancellations(
+        &self,
+        config: &Config,
+        hold_id: &str,
+    ) -> Result<(Detail, Vec<CancellationRow>), QualityError> {
+        let body = self.detail_body(config, hold_id)?;
+        let detail = parse_detail(&body, self.company_id())?;
+        if detail.hold.id != hold_id {
+            return Err(bad());
+        }
+        let data = data_of(&body)?;
+        let cancellations: Vec<CancellationRow> = rows(&data, "cancellations")?
+            .iter()
+            .map(parse_cancellation_row)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut ids = BTreeSet::new();
+        if cancellations
+            .iter()
+            .any(|row| row.hold_id != detail.hold.id || !ids.insert(row.id.as_str()))
+        {
+            return Err(bad());
+        }
+        Ok((detail, cancellations))
     }
 
     fn inspect_readback(
@@ -902,27 +932,37 @@ impl<T: Transport> HttpQualityPort<T> {
         input: &CancelInput,
         key: &str,
     ) -> Result<CancelReceipt, QualityError> {
-        let detail = match self.detail_at(config, hold_id) {
-            Ok(detail) => detail,
+        let (detail, cancellations) = match self.detail_at_with_cancellations(config, hold_id) {
+            Ok(found) => found,
             Err(_) => return Err(unknown()),
         };
         let target = cancel_target(&input.action).ok_or_else(unknown)?;
-        if input.expected_version.checked_add(1) == Some(detail.hold.version)
-            && detail.hold.status == target
-            && detail.hold.last_result.is_none()
-        {
-            return Ok(CancelReceipt {
-                id: detail.hold.id.clone(),
-                hold_id: detail.hold.id,
-                cancellation_id: format!("quality-cancel-{key}"),
-                status: detail.hold.status,
-                version: detail.hold.version,
-            });
-        }
         if detail.hold.version == input.expected_version {
             return Err(unavailable("Quality service is unavailable."));
         }
-        Err(unknown())
+        let landed = input.expected_version.checked_add(1);
+        if landed != Some(detail.hold.version)
+            || detail.hold.status != target
+            || detail.hold.last_result.is_some()
+        {
+            return Err(unknown());
+        }
+        let Some(row) = cancellations.iter().find(|row| {
+            row.id.strip_prefix("quality-cancel-") == Some(key)
+                && row.hold_id == hold_id
+                && Some(row.version) == landed
+                && row.action == input.action
+                && row.reason == input.reason
+        }) else {
+            return Err(unknown());
+        };
+        Ok(CancelReceipt {
+            id: detail.hold.id.clone(),
+            hold_id: detail.hold.id,
+            cancellation_id: row.id.clone(),
+            status: detail.hold.status,
+            version: detail.hold.version,
+        })
     }
 }
 
@@ -1223,6 +1263,24 @@ fn parse_workspace(body: &str, company: Option<&str>) -> Result<Workspace, Quali
             .collect::<Result<Vec<_>, _>>()?,
         can_hold: req_bool(&data, "canHold")?,
         can_manage_specs: req_bool(&data, "canManageSpecs")?,
+    })
+}
+
+struct CancellationRow {
+    id: String,
+    hold_id: String,
+    version: i64,
+    action: String,
+    reason: String,
+}
+
+fn parse_cancellation_row(row: &Value) -> Result<CancellationRow, QualityError> {
+    Ok(CancellationRow {
+        id: req_id(row, "id")?,
+        hold_id: req_id(row, "holdId")?,
+        version: req_num(row, "version", 1)?,
+        action: req_text(row, "action", 20)?,
+        reason: req_text(row, "reason", 2000)?,
     })
 }
 
@@ -2555,37 +2613,144 @@ mod tests {
         body.to_string()
     }
 
+    fn landed_cancel_detail_with_row(status: &str, action: &str) -> String {
+        let mut body: Value = serde_json::from_str(&detail_body()).unwrap();
+        body["data"]["hold"]["version"] = json!(5);
+        body["data"]["hold"]["status"] = json!(status);
+        body["data"]["cancellations"] = json!([{
+            "id": "quality-cancel-quality-cancel-key-1",
+            "holdId": "hold-1",
+            "version": 5,
+            "action": action,
+            "reason": "Hold created in error",
+            "actorId": "user-1",
+            "createdAt": 110
+        }]);
+        body.to_string()
+    }
+
     #[test]
     fn cancel_ack_bad_receipt_readback_confirms_landed_write() {
-        let rec = Rec::new(vec![
-            Ok((
-                200,
-                json!({"data": {"id": "hold-1", "holdId": "hold-1", "cancellationId": "quality-cancel-key-1", "status": "cancel_pending", "version": 99}})
-                    .to_string(),
-            )),
-            Ok((200, landed_cancel_detail("cancel_pending", 5))),
-        ]);
-        let receipt = HttpQualityPort::new(rec.clone())
-            .cancel(
-                &config(),
-                "hold-1",
-                &CancelInput {
-                    expected_version: 4,
-                    action: "request".into(),
-                    reason: "Hold created in error".into(),
-                },
-                "quality-cancel-key-1",
-            )
-            .unwrap();
-        assert_eq!(receipt.id, "hold-1");
-        assert_eq!(receipt.cancellation_id, "quality-cancel-quality-cancel-key-1");
-        assert_eq!(receipt.status, "cancel_pending");
-        assert_eq!(receipt.version, 5);
-        let calls = rec.calls();
-        assert_eq!(calls.len(), 2);
-        assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
-        assert_eq!(calls[1].method, "GET");
-        assert_eq!(header(&calls[1], "idempotency-key"), None);
+        for (action, status) in [
+            ("request", "cancel_pending"),
+            ("approve", "cancelled"),
+            ("reject", "held"),
+        ] {
+            let rec = Rec::new(vec![
+                Ok((
+                    200,
+                    json!({"data": {"id": "hold-1", "holdId": "hold-1", "cancellationId": "quality-cancel-key-1", "status": status, "version": 99}})
+                        .to_string(),
+                )),
+                Ok((200, landed_cancel_detail_with_row(status, action))),
+            ]);
+            let receipt = HttpQualityPort::new(rec.clone())
+                .cancel(
+                    &config(),
+                    "hold-1",
+                    &CancelInput {
+                        expected_version: 4,
+                        action: action.into(),
+                        reason: "Hold created in error".into(),
+                    },
+                    "quality-cancel-key-1",
+                )
+                .unwrap();
+            assert_eq!(receipt.id, "hold-1");
+            assert_eq!(receipt.hold_id, "hold-1");
+            assert_eq!(receipt.cancellation_id, "quality-cancel-quality-cancel-key-1");
+            assert_eq!(receipt.status, status);
+            assert_eq!(receipt.version, 5);
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+            assert_eq!(calls[1].method, "GET");
+            assert_eq!(header(&calls[1], "idempotency-key"), None);
+        }
+    }
+
+    #[test]
+    fn cancel_ack_readback_without_authoritative_row_is_unknown() {
+        let mut missing: Value =
+            serde_json::from_str(&landed_cancel_detail("cancel_pending", 5)).unwrap();
+        missing["data"]
+            .as_object_mut()
+            .unwrap()
+            .remove("cancellations");
+        for detail in [
+            landed_cancel_detail("cancel_pending", 5),
+            missing.to_string(),
+        ] {
+            let rec = Rec::new(vec![
+                Ok((
+                    200,
+                    json!({"data": {"id": "hold-1", "holdId": "hold-1", "cancellationId": "quality-cancel-key-1", "status": "cancel_pending", "version": 99}})
+                        .to_string(),
+                )),
+                Ok((200, detail)),
+            ]);
+            let error = HttpQualityPort::new(rec.clone())
+                .cancel(
+                    &config(),
+                    "hold-1",
+                    &CancelInput {
+                        expected_version: 4,
+                        action: "request".into(),
+                        reason: "Hold created in error".into(),
+                    },
+                    "quality-cancel-key-1",
+                )
+                .unwrap_err();
+            assert!(matches!(error, QualityError::Unknown(_)), "{error:?}");
+            assert!(!error.retryable(), "{error:?}");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+            assert_eq!(calls[1].method, "GET");
+        }
+    }
+
+    #[test]
+    fn cancel_ack_readback_mismatched_authoritative_row_is_unknown() {
+        let base = landed_cancel_detail_with_row("cancel_pending", "request");
+        let mut wrong_id: Value = serde_json::from_str(&base).unwrap();
+        wrong_id["data"]["cancellations"][0]["id"] = json!("quality-cancel-other-key");
+        let mut wrong_action: Value = serde_json::from_str(&base).unwrap();
+        wrong_action["data"]["cancellations"][0]["action"] = json!("approve");
+        let mut wrong_reason: Value = serde_json::from_str(&base).unwrap();
+        wrong_reason["data"]["cancellations"][0]["reason"] = json!("Another cancellation reason");
+        let mut wrong_version: Value = serde_json::from_str(&base).unwrap();
+        wrong_version["data"]["cancellations"][0]["version"] = json!(4);
+        let mut wrong_hold: Value = serde_json::from_str(&base).unwrap();
+        wrong_hold["data"]["cancellations"][0]["holdId"] = json!("hold-2");
+        for detail in [wrong_id, wrong_action, wrong_reason, wrong_version, wrong_hold] {
+            let rec = Rec::new(vec![
+                Ok((
+                    200,
+                    json!({"data": {"id": "hold-1", "holdId": "hold-1", "cancellationId": "quality-cancel-key-1", "status": "cancel_pending", "version": 99}})
+                        .to_string(),
+                )),
+                Ok((200, detail.to_string())),
+            ]);
+            let error = HttpQualityPort::new(rec.clone())
+                .cancel(
+                    &config(),
+                    "hold-1",
+                    &CancelInput {
+                        expected_version: 4,
+                        action: "request".into(),
+                        reason: "Hold created in error".into(),
+                    },
+                    "quality-cancel-key-1",
+                )
+                .unwrap_err();
+            assert!(matches!(error, QualityError::Unknown(_)), "{error:?}");
+            assert!(!error.retryable(), "{error:?}");
+            let calls = rec.calls();
+            assert_eq!(calls.len(), 2);
+            assert_eq!(calls.iter().filter(|call| call.method == "POST").count(), 1);
+            assert_eq!(calls[1].method, "GET");
+        }
     }
 
     #[test]
