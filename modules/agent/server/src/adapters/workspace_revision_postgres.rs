@@ -51,6 +51,25 @@ pub struct WorkspacePublishRequest {
     pub now: i64,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspacePromoteRequest {
+    pub company_id: String,
+    pub workspace_id: String,
+    pub draft_version: i64,
+    pub expected_draft_hash: String,
+    pub expected_pointer_version: i64,
+    pub decision: WorkspaceDecision,
+    pub actor_id: String,
+    pub now: i64,
+    pub approved_fields: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspacePromoteOutcome {
+    pub revision: WorkspaceRevisionRecord,
+    pub insert: WorkspaceRevisionInsert,
+}
+
 const MAX_SAFE: i64 = 9_007_199_254_740_991;
 const ORGANIZATION_PERMISSION: &str = "organization.manage";
 const GRANT_TTL_MS: i64 = 300_000;
@@ -345,6 +364,109 @@ fn require_expected_revision(
         .into());
     }
     Ok(())
+}
+
+fn promoted_document(document: &WorkspaceDocument, version: i64) -> WorkspaceDocument {
+    WorkspaceDocument {
+        state: MenuDefinitionState::Published,
+        version,
+        ..document.clone()
+    }
+}
+
+fn promote_equivalent(
+    draft: &WorkspaceRevisionRecord,
+    existing: &WorkspaceRevisionRecord,
+) -> bool {
+    existing.created_by == draft.created_by
+        && existing.document == promoted_document(&draft.document, existing.document.version)
+}
+
+fn require_promotable(
+    request: &WorkspacePromoteRequest,
+    draft: &WorkspaceRevisionRecord,
+) -> Result<(), WorkspaceRevisionError> {
+    if draft.document.company_id != request.company_id || draft.document.id != request.workspace_id {
+        return Err(stored_invalid().into());
+    }
+    if draft.document.state != MenuDefinitionState::Draft {
+        return Err(conflict(
+            "WORKSPACE_REVISION_NOT_DRAFT",
+            "Promote only a draft workspace document revision.",
+        )
+        .into());
+    }
+    if draft.document.content_hash() != request.expected_draft_hash {
+        return Err(conflict(
+            "WORKSPACE_REVISION_STALE_DRAFT",
+            "The workspace document draft changed; reload it and retry.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn require_not_superseded(
+    active_version: Option<i64>,
+    draft_version: i64,
+) -> Result<(), WorkspaceRevisionError> {
+    if active_version.is_some_and(|active| active > draft_version) {
+        return Err(conflict(
+            "WORKSPACE_REVISION_DRAFT_SUPERSEDED",
+            "Promote only a workspace document draft at or ahead of the active revision.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn require_promotion_not_superseded(
+    active_version: Option<i64>,
+    draft_version: i64,
+    candidate_version: i64,
+) -> Result<(), WorkspaceRevisionError> {
+    if active_version == Some(candidate_version) {
+        return Ok(());
+    }
+    require_not_superseded(
+        active_version,
+        draft_version.min(candidate_version),
+    )
+}
+
+fn require_promotion_current(
+    pointer: &Option<WorkspaceActivePointer>,
+    baseline: &Option<WorkspaceRevisionRecord>,
+    expected_pointer_version: i64,
+    draft_version: i64,
+    candidate_version: i64,
+) -> Result<(), WorkspaceRevisionError> {
+    require_current(
+        Direction::Publish,
+        pointer,
+        baseline,
+        expected_pointer_version,
+        candidate_version,
+    )?;
+    require_promotion_not_superseded(
+        pointer.as_ref().map(|pointer| pointer.version),
+        draft_version,
+        candidate_version,
+    )
+}
+
+fn next_promotion_version(max_version: i64) -> Result<i64, WorkspaceRevisionError> {
+    if !(0..=MAX_SAFE).contains(&max_version) {
+        return Err(stored_invalid().into());
+    }
+    if max_version == MAX_SAFE {
+        return Err(conflict(
+            "WORKSPACE_REVISION_VERSION_EXHAUSTED",
+            "No further workspace document revision version is available.",
+        )
+        .into());
+    }
+    Ok(max_version + 1)
 }
 
 fn stored_document(
@@ -794,6 +916,56 @@ impl<'c> PgWorkspaceRevision<'c> {
         }
     }
 
+    async fn equivalent_published(
+        connection: &mut PgConnection,
+        draft: &WorkspaceRevisionRecord,
+    ) -> Result<Option<WorkspaceRevisionRecord>, WorkspaceRevisionError> {
+        let mut before_version: Option<i64> = None;
+        loop {
+            let rows = sqlx::query(
+                "SELECT company_id,workspace_id,menu_id,version,state,content_hash,document_json,created_by,created_at FROM public.workspace_document_revisions WHERE company_id=$1 AND workspace_id=$2 AND state='published' AND created_by=$3 AND menu_id=$4 AND ($5::bigint IS NULL OR version<$5) ORDER BY version DESC LIMIT 128",
+            )
+            .bind(&draft.document.company_id)
+            .bind(&draft.document.id)
+            .bind(&draft.created_by)
+            .bind(&draft.document.menu_id)
+            .bind(before_version)
+            .fetch_all(&mut *connection)
+            .await?;
+            let mut last_version = None;
+            for row in &rows {
+                let existing = stored_document(
+                    row,
+                    &draft.document.company_id,
+                    &draft.document.id,
+                )?;
+                if promote_equivalent(draft, &existing) {
+                    return Ok(Some(existing));
+                }
+                last_version = Some(existing.document.version);
+            }
+            if rows.len() < 128 {
+                return Ok(None);
+            }
+            before_version = last_version;
+        }
+    }
+
+    async fn max_version(
+        connection: &mut PgConnection,
+        company_id: &str,
+        workspace_id: &str,
+    ) -> Result<i64, WorkspaceRevisionError> {
+        let max_version: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(version),0) FROM public.workspace_document_revisions WHERE company_id=$1 AND workspace_id=$2",
+        )
+        .bind(company_id)
+        .bind(workspace_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        Ok(max_version)
+    }
+
     async fn publish_candidate(
         connection: &mut PgConnection,
         request: &WorkspacePublishRequest,
@@ -908,6 +1080,19 @@ impl<'c> PgWorkspaceRevision<'c> {
 
     fn require_matching_actor(
         request: &WorkspacePublishRequest,
+        decision_actor: &str,
+    ) -> Result<(), WorkspaceRevisionError> {
+        if request.actor_id.trim() != decision_actor {
+            return Err(forbidden(
+                "The recorded workspace decision does not belong to the publishing principal.",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn require_promotion_actor(
+        request: &WorkspacePromoteRequest,
         decision_actor: &str,
     ) -> Result<(), WorkspaceRevisionError> {
         if request.actor_id.trim() != decision_actor {
@@ -1041,6 +1226,303 @@ impl<'c> PgWorkspaceRevision<'c> {
         request: &WorkspacePublishRequest,
     ) -> Result<WorkspaceImpactDecision, WorkspaceRevisionError> {
         self.activate(Direction::Rollback, request).await
+    }
+
+    pub async fn promote_draft(
+        &mut self,
+        request: &WorkspacePromoteRequest,
+    ) -> Result<WorkspacePromoteOutcome, WorkspaceRevisionError> {
+        Self::require_transaction(&mut *self.connection).await?;
+        if !bounded(&request.company_id, 180)
+            || !bounded(&request.workspace_id, 180)
+            || !(1..=MAX_SAFE).contains(&request.draft_version)
+            || !hash_valid(&request.expected_draft_hash)
+            || !(0..=MAX_SAFE).contains(&request.expected_pointer_version)
+            || !bounded(&request.actor_id, 180)
+            || !(1..=MAX_SAFE).contains(&request.now)
+            || request.approved_fields.len() > MAX_APPROVED_FIELDS
+        {
+            return Err(invalid("Provide a bounded workspace document draft promotion.").into());
+        }
+        let fields = approved_fields(&request.approved_fields)?;
+        let decision_actor = Self::require_actor(&request.decision)?;
+        Self::require_promotion_actor(request, &decision_actor)?;
+        Self::lock_workspace(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+        )
+        .await?;
+        let draft = Self::revision_row(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+            request.draft_version,
+        )
+        .await?
+        .ok_or_else(|| {
+            not_found(
+                "WORKSPACE_REVISION_NOT_FOUND",
+                "The workspace document revision does not exist in this scope.",
+            )
+        })?;
+        require_promotable(request, &draft)?;
+        Self::require_distinct_author(&decision_actor, &draft.created_by)?;
+        let pointer = Self::locked_pointer(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+        )
+        .await?;
+        require_pointer_version(
+            pointer.as_ref().map(|pointer| pointer.pointer_version),
+            request.expected_pointer_version,
+        )?;
+        let mut menu_ids = vec![draft.document.menu_id.clone()];
+        if let Some(pointer) = &pointer
+            && pointer.menu_id != draft.document.menu_id
+        {
+            menu_ids.push(pointer.menu_id.clone());
+        }
+        Self::lock_menus(&mut *self.connection, &request.company_id, &menu_ids).await?;
+        let draft = Self::revision_row(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+            request.draft_version,
+        )
+        .await?
+        .ok_or_else(|| {
+            not_found(
+                "WORKSPACE_REVISION_NOT_FOUND",
+                "The workspace document revision does not exist in this scope.",
+            )
+        })?;
+        require_promotable(request, &draft)?;
+        Self::require_distinct_author(&decision_actor, &draft.created_by)?;
+        let pointer = Self::locked_pointer(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+        )
+        .await?;
+        let baseline = match &pointer {
+            Some(pointer) => Some(
+                Self::revision_row(
+                    &mut *self.connection,
+                    &request.company_id,
+                    &request.workspace_id,
+                    pointer.version,
+                )
+                .await?
+                .ok_or_else(|| stored_invalid())?,
+            ),
+            None => None,
+        };
+        let candidate =
+            Self::equivalent_published(&mut *self.connection, &draft).await?;
+        let (mut candidate_record, mut insert) = match candidate {
+            Some(existing) => (existing, WorkspaceRevisionInsert::Replayed),
+            None => {
+                let version = next_promotion_version(
+                    Self::max_version(
+                        &mut *self.connection,
+                        &request.company_id,
+                        &request.workspace_id,
+                    )
+                    .await?,
+                )?;
+                (
+                    WorkspaceRevisionRecord {
+                        document: promoted_document(&draft.document, version),
+                        created_by: draft.created_by.clone(),
+                        created_at: request.now,
+                    },
+                    WorkspaceRevisionInsert::Inserted,
+                )
+            }
+        };
+        let candidate_version = candidate_record.document.version;
+        require_promotion_current(
+            &pointer,
+            &baseline,
+            request.expected_pointer_version,
+            draft.document.version,
+            candidate_version,
+        )?;
+        let published = Self::published_menu(
+            &mut *self.connection,
+            &request.company_id,
+            &candidate_record.document.menu_id,
+        )
+        .await?
+        .ok_or_else(|| {
+            not_found(
+                "WORKSPACE_REVISION_MENU_NOT_FOUND",
+                "No published supplementary menu exists for this workspace document.",
+            )
+        })?;
+        let pending = Self::pending_menu(
+            &mut *self.connection,
+            &request.company_id,
+            &candidate_record.document.menu_id,
+        )
+        .await?
+        .unwrap_or_else(|| published.clone());
+        let (baseline_document, published_menu) = match &baseline {
+            Some(baseline) => {
+                let published = Self::published_menu(
+                    &mut *self.connection,
+                    &request.company_id,
+                    &baseline.document.menu_id,
+                )
+                .await?
+                .ok_or_else(|| {
+                    not_found(
+                        "WORKSPACE_REVISION_MENU_NOT_FOUND",
+                        "No published supplementary menu exists for the active workspace document.",
+                    )
+                })?;
+                (baseline.document.clone(), published)
+            }
+            None => (candidate_record.document.clone(), published.clone()),
+        };
+        published_menu
+            .validate_approved(&fields)
+            .map_err(WorkspaceRevisionError::from)?;
+        pending
+            .validate_approved(&fields)
+            .map_err(WorkspaceRevisionError::from)?;
+        published
+            .validate_approved(&fields)
+            .map_err(WorkspaceRevisionError::from)?;
+        draft
+            .document
+            .validate_for_version(&published, &fields, draft.document.version)
+            .map_err(WorkspaceRevisionError::from)?;
+        baseline_document
+            .validate_for_version(&published_menu, &fields, baseline_document.version)
+            .map_err(WorkspaceRevisionError::from)?;
+        candidate_record
+            .document
+            .validate_for_version(&published, &fields, candidate_version)
+            .map_err(WorkspaceRevisionError::from)?;
+        let assessment = assess_workspace_revision(
+            &baseline_document,
+            &candidate_record.document,
+            &published_menu,
+            &pending,
+        )
+        .map_err(WorkspaceRevisionError::from)?;
+        let publish_request = WorkspacePublishRequest {
+            company_id: request.company_id.clone(),
+            workspace_id: request.workspace_id.clone(),
+            candidate_version,
+            expected_pointer_version: request.expected_pointer_version,
+            decision: request.decision.clone(),
+            approved_fields: request.approved_fields.clone(),
+            actor_id: request.actor_id.clone(),
+            now: request.now,
+        };
+        require_identity(
+            &publish_request,
+            &candidate_record.document,
+            &baseline_document,
+            &assessment,
+        )?;
+        Self::require_distinct_author(&decision_actor, &candidate_record.created_by)?;
+        Self::require_persisted_authorized(
+            &mut *self.connection,
+            &assessment,
+            &request.company_id,
+            &decision_actor,
+            request.now,
+        )
+        .await?;
+        let applied =
+            apply_decision(&assessment, &request.decision).map_err(WorkspaceRevisionError::from)?;
+        if applied.decision != MenuHumanDecision::PublishApproved {
+            return Err(conflict(
+                "WORKSPACE_REVISION_NOT_APPROVED",
+                "Publish only a workspace document revision with publish approval.",
+            )
+            .into());
+        }
+        let pointer = Self::locked_pointer(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+        )
+        .await?;
+        let baseline = match &pointer {
+            Some(pointer) => Some(
+                Self::revision_row(
+                    &mut *self.connection,
+                    &request.company_id,
+                    &request.workspace_id,
+                    pointer.version,
+                )
+                .await?
+                .ok_or_else(|| stored_invalid())?,
+            ),
+            None => None,
+        };
+        require_promotion_current(
+            &pointer,
+            &baseline,
+            request.expected_pointer_version,
+            draft.document.version,
+            candidate_version,
+        )?;
+        let draft = Self::revision_row(
+            &mut *self.connection,
+            &request.company_id,
+            &request.workspace_id,
+            request.draft_version,
+        )
+        .await?
+        .ok_or_else(|| {
+            not_found(
+                "WORKSPACE_REVISION_NOT_FOUND",
+                "The workspace document revision does not exist in this scope.",
+            )
+        })?;
+        require_promotable(request, &draft)?;
+        if insert == WorkspaceRevisionInsert::Inserted {
+            let document_json = serialized(&candidate_record.document)?;
+            let inserted = sqlx::query(
+                "INSERT INTO public.workspace_document_revisions(company_id,workspace_id,menu_id,version,state,content_hash,document_json,created_by,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9) ON CONFLICT(company_id,workspace_id,version) DO NOTHING",
+            )
+            .bind(&candidate_record.document.company_id)
+            .bind(&candidate_record.document.id)
+            .bind(&candidate_record.document.menu_id)
+            .bind(candidate_version)
+            .bind(candidate_record.document.state.as_str())
+            .bind(candidate_record.document.content_hash())
+            .bind(document_json)
+            .bind(&candidate_record.created_by)
+            .bind(candidate_record.created_at)
+            .execute(&mut *self.connection)
+            .await?;
+            if inserted.rows_affected() == 0 {
+                let existing = Self::revision_row(
+                    &mut *self.connection,
+                    &request.company_id,
+                    &request.workspace_id,
+                    candidate_version,
+                )
+                .await?
+                .ok_or_else(|| stored_invalid())?;
+                replay_outcome(&existing, &candidate_record)?;
+                candidate_record = existing;
+                insert = WorkspaceRevisionInsert::Replayed;
+            }
+        }
+        self.activate(Direction::Publish, &publish_request).await?;
+        Ok(WorkspacePromoteOutcome {
+            revision: candidate_record,
+            insert,
+        })
     }
 
     async fn activate(
@@ -3107,6 +3589,439 @@ mod tests {
         );
     }
 
+    fn draft_record(version: i64) -> WorkspaceRevisionRecord {
+        let mut document = document(version);
+        document.state = MenuDefinitionState::Draft;
+        WorkspaceRevisionRecord {
+            document,
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        }
+    }
+
+    fn promote_request(draft: &WorkspaceRevisionRecord) -> WorkspacePromoteRequest {
+        let promoted = promoted_document(&draft.document, draft.document.version + 1);
+        WorkspacePromoteRequest {
+            company_id: draft.document.company_id.clone(),
+            workspace_id: draft.document.id.clone(),
+            draft_version: draft.document.version,
+            expected_draft_hash: draft.document.content_hash(),
+            expected_pointer_version: 0,
+            decision: WorkspaceDecision {
+                baseline_hash: promoted.content_hash(),
+                candidate_hash: promoted.content_hash(),
+                menu_hash: "menu-hash".to_owned(),
+                baseline_version: promoted.version,
+                candidate_version: promoted.version,
+                widened_permissions: false,
+                decision: MenuHumanDecision::PublishApproved,
+                actor_id: Some("approver-1".to_owned()),
+            },
+            actor_id: "approver-1".to_owned(),
+            now: 1_700_000_200,
+            approved_fields: BTreeSet::new(),
+        }
+    }
+
+    #[test]
+    fn promoted_document_publishes_clone_at_new_version_only() {
+        let draft = draft_record(2);
+        let promoted = promoted_document(&draft.document, 3);
+        assert_eq!(promoted.state, MenuDefinitionState::Published);
+        assert_eq!(promoted.version, 3);
+        assert_eq!(promoted.id, draft.document.id);
+        assert_eq!(promoted.company_id, draft.document.company_id);
+        assert_eq!(promoted.menu_id, draft.document.menu_id);
+        assert_eq!(promoted.title, draft.document.title);
+        assert_eq!(promoted.pages, draft.document.pages);
+        assert_ne!(promoted.content_hash(), draft.document.content_hash());
+        let text = serialized(&promoted).unwrap();
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["state"].as_str(), Some("published"));
+        assert_eq!(value["version"].as_i64(), Some(3));
+        assert_eq!(WorkspaceDocument::parse(&value).unwrap(), promoted);
+    }
+
+    #[test]
+    fn promote_guard_accepts_draft_and_rejects_stale_foreign_or_settled() {
+        let draft = draft_record(2);
+        let req = promote_request(&draft);
+        assert!(require_promotable(&req, &draft).is_ok());
+        let mut published = draft.clone();
+        published.document.state = MenuDefinitionState::Published;
+        assert_eq!(
+            code(&require_promotable(&req, &published).unwrap_err()),
+            "WORKSPACE_REVISION_NOT_DRAFT"
+        );
+        let mut disabled = draft.clone();
+        disabled.document.state = MenuDefinitionState::Disabled;
+        assert_eq!(
+            code(&require_promotable(&promote_request(&disabled), &disabled).unwrap_err()),
+            "WORKSPACE_REVISION_NOT_DRAFT"
+        );
+        let mut stale = promote_request(&draft);
+        stale.expected_draft_hash = "b".repeat(64);
+        assert_eq!(
+            code(&require_promotable(&stale, &draft).unwrap_err()),
+            "WORKSPACE_REVISION_STALE_DRAFT"
+        );
+        let mut foreign_company = promote_request(&draft);
+        foreign_company.company_id = "other-company".to_owned();
+        assert_eq!(
+            code(&require_promotable(&foreign_company, &draft).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        let mut foreign_workspace = promote_request(&draft);
+        foreign_workspace.workspace_id = "workspace-other".to_owned();
+        assert_eq!(
+            code(&require_promotable(&foreign_workspace, &draft).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+    }
+
+    #[test]
+    fn promote_equivalence_replays_only_identical_published_clone() {
+        let draft = draft_record(2);
+        let mut published = draft.clone();
+        published.document = promoted_document(&draft.document, 3);
+        assert!(promote_equivalent(&draft, &published));
+        let mut same_version = draft.clone();
+        same_version.document = promoted_document(&draft.document, 2);
+        assert!(promote_equivalent(&draft, &same_version));
+        let mut forged = published.clone();
+        forged.document.title = "Other title".to_owned();
+        assert!(!promote_equivalent(&draft, &forged));
+        let mut forged_pages = published.clone();
+        forged_pages.document.pages[0].title = "Other page".to_owned();
+        assert!(!promote_equivalent(&draft, &forged_pages));
+        let mut other_author = published.clone();
+        other_author.created_by = "editor-2".to_owned();
+        assert!(!promote_equivalent(&draft, &other_author));
+        assert!(!promote_equivalent(&draft, &draft));
+    }
+
+    #[test]
+    fn promotion_version_superseded_and_direction_gates() {
+        assert_eq!(next_promotion_version(0).unwrap(), 1);
+        assert_eq!(next_promotion_version(2).unwrap(), 3);
+        assert_eq!(next_promotion_version(MAX_SAFE - 1).unwrap(), MAX_SAFE);
+        assert_eq!(
+            code(&next_promotion_version(MAX_SAFE).unwrap_err()),
+            "WORKSPACE_REVISION_VERSION_EXHAUSTED"
+        );
+        assert_eq!(
+            code(&next_promotion_version(-1).unwrap_err()),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+        assert!(require_not_superseded(None, 2).is_ok());
+        assert!(require_not_superseded(Some(2), 2).is_ok());
+        assert!(require_not_superseded(Some(1), 2).is_ok());
+        assert_eq!(
+            code(&require_not_superseded(Some(3), 2).unwrap_err()),
+            "WORKSPACE_REVISION_DRAFT_SUPERSEDED"
+        );
+        let promoted = next_promotion_version(2).unwrap();
+        assert!(require_direction(Direction::Publish, promoted, Some(2)).is_ok());
+        assert_eq!(
+            code(&require_direction(Direction::Publish, promoted, Some(5)).unwrap_err()),
+            "WORKSPACE_REVISION_VERSION_NOT_ADVANCING"
+        );
+        assert!(require_direction(Direction::Rollback, promoted, Some(5)).is_ok());
+    }
+
+    #[test]
+    fn promote_actor_and_distinct_author_guards_reject_self_promotion() {
+        let draft = draft_record(2);
+        let req = promote_request(&draft);
+        assert!(<PgWorkspaceRevision<'_>>::require_promotion_actor(&req, "approver-1").is_ok());
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_promotion_actor(&req, "editor-1")
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert!(
+            <PgWorkspaceRevision<'_>>::require_distinct_author("approver-1", &draft.created_by)
+                .is_ok()
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_distinct_author(
+                    &draft.created_by,
+                    &draft.created_by,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_distinct_author(&req.actor_id, "approver-1")
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+    }
+
+    #[test]
+    fn promote_pointer_cas_rejects_stale_expected_and_superseded_draft() {
+        let baseline = WorkspaceRevisionRecord {
+            document: document(1),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_001,
+        };
+        let pointer = WorkspaceActivePointer {
+            company_id: "company".to_owned(),
+            workspace_id: "workspace-shift".to_owned(),
+            menu_id: "menu-shift-record".to_owned(),
+            version: 1,
+            pointer_version: 2,
+            created_at: 1_700_000_100,
+            updated_at: 1_700_000_100,
+        };
+        assert!(require_promotion_current(
+            &Some(pointer.clone()),
+            &Some(baseline.clone()),
+            2,
+            2,
+            3,
+        )
+        .is_ok());
+        assert_eq!(
+            code(
+                &require_promotion_current(
+                    &Some(pointer.clone()),
+                    &Some(baseline.clone()),
+                    1,
+                    2,
+                    3,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        assert_eq!(
+            code(&require_promotion_current(&None, &None, 1, 2, 3).unwrap_err()),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        assert!(require_promotion_current(&None, &None, 0, 2, 3).is_ok());
+        let draft = draft_record(2);
+        let promoted_record = WorkspaceRevisionRecord {
+            document: promoted_document(&draft.document, 3),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_200,
+        };
+        let replay_pointer = WorkspaceActivePointer {
+            version: 3,
+            pointer_version: 3,
+            ..pointer.clone()
+        };
+        assert!(require_promotion_current(
+            &Some(replay_pointer.clone()),
+            &Some(promoted_record.clone()),
+            3,
+            2,
+            3,
+        )
+        .is_ok());
+        assert_eq!(
+            code(
+                &require_promotion_current(
+                    &Some(replay_pointer),
+                    &Some(promoted_record),
+                    2,
+                    2,
+                    3,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STALE_POINTER"
+        );
+        let active_three = WorkspaceRevisionRecord {
+            document: document(3),
+            created_by: "editor-1".to_owned(),
+            created_at: 1_700_000_003,
+        };
+        let pointer_three = WorkspaceActivePointer {
+            version: 3,
+            pointer_version: 4,
+            ..pointer
+        };
+        assert_eq!(
+            code(
+                &require_promotion_current(
+                    &Some(pointer_three),
+                    &Some(active_three),
+                    4,
+                    2,
+                    4,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_DRAFT_SUPERSEDED"
+        );
+        let mut draft_baseline = baseline.clone();
+        draft_baseline.document.state = MenuDefinitionState::Draft;
+        let draft_pointer = WorkspaceActivePointer {
+            version: 1,
+            pointer_version: 5,
+            ..WorkspaceActivePointer {
+                company_id: "company".to_owned(),
+                workspace_id: "workspace-shift".to_owned(),
+                menu_id: "menu-shift-record".to_owned(),
+                version: 1,
+                pointer_version: 5,
+                created_at: 1_700_000_100,
+                updated_at: 1_700_000_100,
+            }
+        };
+        assert_eq!(
+            code(
+                &require_promotion_current(
+                    &Some(draft_pointer),
+                    &Some(draft_baseline),
+                    5,
+                    2,
+                    3,
+                )
+                .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_STORED_INVALID"
+        );
+    }
+
+    #[test]
+    fn promote_decision_binding_rejects_stale_promoted_candidate() {
+        let baseline = document(1);
+        let draft = draft_record(2);
+        let promoted = promoted_document(&draft.document, 3);
+        let assessed = assessment(&baseline, &promoted, MenuImpactLevel::Low, Vec::new());
+        let fresh = request(
+            &promoted,
+            assessed.decide(
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+            ),
+        );
+        assert!(require_identity(&fresh, &promoted, &baseline, &assessed).is_ok());
+        let stale_candidate = request(&promoted, decision(&baseline, &promoted_document(&draft.document, 4)));
+        assert_eq!(
+            code(&require_identity(&stale_candidate, &promoted, &baseline, &assessed).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_hash = fresh.clone();
+        forged_hash.decision.candidate_hash = "forged".to_owned();
+        assert_eq!(
+            code(&require_identity(&forged_hash, &promoted, &baseline, &assessed).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_menu = fresh.clone();
+        forged_menu.decision.menu_hash = "menu-hash-after-edit".to_owned();
+        assert_eq!(
+            code(&require_identity(&forged_menu, &promoted, &baseline, &assessed).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let mut forged_widened = fresh.clone();
+        forged_widened.decision.widened_permissions = true;
+        assert_eq!(
+            code(&require_identity(&forged_widened, &promoted, &baseline, &assessed).unwrap_err()),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+        let replay_assessed =
+            assessment(&promoted, &promoted, MenuImpactLevel::Low, Vec::new());
+        let stale_replay = request(
+            &promoted,
+            assessed.decide(
+                MenuHumanDecision::PublishApproved,
+                Some("approver-1".to_owned()),
+            ),
+        );
+        assert_eq!(
+            code(
+                &require_identity(&stale_replay, &promoted, &promoted, &replay_assessed)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn promote_decision_binding_accepts_first_promotion_self_baseline() {
+        let draft = draft_record(2);
+        let promoted = promoted_document(&draft.document, 3);
+        let assessed = assessment(&promoted, &promoted, MenuImpactLevel::Low, Vec::new());
+        let fresh = request(&promoted, promote_request(&draft).decision);
+        assert!(require_identity(&fresh, &promoted, &promoted, &assessed).is_ok());
+        let mut draft_baseline = fresh;
+        draft_baseline.decision.baseline_hash = draft.document.content_hash();
+        draft_baseline.decision.baseline_version = draft.document.version;
+        assert_eq!(
+            code(
+                &require_identity(&draft_baseline, &promoted, &promoted, &assessed)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_IMPACT_STALE_DECISION"
+        );
+    }
+
+    #[test]
+    fn promote_impact_guards_deny_high_impact_and_unapproved_routes() {
+        let baseline = document(1);
+        let draft = draft_record(2);
+        let promoted = promoted_document(&draft.document, 3);
+        let high = assessment(&baseline, &promoted, MenuImpactLevel::High, Vec::new());
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&high, true, &|_| true)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_HIGH_IMPACT"
+        );
+        let organization = assessment(
+            &baseline,
+            &promoted,
+            MenuImpactLevel::Unknown,
+            vec![ApprovalRoute {
+                kind: ApprovalRouteKind::Organization,
+                role: None,
+                reasons: vec![WorkspaceImpactReason::VersionNotAdvancing],
+            }],
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&organization, false, &|_| false)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert!(
+            <PgWorkspaceRevision<'_>>::require_authorized(&organization, true, &|_| false).is_ok()
+        );
+        let roled = assessment(
+            &baseline,
+            &promoted,
+            MenuImpactLevel::Medium,
+            vec![ApprovalRoute {
+                kind: ApprovalRouteKind::Role,
+                role: Some("shift.lead".to_owned()),
+                reasons: vec![WorkspaceImpactReason::PermissionWidened],
+            }],
+        );
+        assert_eq!(
+            code(
+                &<PgWorkspaceRevision<'_>>::require_authorized(&roled, true, &|_| false)
+                    .unwrap_err()
+            ),
+            "WORKSPACE_REVISION_NOT_AUTHORIZED"
+        );
+        assert!(
+            <PgWorkspaceRevision<'_>>::require_authorized(&roled, false, &|role| role
+                == "shift.lead")
+            .is_ok()
+        );
+    }
+
     const PG345_DDL: &str = r#"
 CREATE TABLE public.workspace_document_revisions (
     company_id TEXT NOT NULL CHECK (char_length(company_id) BETWEEN 1 AND 180),
@@ -4194,5 +5109,184 @@ END; $$;
             }
             panic!("pg345 revision scenario cancelled");
         }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL loopback disposable database"]
+    async fn pg345_promote_draft_insert_replay_and_guards() {
+        let options = pg345_admin_options();
+        let (name, conn) = pg345_database(&options).await;
+        let run = tokio::spawn(async move {
+            let mut conn = conn;
+            let menu = pg345_menu();
+            let definition = serde_json::to_value(&menu).unwrap();
+            sqlx::query("INSERT INTO public.supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)")
+                .bind("company").bind("menu-shift-record").bind(1_i64).bind("published")
+                .bind(&definition).bind(1_700_000_000_000_i64)
+                .execute(&mut conn).await.unwrap();
+            for (id, user) in [(1_i64, "editor-1"), (2_i64, "approver-1")] {
+                sqlx::query("INSERT INTO public.iam_members(company_id,user_id,status) VALUES('company',$1,'active')")
+                    .bind(user).execute(&mut conn).await.unwrap();
+                sqlx::query("INSERT INTO public.assignments(id,company_id,user_id,role,scope_kind,scope_node_id) VALUES($1,'company',$2,'staff','holding','holding-1')")
+                    .bind(id).bind(user).execute(&mut conn).await.unwrap();
+            }
+            let approved: BTreeSet<String> = BTreeSet::from(["shift.note".to_owned()]);
+            let mut draft_doc = document(1);
+            draft_doc.state = MenuDefinitionState::Draft;
+            let draft = WorkspaceRevisionRecord {
+                document: draft_doc.clone(),
+                created_by: "editor-1".to_owned(),
+                created_at: 1_700_000_000_000,
+            };
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                assert_eq!(adapter.insert_revision(&draft, &approved).await.unwrap(), WorkspaceRevisionInsert::Inserted);
+            }
+            tx.commit().await.unwrap();
+
+            let promoted = promoted_document(&draft_doc, 2);
+            let promote_req = |expected_pointer_version: i64| WorkspacePromoteRequest {
+                company_id: "company".to_owned(),
+                workspace_id: "workspace-shift".to_owned(),
+                draft_version: 1,
+                expected_draft_hash: draft_doc.content_hash(),
+                expected_pointer_version,
+                decision: pg345_decision(&promoted, &promoted, &menu),
+                actor_id: "approver-1".to_owned(),
+                now: 1_700_000_100_000,
+                approved_fields: approved.clone(),
+            };
+
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            let first = {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                adapter.promote_draft(&promote_req(0)).await.unwrap()
+            };
+            assert_eq!(first.insert, WorkspaceRevisionInsert::Inserted);
+            assert_eq!(first.revision.document, promoted);
+            tx.commit().await.unwrap();
+
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            let (read, replay) = {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let read = adapter.revision("company", "workspace-shift", 2).await.unwrap();
+                let replay = adapter.promote_draft(&promote_req(1)).await.unwrap();
+                (read, replay)
+            };
+            assert_eq!(read, Some(first.revision.clone()));
+            assert_eq!(replay.insert, WorkspaceRevisionInsert::Replayed);
+            assert_eq!(replay.revision.document, promoted);
+            let clones: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM public.workspace_document_revisions WHERE company_id='company' AND workspace_id='workspace-shift' AND state='published'",
+            ).fetch_one(&mut *tx).await.unwrap();
+            assert_eq!(clones, 1);
+            tx.rollback().await.unwrap();
+
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let mut self_req = promote_req(1);
+                self_req.actor_id = "editor-1".to_owned();
+                self_req.decision.actor_id = Some("editor-1".to_owned());
+                assert_eq!(code(&adapter.promote_draft(&self_req).await.unwrap_err()), "WORKSPACE_REVISION_NOT_AUTHORIZED");
+            }
+            tx.rollback().await.unwrap();
+
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                let mut stale_req = promote_req(1);
+                stale_req.expected_draft_hash = promoted.content_hash();
+                assert_eq!(code(&adapter.promote_draft(&stale_req).await.unwrap_err()), "WORKSPACE_REVISION_STALE_DRAFT");
+                assert_eq!(code(&adapter.promote_draft(&promote_req(0)).await.unwrap_err()), "WORKSPACE_REVISION_STALE_POINTER");
+            }
+            tx.rollback().await.unwrap();
+            conn
+        });
+        let mut conn = run.await.unwrap();
+        conn.close().await.unwrap();
+        pg345_drop(&options, &name).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ERPX_TEST_ADMIN_URL loopback disposable database"]
+    async fn pg345_promote_replay_beyond_1024_window() {
+        let options = pg345_admin_options();
+        let (name, conn) = pg345_database(&options).await;
+        let run = tokio::spawn(async move {
+            let mut conn = conn;
+            let menu = pg345_menu();
+            let definition = serde_json::to_value(&menu).unwrap();
+            sqlx::query("INSERT INTO public.supplementary_menu_published(company_id,menu_id,version,state,definition_json,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$6)")
+                .bind("company").bind("menu-shift-record").bind(1_i64).bind("published")
+                .bind(&definition).bind(1_700_000_000_000_i64)
+                .execute(&mut conn).await.unwrap();
+            for (id, user) in [(1_i64, "editor-1"), (2_i64, "approver-1")] {
+                sqlx::query("INSERT INTO public.iam_members(company_id,user_id,status) VALUES('company',$1,'active')")
+                    .bind(user).execute(&mut conn).await.unwrap();
+                sqlx::query("INSERT INTO public.assignments(id,company_id,user_id,role,scope_kind,scope_node_id) VALUES($1,'company',$2,'staff','holding','holding-1')")
+                    .bind(id).bind(user).execute(&mut conn).await.unwrap();
+            }
+            let approved: BTreeSet<String> = BTreeSet::from(["shift.note".to_owned()]);
+            let mut draft_doc = document(1);
+            draft_doc.state = MenuDefinitionState::Draft;
+            let draft = WorkspaceRevisionRecord {
+                document: draft_doc.clone(),
+                created_by: "editor-1".to_owned(),
+                created_at: 1_700_000_000_000,
+            };
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                adapter.insert_revision(&draft, &approved).await.unwrap();
+            }
+            tx.commit().await.unwrap();
+            let promoted = promoted_document(&draft_doc, 2);
+            let req = WorkspacePromoteRequest {
+                company_id: "company".to_owned(),
+                workspace_id: "workspace-shift".to_owned(),
+                draft_version: 1,
+                expected_draft_hash: draft_doc.content_hash(),
+                expected_pointer_version: 0,
+                decision: pg345_decision(&promoted, &promoted, &menu),
+                actor_id: "approver-1".to_owned(),
+                now: 1_700_000_100_000,
+                approved_fields: approved.clone(),
+            };
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                assert_eq!(adapter.promote_draft(&req).await.unwrap().insert, WorkspaceRevisionInsert::Inserted);
+            }
+            tx.commit().await.unwrap();
+
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                for version in 3..=1026_i64 {
+                    let mut filler = document(version);
+                    filler.title = format!("Filler {version}");
+                    let record = WorkspaceRevisionRecord { document: filler, created_by: "editor-1".to_owned(), created_at: 1_700_000_000_000 };
+                    adapter.insert_revision(&record, &approved).await.unwrap();
+                }
+            }
+            tx.commit().await.unwrap();
+
+            let mut replay_req = req.clone();
+            replay_req.expected_pointer_version = 1;
+            let mut tx = conn.begin_with("BEGIN ISOLATION LEVEL SERIALIZABLE").await.unwrap();
+            let replay = {
+                let mut adapter = PgWorkspaceRevision::new(&mut *tx);
+                adapter.promote_draft(&replay_req).await.unwrap()
+            };
+            assert_eq!(replay.insert, WorkspaceRevisionInsert::Replayed);
+            assert_eq!(replay.revision.document.version, 2);
+            tx.rollback().await.unwrap();
+            conn
+        });
+        let mut conn = run.await.unwrap();
+        conn.close().await.unwrap();
+        pg345_drop(&options, &name).await;
     }
 }
