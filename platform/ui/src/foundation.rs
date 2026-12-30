@@ -914,6 +914,7 @@ enum FinanceRecord {
     SetupPolicy,
     Books,
     SalesSettings,
+    SalesReceipt(String),
 }
 
 fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
@@ -1067,6 +1068,9 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
             {
                 let id = parts[3];
                 (FinanceRecord::SalesSettings, id, None)
+            } else if parts[0] == "finance" && parts[1] == "sales" && parts[2] == "receipts" {
+                let id = parts[3];
+                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
             } else {
                 if parts[0] != "finance" || parts[1] != "tax" {
                     return None;
@@ -1129,11 +1133,38 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
                 (FinanceRecord::FixedAsset(id.to_string()), id, Some(parts[4]))
             } else if parts.len() == 5
                 && parts[0] == "finance"
+                && parts[1] == "documents"
+                && parts[2] == "sales"
+                && parts[3] == "receipts"
+            {
+                let id = parts[4];
+                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
+            } else if parts.len() == 5
+                && parts[0] == "finance"
+                && parts[1] == slug
+                && !slug.is_empty()
+                && parts[2] == "sales"
+                && parts[3] == "receipts"
+            {
+                let id = parts[4];
+                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
+            } else if parts.len() == 5
+                && parts[0] == "finance"
                 && parts[1] == "reports"
                 && parts[2] == "statement-packages"
             {
                 let id = parts[3];
                 (FinanceRecord::StatementPackage(id.to_string()), id, Some(parts[4]))
+            } else if parts.len() == 6
+                && parts[0] == "finance"
+                && parts[1] == slug
+                && !slug.is_empty()
+                && parts[2] == "documents"
+                && parts[3] == "sales"
+                && parts[4] == "receipts"
+            {
+                let id = parts[5];
+                (FinanceRecord::SalesReceipt(id.to_string()), id, None)
             } else if parts.len() == 5
                 && parts[0] == "finance"
                 && parts[1] == slug
@@ -1212,6 +1243,9 @@ fn finance_record(row: &Row, slug: &str) -> Option<FinanceRecord> {
         }
     }
     if !record_id_ok(id) {
+        return None;
+    }
+    if matches!(&record, FinanceRecord::SalesReceipt(_)) && id.contains('%') {
         return None;
     }
     if !matches!(
@@ -4623,6 +4657,7 @@ enum FinanceScreen {
     Instruments,
     Sales,
     SalesSettings,
+    SalesReceipt,
     Reports,
     Setup,
     Collections,
@@ -4824,6 +4859,11 @@ fn RefundRecordView(port: FinPort, slug: String, id: String) -> Element {
 }
 
 #[component]
+fn SalesReceiptView(port: FinPort, slug: String, id: String) -> Element {
+    erpx_finance_product_ui::SalesReceiptRecord(port.0, slug, id)
+}
+
+#[component]
 fn BookMappingsView(port: FinPort, slug: String) -> Element {
     erpx_finance_product_ui::BookMappings(port.0, slug)
 }
@@ -5001,8 +5041,14 @@ fn ExpenseSetupView(port: FinPort, slug: String) -> Element {
 }
 
 #[component]
-fn SalesView(port: FinPort, slug: String) -> Element {
-    erpx_finance_product_ui::Sales(port.0, slug)
+fn SalesView(
+    port: FinPort,
+    slug: String,
+    tab: String,
+    on_tab: Callback<String>,
+    on_receipt: Option<Callback<String>>,
+) -> Element {
+    erpx_finance_product_ui::screens::SalesWithTab(port.0, slug, tab, on_tab, on_receipt)
 }
 
 #[component]
@@ -5146,6 +5192,34 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
     let filter_slug = slug.clone();
     let mut fin_filter =
         use_signal(move || (filter_slug, erpx_finance_product_ui::screens::TodayFilter::All));
+    let sales_scope = format!(
+        "{}/{}/{}",
+        slug,
+        Arc::as_ptr(&port.0) as *const () as usize,
+        selector_stamp(company_snapshot().as_ref())
+    );
+    let sales_scope_for_signal = sales_scope.clone();
+    let mut sales_tab = use_signal(move || (sales_scope_for_signal, "invoices".to_owned()));
+    let (sales_stamp, stored_sales_tab) = sales_tab.read().clone();
+    let sales_initial = if sales_stamp == sales_scope {
+        erpx_finance_product_ui::screens::sales_tab_for_tail(&stored_sales_tab)
+            .unwrap_or("invoices")
+            .to_owned()
+    } else {
+        "invoices".to_owned()
+    };
+    let sales_scope_for_tab = sales_scope.clone();
+    let on_sales_tab = Callback::new(move |tab: String| {
+        if let Some(tab) = erpx_finance_product_ui::screens::sales_tab_for_tail(&tab) {
+            sales_tab.set((sales_scope_for_tab.clone(), tab.to_owned()));
+        }
+    });
+    let sales_receipt_for_signal = sales_scope.clone();
+    let mut sales_receipt_id =
+        use_signal(move || (sales_receipt_for_signal, None::<String>));
+    let sales_closed_for_signal = sales_scope.clone();
+    let mut sales_receipt_closed =
+        use_signal(move || (sales_closed_for_signal, None::<String>));
     let mut fin_focus = use_signal(|| 0usize);
     let mut invoice_text = use_signal(String::new);
     let mut invoice_id = use_signal(|| None::<String>);
@@ -5164,6 +5238,18 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
     let journal = journal_id.read().clone();
     let payment = payment_id.read().clone();
     let refund = refund_id.read().clone();
+    let (sales_receipt_stamp, stored_sales_receipt) = sales_receipt_id.read().clone();
+    let sales_receipt = if sales_receipt_stamp == sales_scope {
+        stored_sales_receipt
+    } else {
+        None
+    };
+    let (closed_stamp, stored_closed) = sales_receipt_closed.read().clone();
+    let closed_receipt = if closed_stamp == sales_scope {
+        stored_closed
+    } else {
+        None
+    };
     let (filter_stamp, stored_filter) = fin_filter.read().clone();
     let today_filter = if filter_stamp == slug {
         stored_filter
@@ -5181,6 +5267,36 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
             fin_filter.set((open_slug.clone(), open.filter));
             screen.set(next);
         }
+    });
+    let sales_receipt_slug = slug.clone();
+    let sales_receipt_scope = sales_scope.clone();
+    let on_sales_receipt = Callback::new(move |id: String| {
+        if !sales_receipt_slug.is_empty() {
+            if let Some(id) =
+                finance_id(&id).filter(|id| record_id_ok(id) && !id.contains('%'))
+            {
+                sales_receipt_id.set((sales_receipt_scope.clone(), Some(id)));
+                screen.set(FinanceScreen::SalesReceipt);
+            }
+        }
+    });
+    let sales_receipt_back_scope = sales_scope.clone();
+    let deep_receipt = match &record {
+        Some(FinanceRecord::SalesReceipt(id)) => Some(id.clone()),
+        _ => None,
+    };
+    let on_sales_receipt_back = Callback::new(move |_: ()| {
+        let target = match deep_receipt.clone() {
+            Some(id) => Some(id),
+            None => {
+                let (stamp, stored) = sales_receipt_id.read().clone();
+                if stamp == sales_receipt_back_scope { stored } else { None }
+            }
+        };
+        sales_receipt_closed.set((sales_receipt_back_scope.clone(), target));
+        sales_receipt_id.set((sales_receipt_back_scope.clone(), None));
+        sales_tab.set((sales_receipt_back_scope.clone(), "receipts".to_owned()));
+        go.call(FinanceScreen::Sales);
     });
     rsx! {
         section { class: "fx-card", aria_label: "Finance",
@@ -5718,7 +5834,24 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                     InstrumentsView { port: port.clone(), slug: slug.clone() }
                 },
                 FinanceScreen::Sales => rsx! {
-                    SalesView { port: port.clone(), slug: slug.clone() }
+                    SalesView { key: "{sales_scope}", port: port.clone(), slug: slug.clone(), tab: sales_initial.clone(), on_tab: on_sales_tab, on_receipt: Some(on_sales_receipt) }
+                },
+                FinanceScreen::SalesReceipt => rsx! {
+                    div {
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| on_sales_receipt_back.call(()),
+                            "Back to sales receipts"
+                        }
+                    }
+                    if let Some(id) = &sales_receipt {
+                        div { key: "{id}",
+                            SalesReceiptView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                        }
+                    } else {
+                        p { class: "fx-muted", "Open a receipt from Sales receipts." }
+                    }
                 },
                 FinanceScreen::SalesSettings => rsx! {
                     SalesSettingsView { port: port.clone(), slug: slug.clone() }
@@ -5775,6 +5908,17 @@ fn FinancePanel(port: FinPort, slug: String, record: Option<FinanceRecord>) -> E
                 },
                 Some(FinanceRecord::Refund(id)) if !(now == FinanceScreen::Refund && refund.as_ref() == Some(id)) => rsx! {
                     RefundRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                },
+                Some(FinanceRecord::SalesReceipt(id)) if !(now == FinanceScreen::SalesReceipt && sales_receipt.as_ref() == Some(id)) && closed_receipt.as_ref() != Some(id) => rsx! {
+                    div {
+                        button {
+                            class: "fx-btn fx-btn-ghost",
+                            r#type: "button",
+                            onclick: move |_| on_sales_receipt_back.call(()),
+                            "Back to sales receipts"
+                        }
+                        SalesReceiptView { port: port.clone(), slug: slug.clone(), id: id.clone() }
+                    }
                 },
                 Some(FinanceRecord::Instrument(id)) => rsx! {
                     InstrumentRecordView { port: port.clone(), slug: slug.clone(), id: id.clone() }
@@ -44787,6 +44931,138 @@ mod tests {
     }
 
     #[test]
+    fn finance_record_reads_sales_receipt_destinations_only() {
+        let rows = snapshot(&[
+            fin_item(
+                301,
+                "Receipt holdings documents",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1"),
+                Some("rcpt-1"),
+            ),
+            fin_item(
+                302,
+                "Receipt holdings short",
+                "finance · sales",
+                Some("/holdings/acme/finance/sales/receipts/rcpt-2"),
+                Some("rcpt-2"),
+            ),
+            fin_item(
+                303,
+                "Receipt bare documents",
+                "finance · sales",
+                Some("/finance/documents/sales/receipts/rcpt-3"),
+                Some("rcpt-3"),
+            ),
+            fin_item(
+                304,
+                "Receipt bare short",
+                "finance · sales",
+                Some("/finance/sales/receipts/rcpt-4"),
+                None,
+            ),
+            fin_item(
+                305,
+                "Receipt presented documents",
+                "finance · sales",
+                Some("/finance/acme/documents/sales/receipts/rcpt-5"),
+                Some("rcpt-5"),
+            ),
+            fin_item(
+                306,
+                "Receipt presented short",
+                "finance · sales",
+                Some("/finance/acme/sales/receipts/rcpt-6"),
+                Some("rcpt-6"),
+            ),
+            fin_item(
+                307,
+                "Receipt record holdings",
+                "finance · sales",
+                Some("/holdings/acme/@record/finance/documents/sales/receipts/rcpt-7"),
+                Some("rcpt-7"),
+            ),
+            fin_item(
+                308,
+                "Foreign receipt holdings",
+                "finance · sales",
+                Some("/holdings/other/finance/documents/sales/receipts/rcpt-1"),
+                Some("rcpt-1"),
+            ),
+            fin_item(
+                309,
+                "Foreign receipt presented",
+                "finance · sales",
+                Some("/finance/other/documents/sales/receipts/rcpt-1"),
+                Some("rcpt-1"),
+            ),
+            fin_item(
+                310,
+                "Receipt mismatch",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/receipts/rcpt-9"),
+                Some("rcpt-1"),
+            ),
+            fin_item(
+                311,
+                "Receipt extra segment",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1/overview"),
+                Some("rcpt-1"),
+            ),
+            fin_item(
+                312,
+                "Receipts list holdings",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/receipts"),
+                None,
+            ),
+            fin_item(
+                313,
+                "Receipts list short",
+                "finance · sales",
+                Some("/finance/sales/receipts"),
+                None,
+            ),
+            fin_item(
+                314,
+                "Receipt encoded id",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/receipts/rcpt%2F1"),
+                Some("rcpt%2F1"),
+            ),
+            fin_item(
+                315,
+                "Receipt presented extra",
+                "finance · sales",
+                Some("/finance/acme/documents/sales/receipts/rcpt-1/overview"),
+                Some("rcpt-1"),
+            ),
+            fin_item(
+                316,
+                "Receipt history section",
+                "finance · sales",
+                Some("/holdings/acme/finance/documents/sales/receipts/rcpt-1?recordSection=history"),
+                Some("rcpt-1"),
+            ),
+        ]);
+        for (index, id) in [(0usize, "rcpt-1"), (1, "rcpt-2"), (2, "rcpt-3"), (3, "rcpt-4"), (4, "rcpt-5"), (5, "rcpt-6"), (6, "rcpt-7")] {
+            assert_eq!(
+                finance_record(&rows[index], "acme"),
+                Some(FinanceRecord::SalesReceipt(id.to_owned())),
+                "sales receipt row {index}"
+            );
+        }
+        for index in [7usize, 8, 9, 10, 11, 12, 13, 14, 15] {
+            assert_eq!(finance_record(&rows[index], "acme"), None, "row {index}");
+        }
+        assert_eq!(finance_record(&rows[0], "other"), None);
+        assert_eq!(finance_record(&rows[0], ""), None);
+        assert_eq!(finance_record(&rows[4], "other"), None);
+        assert_eq!(finance_record(&rows[4], ""), None);
+    }
+
+    #[test]
     fn finance_invoice_record_view_uses_pane() {
         let source = include_str!("foundation.rs");
         let view_at = source.find("fn InvoiceRecordView").expect("invoice view");
@@ -54544,6 +54820,57 @@ mod tests {
         assert!(first.text().contains("acme"));
         assert!(!first.text().contains("northstar"));
         assert!(second.text().contains("northstar"));
+    }
+
+    #[test]
+    fn finance_panel_persists_selected_sales_tab() {
+        fn pressed_sales_tab(window: &PanelLive) -> String {
+            for idx in 0..window.tree.els.len() {
+                let label = window.tree.text_of(idx).trim().to_owned();
+                if window.tree.els[idx].tag == "button"
+                    && ["Invoices", "Quotations", "Sales orders", "Receipts"].contains(&label.as_str())
+                    && window.tree.attr(idx, "aria-pressed") == Some("true")
+                {
+                    return label;
+                }
+            }
+            panic!("no pressed sales tab in {}", window.text());
+        }
+        let mut window = finance_window("acme", None);
+        window.click("Open sales");
+        assert_eq!(pressed_sales_tab(&window), "Invoices");
+        window.click_text("Receipts");
+        assert_eq!(pressed_sales_tab(&window), "Receipts");
+        window.click("Open finance home");
+        window.click("Open sales");
+        assert_eq!(pressed_sales_tab(&window), "Receipts");
+        let mut other = finance_window("northstar", None);
+        other.click("Open sales");
+        assert_eq!(pressed_sales_tab(&other), "Invoices");
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("erpx_finance_product_ui::screens::SalesWithTab(port.0, slug, tab, on_tab, on_receipt)"));
+        assert!(source.contains("on_receipt: Some(on_sales_receipt)"));
+        assert!(source.contains("erpx_finance_product_ui::SalesReceiptRecord(port.0, slug, id)"));
+        assert!(source.contains("Back to sales receipts"));
+        assert!(source.contains("SalesView { key: \"{sales_scope}\""));
+        assert!(source.contains("selector_stamp(company_snapshot().as_ref())"));
+        assert!(source.contains("sales_tab_for_tail(&tab)"));
+    }
+
+    #[test]
+    fn finance_deep_link_receipt_back_dismisses_overlay() {
+        let mut window = finance_window(
+            "acme",
+            Some(FinanceRecord::SalesReceipt("rcpt-1".to_owned())),
+        );
+        assert!(window.text().contains("Back to sales receipts"), "{}", window.text());
+        window.click_text("Back to sales receipts");
+        assert!(!window.text().contains("Back to sales receipts"), "{}", window.text());
+        window.click("Open finance home");
+        assert!(!window.text().contains("Back to sales receipts"), "{}", window.text());
+        let source = include_str!("foundation.rs");
+        assert!(source.contains("sales_receipt_closed.set((sales_receipt_back_scope.clone(), target));"));
+        assert!(source.contains("closed_receipt.as_ref() != Some(id)"));
     }
 
     struct ServiceWindowState {
