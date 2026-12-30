@@ -12608,13 +12608,70 @@ impl<T: Transport> HttpFinancePort<T> {
             return Err(FinanceError::Invalid("sales receipt id is required".into()));
         }
         let suffix = format!("/sales/receipts/{}", escape(id));
-        let Some(reply) = self.get_opt(&suffix, &["RECEIPT_NOT_FOUND"])? else {
-            return Ok(None);
-        };
-        let data = data_of(&reply.body)?;
+        match self.send(&suffix) {
+            Ok(reply) => {
+                let data = data_of(&reply.body)?;
+                let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
+                let receipt = sales_receipt_detail_of(&data, id).ok_or_else(malformed)?;
+                Ok(Some(receipt))
+            }
+            Err(FetchError::Http {
+                status: 404,
+                code: Some(code),
+                ..
+            }) if code == "RECEIPT_NOT_FOUND" => Ok(None),
+            Err(FetchError::Http {
+                status: 503,
+                code: Some(code),
+                ..
+            }) if code == "NATIVE_FINANCE_RECEIPT_REQUIRED" => {
+                self.field_sales_receipt_data(id)
+            }
+            Err(error) => Err(error.into_error()),
+        }
+    }
+
+    fn field_sales_receipt_data(
+        &self,
+        id: &str,
+    ) -> Result<Option<SalesReceiptDetail>, FinanceError> {
+        let stale = || FinanceError::Unavailable(STALE_SCOPE.into());
         let malformed = || FinanceError::Unavailable("malformed sales receipt".into());
-        let receipt = sales_receipt_detail_of(&data, id).ok_or_else(malformed)?;
-        Ok(Some(receipt))
+        let held = self.held_context().ok_or_else(stale)?;
+        if held.company().is_empty() || held.branch().is_some() || held.department().is_some() {
+            return Err(stale());
+        }
+        let user = self.context_user.clone();
+        let stamp = ContextIdentity::stamp_with_user(&Some(held.clone()), user.as_deref());
+        let runtime_suffix = format!("/sales/receipts/{}/runtime", escape(id));
+        let runtime = self.send(&runtime_suffix).map_err(FetchError::into_error)?;
+        if !self.stamp_live(&stamp) {
+            return Err(stale());
+        }
+        let runtime_root: Value =
+            serde_json::from_str(&runtime.body).map_err(|_| malformed())?;
+        let runtime_data = runtime_root.get("data").ok_or_else(malformed)?;
+        if !exact_keys(&runtime_root, &["data"])
+            || !exact_keys(runtime_data, &["id", "runtime"])
+            || req_text(runtime_data, "id").as_deref() != Some(id)
+            || req_text(runtime_data, "runtime").as_deref() != Some("rust")
+        {
+            return Err(malformed());
+        }
+        let suffix = format!("/sales/receipts/{}/workspace", escape(id));
+        let reply = self.send(&suffix).map_err(FetchError::into_error)?;
+        if !self.stamp_live(&stamp) {
+            return Err(stale());
+        }
+        let root: Value = serde_json::from_str(&reply.body).map_err(|_| malformed())?;
+        if !field_receipt_context_ok(root.get("context"), &held, user.as_deref()) {
+            return Err(stale());
+        }
+        let detail = field_sales_receipt_of(&root, id, held.company()).ok_or_else(malformed)?;
+        if !self.stamp_live(&stamp) {
+            return Err(stale());
+        }
+        Ok(Some(detail))
     }
 
     fn sales_receipt_export_data(
@@ -23726,6 +23783,228 @@ fn sales_receipt_detail_of(data: &Value, id: &str) -> Option<SalesReceiptDetail>
         allocations,
     })
     .filter(|detail| detail.id == id)
+}
+
+fn exact_keys(value: &Value, keys: &[&str]) -> bool {
+    value.as_object().is_some_and(|object| {
+        object.len() == keys.len() && keys.iter().all(|key| object.contains_key(*key))
+    })
+}
+
+fn text_minor(value: &Value) -> Option<i64> {
+    let text = value.as_str()?;
+    let bytes = text.as_bytes();
+    if bytes.is_empty()
+        || bytes.len() > 16
+        || !bytes.iter().all(|byte| byte.is_ascii_digit())
+        || (bytes.len() > 1 && bytes[0] == b'0')
+    {
+        return None;
+    }
+    text.parse::<i64>()
+        .ok()
+        .filter(|amount| (0..=MAX_MINOR).contains(amount))
+}
+
+fn field_receipt_context_ok(context: Option<&Value>, held: &Context, user: Option<&str>) -> bool {
+    let Some(context) = context else {
+        return false;
+    };
+    if context.as_object().is_none() {
+        return false;
+    }
+    let texts = |key: &str| {
+        context.get(key).and_then(Value::as_array).is_some_and(|items| {
+            items
+                .iter()
+                .all(|item| item.as_str().is_some_and(|text| !text.is_empty()))
+        })
+    };
+    req_text(context, "companyId").as_deref() == Some(held.company())
+        && req_text(context, "assignmentId").as_deref() == Some(held.assignment())
+        && context.get("revision").and_then(Value::as_i64)
+            == i64::try_from(held.revision()).ok()
+        && context.get("assignmentVersion").and_then(Value::as_i64)
+            == i64::try_from(held.assignment_version()).ok()
+        && matches!(context.get("branchId"), Some(Value::Null))
+        && matches!(context.get("departmentId"), Some(Value::Null))
+        && matches!(context.get("branchSlug"), Some(Value::Null))
+        && matches!(context.get("departmentSlug"), Some(Value::Null))
+        && req_text(context, "assignmentScopeKind").as_deref() == Some("holding")
+        && req_text(context, "userId").is_some_and(|value| {
+            !value.is_empty() && user.is_none_or(|want| want == value.as_str())
+        })
+        && req_text(context, "holdingId").is_some_and(|value| !value.is_empty())
+        && req_text(context, "role").is_some_and(|value| !value.is_empty())
+        && context
+            .get("expiresAt")
+            .and_then(Value::as_i64)
+            .is_some_and(|value| value >= 1)
+        && texts("modules")
+        && texts("permissions")
+        && context
+            .get("permissions")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items
+                    .iter()
+                    .any(|item| item.as_str() == Some("finance.read"))
+            })
+}
+
+fn field_sales_receipt_of(
+    root: &Value,
+    id: &str,
+    company: &str,
+) -> Option<SalesReceiptDetail> {
+    if !exact_keys(root, &["data", "export", "context"]) {
+        return None;
+    }
+    let data = root.get("data")?;
+    let export = root.get("export")?;
+    if !exact_keys(data, &["sha256", "receipt", "snapshot", "status"])
+        || !exact_keys(export, &["content", "sha256", "document_number"])
+    {
+        return None;
+    }
+    let status = req_text(data, "status")?;
+    if !matches!(status.as_str(), "issued" | "cancelled") {
+        return None;
+    }
+    let sha256 = req_text(data, "sha256").filter(|value| {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    })?;
+    let receipt = data.get("receipt")?;
+    let snapshot = data.get("snapshot")?;
+    if receipt.get("export_html").is_some() {
+        return None;
+    }
+    if receipt.as_object()?.values().any(|value| {
+        !matches!(value, Value::Null | Value::String(_) | Value::Number(_))
+    }) {
+        return None;
+    }
+    let receipt_id = req_text(receipt, "id").filter(|value| !value.is_empty())?;
+    if receipt_id != id || req_text(receipt, "company_id").as_deref() != Some(company) {
+        return None;
+    }
+    let payment_id = req_text(receipt, "payment_id").filter(|value| !value.is_empty())?;
+    let document_number =
+        req_text(receipt, "document_number").filter(|value| !value.is_empty())?;
+    let receipt_date = req_text(receipt, "receipt_date").filter(|value| valid_date(value))?;
+    let currency = req_text(receipt, "currency").filter(|value| currency_upper_ok(value))?;
+    let amount_minor = req_minor(receipt, "amount_minor").filter(|value| *value >= 0)?;
+    let issued_by = req_text(receipt, "issued_by")?;
+    req_minor(receipt, "issued_at").filter(|value| *value >= 0)?;
+    let payment_version = req_minor(receipt, "payment_version").filter(|value| *value >= 1)?;
+    if req_text(receipt, "export_sha256").as_ref() != Some(&sha256) {
+        return None;
+    }
+    let payment_status =
+        req_text(receipt, "payment_status").filter(|value| !value.is_empty())?;
+    let expected_status = if matches!(
+        payment_status.as_str(),
+        "cancelled" | "reversed" | "voided"
+    ) {
+        "cancelled"
+    } else {
+        "issued"
+    };
+    if status != expected_status {
+        return None;
+    }
+    let snapshot_json = req_text(receipt, "snapshot_json")?;
+    let stored: Value = serde_json::from_str(&snapshot_json).ok()?;
+    if stored != *snapshot {
+        return None;
+    }
+    if !exact_keys(
+        snapshot,
+        &[
+            "schema",
+            "documentNumber",
+            "companyName",
+            "customerName",
+            "customerCode",
+            "date",
+            "currency",
+            "amountMinor",
+            "paymentId",
+            "paymentVersion",
+            "bankReference",
+            "journalId",
+            "allocations",
+        ],
+    ) || req_text(snapshot, "schema").as_deref() != Some("finance.customer-receipt.v1")
+    {
+        return None;
+    }
+    let company_name = req_text(snapshot, "companyName").filter(|value| !value.is_empty())?;
+    let customer_name = req_text(snapshot, "customerName").filter(|value| !value.is_empty())?;
+    let customer_code = req_text(snapshot, "customerCode").filter(|value| !value.is_empty())?;
+    let snapshot_date = req_text(snapshot, "date").filter(|value| valid_date(value))?;
+    if snapshot_date != receipt_date
+        || req_text(snapshot, "documentNumber").as_ref() != Some(&document_number)
+        || req_text(snapshot, "currency").as_ref() != Some(&currency)
+        || req_text(snapshot, "paymentId").as_ref() != Some(&payment_id)
+        || text_minor(snapshot.get("amountMinor")?)? != amount_minor
+    {
+        return None;
+    }
+    let snapshot_version =
+        req_minor(snapshot, "paymentVersion").filter(|value| *value >= 1)?;
+    if snapshot_version > payment_version {
+        return None;
+    }
+    let bank_reference =
+        req_text(snapshot, "bankReference").filter(|value| !value.is_empty())?;
+    let journal_id = req_text(snapshot, "journalId").filter(|value| !value.is_empty())?;
+    let allocations_raw = snapshot.get("allocations")?.as_array()?;
+    if allocations_raw.len() > 1000 {
+        return None;
+    }
+    let mut allocations = Vec::new();
+    for row in allocations_raw {
+        if !exact_keys(row, &["invoiceId", "invoiceNumber", "amountMinor"]) {
+            return None;
+        }
+        allocations.push(SalesReceiptAllocation {
+            invoice_id: req_text(row, "invoiceId").filter(|value| !value.is_empty())?,
+            invoice_number: req_text(row, "invoiceNumber").filter(|value| !value.is_empty())?,
+            amount_minor: text_minor(row.get("amountMinor")?)?,
+        });
+    }
+    let content = req_text(export, "content")?;
+    if content.is_empty()
+        || content.len() > 2 * 1024 * 1024
+        || req_text(export, "sha256").as_ref() != Some(&sha256)
+        || req_text(export, "document_number").as_ref() != Some(&document_number)
+        || !erpx_client::visit_download::verified(content.as_bytes(), content.len(), &sha256)
+    {
+        return None;
+    }
+    Some(SalesReceiptDetail {
+        id: receipt_id,
+        payment_id,
+        document_number,
+        receipt_date,
+        currency,
+        amount_minor,
+        issued_by,
+        payment_version,
+        sha256,
+        status,
+        company_name,
+        customer_name,
+        customer_code,
+        snapshot_date,
+        bank_reference,
+        journal_id,
+        allocations,
+    })
 }
 
 fn sales_receipt_export_of(data: &Value) -> Option<SalesReceiptExportData> {
@@ -39424,6 +39703,225 @@ mod detail_tests {
             run(port.get_sales_receipt("receipt-1")).expect_err("missing journal"),
             FinanceError::Unavailable("malformed sales receipt".into())
         );
+    }
+
+    fn field_receipt_body() -> Value {
+        let snapshot = serde_json::json!({
+            "schema": "finance.customer-receipt.v1",
+            "documentNumber": "RCP-1",
+            "companyName": "Acme Holding",
+            "customerName": "Acme Co",
+            "customerCode": "CUST-1",
+            "date": "2026-09-20",
+            "currency": "THB",
+            "amountMinor": "10701",
+            "paymentId": "pay-1",
+            "paymentVersion": 3,
+            "bankReference": "BANK-9",
+            "journalId": "journal-9",
+            "allocations": [{"invoiceId": "inv-1", "invoiceNumber": "INV-1", "amountMinor": "10701"}]
+        });
+        serde_json::json!({
+            "data": {
+                "sha256": "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c",
+                "status": "issued",
+                "receipt": {"id": "receipt-1", "company_id": "co-a", "payment_id": "pay-1", "document_number": "RCP-1", "receipt_date": "2026-09-20", "currency": "THB", "amount_minor": 10701, "snapshot_json": snapshot.to_string(), "export_sha256": "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c", "issued_by": "u-1", "issued_at": 1700000000, "payment_status": "settled", "payment_version": 3},
+                "snapshot": snapshot
+            },
+            "export": {"content": "<!doctype html><html lang=\"en\"><title>Receipt RCP-1</title>", "sha256": "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c", "document_number": "RCP-1"},
+            "context": {"userId": "u-1", "holdingId": "h-1", "companyId": "co-a", "branchId": null, "departmentId": null, "branchSlug": null, "departmentSlug": null, "assignmentId": "asg-a", "assignmentVersion": 1, "revision": 1, "role": "accountant", "assignmentScopeKind": "holding", "modules": ["finance"], "permissions": ["finance.read", "module.finance.read"], "expiresAt": 4102444800_i64}
+        })
+    }
+
+    fn field_receipt_port(
+        replies: Vec<Result<TransportResponse, String>>,
+    ) -> (
+        HttpFinancePort<QueueFake>,
+        std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    ) {
+        let (port, seen) = get_port(replies);
+        (
+            port.with_context(
+                Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"),
+            )
+            .with_context_user("u-1"),
+            seen,
+        )
+    }
+
+    fn field_receipt_replies(
+        workspace: Value,
+    ) -> Vec<Result<TransportResponse, String>> {
+        vec![
+            err_reply(
+                503,
+                "NATIVE_FINANCE_RECEIPT_REQUIRED",
+                "Use the native Field receipt interface.",
+            ),
+            reply(
+                &serde_json::json!({"data": {"id": "receipt-1", "runtime": "rust"}})
+                    .to_string(),
+            ),
+            reply(&workspace.to_string()),
+        ]
+    }
+
+    #[test]
+    fn field_sales_receipt_fallback_reads_native_workspace_on_exact_code() {
+        let (port, seen) = field_receipt_port(field_receipt_replies(field_receipt_body()));
+        let detail = run(port.get_sales_receipt("receipt-1"))
+            .expect("read")
+            .expect("some");
+        assert_eq!(detail.id, "receipt-1");
+        assert_eq!(detail.document_number, "RCP-1");
+        assert_eq!(detail.amount_minor, 10701);
+        assert_eq!(detail.customer_name, "Acme Co");
+        assert_eq!(detail.journal_id, "journal-9");
+        assert_eq!(detail.allocations[0].amount_minor, 10701);
+        assert_eq!(detail.status, "issued");
+        assert_eq!(
+            detail.sha256,
+            "343ff44b2369ce922e222cbbbea4e44c57e53b32f531ca633478083fc3fa134c"
+        );
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 3);
+        assert!(
+            calls[0].ends_with("/finance/sales/receipts/receipt-1"),
+            "{}",
+            calls[0]
+        );
+        assert!(
+            calls[1].ends_with("/finance/sales/receipts/receipt-1/runtime"),
+            "{}",
+            calls[1]
+        );
+        assert!(
+            calls[2].ends_with("/finance/sales/receipts/receipt-1/workspace"),
+            "{}",
+            calls[2]
+        );
+    }
+
+    #[test]
+    fn field_sales_receipt_fallback_never_triggers_on_other_codes_or_auth_failure() {
+        let (port, seen) = field_receipt_port(vec![err_reply(
+            503,
+            "FINANCE_SALES_RECEIPT_UNAVAILABLE",
+            "The customer receipt is unavailable.",
+        )]);
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("other code"),
+            FinanceError::Unavailable("The customer receipt is unavailable.".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let (port, seen) =
+            field_receipt_port(vec![err_reply(401, "UNAUTHENTICATED", "Sign in.")]);
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("auth failure"),
+            FinanceError::Unauthorized
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+    }
+
+    #[test]
+    fn field_sales_receipt_fallback_stops_at_runtime_observation() {
+        let legacy =
+            serde_json::json!({"data": {"id": "receipt-1", "runtime": "legacy"}}).to_string();
+        let (port, seen) = field_receipt_port(vec![
+            err_reply(
+                503,
+                "NATIVE_FINANCE_RECEIPT_REQUIRED",
+                "Use the native Field receipt interface.",
+            ),
+            reply(&legacy),
+        ]);
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("legacy runtime"),
+            FinanceError::Unavailable("malformed sales receipt".into())
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+        let (port, seen) = field_receipt_port(vec![
+            err_reply(
+                503,
+                "NATIVE_FINANCE_RECEIPT_REQUIRED",
+                "Use the native Field receipt interface.",
+            ),
+            err_reply(403, "FORBIDDEN", "No access."),
+        ]);
+        assert!(matches!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("runtime denied"),
+            FinanceError::Forbidden(_)
+        ));
+        assert_eq!(seen.lock().expect("lock").len(), 2);
+    }
+
+    #[test]
+    fn field_sales_receipt_fallback_requires_company_held_context() {
+        let stale = FinanceError::Unavailable(STALE_SCOPE.into());
+        let (port, seen) = get_port(vec![err_reply(
+            503,
+            "NATIVE_FINANCE_RECEIPT_REQUIRED",
+            "Use the native Field receipt interface.",
+        )]);
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("no held context"),
+            stale
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let (port, seen) = get_port(vec![err_reply(
+            503,
+            "NATIVE_FINANCE_RECEIPT_REQUIRED",
+            "Use the native Field receipt interface.",
+        )]);
+        let port = port
+            .with_context(
+                Context::new("co-a", "asg-a", 1, 1, Some("main".into()), None)
+                    .expect("context"),
+            )
+            .with_context_user("u-1");
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("branch held scope"),
+            stale
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 1);
+        let mut foreign = field_receipt_body();
+        foreign["context"]["companyId"] = serde_json::json!("co-b");
+        foreign["data"]["receipt"]["company_id"] = serde_json::json!("co-b");
+        let (port, seen) = field_receipt_port(field_receipt_replies(foreign));
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("foreign company"),
+            stale
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 3);
+        let mut changed = field_receipt_body();
+        changed["context"]["revision"] = serde_json::json!(2);
+        let (port, seen) = field_receipt_port(field_receipt_replies(changed));
+        assert_eq!(
+            run(port.get_sales_receipt("receipt-1")).expect_err("changed revision"),
+            stale
+        );
+        assert_eq!(seen.lock().expect("lock").len(), 3);
+    }
+
+    #[test]
+    fn field_sales_receipt_fallback_rejects_tampered_copy_identity_and_status() {
+        let malformed = FinanceError::Unavailable("malformed sales receipt".into());
+        let mut tampered = field_receipt_body();
+        tampered["export"]["content"] = serde_json::json!("tampered copy");
+        let mut stored = field_receipt_body();
+        stored["data"]["receipt"]["snapshot_json"] = serde_json::json!("{}");
+        let mut identity = field_receipt_body();
+        identity["data"]["receipt"]["id"] = serde_json::json!("receipt-2");
+        let mut status = field_receipt_body();
+        status["data"]["status"] = serde_json::json!("cancelled");
+        for body in [tampered, stored, identity, status] {
+            let (port, seen) = field_receipt_port(field_receipt_replies(body));
+            assert_eq!(
+                run(port.get_sales_receipt("receipt-1")).expect_err("tampered receipt"),
+                malformed
+            );
+            assert_eq!(seen.lock().expect("lock").len(), 3);
+        }
     }
 
     #[test]
