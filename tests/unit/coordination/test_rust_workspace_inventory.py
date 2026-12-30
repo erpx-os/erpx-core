@@ -628,6 +628,67 @@ pub unsafe fn real_unsafe() {}
         )
         self.assertEqual(self.cli(str(self.ws)).returncode, 1)
 
+    def test_feature_candidates_follow_reachable_operations_and_keep_transition_paths(self):
+        self.skeleton('["modules/finance/server", "products/finance/ui", "products/commercial/ui-dioxus"]')
+        self.crate("modules/finance/server", "finance-server", files={
+            "src/lib.rs": "mod invoices;\nmod payments;\nmod domain;\n",
+            "src/invoices/mod.rs": "mod create;\nmod rules;\nmod approve;\n",
+            "src/invoices/create/mod.rs": "mod command;\nmod validation;\n",
+            "src/invoices/create/command.rs": "fn create() -> i32 { 1 }",
+            "src/invoices/create/validation.rs": "fn valid(x: i32) -> bool { x > 0 }",
+            "src/invoices/approve.rs": "fn approve(x: bool) -> bool { x }",
+            "src/invoices/rules.rs": "struct Invoice;",
+            "src/invoices/unregistered.rs": "fn ghost() -> bool { true }",
+            "src/payments.rs": "pub fn refund() -> bool { true }",
+            "src/domain/mod.rs": "mod legacy;\n",
+            "src/domain/legacy/mod.rs": "pub fn retained() -> bool { true }",
+        })
+        for product, ui in (("finance", "ui"), ("commercial", "ui-dioxus")):
+            self.crate(f"products/{product}/{ui}", f"{product}-ui", files={
+                "src/lib.rs": "mod invoices;\nmod routes;\n",
+                "src/routes.rs": "fn register() -> i32 { 1 }",
+                "src/invoices/mod.rs": "mod create;\nmod port;\n",
+                "src/invoices/create/mod.rs": "pub fn create() -> bool { true }",
+                "src/invoices/port.rs": "pub trait InvoicePort {}",
+            })
+        data = self.inv()
+        self.assertEqual(data["summary"]["feature_candidates"], 4)
+        self.assertIn("No entry certifies", data["scope"]["workflow_boundaries"])
+        backend = self.member(data, "modules/finance/server")
+        bounds = {(b["layer"], b["workflow"]): b for b in backend["workflow_boundaries"]}
+        self.assertEqual(set(bounds), {("domain", "legacy"), ("feature", "invoices"), ("feature", "payments")})
+        invoices = bounds["feature", "invoices"]
+        self.assertEqual(invoices["operations"], ["approve", "create", "valid"])
+        self.assertEqual(invoices["rs_files"], 6)
+        self.assertNotIn("modules/finance/server/src/invoices/unregistered.rs", invoices["files"])
+        payments = bounds["feature", "payments"]
+        self.assertEqual(payments["path"], "modules/finance/server/src/payments.rs")
+        self.assertNotIn(payments["path"], backend["flat_layers"])
+        for path in ("products/finance/ui", "products/commercial/ui-dioxus"):
+            ui = self.member(data, path)
+            self.assertEqual(len(ui["workflow_boundaries"]), 1)
+            feature = ui["workflow_boundaries"][0]
+            self.assertEqual((feature["layer"], feature["workflow"], feature["operations"]),
+                             ("feature", "invoices", ["create"]))
+            self.assertFalse(ui["unresolved"])
+
+    def test_infrastructure_placeholders_reexports_and_test_only_modules_have_no_feature_credit(self):
+        self.skeleton('["modules/finance/server"]')
+        self.crate("modules/finance/server", "finance-server", files={
+            "src/lib.rs": "mod shared;\nmod empty;\nmod facade;\nmod ignored;\nmod stub;\nmod test_only;\n#[cfg(test)]\nmod fixture;\n",
+            "src/shared/mod.rs": "pub fn helper() -> bool { true }",
+            "src/empty/mod.rs": "",
+            "src/facade.rs": "pub use crate::shared::helper;",
+            "src/ignored.rs": 'const TEXT: &str = "fn pretend() { true }";',
+            "src/stub.rs": "fn fake() { todo!() }\nfn nothing() {}",
+            "src/fixture.rs": "fn fixture() -> bool { true }",
+            "src/test_only.rs": "#[test]\nfn only() { assert!(true); }\n#[cfg(test)]\nfn helper() -> bool { true }",
+            "src/unregistered/create.rs": "pub fn create() -> bool { true }",
+        })
+        data = self.inv()
+        self.assertEqual(data["summary"]["feature_candidates"], 0)
+        self.assertIn("no_workflow_boundaries", self.kinds(data, "modules/finance/server"))
+
     def test_member_expansion_glob_exclude_duplicate_invalid(self):
         self.skeleton(
             '["modules/*/server","modules/foo/server","../outside","modules/nope/*","platform/composition","apps/launcher"]',

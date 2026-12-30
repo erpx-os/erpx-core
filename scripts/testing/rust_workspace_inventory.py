@@ -27,6 +27,15 @@ PRODUCT_UI_LAYERS = ("pages", "ports", "port", "routes", "screens", "screen", "v
 COMPOSITION_LAYERS = ("products", "owners", "services")
 LAUNCHER_LAYERS = ("products",)
 BACKEND_PARENTS = ("domain", "application", "adapters", "public", "testing", "tests")
+BUSINESS_KINDS = ("backend", "product-backend", "product-ui", "module-ui")
+INFRASTRUCTURE_NAMES = {
+    *BACKEND_PARENTS, *PRODUCT_UI_LAYERS, "bin", "lib", "main", "mod", "shared", "common",
+    "helpers", "utils", "contracts", "generated", "registry", "navigation", "commands", "queries",
+    "model", "rules", "http", "postgres", "jobs", "state", "client", "test", "fixtures",
+}
+FUNCTION_BODY = re.compile(r"\bfn\s+(\w+)\b[^;{}]*\{\s*([^\s}])")
+PLACEHOLDER = re.compile(r"(?:todo|unimplemented|panic|unreachable)\s*!")
+
 SERIALIZED = (
     ("Cargo.toml", "root_cargo_manifest"),
     ("Cargo.lock", "lockfile"),
@@ -639,7 +648,44 @@ def root_exports(root, rel, roots):
     return out
 
 
-def boundaries(root, rel, kind, rs_files, gaps=None, notices=None):
+def feature_candidates(root, rel, reachable):
+    src = Path(rel) / "src"
+    features = {}
+    for filename in reachable:
+        path = Path(filename)
+        if not path.is_relative_to(src) or path.suffix != ".rs":
+            continue
+        parts = path.relative_to(src).with_suffix("").parts
+        name = parts[0]
+        if name in INFRASTRUCTURE_NAMES or any(
+            part in ("tests", "testing", "fixtures") or part.endswith(("_test", "_tests"))
+            for part in parts
+        ):
+            continue
+        group = features.setdefault(name, {"files": [], "operations": set()})
+        group["files"].append(filename)
+        cleaned = clean_rs((root / filename).read_text(encoding="utf-8"))
+        cleaned = re.sub(r"#\[\s*(?:\w+::)?test\s*\]", "#[cfg(test)]", cleaned)
+        text = strip_cfg_test_blocks(cleaned)
+        for match in FUNCTION_BODY.finditer(text):
+            if not PLACEHOLDER.match(text, match.start(2)):
+                group["operations"].add(match.group(1))
+    for name, group in sorted(features.items()):
+        if not group["operations"]:
+            continue
+        files = sorted(group["files"])
+        standalone = (src / f"{name}.rs").as_posix()
+        yield {
+            "layer": "feature",
+            "workflow": name,
+            "path": standalone if files == [standalone] else (src / name).as_posix(),
+            "rs_files": len(files),
+            "files": files,
+            "operations": sorted(group["operations"]),
+        }
+
+
+def boundaries(root, rel, kind, rs_files, reachable, gaps=None, notices=None):
     gaps = gaps if gaps is not None else []
     notices = notices if notices is not None else []
     found = []
@@ -729,16 +775,12 @@ def boundaries(root, rel, kind, rs_files, gaps=None, notices=None):
                 if p.name in ("lib.rs", "main.rs", "mod.rs") or p.stem in sub_names:
                     continue
                 flat.append(posix_rel(p, root))
-    elif kind == "product-ui":
-        known = set(layers_of(rel, kind))
+    elif kind in ("product-ui", "module-ui"):
         for layer in PRODUCT_UI_LAYERS:
             scan_layer(layer)
         src = root / rel / "src"
         if src.is_dir():
             sub_names = {p.name for p in src.iterdir() if p.is_dir()}
-            for p in sorted(src.iterdir()):
-                if p.is_dir() and p.name not in known and p.name != "bin":
-                    scan_layer(p.name)
             for p in sorted(src.glob("*.rs")):
                 if p.name in ("lib.rs", "main.rs", "mod.rs") or p.stem in sub_names:
                     continue
@@ -767,8 +809,13 @@ def boundaries(root, rel, kind, rs_files, gaps=None, notices=None):
                 if p.name in ("lib.rs", "main.rs", "mod.rs") or p.stem in sub_names:
                     continue
                 flat.append(posix_rel(p, root))
+    if kind in BUSINESS_KINDS:
+        for feature in feature_candidates(root, rel, reachable):
+            found.append(feature)
+            if feature["path"] in flat:
+                flat.remove(feature["path"])
     found.sort(key=lambda b: (b["layer"], b["workflow"], b["path"]))
-    if (root / rel / "src").is_dir() and not found and kind in ("backend", "product-backend", "product-ui", "platform", "platform-ui") and rel != "platform/composition":
+    if (root / rel / "src").is_dir() and not found and kind in (*BUSINESS_KINDS, "platform", "platform-ui") and rel != "platform/composition":
         gaps.append({"kind": "no_workflow_boundaries", "member": rel, "path": f"{rel}/src", "severity": "gap"})
     elif (root / rel / "src").is_dir() and not found and not flat:
         notices.append({"kind": "no_workflow_boundaries", "member": rel, "path": f"{rel}/src", "severity": "notice"})
@@ -893,7 +940,7 @@ def inventory(root, metadata_path=None):
         reach = reachable_files(root, roots)
         exports = root_exports(root, rel, roots)
         exports.sort(key=lambda e: (e["kind"], e["name"], e["file"], e["line"]))
-        bounds, flat = boundaries(root, rel, kind, rs_files, gaps, notices)
+        bounds, flat = boundaries(root, rel, kind, rs_files, reach, gaps, notices)
         for path in flat:
             notices.append({"kind": "layer_without_workflow_dirs", "member": rel, "path": path, "severity": "notice"})
         members.append(
@@ -969,7 +1016,7 @@ def inventory(root, metadata_path=None):
             "metadata_compared": bool(metadata_path),
             "exports": "crate-root directly visible pub mod/use/items only; items inside modules and recursive pub use targets are not guessed (limitation); cfg(test) items excluded; non-test cfg/feature gates not evaluated; static lexical scan, not type checking",
             "crate_roots": "explicit [lib]/[[bin]] paths (missing = gap) plus Cargo autodiscovery unless autobins=false",
-            "workflow_boundaries": "directory-backed workflows only; flat files and flat layers are flat_layers candidates, not boundaries",
+            "workflow_boundaries": "Structural inventory only. A feature entry groups reachable Rust files by business name with possible operations. Other entries describe transitional layers or infrastructure. No entry certifies implementation, ownership or architectural compliance.",
         },
         "members": members,
         "serialized_shared_paths": serialized,
@@ -986,6 +1033,9 @@ def inventory(root, metadata_path=None):
             "reverse_edges": sum(len(m["reverse_callers"]) for m in members),
             "public_exports": sum(len(m["public_exports"]) for m in members),
             "workflow_boundaries": sum(len(m["workflow_boundaries"]) for m in members),
+            "feature_candidates": sum(
+                b["layer"] == "feature" for m in members for b in m["workflow_boundaries"]
+            ),
             "serialized_shared_paths": len(serialized),
             "unverifiable_serialized": len(unverifiable),
             "unresolved": len(gaps),
