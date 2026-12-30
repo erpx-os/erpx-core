@@ -9,9 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection, Row};
 
-use crate::invoices::void::{
-    Replay, SalesInvoiceVoidInput, SalesInvoiceVoidResult, editable, owns, replay, scoped, voided,
-};
+use crate::invoices::void::editable;
 
 type Error = PgTransactionError<BusinessError>;
 
@@ -61,12 +59,12 @@ pub struct SalesInvoiceEditResult {
     pub version: i64,
 }
 
-struct Existing {
-    kind: String,
-    status: String,
-    version: i64,
-    source_type: Option<String>,
-    line_mode: String,
+pub(crate) struct Existing {
+    pub(crate) kind: String,
+    pub(crate) status: String,
+    pub(crate) version: i64,
+    pub(crate) source_type: Option<String>,
+    pub(crate) line_mode: String,
 }
 
 struct Account {
@@ -108,11 +106,11 @@ fn invalid(code: &'static str, message: &'static str) -> Error {
     BusinessError::invalid(code, message).into()
 }
 
-fn conflict(code: &'static str, message: &'static str) -> Error {
+pub(crate) fn conflict(code: &'static str, message: &'static str) -> Error {
     BusinessError::new(FailureKind::Conflict, code, message).into()
 }
 
-fn unavailable() -> Error {
+pub(crate) fn unavailable() -> Error {
     BusinessError::new(
         FailureKind::Unavailable,
         "FINANCE_SALES_INVOICE_UNAVAILABLE",
@@ -121,7 +119,7 @@ fn unavailable() -> Error {
     .into()
 }
 
-async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
+pub(crate) async fn serializable(c: &mut PgConnection) -> Result<(), Error> {
     if !c.is_in_transaction() {
         return Err(PersistenceError::new("FINANCE_OWNER_TRANSACTION_REQUIRED").into());
     }
@@ -444,7 +442,7 @@ async fn fx(
     })
 }
 
-async fn existing(
+pub(crate) async fn existing(
     c: &mut PgConnection,
     company: &str,
     id: &str,
@@ -469,7 +467,7 @@ async fn existing(
     }))
 }
 
-fn require_editable(existing: &Existing, expected_version: i64) -> Result<(), Error> {
+pub(crate) fn require_editable(existing: &Existing, expected_version: i64) -> Result<(), Error> {
     if !editable(&existing.status, existing.version, expected_version) {
         return Err(conflict(
             "VERSION_CONFLICT",
@@ -965,92 +963,4 @@ pub async fn edit_sales_invoice(
     )
     .await?;
     Ok(Some(result))
-}
-
-pub async fn void_sales_invoice(
-    c: &mut PgConnection,
-    actor: &SalesInvoiceCommandActor,
-    command: &CommandKey,
-    id: &str,
-    input: &SalesInvoiceVoidInput,
-    now: i64,
-) -> Result<Option<SalesInvoiceVoidResult>, Error> {
-    serializable(c).await?;
-    if !scoped(
-        input.expected_version,
-        &actor.company_id,
-        &actor.user_id,
-        &actor.assignment_id,
-        actor.branch_id.is_some(),
-        actor.department_id.is_some(),
-    ) {
-        return Err(BusinessError::new(
-            FailureKind::Forbidden,
-            "COMPANY_SCOPE_REQUIRED",
-            "Use a Company Finance assignment to void a sales invoice.",
-        )
-        .into());
-    }
-    let Some(existing) = existing(c, &actor.company_id, id).await? else {
-        return Ok(None);
-    };
-    if !owns(&existing.kind, existing.source_type.as_deref()) {
-        return Ok(None);
-    }
-    let input_json = serde_json::to_string(input).map_err(|_| unavailable())?;
-    let operation = "finance.invoice.void";
-    let request_hash = fingerprint(actor, operation, id, &input_json);
-    let authority = authority_json(actor);
-    let saved = sqlx::query(
-        "SELECT request_hash,result_json FROM command_receipts WHERE command_id=$1 FOR UPDATE",
-    )
-    .bind(command.as_str())
-    .fetch_optional(&mut *c)
-    .await?;
-    if let Some(row) = saved {
-        let saved_hash: String = row.try_get("request_hash")?;
-        let raw: Option<String> = row.try_get("result_json")?;
-        return match replay(&saved_hash, &request_hash, raw.as_deref()) {
-            Replay::Saved(result) => Ok(Some(result)),
-            Replay::Conflict => Err(conflict(
-                "IDEMPOTENCY_CONFLICT",
-                "This command key belongs to a different request.",
-            )),
-            Replay::Unavailable => Err(unavailable()),
-        };
-    }
-    require_editable(&existing, input.expected_version)?;
-    let outcome = voided(id, input.expected_version);
-    let revision = outcome.version;
-    let updated = sqlx::query(
-        "UPDATE finance_invoices SET status='voided',outstanding_minor=0,version=$1,updated_at=$2 \
-         WHERE id=$3 AND company_id=$4 AND status='draft' AND version=$5 AND source_type='standalone'",
-    )
-    .bind(revision)
-    .bind(now)
-    .bind(id)
-    .bind(&actor.company_id)
-    .bind(input.expected_version)
-    .execute(&mut *c)
-    .await?;
-    if updated.rows_affected() != 1 {
-        return Err(conflict(
-            "VERSION_CONFLICT",
-            "Refresh the standalone draft before voiding it.",
-        ));
-    }
-    receipt(
-        c,
-        actor,
-        &authority,
-        command.as_str(),
-        operation,
-        &request_hash,
-        id,
-        &serde_json::to_value(&outcome).map_err(|_| unavailable())?,
-        revision,
-        now,
-    )
-    .await?;
-    Ok(Some(outcome))
 }

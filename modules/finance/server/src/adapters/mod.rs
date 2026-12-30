@@ -118,6 +118,7 @@ pub(crate) mod refund_work;
 pub(crate) mod sales_defaults;
 pub(crate) mod sales_invoice_create;
 pub(crate) mod sales_invoice_edit;
+pub(crate) mod sales_invoice_void;
 pub(crate) mod sales_invoice_list;
 pub(crate) mod sales_order_credit;
 pub(crate) mod sales_receipts;

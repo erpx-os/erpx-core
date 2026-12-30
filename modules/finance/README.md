@@ -4,7 +4,7 @@
 ## Business owner
 - `modules/finance/`; cross-owner access only via `modules/finance/server/src/public/mod.rs` exports. Representative slice: sales-invoice void.
 ## Feature map
-- Pilot slice: pure rules `modules/finance/server/src/invoices/void.rs`, Postgres adapter `modules/finance/server/src/adapters/sales_invoice_edit.rs`, export `modules/finance/server/src/public/sales_invoice_edit.rs`.
+- Pilot slice: pure rules `modules/finance/server/src/invoices/void.rs`, Postgres adapters `modules/finance/server/src/adapters/sales_invoice_void.rs` (void transaction/SQL) and `modules/finance/server/src/adapters/sales_invoice_edit.rs` (edit), export `modules/finance/server/src/public/sales_invoice_edit.rs`.
 - Other features (journals, money, instruments, tax, payments): use `modules/finance/server/src/domain/`, `application/`, `adapters/` and `public/mod.rs` as pointers; do not duplicate their inventories here.
 ## Public interfaces
 - Only `pub mod public` is public in `modules/finance/server/src/lib.rs`; e.g. `SalesInvoiceVoidInput`/`SalesInvoiceVoidResult` re-exported from `modules/finance/server/src/public/sales_invoice_edit.rs`.

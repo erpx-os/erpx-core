@@ -4,8 +4,9 @@
 //! Idempotency-Key, bounded exact JSON. Session/authority/serializable
 //! Control unit are composition backend responsibilities (nearest pattern:
 //! `target_rate_http.rs` / `billing_http.rs`).
-use crate::domain::admin_command::{AssignTarget, RevisePlan};
+use crate::domain::admin_command::AssignTarget;
 use crate::domain::command::request_invalid;
+use crate::plans::model::RevisePlan;
 use erpx_platform_runtime_server::public::http_support::{
     HeaderMap, HeaderValue, IntoResponse, Json, Path, Request, Response, Router, State, StatusCode,
     body::to_bytes, header, post, serde_json,

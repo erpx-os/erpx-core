@@ -6,10 +6,9 @@
 //! `assign_target_price`) in `billing_owner_write.rs`. The caller owns the
 //! serializable Control transaction; no commit happens here.
 use crate::application::BillingFuture;
-use crate::application::admin_command::{
-    BillingAdminCommandRepository, LatestPlanRevision, PriceAssign,
-};
+use crate::application::admin_command::{BillingAdminCommandRepository, PriceAssign};
 use crate::application::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
+use crate::plans::revise::LatestPlanRevision;
 use erpx_platform_runtime_server::public::postgres::{PersistenceError, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 use sqlx::{Connection, PgConnection, Row};

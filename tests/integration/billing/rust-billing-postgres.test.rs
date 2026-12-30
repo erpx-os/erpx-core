@@ -2,6 +2,9 @@
 //! PostgreSQL. These tests prove owner SQL, Holding isolation, exact account
 //! CAS, command idempotency, audit/receipt persistence, rollback and committed
 //! readback. They do not prove a Next/browser journey or composition mounting.
+use erpx_billing_server::public::admin_command::{
+    PgBillingAdminCommand, RevisePlan, execute_revise_plan,
+};
 use erpx_billing_server::public::cost::{
     BillingCostCommand, CompleteCostReview, DeleteCost, PgBillingCostCommand, RecordCost,
     execute_cost_command,
@@ -243,6 +246,41 @@ async fn run_rate_administrator(
             })
         })
         .await
+}
+
+async fn run_revise(
+    pool: &DatabasePool,
+    actor: &BillingActor,
+    target: &HoldingId,
+    command: &RevisePlan,
+    now: TimestampMillis,
+) -> Result<erpx_billing_server::public::cost::CommandReceipt, PgTransactionError<BusinessError>> {
+    let pool = pool.clone();
+    let actor = actor.clone();
+    let target = target.clone();
+    let command = command.clone();
+    PgUnitOfWork::new(pool)
+        .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+            let actor = actor.clone();
+            let target = target.clone();
+            let command = command.clone();
+            Box::pin(async move {
+                let mut repository = PgBillingAdminCommand::new(connection);
+                execute_revise_plan(&actor, &target, &command, &mut repository, now).await
+            })
+        })
+        .await
+}
+
+fn revise_plan(key_value: &str, plan_revision: i64) -> RevisePlan {
+    RevisePlan {
+        key: key(key_value),
+        expected_version: 4,
+        reason: "Revised support price".into(),
+        plan_id: Some("standard".into()),
+        support_satang: Some(51_000),
+        plan_revision: Some(plan_revision),
+    }
 }
 
 fn record(key_value: &str, version: i64) -> BillingCostCommand {
@@ -3280,6 +3318,188 @@ fn sandbox_simulated_charge_persists_and_audit_roundtrips_without_invoice() {
         );
         assert_eq!(
             count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+    });
+}
+#[test]
+fn revise_plan_rejects_stale_revision_and_replays_receipt_without_duplicate_effects() {
+    with_database(|pool| async move {
+        setup(&pool).await;
+        let conflict = revise_plan("billing:revise-plan:pg-conflict", 99);
+        let error = run_revise(&pool, &actor(), &target(), &conflict, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "PLAN_VERSION_CONFLICT");
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=2").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=4").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_receipts",
+                "id='billing:revise-plan:pg-conflict'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            0
+        );
+
+        let command = revise_plan("billing:revise-plan:pg-ok", 1);
+        let receipt = run_revise(&pool, &actor(), &target(), &command, NOW)
+            .await
+            .unwrap();
+        assert_eq!(receipt.result_json, "{\"ok\":true}");
+        assert_eq!(
+            count(
+                &pool,
+                "billing_plans",
+                "id='standard' AND revision=2 AND name='Standard Support' AND support_satang=51000"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing:revise-plan:pg-ok'").await,
+            1
+        );
+
+        let replay = run_revise(&pool, &actor(), &target(), &command, NOW)
+            .await
+            .unwrap();
+        assert_eq!(replay.digest, receipt.digest);
+        assert_eq!(replay.result_json, receipt.result_json);
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=2").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            1
+        );
+
+        let mut changed = revise_plan("billing:revise-plan:pg-ok", 1);
+        changed.support_satang = Some(52_000);
+        let error = run_revise(&pool, &actor(), &target(), &changed, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "KEY_CONFLICT");
+        assert_eq!(
+            count(
+                &pool,
+                "billing_plans",
+                "id='standard' AND revision=2 AND support_satang=51000"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_plans",
+                "id='standard' AND revision=2 AND support_satang=52000"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing:revise-plan:pg-ok'").await,
+            1
+        );
+
+        let owner = BillingActor {
+            user_id: UserId::new("owner").unwrap(),
+            assignment_id: AssignmentId::new("assignment").unwrap(),
+            holding_id: Some(target()),
+            platform: false,
+            role: "holding_owner".into(),
+            expires_at: None,
+        };
+        let forbidden = revise_plan("billing:revise-plan:pg-forbidden", 2);
+        let error = run_revise(&pool, &owner, &target(), &forbidden, NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(business(error).code, "FORBIDDEN");
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=2").await,
+            1
+        );
+        assert_eq!(
+            count(&pool, "billing_plans", "id='standard' AND revision=3").await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_accounts", "holding_id='h001' AND version=5").await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_audit",
+                "holding_id='h001' AND action='revise-plan'"
+            )
+            .await,
+            1
+        );
+        assert_eq!(
+            count(
+                &pool,
+                "billing_receipts",
+                "id='billing:revise-plan:pg-forbidden'"
+            )
+            .await,
+            0
+        );
+        assert_eq!(
+            count(&pool, "billing_receipts", "id='billing:revise-plan:pg-ok'").await,
             1
         );
     });

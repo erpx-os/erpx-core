@@ -9,7 +9,6 @@
 use super::BillingFuture;
 use super::cost::{AccountSnapshot, AuditEntry, ReceiptSnapshot};
 use crate::domain::actor::BillingActor;
-pub use crate::plans::revise::{LatestPlanRevision, execute_revise_plan};
 use crate::domain::admin_command::{
     AssignTarget, target_assignment_exists, target_backdate_forbidden, target_price_missing,
     target_rollout_not_ready,
@@ -21,6 +20,7 @@ use crate::domain::command::{
 };
 use crate::domain::forecast_read::billing_month;
 use crate::domain::target_pricing::month_bounds;
+use crate::plans::revise::LatestPlanRevision;
 use erpx_platform_shared_server::public::{BusinessError, HoldingId, TimestampMillis};
 
 #[derive(Clone, Copy, Debug)]

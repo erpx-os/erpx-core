@@ -1,5 +1,4 @@
 //! Native Billing platform-admin command facts: `assign-target`.
-//! `revise-plan` lives in `crate::plans` and is re-exported here.
 //!
 //! A retained TypeScript `adminAction` (platform_admin only, never the
 //! Holding owner). It never calls Stripe; assignment inserts one
@@ -10,10 +9,6 @@ use crate::domain::target_pricing::month_bounds;
 use erpx_platform_shared_server::public::{BusinessError, CommandKey, FailureKind, HoldingId};
 use serde::Serialize;
 use serde_json::Value;
-
-pub use crate::plans::model::{
-    RevisePlan, ValidatedPlanRevision, infrastructure_support_zero, plan_version_conflict,
-};
 
 #[derive(Clone, Debug)]
 pub struct AssignTarget {
