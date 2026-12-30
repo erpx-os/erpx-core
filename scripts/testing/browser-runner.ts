@@ -6,6 +6,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { createServer } from "node:net";
 import { loadCatalogue, repositoryRoot, selectSuites, type Suite } from "./catalogue";
 import { assertBrowserCasePassed, browserCaseProjectRequirement, browserCases, exactTitlePattern, type BrowserCase } from "./browser-results";
+import { cargoRunnerCommand } from "./cargo";
 import { runtimeSourceFingerprint, verificationSourceFingerprint } from "../local/source-fingerprint";
 import { requiredUatAuthProfiles } from "./uat-auth";
 import { prepareBrowserCasePrerequisites } from "./browser-prerequisites";
@@ -97,7 +98,7 @@ export async function runBrowserSuites(suites: Suite[], options: { mode?: "devel
   // cohort in this suite starts the same reviewed executable.
   let nativeAccountBinary: string | undefined;
   if (process.env.ERPX_NATIVE_BROWSER_ACCOUNT === "1") {
-    await execute(["cargo", "build", "-p", "erpx-platform-composition", "--features", "private-field-api,existing-business", "--bin", "erpx-server"], process.env, join(evidence, "native-account-build.log"));
+    await execute(cargoRunnerCommand(root, ["cargo", "build", "-p", "erpx-platform-composition", "--features", "private-field-api,existing-business", "--bin", "erpx-server"]), process.env, join(evidence, "native-account-build.log"));
     const built = join(root, "target/debug/erpx-server"), digest = createHash("sha256").update(await readFile(built)).digest("hex");
     const directory = join(root, ".scratch/dev/rust-migration/browser-native-account");
     await mkdir(directory, { recursive: true, mode: 0o700 });

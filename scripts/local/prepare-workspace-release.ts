@@ -128,7 +128,7 @@ if(verify){
   if(manifest.schema==='erpx-oasis-demo-release/v1'){
    await buildWorkspaceReleaseTool(snapshot,join(release,'stage'),'stage',sourceFingerprint);
    manifest.stage=await releaseArtifactReference(release,'stage',{role:'stage',runtimeFingerprint:sourceFingerprint});
-   const native=Bun.spawn(['cargo','build','--release','--locked','--no-default-features','--features','private-development-api','-p','erpx-platform-composition','--bin','erpx-server','--message-format=json-render-diagnostics'],{cwd:root,env:process.env,stdin:'ignore',stdout:'pipe',stderr:'inherit'});
+   const native=Bun.spawn(['python3',join(root,'scripts/local/workspace_build.py'),'--','cargo','build','--release','--locked','--no-default-features','--features','private-development-api','-p','erpx-platform-composition','--bin','erpx-server','--message-format=json-render-diagnostics'],{cwd:root,env:process.env,stdin:'ignore',stdout:'pipe',stderr:'inherit'});
    let output='';const reader=native.stdout.getReader(),decoder=new TextDecoder();
    while(true){const{value,done}=await reader.read();if(done)break;output+=decoder.decode(value,{stream:true});if(output.length>64*1024*1024){native.kill('SIGTERM');throw new Error('OASIS_NATIVE_BUILD_OUTPUT_LIMIT');}}
    output+=decoder.decode();

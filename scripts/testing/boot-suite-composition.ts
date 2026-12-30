@@ -41,6 +41,7 @@ import { createServer } from 'node:net';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from 'pg';
+import { cargoRunnerCommand } from './cargo';
 
 const scriptDirectory = dirname(fileURLToPath(import.meta.url));
 const root = resolve(scriptDirectory, '../..');
@@ -619,7 +620,8 @@ async function ensureBinary(): Promise<void> {
   // At most one cargo build per run; the heavy-build queue stays untouched otherwise.
   const log = join(root, '.scratch/dev', `boot-suite-composition.build.${process.pid}.log`);
   console.log(`BOOT_SUITE_BUILD_START:cargo build -p erpx-platform-composition --features private-development-api,legal-document-worker --bin erpx-server (log ${log})`);
-  const child = spawn('cargo', ['build', '-p', 'erpx-platform-composition', '--features', 'private-development-api,legal-document-worker', '--bin', 'erpx-server'], {
+  const command = cargoRunnerCommand(root, ['cargo', 'build', '-p', 'erpx-platform-composition', '--features', 'private-development-api,legal-document-worker', '--bin', 'erpx-server']);
+  const child = spawn(command[0], command.slice(1), {
     cwd: root,
     env: process.env,
     stdio: ['ignore', 'pipe', 'pipe'],

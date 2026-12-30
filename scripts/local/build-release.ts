@@ -56,7 +56,7 @@ for(const name of ['erpxctl.py','offsite.py','recovery_status.py'])await cp(join
 // oracle and its setup tooling remain development-only under tests/scripts.
 // Disabled unless the isolated booking launcher attests an exact fictional cohort.
 await mkdir(join(release,'tools'),{recursive:true});
-const readiness = Bun.spawn(['cargo','build','--locked','--release','-p','erpx-platform-runtime-server','--bin','erpx-operator-readiness'],{
+const readiness = Bun.spawn(['python3',join(root,'scripts/local/workspace_build.py'),'--','cargo','build','--locked','--release','-p','erpx-platform-runtime-server','--bin','erpx-operator-readiness'],{
   cwd:root,stdout:'inherit',stderr:'inherit',
 });
 if(await readiness.exited!==0)throw new Error('OPERATOR_READINESS_BUILD_FAILED');
