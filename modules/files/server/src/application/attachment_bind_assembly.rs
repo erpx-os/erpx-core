@@ -17,18 +17,21 @@
 //! stale/links/scan/required/attestation) and every write effect
 //! stay composition/owner execution behind the prepare port; this
 //! module stages and orders, it never writes.
-use crate::application::attachment_dispatcher::{
-    AttachmentDispatchActor, AttachmentDispatcherPorts, DispatchedAttachmentScope,
-    authorize_attachment_target,
-};
-use crate::domain::attachment_features::{
-    AttachmentEnvironment, require_attachment_uploads_not_frozen_binding, require_attachments_v2,
-};
-use crate::domain::finance_operations_policy::target_kind as finance_target_kind;
-use crate::domain::quality_hold_policy::Operation;
-use erpx_platform_runtime_server::public::postgres::{PgTransactionError, PgWorkFuture};
+use crate::application::attachment_dispatcher::DispatchedAttachmentScope;
+use erpx_platform_runtime_server::public::postgres::PgWorkFuture;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
 use sqlx::PgConnection;
+
+#[path = "commands/attachment_bind/brand.rs"]
+mod brand;
+#[path = "commands/attachment_bind/finance_version.rs"]
+mod finance_version;
+#[path = "commands/attachment_bind/record.rs"]
+mod record;
+
+pub use brand::is_brand_publication_target;
+pub use finance_version::is_finance_version_target;
+pub use record::authorize_attachment_bind;
 
 /// One staged guard/step statement supplied by composition
 /// (owner-family version guard or record version step). The SQL
@@ -176,26 +179,6 @@ impl AttachmentBindPorts for NoAttachmentBindPorts {
     }
 }
 
-/// Brand publication targets (retained `brandPublicationTargets`).
-pub fn is_brand_publication_target(target_type: &str) -> bool {
-    matches!(
-        target_type,
-        "holding_brand"
-            | "branch_brand"
-            | "company_storefront_brand"
-            | "pms_property"
-            | "pms_room_type"
-    )
-}
-
-/// Finance version targets (retained
-/// `isFinanceAttachmentVersionTarget`): finance-operations policy
-/// targets plus `invoice_payment` / `supplier_bill`.
-pub fn is_finance_version_target(target_type: &str) -> bool {
-    finance_target_kind(target_type).is_some()
-        || matches!(target_type, "invoice_payment" | "supplier_bill")
-}
-
 fn unavailable(kind: FailureKind, code: &'static str, message: &'static str) -> BusinessError {
     BusinessError::new(kind, code, message)
 }
@@ -218,182 +201,6 @@ pub struct AttachmentBindPlan {
     pub step_statements: Vec<String>,
 }
 
-/// Assemble one record bind: write-surface gate → native-project /
-/// support refusals → brand/component gate → dispatcher authorize
-/// (`bind`) → binding freeze → version-guard staging → prepare
-/// staging. `environment` is the retained feature lookup;
-/// `catalogue`/`role_modules` feed actor assembly (see dispatcher).
-#[allow(clippy::too_many_arguments)]
-pub fn authorize_attachment_bind<'a, P, G>(
-    c: &'a mut PgConnection,
-    ports: &'a P,
-    bind_ports: &'a G,
-    actor: &'a AttachmentDispatchActor,
-    input: &'a AttachmentBindInput,
-    environment: AttachmentEnvironment<'_>,
-    now: i64,
-    catalogue: &'a [&'a str],
-    role_modules: &'a [String],
-) -> PgWorkFuture<'a, AttachmentBindPlan, BusinessError>
-where
-    P: AttachmentDispatcherPorts,
-    G: AttachmentBindPorts,
-{
-    // Environment gates are evaluated synchronously, before the
-    // boxed future is formed, so the non-Send environment closure
-    // is never captured by the future; error precedence below is
-    // unchanged.
-    let write_gate_error = if !input.compatibility_adapter {
-        require_attachments_v2(environment).err()
-    } else if crate::domain::attachment_features::attachments_v2_read_only(environment) {
-        Some(unavailable(
-            FailureKind::Unavailable,
-            "ATTACHMENTS_READ_ONLY",
-            "Attachment intake is disabled during rollback. Existing clean bound evidence remains readable.",
-        ))
-    } else {
-        None
-    };
-    let freeze_error = require_attachment_uploads_not_frozen_binding(environment).err();
-
-    Box::pin(async move {
-        // 1. Write-surface gate (retained requireAttachmentWrite).
-        if let Some(error) = write_gate_error {
-            return Err(error.into());
-        }
-
-        // 2. Native-owner refusals (retained requireGenericFileTarget +
-        // support-ticket bind refusal).
-        if input.target_type == "project" {
-            return Err(unavailable(
-                FailureKind::Unavailable,
-                "NATIVE_PROJECT_FILES_REQUIRED",
-                "Project files are served by the native project file service.",
-            )
-            .into());
-        }
-        if input.target_type == "support_ticket" {
-            return Err(unavailable(
-                FailureKind::Unavailable,
-                "SUPPORT_FILES_NATIVE_REQUIRED",
-                "Support evidence is bound by the native Support command.",
-            )
-            .into());
-        }
-
-        // 3. Brand/component gate (record binds only, brand publication
-        // sources excepted).
-        let brand_source = is_brand_publication_target(&input.target_type)
-            && input.component_kind == "publication";
-        if input.component_kind != "record" && !brand_source {
-            return Err(BusinessError::invalid(
-                "ACTION_EVIDENCE_DOMAIN_BIND_REQUIRED",
-                "Action, line and event evidence must bind inside its domain command.",
-            )
-            .into());
-        }
-
-        // 4. Authorize through the dispatcher (bind operation).
-        let scope = authorize_attachment_target(
-            c,
-            ports,
-            actor,
-            &input.target_type,
-            &input.purpose_key,
-            &input.target_id,
-            Operation::Bind,
-            now,
-            catalogue,
-            role_modules,
-        )
-        .await?;
-
-        // 5. Binding freeze — after authorization, before any guard
-        // staging (retained prepare position).
-        if let Some(error) = freeze_error {
-            return Err(error.into());
-        }
-
-        let finance_version_target = !brand_source && is_finance_version_target(&input.target_type);
-
-        // 6. Version-guard staging (skipped on the finance direct-bind
-        // path, where the native finance binder owns freshness).
-        let version_guard = if finance_version_target {
-            None
-        } else {
-            let staged = bind_ports
-                .stage_version_guard(
-                    c,
-                    &input.command_id,
-                    StageGuard {
-                        target_type: &input.target_type,
-                        target_id: &input.target_id,
-                        company_id: &actor.company_id,
-                        expected_version: input.expected_target_version,
-                        index: 0,
-                    },
-                )
-                .await?;
-            Some(staged.ok_or_else(|| {
-                PgTransactionError::from(BusinessError::invalid(
-                    "ATTACHMENT_TARGET_UNSUPPORTED",
-                    "This file target has no atomic version guard.",
-                ))
-            })?)
-        };
-
-        // 7. Prepare staging (set-row checks + files-owned prepare
-        // statements execute composition-side).
-        let query = BindPrepareQuery {
-            target_type: input.target_type.clone(),
-            purpose_key: input.purpose_key.clone(),
-            component_kind: input.component_kind.clone(),
-            component_ref: input.component_ref.clone(),
-            target_id: input.target_id.clone(),
-            expected_target_version: input.expected_target_version,
-            command_id: input.command_id.clone(),
-            binding_id: input.binding_id.clone(),
-            set_ids: input.set_ids.clone(),
-            historical_leave: input.target_type == "leave_request",
-            skip_version_guard: finance_version_target,
-        };
-        let prepared = bind_ports.stage_prepare(c, &query).await?;
-
-        // 8. Record version step (skipped for brand sources, whose
-        // publication step composition owns).
-        let version_step = if brand_source {
-            None
-        } else {
-            let staged = bind_ports
-                .stage_version_step(
-                    c,
-                    &input.target_type,
-                    &input.target_id,
-                    input.expected_target_version,
-                    now,
-                )
-                .await?;
-            Some(staged.ok_or_else(|| {
-                PgTransactionError::from(BusinessError::invalid(
-                    "RECORD_ATTACHMENT_BIND_UNSUPPORTED",
-                    "This record does not support standalone document binding.",
-                ))
-            })?)
-        };
-
-        Ok(AttachmentBindPlan {
-            scope,
-            brand_source,
-            finance_version_target,
-            version_guard,
-            version_step,
-            manifest: prepared.manifest,
-            guard_statements: prepared.guard_statements,
-            step_statements: prepared.step_statements,
-        })
-    })
-}
-
 #[cfg(test)]
 #[path = "../../../../../tests/support/rust-postgres.rs"]
 mod fixture;
@@ -401,6 +208,10 @@ mod fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::application::attachment_dispatcher::{
+        AttachmentDispatchActor, AttachmentDispatcherPorts,
+    };
+    use erpx_platform_runtime_server::public::postgres::PgTransactionError;
     impl crate::application::portal_collaboration_policy::ReadableSocialPostPort for StubBind {
         fn readable_post<'a>(
             &'a self,
@@ -1295,9 +1106,6 @@ mod tests {
         }
     }
 
-    use crate::application::attachment_dispatcher::{
-        AttachmentDispatcherPorts, authorize_attachment_target as _dispatch_for_test,
-    };
     use crate::application::current_attachment_actor::CurrentAssignmentFactsPort;
     use crate::application::portal_collaboration_policy::PortalBindingFactsPort;
     use crate::application::quality_hold_policy::QualityHoldFactsPort;
