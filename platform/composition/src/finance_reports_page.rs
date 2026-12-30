@@ -3,7 +3,7 @@ use crate::private_development_api::{
 };
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::State,
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Json, Response},
     routing::get,
@@ -161,9 +161,14 @@ impl<C: Clock + Send + Sync + 'static> FinanceReportsPageSelection
                     Some(option.id.as_str()) == selection.assignment_id.as_deref()
                         && selection.assignment_version == Some(option.version)
                         && option.company_id == company_id
+                        && option.scope_kind == "holding"
                 })
             });
-            if state.valid && selected {
+            if state.valid
+                && state.branch_slug.is_none()
+                && state.department_slug.is_none()
+                && selected
+            {
                 Ok(company_id)
             } else {
                 Err(selection_required())
@@ -182,6 +187,14 @@ fn page_context_invalid() -> BusinessError {
         FailureKind::Unavailable,
         "FINANCE_REPORT_CONTEXT_INVALID",
         "The financial report context is unavailable.",
+    )
+}
+
+fn page_company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FINANCE_REPORT_COMPANY_REQUIRED",
+        "Use a current Company Finance assignment for financial reports.",
     )
 }
 
@@ -209,6 +222,23 @@ fn page_authorized_context(context: &Value, company_id: &str) -> Result<String, 
     }
     if context.get("companyId").and_then(Value::as_str) != Some(company_id) {
         return Err(page_context_invalid());
+    }
+    let scope_kind = context
+        .get("assignmentScopeKind")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(page_context_invalid)?;
+    if scope_kind != "holding" {
+        return Err(page_company_required());
+    }
+    for key in ["branchId", "departmentId", "branchSlug", "departmentSlug"] {
+        match context.get(key) {
+            Some(Value::Null) => {}
+            Some(Value::String(value)) if !value.is_empty() => {
+                return Err(page_company_required())
+            }
+            _ => return Err(page_context_invalid()),
+        }
     }
     let authorized_company = company_id.to_owned();
     for key in ["role", "userId"] {
@@ -264,6 +294,71 @@ fn page_valid_slug(slug: &str) -> bool {
         && slug
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PageScope {
+    branch: Option<String>,
+    department: Option<String>,
+}
+
+fn page_scope(path: &str) -> Option<(String, PageScope)> {
+    let segments: Vec<&str> = path.split('/').collect();
+    let (slug, branch, department) = match segments.as_slice() {
+        ["", "holdings", slug, "finance", "reports", "company"] => (*slug, None, None),
+        ["", "holdings", slug, "branches", branch, "finance", "reports", "company"] => {
+            (*slug, Some(*branch), None)
+        }
+        ["", "holdings", slug, "departments", department, "finance", "reports", "company"] => {
+            (*slug, None, Some(*department))
+        }
+        [
+            "",
+            "holdings",
+            slug,
+            "branches",
+            branch,
+            "departments",
+            department,
+            "finance",
+            "reports",
+            "company",
+        ] => (*slug, Some(*branch), Some(*department)),
+        _ => return None,
+    };
+    if !page_valid_slug(slug)
+        || branch.is_some_and(|value| !page_valid_slug(value))
+        || department.is_some_and(|value| !page_valid_slug(value))
+    {
+        return None;
+    }
+    Some((
+        slug.to_owned(),
+        PageScope {
+            branch: branch.map(str::to_owned),
+            department: department.map(str::to_owned),
+        },
+    ))
+}
+
+fn page_scoped_headers(headers: &HeaderMap, scope: &PageScope) -> HeaderMap {
+    let mut scoped = headers.clone();
+    for (name, value) in [
+        ("x-erpx-workspace-branch", &scope.branch),
+        ("x-erpx-workspace-department", &scope.department),
+    ] {
+        match value {
+            Some(slug) => {
+                if let Ok(value) = HeaderValue::from_str(slug) {
+                    scoped.insert(header::HeaderName::from_static(name), value);
+                }
+            }
+            None => {
+                scoped.remove(header::HeaderName::from_static(name));
+            }
+        }
+    }
+    scoped
 }
 
 enum PageAuthority {
@@ -410,9 +505,15 @@ fn page_error(error: BusinessError) -> Response {
 async fn finance_reports_company_page(
     State(state): State<Arc<FinanceReportsPageState>>,
     headers: HeaderMap,
-    Path(slug): Path<String>,
     uri: Uri,
 ) -> Response {
+    let Some((slug, scope)) = page_scope(uri.path()) else {
+        return page_not_found();
+    };
+    if scope.branch.is_some() || scope.department.is_some() {
+        return page_not_found();
+    }
+    let scoped_headers = page_scoped_headers(&headers, &scope);
     let authority = match page_authority(&state, &headers, &slug) {
         Ok(Some(authority)) => authority,
         Ok(None) => return page_not_found(),
@@ -420,7 +521,7 @@ async fn finance_reports_company_page(
     };
     match authority {
         PageAuthority::Selected(host, company, authority) => {
-            match authority.authorize(&host, &slug, &headers).await {
+            match authority.authorize(&host, &slug, &scoped_headers).await {
                 Ok(returned) if returned == company => {
                     local_web_bundle_serve(&state.bundle.dir, "").await
                 }
@@ -446,7 +547,7 @@ async fn finance_reports_company_page(
                     let Some(authority) = state.targets.get(&key).cloned() else {
                         return page_picker_redirect(&uri);
                     };
-                    match authority.authorize(&host, &slug, &headers).await {
+                    match authority.authorize(&host, &slug, &scoped_headers).await {
                         Ok(returned) if returned == company => {
                             local_web_bundle_serve(&state.bundle.dir, "").await
                         }
@@ -506,6 +607,18 @@ pub fn finance_reports_page_router_with_selection(
     Ok(Router::new()
         .route(
             "/holdings/{holding_slug}/finance/reports/company",
+            get(finance_reports_company_page).head(finance_reports_company_page),
+        )
+        .route(
+            "/holdings/{holding_slug}/branches/{branch_slug}/finance/reports/company",
+            get(finance_reports_company_page).head(finance_reports_company_page),
+        )
+        .route(
+            "/holdings/{holding_slug}/departments/{department_slug}/finance/reports/company",
+            get(finance_reports_company_page).head(finance_reports_company_page),
+        )
+        .route(
+            "/holdings/{holding_slug}/branches/{branch_slug}/departments/{department_slug}/finance/reports/company",
             get(finance_reports_company_page).head(finance_reports_company_page),
         )
         .with_state(Arc::new(FinanceReportsPageState {
@@ -621,6 +734,78 @@ mod tests {
                         "permissions": ["finance.read"],
                         "role": "finance",
                         "userId": "user-1",
+                        "branchId": null,
+                        "departmentId": null,
+                        "branchSlug": null,
+                        "departmentSlug": null,
+                        "assignmentScopeKind": "holding",
+                    }),
+                })
+            })
+        }
+    }
+
+    struct ScopedBackend {
+        company: String,
+        scope_kind: &'static str,
+        seen: Arc<std::sync::Mutex<Option<(Option<String>, Option<String>)>>>,
+        calls: Arc<AtomicUsize>,
+    }
+
+    impl FinanceReportHttpBackend for ScopedBackend {
+        fn financial_report<'a>(
+            &'a self,
+            request: FinanceReportHttpRequest<'a>,
+        ) -> FinanceReportHttpFuture<'a, FinanceReportHttpResponse> {
+            let branch = request
+                .headers
+                .get("x-erpx-workspace-branch")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let department = request
+                .headers
+                .get("x-erpx-workspace-department")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            *self.seen.lock().unwrap() = Some((branch.clone(), department.clone()));
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let company = self.company.clone();
+            let scope_kind = self.scope_kind;
+            Box::pin(async move {
+                Ok(FinanceReportHttpResponse {
+                    data: erpx_finance_server::public::finance_reports::FinancialReport {
+                        dates: erpx_finance_server::public::finance_reports::ReportDates {
+                            start_date: None,
+                            end_date: None,
+                        },
+                        balance_sheet:
+                            erpx_finance_server::public::finance_reports::BalanceSheet {
+                                assets: String::new(),
+                                liabilities: String::new(),
+                                equity: String::new(),
+                                recorded_equity: String::new(),
+                                unclosed_profit: String::new(),
+                            },
+                        profit_and_loss:
+                            erpx_finance_server::public::finance_reports::ProfitAndLoss {
+                                revenue: String::new(),
+                                expenses: String::new(),
+                                other_income: String::new(),
+                                other_expenses: String::new(),
+                                net_profit: String::new(),
+                            },
+                        trial_balance: Vec::new(),
+                    },
+                    context: serde_json::json!({
+                        "companyId": company,
+                        "permissions": ["finance.read"],
+                        "role": "finance",
+                        "userId": "user-1",
+                        "branchId": null,
+                        "departmentId": null,
+                        "branchSlug": branch,
+                        "departmentSlug": department,
+                        "assignmentScopeKind": scope_kind,
                     }),
                 })
             })
@@ -700,6 +885,19 @@ mod tests {
             },
             calls,
         )
+    }
+
+    fn scoped_target(backend: Arc<ScopedBackend>) -> FinanceReportsPageTarget {
+        let company_id = backend.company.clone();
+        FinanceReportsPageTarget {
+            host: "acme.example.test".into(),
+            holding_slug: "acme".into(),
+            company_id: company_id.clone(),
+            authority: Arc::new(FinanceReportPageAuthority {
+                backend,
+                company_id,
+            }),
+        }
     }
 
     fn real_target(backend: Arc<FixedBackend>) -> FinanceReportsPageTarget {
@@ -831,6 +1029,27 @@ mod tests {
         )
     }
 
+    async fn request_page_extra(
+        router: &Router,
+        uri: &str,
+        extra: &[(&str, &str)],
+    ) -> (StatusCode, String) {
+        let mut builder = Request::builder().method("GET").uri(uri).header("host", "acme.example.test");
+        for (name, value) in extra {
+            builder = builder.header(*name, *value);
+        }
+        let response = router
+            .clone()
+            .oneshot(builder.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
     fn location(headers: &HeaderMap) -> Option<&str> {
         headers
             .get(header::LOCATION)
@@ -872,6 +1091,14 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::OK);
+        for uri in [
+            "/holdings/acme/branches/bkk/finance/reports/company",
+            "/holdings/acme/branches/bkk/departments/ops/finance/reports/company",
+            "/holdings/acme/departments/ops/finance/reports/company",
+        ] {
+            let (status, _, _) = request_page(&router, "HEAD", uri, &["acme.example.test"]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        }
         let record = "/holdings/acme/finance/reports/company";
         for (uri, present) in [
             (record.to_owned(), vec![]),
@@ -908,6 +1135,42 @@ mod tests {
             ),
             (
                 "/holdings/acme/branches/bkk/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/departments/ops/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/departments/ops/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/finance/reports/company".to_owned(),
+                vec!["northstar.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/BKK/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/@record/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/departments/ops/branches/bkk/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/departments/ops/finance/reports/company/".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/%2e%2e/finance/reports/company".to_owned(),
+                vec!["acme.example.test"],
+            ),
+            (
+                "/holdings/acme/branches/bkk/finance/reports/company/extra".to_owned(),
                 vec!["acme.example.test"],
             ),
         ] {
@@ -1493,6 +1756,287 @@ mod tests {
         assert_eq!(location(&headers), None);
         assert!(body.contains("FINANCE_READ_REQUIRED"), "{body}");
         assert!(!body.contains("dom index"), "{body}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[test]
+    fn finance_reports_page_scope_parser_is_exact() {
+        assert_eq!(
+            page_scope("/holdings/acme/finance/reports/company"),
+            Some((
+                "acme".to_owned(),
+                PageScope { branch: None, department: None },
+            ))
+        );
+        assert_eq!(
+            page_scope("/holdings/acme/branches/bkk/finance/reports/company"),
+            Some((
+                "acme".to_owned(),
+                PageScope { branch: Some("bkk".to_owned()), department: None },
+            ))
+        );
+        assert_eq!(
+            page_scope("/holdings/acme/departments/ops/finance/reports/company"),
+            Some((
+                "acme".to_owned(),
+                PageScope { branch: None, department: Some("ops".to_owned()) },
+            ))
+        );
+        assert_eq!(
+            page_scope("/holdings/acme/branches/bkk/departments/ops/finance/reports/company"),
+            Some((
+                "acme".to_owned(),
+                PageScope {
+                    branch: Some("bkk".to_owned()),
+                    department: Some("ops".to_owned()),
+                },
+            ))
+        );
+        for path in [
+            "/holdings/Acme/finance/reports/company",
+            "/holdings/acme/branches/BKK/finance/reports/company",
+            "/holdings/acme/branches/bkk/@record/finance/reports/company",
+            "/holdings/acme/departments/ops/branches/bkk/finance/reports/company",
+            "/holdings/acme/branches/bkk/departments/ops/finance/reports/company/",
+            "/holdings/acme/branches/bkk/departments/ops/finance/reports/company/extra",
+            "/holdings/acme/branches/%2e%2e/finance/reports/company",
+            "/holdings/%61cme/finance/reports/company",
+            "/holdings/acme/finance/reports/group",
+            "/holdings/acme/finance/reports/company%2f",
+        ] {
+            assert_eq!(page_scope(path), None, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn finance_reports_company_page_is_company_only_and_scoped_paths_fail_before_service() {
+        let dir = test_dir();
+        let branch_seen = Arc::new(std::sync::Mutex::new(None));
+        let branch_calls = Arc::new(AtomicUsize::new(0));
+        let branch_router = finance_reports_page_router(
+            vec![scoped_target(Arc::new(ScopedBackend {
+                company: "acme-co".into(),
+                scope_kind: "branch",
+                seen: branch_seen.clone(),
+                calls: branch_calls.clone(),
+            }))],
+            dir.clone(),
+        )
+        .unwrap();
+        for uri in [
+            "/holdings/acme/branches/bkk/finance/reports/company",
+            "/holdings/acme/branches/bkk/departments/ops/finance/reports/company",
+            "/holdings/acme/departments/ops/finance/reports/company",
+        ] {
+            let (status, _, body) =
+                request_page(&branch_router, "GET", uri, &["acme.example.test"]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {body}");
+            assert!(!body.contains("dom index"), "{uri} {body}");
+        }
+        assert_eq!(branch_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(*branch_seen.lock().unwrap(), None);
+        let (status, _, body) = request_page(
+            &branch_router,
+            "GET",
+            "/holdings/acme/finance/reports/company",
+            &["acme.example.test"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("FINANCE_REPORT_COMPANY_REQUIRED"), "{body}");
+        assert!(!body.contains("dom index"), "{body}");
+        assert_eq!(branch_calls.load(Ordering::SeqCst), 1);
+        let (status, body) = request_page_extra(
+            &branch_router,
+            "/holdings/acme/finance/reports/company",
+            &[
+                ("x-erpx-workspace-branch", "wrong-branch"),
+                ("x-erpx-workspace-department", "wrong-dept"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("FINANCE_REPORT_COMPANY_REQUIRED"), "{body}");
+        assert!(!body.contains("dom index"), "{body}");
+        assert_eq!(*branch_seen.lock().unwrap(), Some((None, None)));
+        let department_seen = Arc::new(std::sync::Mutex::new(None));
+        let department_calls = Arc::new(AtomicUsize::new(0));
+        let department_router = finance_reports_page_router(
+            vec![scoped_target(Arc::new(ScopedBackend {
+                company: "acme-co".into(),
+                scope_kind: "department",
+                seen: department_seen.clone(),
+                calls: department_calls.clone(),
+            }))],
+            dir.clone(),
+        )
+        .unwrap();
+        for uri in [
+            "/holdings/acme/branches/bkk/departments/ops/finance/reports/company",
+            "/holdings/acme/departments/ops/finance/reports/company",
+            "/holdings/acme/branches/bkk/finance/reports/company",
+        ] {
+            let (status, _, body) =
+                request_page(&department_router, "GET", uri, &["acme.example.test"]).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {body}");
+            assert!(!body.contains("dom index"), "{uri} {body}");
+        }
+        assert_eq!(department_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(*department_seen.lock().unwrap(), None);
+        let (status, _, body) = request_page(
+            &department_router,
+            "GET",
+            "/holdings/acme/finance/reports/company",
+            &["acme.example.test"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body.contains("FINANCE_REPORT_COMPANY_REQUIRED"), "{body}");
+        assert!(!body.contains("dom index"), "{body}");
+        assert_eq!(department_calls.load(Ordering::SeqCst), 1);
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_router = finance_reports_page_router(
+            vec![real_target(Arc::new(FixedBackend {
+                company: "acme-co".into(),
+                forbidden: false,
+                calls: legacy_calls.clone(),
+            }))],
+            dir.clone(),
+        )
+        .unwrap();
+        let (status, _, body) = request_page(
+            &legacy_router,
+            "GET",
+            "/holdings/acme/branches/bkk/finance/reports/company",
+            &["acme.example.test"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(!body.contains("dom index"), "{body}");
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        let (status, _, body) = request_page(
+            &legacy_router,
+            "GET",
+            "/holdings/acme/finance/reports/company",
+            &["acme.example.test"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("dom index"), "{body}");
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+        let holding_seen = Arc::new(std::sync::Mutex::new(None));
+        let holding_router = finance_reports_page_router(
+            vec![scoped_target(Arc::new(ScopedBackend {
+                company: "acme-co".into(),
+                scope_kind: "holding",
+                seen: holding_seen.clone(),
+                calls: Arc::new(AtomicUsize::new(0)),
+            }))],
+            dir.clone(),
+        )
+        .unwrap();
+        let (status, body) = request_page_extra(
+            &holding_router,
+            "/holdings/acme/finance/reports/company",
+            &[
+                ("x-erpx-workspace-branch", "wrong-branch"),
+                ("x-erpx-workspace-department", "wrong-dept"),
+            ],
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert!(body.contains("dom index"), "{body}");
+        assert_eq!(*holding_seen.lock().unwrap(), Some((None, None)));
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn finance_reports_company_page_scoped_paths_fail_closed_without_redirect_or_selection() {
+        let dir = test_dir();
+        let record = "/holdings/acme/branches/bkk/departments/ops/finance/reports/company";
+        let (acme_target, acme_calls) = target_for_counted(
+            "acme.example.test",
+            "acme",
+            "acme-co",
+            PageResult::Authorized,
+        );
+        let (north_target, north_calls) = target_for_counted(
+            "acme.example.test",
+            "acme",
+            "north-co",
+            PageResult::Authorized,
+        );
+        let multi = finance_reports_page_router(
+            vec![acme_target, north_target],
+            dir.clone(),
+        )
+        .unwrap();
+        let (status, headers, body) = request_page_selected_full(
+            &multi,
+            "GET",
+            &format!("{record}?chart=chart-1&periodId=period-1"),
+            &["acme.example.test"],
+            &[],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert_eq!(location(&headers), None);
+        assert!(!body.contains("dom index"), "{body}");
+        let (status, _, body) = request_page_selected(
+            &multi,
+            "GET",
+            record,
+            &["acme.example.test"],
+            &["unknown-co"],
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+        assert!(!body.contains("dom index"), "{body}");
+        assert!(!body.contains("WORK_CONTEXT_CHANGED"), "{body}");
+        assert_eq!(acme_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(north_calls.load(Ordering::SeqCst), 0);
+        let (acme_target, acme_calls) = target_for_counted(
+            "acme.example.test",
+            "acme",
+            "acme-co",
+            PageResult::Authorized,
+        );
+        let (north_target, north_calls) = target_for_counted(
+            "acme.example.test",
+            "acme",
+            "north-co",
+            PageResult::Authorized,
+        );
+        let selection_calls = Arc::new(AtomicUsize::new(0));
+        let persisted = finance_reports_page_router_with_selection(
+            vec![acme_target, north_target],
+            dir.clone(),
+            Some(Arc::new(StubSelection {
+                result: SelectionResult::Company("north-co"),
+                calls: selection_calls.clone(),
+            })),
+        )
+        .unwrap();
+        for uri in [
+            "/holdings/acme/branches/bkk/finance/reports/company",
+            "/holdings/acme/departments/ops/finance/reports/company",
+            "/holdings/acme/branches/bkk/departments/ops/finance/reports/company",
+        ] {
+            let (status, headers, body) = request_page_selected_full(
+                &persisted,
+                "GET",
+                uri,
+                &["acme.example.test"],
+                &[],
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{uri} {body}");
+            assert_eq!(location(&headers), None, "{uri}");
+            assert!(!body.contains("dom index"), "{uri} {body}");
+        }
+        assert_eq!(selection_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(acme_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(north_calls.load(Ordering::SeqCst), 0);
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 

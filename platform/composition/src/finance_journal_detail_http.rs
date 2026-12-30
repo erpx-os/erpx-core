@@ -3520,6 +3520,32 @@ impl<C: Clock + Send + Sync + 'static> FinanceReportBackend<C> {
     }
 }
 
+fn require_report_company_context(
+    context: &crate::finance_journal_detail::FinanceRenderedWorkContext,
+    company: &CompanyId,
+) -> Result<(), BusinessError> {
+    if context.company_id != company.as_str() {
+        return Err(BusinessError::new(
+            FailureKind::Unavailable,
+            "FINANCE_REPORT_CONTEXT_INVALID",
+            "The financial report context is unavailable.",
+        ));
+    }
+    if context.assignment_scope_kind != "holding"
+        || context.branch_id.is_some()
+        || context.department_id.is_some()
+        || context.branch_slug.is_some()
+        || context.department_slug.is_some()
+    {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "COMPANY_SCOPE_REQUIRED",
+            "Use a Company Finance assignment for the company financial report.",
+        ));
+    }
+    Ok(())
+}
+
 fn finance_report_context(
     context: crate::finance_journal_detail::FinanceRenderedWorkContext,
 ) -> Result<serde_json::Value, BusinessError> {
@@ -3564,6 +3590,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
                 )
                 .await
                 .map_err(Self::business)?;
+            require_report_company_context(&response.context, self.service.company_id())?;
             Ok(
                 erpx_finance_server::public::finance_report_http::FinanceReportHttpResponse {
                     data: response.data,
@@ -3611,6 +3638,7 @@ impl<C: Clock + Send + Sync + 'static> erpx_finance_server::public::finance_repo
                 )
                 .await
                 .map_err(Self::business)?;
+            require_report_company_context(&response.context, self.service.company_id())?;
             Ok(erpx_finance_server::public::finance_report_http::FinanceReportAccountLinesHttpResponse {
                 data: response.data,
                 context: finance_report_context(response.context)?,
@@ -4235,6 +4263,74 @@ mod tests {
         );
         assert!(value.get("data").is_none());
         assert!(value.get("context").is_none());
+    }
+
+    #[test]
+    fn report_company_context_requires_stamped_company_scope() {
+        fn context() -> crate::finance_journal_detail::FinanceRenderedWorkContext {
+            use erpx_finance_server::public::journal_detail::FinanceReadInteger;
+            crate::finance_journal_detail::FinanceRenderedWorkContext {
+                user_id: "user-9".into(),
+                holding_id: "h001".into(),
+                company_id: "acme-co".into(),
+                branch_id: None,
+                department_id: None,
+                branch_slug: None,
+                department_slug: None,
+                assignment_id: "grant-1".into(),
+                assignment_version: FinanceReadInteger::new(2).unwrap(),
+                revision: FinanceReadInteger::new(1).unwrap(),
+                role: "accountant".into(),
+                assignment_scope_kind: "holding".into(),
+                modules: vec!["finance".into()],
+                permissions: vec!["finance.read".into()],
+                expires_at: FinanceReadInteger::new(9_999).unwrap(),
+            }
+        }
+        let company = CompanyId::new("acme-co").unwrap();
+        assert!(super::require_report_company_context(&context(), &company).is_ok());
+        let mut foreign = context();
+        foreign.company_id = "beacon-co".into();
+        let error = super::require_report_company_context(&foreign, &company).unwrap_err();
+        assert_eq!(error.code, "FINANCE_REPORT_CONTEXT_INVALID");
+        assert_eq!(error.kind, FailureKind::Unavailable);
+        for narrow in [
+            {
+                let mut scoped = context();
+                scoped.branch_id = Some("branch-1".into());
+                scoped
+            },
+            {
+                let mut scoped = context();
+                scoped.department_id = Some("department-1".into());
+                scoped
+            },
+            {
+                let mut scoped = context();
+                scoped.branch_slug = Some("main".into());
+                scoped
+            },
+            {
+                let mut scoped = context();
+                scoped.department_slug = Some("ops".into());
+                scoped
+            },
+            {
+                let mut scoped = context();
+                scoped.assignment_scope_kind = "branch".into();
+                scoped
+            },
+            {
+                let mut scoped = context();
+                scoped.assignment_scope_kind = "department".into();
+                scoped
+            },
+        ] {
+            let error =
+                super::require_report_company_context(&narrow, &company).unwrap_err();
+            assert_eq!(error.code, "COMPANY_SCOPE_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
     }
 
     #[test]

@@ -598,6 +598,20 @@ fn setup_company_scope() -> BusinessError {
     )
 }
 
+fn require_report_company_scope(
+    branch_id: Option<&RecordId>,
+    department_id: Option<&RecordId>,
+) -> Result<(), BusinessError> {
+    if branch_id.is_some() || department_id.is_some() {
+        return Err(BusinessError::new(
+            FailureKind::Forbidden,
+            "COMPANY_SCOPE_REQUIRED",
+            "Use a Company Finance assignment for the company financial report.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn command_actor(
     current: &AuthorizedWorkContext,
 ) -> Result<SalesInvoiceCommandActor, BusinessError> {
@@ -2541,6 +2555,11 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         }
                         current.require_permission("finance.read")?;
                         current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        require_report_company_scope(
+                            workspace.branch_id.as_ref(),
+                            workspace.department_id.as_ref(),
+                        )?;
                         Self::require_sales_purchase(
                             c,
                             current,
@@ -2624,6 +2643,11 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
                         }
                         current.require_permission("finance.read")?;
                         current.require_permission("module.finance.read")?;
+                        let workspace = current.selection().workspace();
+                        require_report_company_scope(
+                            workspace.branch_id.as_ref(),
+                            workspace.department_id.as_ref(),
+                        )?;
                         Self::require_sales_purchase(
                             c,
                             current,
@@ -6574,10 +6598,12 @@ impl<C: Clock + Send + Sync + 'static> FinanceJournalDetailService<C> {
 mod tests {
     use super::{
         FinanceActor, FinanceJournalEnvironment, FinanceJournalReadConfiguration,
-        require_journal_actor_company,
+        require_journal_actor_company, require_report_company_scope,
     };
     use erpx_commercial_server::public::purchases::PackageEnforcementMode;
-    use erpx_platform_shared_server::public::{AssignmentId, CompanyId, HoldingId, UserId};
+    use erpx_platform_shared_server::public::{
+        AssignmentId, CompanyId, FailureKind, HoldingId, RecordId, UserId,
+    };
     use std::sync::Arc;
 
     fn configuration() -> FinanceJournalReadConfiguration {
@@ -6616,6 +6642,23 @@ mod tests {
         };
         let error = require_journal_actor_company(&foreign, &company).unwrap_err();
         assert_eq!(error.code, "JOURNAL_NOT_FOUND");
+    }
+
+    #[test]
+    fn report_company_scope_rejects_branch_and_department_limited_workspaces() {
+        let branch = RecordId::new("branch-1").unwrap();
+        let department = RecordId::new("department-1").unwrap();
+        for (branch_id, department_id) in [
+            (Some(&branch), None),
+            (None, Some(&department)),
+            (Some(&branch), Some(&department)),
+        ] {
+            let error =
+                require_report_company_scope(branch_id, department_id).unwrap_err();
+            assert_eq!(error.code, "COMPANY_SCOPE_REQUIRED");
+            assert_eq!(error.kind, FailureKind::Forbidden);
+        }
+        assert!(require_report_company_scope(None, None).is_ok());
     }
 
     #[test]

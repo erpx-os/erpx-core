@@ -141,6 +141,14 @@ fn context_invalid() -> BusinessError {
     )
 }
 
+fn company_required() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "FINANCE_REPORT_COMPANY_REQUIRED",
+        "Use a current Company Finance assignment for financial reports.",
+    )
+}
+
 fn authorized_context(context: &Value, company_id: &str) -> Result<(), BusinessError> {
     let context = context.as_object().ok_or_else(context_invalid)?;
     let permissions = context
@@ -165,6 +173,21 @@ fn authorized_context(context: &Value, company_id: &str) -> Result<(), BusinessE
     }
     if context.get("companyId").and_then(Value::as_str) != Some(company_id) {
         return Err(context_invalid());
+    }
+    let scope_kind = context
+        .get("assignmentScopeKind")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(context_invalid)?;
+    if scope_kind != "holding" {
+        return Err(company_required());
+    }
+    for key in ["branchId", "departmentId", "branchSlug", "departmentSlug"] {
+        match context.get(key) {
+            Some(Value::Null) => {}
+            Some(Value::String(value)) if !value.is_empty() => return Err(company_required()),
+            _ => return Err(context_invalid()),
+        }
     }
     for key in ["role", "userId"] {
         if context
@@ -651,7 +674,7 @@ mod tests {
     }
 
     fn valid_context() -> Value {
-        serde_json::json!({"companyId": "acme-co", "permissions": ["finance.read"], "role": "accountant", "userId": "user-1"})
+        serde_json::json!({"assignmentScopeKind": "holding", "branchId": null, "branchSlug": null, "companyId": "acme-co", "departmentId": null, "departmentSlug": null, "permissions": ["finance.read"], "role": "accountant", "userId": "user-1"})
     }
 
     #[test]
@@ -829,12 +852,12 @@ mod tests {
     const ORIGIN: &str = "https://acme.jesadakorn.com";
     const QUERY: &str = "periodId=period-1&chartId=chart-1&startDate=2026-01-01&endDate=2026-01-31";
     const SEEN: &str = "acme.jesadakorn.com:acme:period-1:chart-1:2026-01-01:2026-01-31";
-    const TRIAL_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}"#;
-    const STATEMENTS_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
-    const STATELESS_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
+    const TRIAL_BODY: &str = r#"{"context":{"assignmentScopeKind":"holding","branchId":null,"branchSlug":null,"companyId":"acme-co","departmentId":null,"departmentSlug":null,"permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}"#;
+    const STATEMENTS_BODY: &str = r#"{"context":{"assignmentScopeKind":"holding","branchId":null,"branchSlug":null,"companyId":"acme-co","departmentId":null,"departmentSlug":null,"permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
+    const STATELESS_BODY: &str = r#"{"context":{"assignmentScopeKind":"holding","branchId":null,"branchSlug":null,"companyId":"acme-co","departmentId":null,"departmentSlug":null,"permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"balanceSheet":{"assets":"10.00","equity":"10.00","liabilities":"0.00","recordedEquity":"10.00","unclosedProfit":"0.00"},"dates":{},"profitAndLoss":{"expenses":"0.00","netProfit":"0.00","otherExpenses":"0.00","otherIncome":"0.00","revenue":"0.00"},"trialBalance":[{"balance":"1000","category":"asset","code":"1000","credit":"0","debit":"1000","id":"acct-cash","name":"Cash"}]}}"#;
     const ACCOUNT_QUERY: &str = "accountId=acct-cash&chartId=chart-1&periodId=period-1&startDate=2026-01-01&endDate=2026-01-31&page=2&excludeYearClose=1";
     const ACCOUNT_SEEN: &str = "lines:acct-cash:chart-1:period-1:2026-01-01:2026-01-31:2:true";
-    const ACCOUNT_BODY: &str = r#"{"context":{"companyId":"acme-co","permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"accountId":"acct-cash","category":"asset","chartId":"chart-1","dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"excludeYearClose":true,"hasNext":false,"lines":[{"id":"line-1"}],"page":2}}"#;
+    const ACCOUNT_BODY: &str = r#"{"context":{"assignmentScopeKind":"holding","branchId":null,"branchSlug":null,"companyId":"acme-co","departmentId":null,"departmentSlug":null,"permissions":["finance.read"],"role":"accountant","userId":"user-1"},"data":{"accountId":"acct-cash","category":"asset","chartId":"chart-1","dates":{"endDate":"2026-01-31","startDate":"2026-01-01"},"excludeYearClose":true,"hasNext":false,"lines":[{"id":"line-1"}],"page":2}}"#;
     const NOT_FOUND: (&str, &str) = ("NOT_FOUND", "Not found.");
     const ORIGIN_FORBIDDEN: (&str, &str) = ("ORIGIN_FORBIDDEN", "Use the application origin.");
     const QUERY_INVALID: (&str, &str) = (
@@ -1227,6 +1250,113 @@ mod tests {
         let query = parse_query(Some("chart=chart-1&startDate=2026-01-01&endDate=2026-01-31")).unwrap();
         assert_eq!(query.chart_id.as_deref(), Some("chart-1"));
         assert_eq!(query.start_date.as_deref(), Some("2026-01-01"));
+    }
+
+    #[tokio::test]
+    async fn scoped_or_unstamped_contexts_never_reach_company_reports() {
+        const COMPANY_REQUIRED: (&str, &str) = (
+            "FINANCE_REPORT_COMPANY_REQUIRED",
+            "Use a current Company Finance assignment for financial reports.",
+        );
+        const CONTEXT_INVALID: (&str, &str) = (
+            "FINANCE_REPORT_CONTEXT_INVALID",
+            "The financial report context is unavailable.",
+        );
+        let mut branch = valid_context();
+        branch["assignmentScopeKind"] = serde_json::json!("branch");
+        branch["branchId"] = serde_json::json!("branch-1");
+        let (state, _fake) = make_state_context(None, false, branch);
+        assert_error(
+            state
+                .statements(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::FORBIDDEN,
+            COMPANY_REQUIRED,
+        )
+        .await;
+        let mut department = valid_context();
+        department["assignmentScopeKind"] = serde_json::json!("department");
+        department["departmentId"] = serde_json::json!("dept-1");
+        let (state, _fake) = make_state_context(None, false, department);
+        assert_error(
+            state
+                .trial_balance(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::FORBIDDEN,
+            COMPANY_REQUIRED,
+        )
+        .await;
+        let mut mismatched = valid_context();
+        mismatched["branchId"] = serde_json::json!("branch-1");
+        let (state, _fake) = make_state_context(None, false, mismatched);
+        assert_error(
+            state
+                .trial_balance(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::FORBIDDEN,
+            COMPANY_REQUIRED,
+        )
+        .await;
+        let mut slugged = valid_context();
+        slugged["departmentSlug"] = serde_json::json!("ops");
+        let (state, _fake) = make_state_context(None, false, slugged);
+        assert_error(
+            state
+                .account_lines(&headers(Some(ORIGIN)), "acme", Some(ACCOUNT_QUERY))
+                .await,
+            StatusCode::FORBIDDEN,
+            COMPANY_REQUIRED,
+        )
+        .await;
+        let mut unstamped = valid_context();
+        unstamped
+            .as_object_mut()
+            .unwrap()
+            .remove("assignmentScopeKind");
+        let (state, _fake) = make_state_context(None, false, unstamped);
+        assert_error(
+            state
+                .statements(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            CONTEXT_INVALID,
+        )
+        .await;
+        let mut missing_branch = valid_context();
+        missing_branch.as_object_mut().unwrap().remove("branchId");
+        let (state, _fake) = make_state_context(None, false, missing_branch);
+        assert_error(
+            state
+                .trial_balance(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::SERVICE_UNAVAILABLE,
+            CONTEXT_INVALID,
+        )
+        .await;
+        for value in [serde_json::json!(""), serde_json::json!(42)] {
+            let mut malformed = valid_context();
+            malformed["branchId"] = value;
+            let (state, _fake) = make_state_context(None, false, malformed);
+            assert_error(
+                state
+                    .trial_balance(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                    .await,
+                StatusCode::SERVICE_UNAVAILABLE,
+                CONTEXT_INVALID,
+            )
+            .await;
+        }
+        let mut miscased = valid_context();
+        miscased["assignmentScopeKind"] = serde_json::json!("Branch");
+        let (state, _fake) = make_state_context(None, false, miscased);
+        assert_error(
+            state
+                .trial_balance(&headers(Some(ORIGIN)), "acme", Some(QUERY))
+                .await,
+            StatusCode::FORBIDDEN,
+            COMPANY_REQUIRED,
+        )
+        .await;
     }
 
     async fn serve_router(fake: Arc<Fake>) -> std::net::SocketAddr {
