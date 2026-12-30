@@ -11,7 +11,7 @@ import { nativePrerequisitePlan, nativeWorkerPlanArguments } from '../../../scri
 import { requireCleanScopedCandidate, scopedCargoQualityCommand } from '../../../scripts/testing/scoped';
 import { cargoChildEnvironment } from '../../../scripts/testing/cargo';
 import type { Suite } from '../../../scripts/testing/catalogue';
-import { pinnedBunBinary } from '../../../scripts/testing/runtime-tooling';
+import { pinnedBunBinary, pinnedNodeBinary } from '../../../scripts/testing/runtime-tooling';
 import { nativeElfRunpath, nativeWorkerLinkFlags, qualifiedNativeLinkEnvironment } from '../../../scripts/testing/native-worker-link-flags';
 import { qualifiedCargoBuildProfile } from '../../../scripts/testing/cargo-build-profile';
 
@@ -194,11 +194,11 @@ it('exports only verified compiler configuration and requires real ELF RUNPATH p
  // exact runtime-only metadata against an independent direct POSIX spawn;
  // never accept arbitrary keys from the Bun parent or broaden the Rust env.
  const keys=f.tool('minimal-keys',`process.stdout.write(JSON.stringify(Object.keys(process.env).sort()));`);
- const control=spawnSync(process.execPath,[keys],{env:{NODE_ENV:'test',LANG:'C',TZ:'UTC'},encoding:'utf8'});expect(control.status).toBe(0);
+ const control=spawnSync(pinnedNodeBinary(resolve('.')),[keys],{env:{NODE_ENV:'test',LANG:'C',TZ:'UTC'},encoding:'utf8'});expect(control.status).toBe(0);
  const metadata=JSON.parse(control.stdout) as string[];
  expect(metadata).toEqual(['LANG','NODE_ENV','TZ',...(process.platform==='darwin'?['__CF_USER_TEXT_ENCODING']:[])].sort());
  const expectedKeys=metadata.filter(key=>key!=='NODE_ENV');
- const fake=f.tool('minimal-startup',`if(JSON.stringify(Object.keys(process.env).sort())!==JSON.stringify(${JSON.stringify(expectedKeys)}))process.exit(3);process.exit(1);`);
+ const fake=join(f.root,'minimal-startup');writeFileSync(fake,`#!${pinnedNodeBinary(resolve('.'))}\nif(JSON.stringify(Object.keys(process.env).sort())!==JSON.stringify(${JSON.stringify(expectedKeys)}))process.exit(3);process.exit(1);\n`);chmodSync(fake,0o700);
  const bun=pinnedBunBinary(resolve('.'));
  const result=spawnSync(bun,['--eval',`const {readOnlyNativeStartup}=await import(${JSON.stringify(resolve('scripts/testing/native-worker-toolchain.ts'))});const r=readOnlyNativeStartup(${JSON.stringify(fake)},${JSON.stringify(f.root)});process.stdout.write(JSON.stringify({exitCode:r.exitCode,signal:r.signalCode??null,out:r.stdout.length,err:r.stderr.length}));`],{env:{NODE_ENV:'test',PATH:process.env.PATH},encoding:'utf8'});
  expect(result.status).toBe(0);expect(JSON.parse(result.stdout)).toEqual({exitCode:1,signal:null,out:0,err:0});
