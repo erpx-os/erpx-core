@@ -113,7 +113,7 @@ fn opportunity_row(row: &PgRow) -> Result<OpportunityPolicyRow, Error> {
         department_id: row.try_get("department_id")?,
         owner_id: row.try_get("owner_id")?,
         version: row.try_get::<i64, _>("version")?,
-        owner_eligible: row.try_get::<i64, _>("owner_eligible")?,
+        owner_eligible: i64::from(row.try_get::<i32, _>("owner_eligible")?),
     })
 }
 
@@ -191,7 +191,7 @@ mod tests {
         assert_eq!(ACCOUNT_POLICY_SQL.matches('$').count(), 7);
         assert!(OPPORTUNITY_POLICY_SQL.starts_with("SELECT "));
         assert!(OPPORTUNITY_POLICY_SQL.contains("FROM crm_opportunities o JOIN crm_leads l"));
-        assert!(OPPORTUNITY_POLICY_SQL.contains("owner_eligible"));
+        assert!(OPPORTUNITY_POLICY_SQL.contains("THEN 1 ELSE 0 END owner_eligible"));
         assert_eq!(OPPORTUNITY_POLICY_SQL.matches('$').count(), 6);
         for sql in [ACCOUNT_POLICY_SQL, OPPORTUNITY_POLICY_SQL] {
             let upper = sql.to_ascii_uppercase();
