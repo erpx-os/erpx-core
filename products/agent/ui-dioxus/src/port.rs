@@ -333,6 +333,50 @@ pub struct WorkspaceSubmissionInput {
     pub nonce: String,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspacePublicationInput {
+    pub workspace: String,
+    pub candidate_version: i64,
+    pub expected_pointer_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspacePublicationReceipt {
+    pub company_id: String,
+    pub workspace_id: String,
+    pub menu_id: String,
+    pub candidate_version: i64,
+    pub candidate_hash: String,
+    pub baseline_version: i64,
+    pub baseline_hash: String,
+    pub pointer_version: i64,
+    pub actor_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceReopenInput {
+    pub workspace: String,
+    pub candidate_version: i64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceDraftReopen {
+    pub company_id: String,
+    pub workspace_id: String,
+    pub menu_id: String,
+    pub version: i64,
+    pub document: WorkspaceDocument,
+    pub created_by: String,
+    pub created_at: i64,
+    pub actor_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspaceDraftPreview {
+    pub version: i64,
+    pub wire: String,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct SubmissionGuard {
     epoch: Arc<AtomicU64>,
@@ -547,6 +591,124 @@ pub trait MenuEditorPort: Send + Sync {
                 return Err(stale_submission());
             }
             Ok(receipt)
+        })
+    }
+
+    fn publish_workspace<'a>(
+        &'a self,
+        _input: &'a WorkspacePublicationInput,
+    ) -> Fut<'a, WorkspacePublicationReceipt> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Workspace publication is not available in this workspace.",
+            ))
+        })
+    }
+
+    fn rollback_workspace<'a>(
+        &'a self,
+        _input: &'a WorkspacePublicationInput,
+    ) -> Fut<'a, WorkspacePublicationReceipt> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Workspace rollback is not available in this workspace.",
+            ))
+        })
+    }
+
+    fn publish_workspace_if_current<'a>(
+        &'a self,
+        input: &'a WorkspacePublicationInput,
+        guard: &'a SubmissionGuard,
+        stamp: u64,
+    ) -> Fut<'a, WorkspacePublicationReceipt> {
+        Box::pin(async move {
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            let receipt = self.publish_workspace(input).await?;
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn rollback_workspace_if_current<'a>(
+        &'a self,
+        input: &'a WorkspacePublicationInput,
+        guard: &'a SubmissionGuard,
+        stamp: u64,
+    ) -> Fut<'a, WorkspacePublicationReceipt> {
+        Box::pin(async move {
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            let receipt = self.rollback_workspace(input).await?;
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            Ok(receipt)
+        })
+    }
+
+    fn workspace_preview<'a>(
+        &'a self,
+        _menu_id: &'a str,
+        _version: i64,
+    ) -> Fut<'a, WorkspaceDraftPreview> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Workspace draft preview is not available in this workspace.",
+            ))
+        })
+    }
+
+    fn workspace_preview_if_current<'a>(
+        &'a self,
+        menu_id: &'a str,
+        version: i64,
+        guard: &'a SubmissionGuard,
+        stamp: u64,
+    ) -> Fut<'a, WorkspaceDraftPreview> {
+        Box::pin(async move {
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            let preview = self.workspace_preview(menu_id, version).await?;
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            Ok(preview)
+        })
+    }
+
+    fn reopen_workspace_draft<'a>(
+        &'a self,
+        _input: &'a WorkspaceReopenInput,
+    ) -> Fut<'a, WorkspaceDraftReopen> {
+        Box::pin(async move {
+            Err(unavailable(
+                "Workspace draft reopen is not available in this workspace.",
+            ))
+        })
+    }
+
+    fn reopen_workspace_draft_if_current<'a>(
+        &'a self,
+        input: &'a WorkspaceReopenInput,
+        guard: &'a SubmissionGuard,
+        stamp: u64,
+    ) -> Fut<'a, WorkspaceDraftReopen> {
+        Box::pin(async move {
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            let reopened = self.reopen_workspace_draft(input).await?;
+            if !guard.is_current(stamp) {
+                return Err(stale_submission());
+            }
+            Ok(reopened)
         })
     }
 
@@ -1090,6 +1252,72 @@ pub fn workspace_submission_key(
     ws::key_for(holding, workspace, form, &format!("{nonce}\n{body}"))
 }
 
+fn publication_segment_ok(value: &str) -> bool {
+    !value.is_empty()
+        && value.trim() == value
+        && value.chars().count() <= MAX_ID_CHARS
+        && !value
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+        && !value.contains(['/', '?', '#', '\\'])
+}
+
+pub fn workspace_publication_body(
+    input: &WorkspacePublicationInput,
+) -> Result<Value, MenuEditorError> {
+    let invalid = |message: &str| MenuEditorError::Invalid(message.to_owned());
+    if !publication_segment_ok(&input.workspace) {
+        return Err(invalid("Provide a valid supplementary workspace id."));
+    }
+    if !(1..=SAFE_INT).contains(&input.candidate_version) {
+        return Err(invalid(
+            "Provide a workspace publication candidate version.",
+        ));
+    }
+    if !(0..=SAFE_INT).contains(&input.expected_pointer_version) {
+        return Err(invalid("Provide a workspace publication pointer version."));
+    }
+    Ok(serde_json::json!({
+        "candidateVersion": input.candidate_version,
+        "expectedPointerVersion": input.expected_pointer_version,
+    }))
+}
+
+pub fn workspace_publication_key(
+    rollback: bool,
+    holding: &str,
+    workspace: &str,
+    body: &str,
+) -> String {
+    command_key(
+        if rollback {
+            "agent-workspace-rollback"
+        } else {
+            "agent-workspace-publish"
+        },
+        &[holding, workspace, body],
+    )
+}
+
+pub fn workspace_reopen_body(
+    input: &WorkspaceReopenInput,
+) -> Result<Value, MenuEditorError> {
+    let invalid = |message: &str| MenuEditorError::Invalid(message.to_owned());
+    if !publication_segment_ok(&input.workspace) {
+        return Err(invalid("Provide a valid supplementary workspace id."));
+    }
+    if !(1..=SAFE_INT).contains(&input.candidate_version) {
+        return Err(invalid("Provide a workspace draft reopen version."));
+    }
+    Ok(serde_json::json!({
+        "candidateVersion": input.candidate_version,
+    }))
+}
+
+pub fn workspace_reopen_key(holding: &str, workspace: &str, body: &str) -> String {
+    command_key("agent-workspace-reopen", &[holding, workspace, body])
+}
+
 fn workspace_error(fail: ws::Fail) -> MenuEditorError {
     let key = fail.key.clone();
     let unknown = fail.unknown();
@@ -1138,6 +1366,35 @@ fn workspace_receipt(receipt: ws::Receipt) -> SubmissionReceipt {
         collection: receipt.collection,
         values: Value::Object(receipt.values.into_iter().collect()),
         extension_values: Value::Object(receipt.extension_values.into_iter().collect()),
+    }
+}
+
+fn stale_publication(key: &str) -> MenuEditorError {
+    unavailable(&format!(
+        "stale or malformed submission receipt (idempotency-key {key})"
+    ))
+}
+
+fn malformed_publication(key: &str) -> MenuEditorError {
+    unavailable(&format!(
+        "malformed row in menu editor response (idempotency-key {key})"
+    ))
+}
+
+fn publication_http_error(status: u16, body: &str, key: &str) -> MenuEditorError {
+    let code = error_code(body);
+    let message = error_message(body).unwrap_or_else(|| format!("http {status}"));
+    let coded = coded(&code, &message);
+    match status {
+        401 => MenuEditorError::Unauthorized,
+        403 => MenuEditorError::Forbidden(format!("{coded} (idempotency-key {key})")),
+        404 => MenuEditorError::NotFound,
+        409 => MenuEditorError::Conflict(format!("{coded} (idempotency-key {key})")),
+        400 | 422 => MenuEditorError::Invalid(format!("{coded} (idempotency-key {key})")),
+        503 if code.as_deref() == Some("SESSION_EXPIRED") => {
+            MenuEditorError::Unavailable(format!("{coded} (idempotency-key {key})"))
+        }
+        _ => MenuEditorError::Unavailable(format!("{message} (idempotency-key {key})")),
     }
 }
 
@@ -1302,6 +1559,271 @@ impl<T: Transport> HttpMenuEditorPort<T> {
             self.base,
             escape(&self.slug)
         )
+    }
+
+    fn publication_url(&self, workspace: &str, rollback: bool) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/workspaces/{}/{}",
+            self.base,
+            escape(&self.slug),
+            escape(workspace),
+            if rollback {
+                "rollbacks"
+            } else {
+                "publications"
+            },
+        )
+    }
+
+    fn publication_headers(
+        &self,
+        context: &Context,
+        actor: &str,
+        key: &str,
+    ) -> Option<Vec<(String, String)>> {
+        let mut stored: Vec<(String, String)> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| {
+                let lower = name.to_ascii_lowercase();
+                !lower.starts_with("x-erpx-context-")
+                    && lower != "origin"
+                    && lower != "content-type"
+                    && lower != "idempotency-key"
+                    && lower != "x-erpx-receipt-version"
+                    && lower != "x-erpx-workspace-branch"
+                    && lower != "x-erpx-workspace-department"
+            })
+            .cloned()
+            .collect();
+        if let Some(last) = stored
+            .iter()
+            .rposition(|(name, _)| name.eq_ignore_ascii_case("x-erpx-requested-company"))
+        {
+            let mut index = 0;
+            stored.retain(|(name, _)| {
+                let keep = index == last
+                    || !name.eq_ignore_ascii_case("x-erpx-requested-company");
+                index += 1;
+                keep
+            });
+        }
+        let mut out = ws::send_headers(&stored, context, actor, key)?;
+        out.retain(|(name, _)| !name.eq_ignore_ascii_case("x-erpx-receipt-version"));
+        if let Some(origin) = origin_of_base(&self.base) {
+            out.push(("origin".to_owned(), origin));
+        }
+        Some(out)
+    }
+
+    fn publication_post(
+        &self,
+        input: &WorkspacePublicationInput,
+        rollback: bool,
+    ) -> Result<WorkspacePublicationReceipt, MenuEditorError> {
+        self.check_slug()?;
+        let unconfigured = if rollback {
+            "Workspace rollback is not configured for this workspace."
+        } else {
+            "Workspace publication is not configured for this workspace."
+        };
+        let Some(context) = self.workspace_context.as_ref() else {
+            return Err(unavailable(unconfigured));
+        };
+        let Some(actor) = self.workspace_actor.as_ref() else {
+            return Err(unavailable(unconfigured));
+        };
+        if actor.trim().is_empty() || actor.trim() != actor.as_str() || actor.len() > 256 {
+            return Err(MenuEditorError::Invalid(
+                "Provide the exact current actor.".to_owned(),
+            ));
+        }
+        let scope = self.company_scope();
+        if scope
+            .as_deref()
+            .is_some_and(|held| held != context.company())
+        {
+            return Err(MenuEditorError::Invalid(
+                "Workspace company scope does not match the current context.".to_owned(),
+            ));
+        }
+        let body = workspace_publication_body(input)?.to_string();
+        let key = workspace_publication_key(rollback, &self.slug, &input.workspace, &body);
+        if !valid_command_key(&key) {
+            return Err(MenuEditorError::Invalid(
+                "a valid request key is required".into(),
+            ));
+        }
+        let Some(headers) = self.publication_headers(context, actor, &key) else {
+            return Err(MenuEditorError::Invalid(
+                "Provide the exact current actor.".to_owned(),
+            ));
+        };
+        let stamp = self.submit_guard.stamp();
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_publication(&key));
+        }
+        let url = self.publication_url(&input.workspace, rollback);
+        let reply = match self.transport.post(&url, &headers, &body) {
+            Ok(reply) => reply,
+            Err(message) => {
+                if !self.submit_guard.is_current(stamp) {
+                    return Err(stale_publication(&key));
+                }
+                return Err(unavailable(&format!(
+                    "{message} (idempotency-key {key})"
+                )));
+            }
+        };
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_publication(&key));
+        }
+        if reply.body.len() > MAX_RESPONSE_BYTES {
+            return Err(unavailable(&format!(
+                "menu editor response is too large (idempotency-key {key})"
+            )));
+        }
+        if !(200..300).contains(&reply.status) {
+            return Err(publication_http_error(reply.status, &reply.body, &key));
+        }
+        let data = data_of(&reply.body).map_err(|_| malformed_publication(&key))?;
+        let receipt = workspace_publication_of(
+            &data,
+            input,
+            context.company(),
+            actor,
+            scope.as_deref(),
+        )
+        .ok_or_else(|| malformed_publication(&key))?;
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_publication(&key));
+        }
+        Ok(receipt)
+    }
+
+    fn workspace_session(
+        &self,
+        unconfigured: &str,
+    ) -> Result<(&Context, &String, Option<String>), MenuEditorError> {
+        let Some(context) = self.workspace_context.as_ref() else {
+            return Err(unavailable(unconfigured));
+        };
+        let Some(actor) = self.workspace_actor.as_ref() else {
+            return Err(unavailable(unconfigured));
+        };
+        if actor.trim().is_empty() || actor.trim() != actor.as_str() || actor.len() > 256 {
+            return Err(MenuEditorError::Invalid(
+                "Provide the exact current actor.".to_owned(),
+            ));
+        }
+        let scope = self.company_scope();
+        if scope
+            .as_deref()
+            .is_some_and(|held| held != context.company())
+        {
+            return Err(MenuEditorError::Invalid(
+                "Workspace company scope does not match the current context.".to_owned(),
+            ));
+        }
+        Ok((context, actor, scope))
+    }
+
+    fn draft_reopen_url(&self, workspace: &str) -> String {
+        format!(
+            "{}/api/v1/holdings/{}/workspaces/{}/reopens",
+            self.base,
+            escape(&self.slug),
+            escape(workspace),
+        )
+    }
+
+    fn draft_reopen_post(
+        &self,
+        input: &WorkspaceReopenInput,
+    ) -> Result<WorkspaceDraftReopen, MenuEditorError> {
+        self.check_slug()?;
+        let (context, actor, scope) = self.workspace_session(
+            "Workspace draft reopen is not configured for this workspace.",
+        )?;
+        let body = workspace_reopen_body(input)?.to_string();
+        let key = workspace_reopen_key(&self.slug, &input.workspace, &body);
+        if !valid_command_key(&key) {
+            return Err(MenuEditorError::Invalid(
+                "a valid request key is required".into(),
+            ));
+        }
+        let Some(headers) = self.publication_headers(context, actor, &key) else {
+            return Err(MenuEditorError::Invalid(
+                "Provide the exact current actor.".to_owned(),
+            ));
+        };
+        let stamp = self.submit_guard.stamp();
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_publication(&key));
+        }
+        let url = self.draft_reopen_url(&input.workspace);
+        let reply = match self.transport.post(&url, &headers, &body) {
+            Ok(reply) => reply,
+            Err(message) => {
+                if !self.submit_guard.is_current(stamp) {
+                    return Err(stale_publication(&key));
+                }
+                return Err(unavailable(&format!(
+                    "{message} (idempotency-key {key})"
+                )));
+            }
+        };
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_publication(&key));
+        }
+        if reply.body.len() > MAX_RESPONSE_BYTES {
+            return Err(unavailable(&format!(
+                "menu editor response is too large (idempotency-key {key})"
+            )));
+        }
+        if !(200..300).contains(&reply.status) {
+            return Err(publication_http_error(reply.status, &reply.body, &key));
+        }
+        let data = data_of(&reply.body).map_err(|_| malformed_publication(&key))?;
+        let reopened = workspace_draft_reopen_of(
+            &data,
+            input,
+            context.company(),
+            actor,
+            scope.as_deref(),
+        )
+        .ok_or_else(|| malformed_publication(&key))?;
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_publication(&key));
+        }
+        Ok(reopened)
+    }
+
+    fn draft_preview_get(
+        &self,
+        menu_id: &str,
+        version: i64,
+    ) -> Result<WorkspaceDraftPreview, MenuEditorError> {
+        self.check_menu(menu_id)?;
+        if !(1..=SAFE_INT).contains(&version) {
+            return Err(MenuEditorError::Invalid(
+                "Provide a workspace draft preview version.".to_owned(),
+            ));
+        }
+        self.workspace_session(
+            "Workspace draft preview is not configured for this workspace.",
+        )?;
+        let stamp = self.submit_guard.stamp();
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_submission());
+        }
+        let suffix = format!("/{}/workspace-preview?version={}", escape(menu_id), version);
+        let reply = self.fetch(&suffix, None, None)?;
+        if !self.submit_guard.is_current(stamp) {
+            return Err(stale_submission());
+        }
+        let data = data_of(&reply.body)?;
+        workspace_preview_of(&data, version).ok_or_else(malformed)
     }
 
     fn send_headers(&self) -> Vec<(String, String)> {
@@ -1688,6 +2210,184 @@ fn receipt_of(
         collection,
         values,
         extension_values,
+    })
+}
+
+fn workspace_publication_of(
+    data: &Value,
+    input: &WorkspacePublicationInput,
+    company: &str,
+    actor: &str,
+    scope: Option<&str>,
+) -> Option<WorkspacePublicationReceipt> {
+    let object = data.as_object()?;
+    let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    if keys
+        != BTreeSet::from([
+            "actorId",
+            "baselineHash",
+            "baselineVersion",
+            "candidateHash",
+            "candidateVersion",
+            "companyId",
+            "menuId",
+            "pointerVersion",
+            "workspaceId",
+        ])
+    {
+        return None;
+    }
+    let company_id = text_of(data, "companyId")?;
+    let workspace_id = text_of(data, "workspaceId")?;
+    let menu_id = text_of(data, "menuId")?;
+    let actor_id = text_of(data, "actorId")?;
+    let candidate_hash = text_of(data, "candidateHash")?;
+    let baseline_hash = text_of(data, "baselineHash")?;
+    let candidate_version = safe_int(data, "candidateVersion")?;
+    let baseline_version = safe_int(data, "baselineVersion")?;
+    let pointer_version = safe_int(data, "pointerVersion")?;
+    if !bounded(&company_id, MAX_ID_CHARS)
+        || company_id != company
+        || scope.is_some_and(|held| held != company_id)
+        || workspace_id != input.workspace
+        || !bounded(&menu_id, MAX_ID_CHARS)
+        || actor_id != actor
+        || !bounded(&candidate_hash, MAX_ID_CHARS)
+        || !bounded(&baseline_hash, MAX_ID_CHARS)
+        || candidate_version != input.candidate_version
+        || input
+            .expected_pointer_version
+            .checked_add(1)
+            .is_none_or(|expected| pointer_version != expected)
+    {
+        return None;
+    }
+    Some(WorkspacePublicationReceipt {
+        company_id,
+        workspace_id,
+        menu_id,
+        candidate_version,
+        candidate_hash,
+        baseline_version,
+        baseline_hash,
+        pointer_version,
+        actor_id,
+    })
+}
+
+fn workspace_preview_of(data: &Value, version: i64) -> Option<WorkspaceDraftPreview> {
+    let object = data.as_object()?;
+    let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    if keys != BTreeSet::from(["id", "title", "version", "pages"]) {
+        return None;
+    }
+    let document_id = text_of(data, "id")?;
+    let title = text_of(data, "title")?;
+    if !bounded(&document_id, MAX_ID_CHARS)
+        || !bounded(&title, MAX_TITLE_CHARS)
+        || safe_int(data, "version") != Some(version)
+    {
+        return None;
+    }
+    let pages = data.get("pages")?.as_array()?;
+    if pages.is_empty() || pages.len() > MAX_PAGES {
+        return None;
+    }
+    let mut page_ids = BTreeSet::new();
+    for page in pages {
+        let page_object = page.as_object()?;
+        let page_keys: BTreeSet<&str> = page_object.keys().map(String::as_str).collect();
+        if page_keys != BTreeSet::from(["id", "title", "route", "nodes"]) {
+            return None;
+        }
+        let page_id = text_of(page, "id")?;
+        let page_title = text_of(page, "title")?;
+        let route = text_of(page, "route")?;
+        let nodes = page.get("nodes")?.as_array()?;
+        if !bounded(&page_id, MAX_ID_CHARS)
+            || !page_ids.insert(page_id)
+            || !bounded(&page_title, MAX_TITLE_CHARS)
+            || !bounded(&route, MAX_ROUTE_CHARS)
+            || nodes.is_empty()
+            || nodes.len() > MAX_NODES
+        {
+            return None;
+        }
+    }
+    Some(WorkspaceDraftPreview {
+        version,
+        wire: data.to_string(),
+    })
+}
+
+fn workspace_draft_reopen_of(
+    data: &Value,
+    input: &WorkspaceReopenInput,
+    company: &str,
+    actor: &str,
+    scope: Option<&str>,
+) -> Option<WorkspaceDraftReopen> {
+    let object = data.as_object()?;
+    let keys: BTreeSet<&str> = object.keys().map(String::as_str).collect();
+    if keys
+        != BTreeSet::from([
+            "actorId",
+            "companyId",
+            "createdAt",
+            "createdBy",
+            "document",
+            "menuId",
+            "version",
+            "workspaceId",
+        ])
+    {
+        return None;
+    }
+    let company_id = text_of(data, "companyId")?;
+    let workspace_id = text_of(data, "workspaceId")?;
+    let menu_id = text_of(data, "menuId")?;
+    let created_by = text_of(data, "createdBy")?;
+    let actor_id = text_of(data, "actorId")?;
+    let version = safe_int(data, "version")?;
+    let created_at = safe_int(data, "createdAt")?;
+    if !bounded(&company_id, MAX_ID_CHARS)
+        || company_id != company
+        || scope.is_some_and(|held| held != company_id)
+        || workspace_id != input.workspace
+        || !bounded(&menu_id, MAX_ID_CHARS)
+        || created_by != actor
+        || actor_id != actor
+        || version != input.candidate_version
+        || version < 1
+        || created_at < 1
+    {
+        return None;
+    }
+    let document = workspace_value(data.get("document")?)?;
+    if document.state != "draft"
+        || document.id != workspace_id
+        || document.company_id != company_id
+        || document.menu_id != menu_id
+        || document.version != version
+        || !bounded(&document.title, MAX_TITLE_CHARS)
+        || document.pages.is_empty()
+        || document.pages.len() > MAX_PAGES
+        || document
+            .pages
+            .iter()
+            .any(|page| !bounded(&page.id, MAX_ID_CHARS) || !bounded(&page.route, MAX_ROUTE_CHARS))
+    {
+        return None;
+    }
+    Some(WorkspaceDraftReopen {
+        company_id,
+        workspace_id,
+        menu_id,
+        version,
+        document,
+        created_by,
+        created_at,
+        actor_id,
     })
 }
 
@@ -2181,6 +2881,35 @@ impl<T: Transport + Send + Sync> MenuEditorPort for HttpMenuEditorPort<T> {
             }
             Ok(workspace_receipt(receipt))
         })
+    }
+
+    fn publish_workspace<'a>(
+        &'a self,
+        input: &'a WorkspacePublicationInput,
+    ) -> Fut<'a, WorkspacePublicationReceipt> {
+        Box::pin(async move { self.publication_post(input, false) })
+    }
+
+    fn rollback_workspace<'a>(
+        &'a self,
+        input: &'a WorkspacePublicationInput,
+    ) -> Fut<'a, WorkspacePublicationReceipt> {
+        Box::pin(async move { self.publication_post(input, true) })
+    }
+
+    fn workspace_preview<'a>(
+        &'a self,
+        menu_id: &'a str,
+        version: i64,
+    ) -> Fut<'a, WorkspaceDraftPreview> {
+        Box::pin(async move { self.draft_preview_get(menu_id, version) })
+    }
+
+    fn reopen_workspace_draft<'a>(
+        &'a self,
+        input: &'a WorkspaceReopenInput,
+    ) -> Fut<'a, WorkspaceDraftReopen> {
+        Box::pin(async move { self.draft_reopen_post(input) })
     }
 
     fn submission_guard(&self) -> SubmissionGuard {
@@ -4046,6 +4775,932 @@ mod tests {
     fn default_workspace_generate_is_unavailable() {
         let port = Down;
         let error = run(port.generate_workspace(&workspace_generate_input())).expect_err("unavailable");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+    }
+
+    fn publication_input() -> WorkspacePublicationInput {
+        WorkspacePublicationInput {
+            workspace: "hr".to_owned(),
+            candidate_version: 3,
+            expected_pointer_version: 2,
+        }
+    }
+
+    fn publication_reply() -> String {
+        r#"{"data":{"companyId":"company","workspaceId":"hr","menuId":"leave-menu","candidateVersion":3,"candidateHash":"candidate-hash","baselineVersion":2,"baselineHash":"baseline-hash","pointerVersion":3,"actorId":"actor-1"}}"#
+            .to_owned()
+    }
+
+    fn publication_key_for(input: &WorkspacePublicationInput, rollback: bool) -> String {
+        let body = workspace_publication_body(input)
+            .expect("publication body")
+            .to_string();
+        workspace_publication_key(rollback, "acme", &input.workspace, &body)
+    }
+
+    #[test]
+    fn workspace_publication_body_is_closed_and_bounded() {
+        let body = workspace_publication_body(&publication_input()).expect("body");
+        assert_eq!(
+            keys_of(&body),
+            BTreeSet::from([
+                "candidateVersion".to_owned(),
+                "expectedPointerVersion".to_owned()
+            ])
+        );
+        assert_eq!(body["candidateVersion"], 3);
+        assert_eq!(body["expectedPointerVersion"], 2);
+        for claim in ["actorId", "companyId", "workspaceId", "rollback"] {
+            assert!(body.get(claim).is_none(), "closed body leaked {claim}");
+        }
+        let mut edge = publication_input();
+        edge.candidate_version = SAFE_INT;
+        edge.expected_pointer_version = SAFE_INT;
+        assert!(workspace_publication_body(&edge).is_ok());
+        for candidate_version in [0, -1, SAFE_INT + 1] {
+            let mut bad = publication_input();
+            bad.candidate_version = candidate_version;
+            assert!(
+                workspace_publication_body(&bad).is_err(),
+                "candidate {candidate_version}"
+            );
+        }
+        for expected_pointer_version in [-1, SAFE_INT + 1] {
+            let mut bad = publication_input();
+            bad.expected_pointer_version = expected_pointer_version;
+            assert!(
+                workspace_publication_body(&bad).is_err(),
+                "pointer {expected_pointer_version}"
+            );
+        }
+        for workspace in ["", "  ", "hr ", "a/b", "a b", "a?b"] {
+            let mut bad = publication_input();
+            bad.workspace = workspace.to_owned();
+            assert!(
+                workspace_publication_body(&bad).is_err(),
+                "workspace {workspace:?}"
+            );
+        }
+        let mut long = publication_input();
+        long.workspace = "x".repeat(MAX_ID_CHARS + 1);
+        assert!(workspace_publication_body(&long).is_err());
+    }
+
+    #[test]
+    fn workspace_publication_key_binds_operation_holding_workspace_and_body() {
+        let input = publication_input();
+        let body = workspace_publication_body(&input).expect("body").to_string();
+        let key = workspace_publication_key(false, "acme", &input.workspace, &body);
+        assert_eq!(key, workspace_publication_key(false, "acme", "hr", &body));
+        assert!(valid_command_key(&key));
+        assert_ne!(
+            key,
+            workspace_publication_key(true, "acme", &input.workspace, &body)
+        );
+        assert_ne!(
+            key,
+            workspace_publication_key(false, "other", &input.workspace, &body)
+        );
+        assert_ne!(
+            key,
+            workspace_publication_key(false, "acme", "other", &body)
+        );
+        assert_ne!(key, workspace_publication_key(false, "acme", "hr", "{}"));
+    }
+
+    #[test]
+    fn publish_workspace_posts_exact_contract_and_parses_receipt() {
+        let input = publication_input();
+        let stub = Stub::new(vec![reply(200, &publication_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("x-erpx-context-user".to_owned(), "forged".to_owned()),
+                ("origin".to_owned(), "https://evil.example".to_owned()),
+                ("x-erpx-receipt-version".to_owned(), "1".to_owned()),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-branch".to_owned(),
+                ),
+                ("cookie".to_owned(), "session=1".to_owned()),
+            ],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let receipt = run(port.publish_workspace(&input)).expect("publication receipt");
+        assert_eq!(receipt.company_id, "company");
+        assert_eq!(receipt.workspace_id, "hr");
+        assert_eq!(receipt.menu_id, "leave-menu");
+        assert_eq!(receipt.candidate_version, 3);
+        assert_eq!(receipt.candidate_hash, "candidate-hash");
+        assert_eq!(receipt.baseline_version, 2);
+        assert_eq!(receipt.baseline_hash, "baseline-hash");
+        assert_eq!(receipt.pointer_version, 3);
+        assert_eq!(receipt.actor_id, "actor-1");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/workspaces/hr/publications"
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(
+            keys_of(&sent),
+            BTreeSet::from([
+                "candidateVersion".to_owned(),
+                "expectedPointerVersion".to_owned()
+            ])
+        );
+        assert_eq!(sent["candidateVersion"], 3);
+        assert_eq!(sent["expectedPointerVersion"], 2);
+        let headers = &calls[0].2;
+        assert_eq!(
+            header(headers, "idempotency-key"),
+            Some(publication_key_for(&input, false).as_str())
+        );
+        assert_eq!(header(headers, "content-type"), Some("application/json"));
+        assert_eq!(header(headers, "origin"), Some("http://127.0.0.1:4100"));
+        assert_eq!(header(headers, "x-erpx-receipt-version"), None);
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["company"]
+        );
+        assert_eq!(header(headers, "x-erpx-context-user"), Some("actor-1"));
+        assert_eq!(header(headers, "x-erpx-context-assignment"), Some("assignment-1"));
+        assert_eq!(header(headers, "x-erpx-workspace-branch"), Some("main"));
+        assert_eq!(header(headers, "cookie"), Some("session=1"));
+    }
+
+    #[test]
+    fn rollback_workspace_posts_to_rollbacks_and_parses_receipt() {
+        let input = WorkspacePublicationInput {
+            workspace: "hr".to_owned(),
+            candidate_version: 1,
+            expected_pointer_version: 2,
+        };
+        let body = r#"{"data":{"companyId":"company","workspaceId":"hr","menuId":"leave-menu","candidateVersion":1,"candidateHash":"baseline-hash","baselineVersion":2,"baselineHash":"candidate-hash","pointerVersion":3,"actorId":"actor-1"}}"#;
+        let stub = Stub::new(vec![reply(200, body)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let receipt = run(port.rollback_workspace(&input)).expect("rollback receipt");
+        assert_eq!(receipt.candidate_version, 1);
+        assert_eq!(receipt.baseline_version, 2);
+        assert_eq!(receipt.pointer_version, 3);
+        assert_eq!(receipt.workspace_id, "hr");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/workspaces/hr/rollbacks"
+        );
+        assert_eq!(
+            header(&calls[0].2, "idempotency-key"),
+            Some(publication_key_for(&input, true).as_str())
+        );
+    }
+
+    #[test]
+    fn workspace_publication_unconfigured_scope_and_input_write_nothing() {
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        for rollback in [false, true] {
+            let error = if rollback {
+                run(port.rollback_workspace(&publication_input()))
+            } else {
+                run(port.publish_workspace(&publication_input()))
+            }
+            .expect_err("unconfigured publication");
+            assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        }
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let scoped = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "other".to_owned())],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(scoped.publish_workspace(&publication_input()))
+            .expect_err("company scope mismatch");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let padded = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), " actor-1");
+        let error = run(padded.publish_workspace(&publication_input()))
+            .expect_err("padded actor");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let mut bad_version = publication_input();
+        bad_version.candidate_version = 0;
+        let error = run(port.publish_workspace(&bad_version)).expect_err("bad candidate");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        let mut bad_workspace = publication_input();
+        bad_workspace.workspace = "a/b".to_owned();
+        let error = run(port.rollback_workspace(&bad_workspace)).expect_err("bad workspace");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn workspace_publication_rejects_stale_receipts_without_leaking() {
+        let input = publication_input();
+        let needle = format!("idempotency-key {}", publication_key_for(&input, false));
+        let good = publication_reply();
+        for stale in [
+            good.replace("\"workspaceId\":\"hr\"", "\"workspaceId\":\"other\""),
+            good.replace("\"companyId\":\"company\"", "\"companyId\":\"other\""),
+            good.replace("\"actorId\":\"actor-1\"", "\"actorId\":\"actor-2\""),
+            good.replace("\"candidateVersion\":3", "\"candidateVersion\":2"),
+            good.replace("\"pointerVersion\":3", "\"pointerVersion\":4"),
+            good.replace(
+                "\"candidateHash\":\"candidate-hash\"",
+                "\"candidateHash\":\" \"",
+            ),
+            good.replace(
+                "\"actorId\":\"actor-1\"}}",
+                "\"actorId\":\"actor-1\",\"unexpected\":true}}",
+            ),
+        ] {
+            let stub = Stub::new(vec![reply(200, &stale)]);
+            let seen = stub.clone();
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.publish_workspace(&input)).expect_err("stale receipt");
+            assert!(
+                matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+                "{error:?}"
+            );
+            assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+            drop(seen);
+        }
+    }
+
+    #[test]
+    fn workspace_publication_error_mapping_keeps_code_and_key() {
+        let input = publication_input();
+        let needle = format!("idempotency-key {}", publication_key_for(&input, false));
+        for (status, body, kind, code) in [
+            (
+                403,
+                r#"{"error":{"code":"WORKSPACE_PUBLICATION_ACTOR_FORBIDDEN","message":"Use the authenticated user."}}"#,
+                "forbidden",
+                "WORKSPACE_PUBLICATION_ACTOR_FORBIDDEN",
+            ),
+            (
+                403,
+                r#"{"error":{"code":"WORKSPACE_PUBLICATION_SCOPE_REQUIRED","message":"Use the current Company."}}"#,
+                "forbidden",
+                "WORKSPACE_PUBLICATION_SCOPE_REQUIRED",
+            ),
+            (
+                409,
+                r#"{"error":{"code":"WORK_CONTEXT_CHANGED","message":"Your work role changed."}}"#,
+                "conflict",
+                "WORK_CONTEXT_CHANGED",
+            ),
+            (
+                422,
+                r#"{"error":{"code":"WORKSPACE_PUBLICATION_HTTP_INVALID","message":"Provide bounded workspace publication versions."}}"#,
+                "invalid",
+                "WORKSPACE_PUBLICATION_HTTP_INVALID",
+            ),
+            (
+                404,
+                r#"{"error":{"code":"NOT_FOUND","message":"Not found."}}"#,
+                "not-found",
+                "NOT_FOUND",
+            ),
+            (
+                401,
+                r#"{"error":{"code":"SESSION_EXPIRED","message":"session gone"}}"#,
+                "unauthorized",
+                "SESSION_EXPIRED",
+            ),
+            (
+                503,
+                r#"{"error":{"code":"SESSION_EXPIRED","message":"session gone"}}"#,
+                "unavailable",
+                "SESSION_EXPIRED",
+            ),
+        ] {
+            let stub = Stub::new(vec![reply(status, body)]);
+            let seen = stub.clone();
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.publish_workspace(&input)).expect_err("publication error");
+            match kind {
+                "forbidden" => assert!(
+                    matches!(&error, MenuEditorError::Forbidden(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+                "conflict" => assert!(
+                    matches!(&error, MenuEditorError::Conflict(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+                "invalid" => assert!(
+                    matches!(&error, MenuEditorError::Invalid(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+                "not-found" => {
+                    assert!(matches!(error, MenuEditorError::NotFound), "{error:?}")
+                }
+                "unauthorized" => {
+                    assert!(matches!(error, MenuEditorError::Unauthorized), "{error:?}")
+                }
+                _ => assert!(
+                    matches!(&error, MenuEditorError::Unavailable(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+            }
+            assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+            drop(seen);
+        }
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.publish_workspace(&input)).expect_err("transport failure");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+    }
+
+    #[test]
+    fn workspace_publication_guard_blocks_stale_and_allows_current() {
+        let input = publication_input();
+        let stub = Stub::new(vec![reply(200, &publication_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        let receipt = run(port.publish_workspace_if_current(&input, &guard, stamp))
+            .expect("current guarded receipt");
+        assert_eq!(receipt.pointer_version, 3);
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+        let stub = Stub::new(vec![reply(
+            200,
+            &publication_reply().replace("\"candidateVersion\":3", "\"candidateVersion\":1"),
+        )]);
+        let seen = stub.clone();
+        let rollback_input = WorkspacePublicationInput {
+            workspace: "hr".to_owned(),
+            candidate_version: 1,
+            expected_pointer_version: 2,
+        };
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        let receipt = run(port.rollback_workspace_if_current(&rollback_input, &guard, stamp))
+            .expect("current guarded rollback");
+        assert_eq!(receipt.candidate_version, 1);
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+        let before = guard.stamp();
+        port.invalidate_submissions();
+        assert_ne!(guard.stamp(), before);
+        assert!(!guard.is_current(before));
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        guard.invalidate();
+        let error = run(port.publish_workspace_if_current(&input, &guard, stamp))
+            .expect_err("stale guarded publication");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt")),
+            "{error:?}"
+        );
+        let error = run(port.rollback_workspace_if_current(&input, &guard, stamp))
+            .expect_err("stale guarded rollback");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt")),
+            "{error:?}"
+        );
+        assert!(seen.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn workspace_publication_guard_rejects_response_after_invalidation_during_post() {
+        let input = publication_input();
+        let guard = SubmissionGuard::new();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let flip = Flip {
+            guard: guard.clone(),
+            calls: calls.clone(),
+            body: publication_reply(),
+        };
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], flip)
+            .with_workspace_actor(workspace_context(), "actor-1")
+            .with_submission_guard(guard.clone());
+        let error = run(port.publish_workspace(&input))
+            .expect_err("response after invalidation rejected");
+        let needle = format!("idempotency-key {}", publication_key_for(&input, false));
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt") && message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+    }
+
+    #[test]
+    fn default_workspace_publication_methods_are_unavailable() {
+        let port = Down;
+        let error = run(port.publish_workspace(&publication_input())).expect_err("unavailable");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+        let error = run(port.rollback_workspace(&publication_input())).expect_err("unavailable");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+    }
+
+    fn reopen_input() -> WorkspaceReopenInput {
+        WorkspaceReopenInput {
+            workspace: "hr".to_owned(),
+            candidate_version: 2,
+        }
+    }
+
+    fn reopen_reply() -> String {
+        r#"{"data":{"companyId":"company","workspaceId":"hr","menuId":"leave-menu","version":2,"document":{"id":"hr","companyId":"company","title":"HR workspace","version":2,"state":"draft","menuId":"leave-menu","pages":[{"id":"page-main","title":"Main","route":"ext/hr","children":[{"id":"node-1","component":"section","label":"Details"}]}]},"createdBy":"actor-1","createdAt":10,"actorId":"actor-1"}}"#
+            .to_owned()
+    }
+
+    fn reopen_key_for(input: &WorkspaceReopenInput) -> String {
+        let body = workspace_reopen_body(input).expect("reopen body").to_string();
+        workspace_reopen_key("acme", &input.workspace, &body)
+    }
+
+    fn preview_envelope() -> &'static str {
+        r#"{"id":"hr","title":"HR workspace","version":2,"pages":[{"id":"page-main","title":"Main","route":"ext/hr","nodes":[{"kind":"text","id":"node-1","label":"Details","text":"Shift note"}]}]}"#
+    }
+
+    #[test]
+    fn workspace_reopen_body_is_closed_and_bounded() {
+        let body = workspace_reopen_body(&reopen_input()).expect("reopen body");
+        assert_eq!(
+            keys_of(&body),
+            BTreeSet::from(["candidateVersion".to_owned()])
+        );
+        assert_eq!(body["candidateVersion"], 2);
+        for claim in ["actorId", "companyId", "workspaceId", "expectedPointerVersion"] {
+            assert!(body.get(claim).is_none(), "closed body leaked {claim}");
+        }
+        let key = workspace_reopen_key("acme", "hr", &body.to_string());
+        assert!(valid_command_key(&key));
+        assert_ne!(key, workspace_reopen_key("other", "hr", &body.to_string()));
+        assert_ne!(key, workspace_reopen_key("acme", "other", &body.to_string()));
+        assert_ne!(key, workspace_reopen_key("acme", "hr", "{}"));
+        for candidate_version in [0, -1, SAFE_INT + 1] {
+            let mut bad = reopen_input();
+            bad.candidate_version = candidate_version;
+            assert!(
+                workspace_reopen_body(&bad).is_err(),
+                "candidate {candidate_version}"
+            );
+        }
+        for workspace in ["", "  ", "hr ", "a/b", "a b", "a?b"] {
+            let mut bad = reopen_input();
+            bad.workspace = workspace.to_owned();
+            assert!(workspace_reopen_body(&bad).is_err(), "workspace {workspace:?}");
+        }
+        let mut edge = reopen_input();
+        edge.candidate_version = SAFE_INT;
+        assert!(workspace_reopen_body(&edge).is_ok());
+    }
+
+    #[test]
+    fn reopen_workspace_draft_posts_exact_contract_and_parses_document() {
+        let input = reopen_input();
+        let stub = Stub::new(vec![reply(200, &reopen_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("origin".to_owned(), "https://evil.example".to_owned()),
+                ("x-erpx-receipt-version".to_owned(), "1".to_owned()),
+                (
+                    "x-erpx-workspace-branch".to_owned(),
+                    "stale-branch".to_owned(),
+                ),
+                ("cookie".to_owned(), "session=1".to_owned()),
+            ],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let reopened = run(port.reopen_workspace_draft(&input)).expect("reopened draft");
+        assert_eq!(reopened.company_id, "company");
+        assert_eq!(reopened.workspace_id, "hr");
+        assert_eq!(reopened.menu_id, "leave-menu");
+        assert_eq!(reopened.version, 2);
+        assert_eq!(reopened.created_by, "actor-1");
+        assert_eq!(reopened.created_at, 10);
+        assert_eq!(reopened.actor_id, "actor-1");
+        assert_eq!(reopened.document.id, "hr");
+        assert_eq!(reopened.document.state, "draft");
+        assert_eq!(reopened.document.version, 2);
+        assert_eq!(reopened.document.pages[0].route, "ext/hr");
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "POST");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/workspaces/hr/reopens"
+        );
+        let sent: Value = serde_json::from_str(&calls[0].3).expect("sent body");
+        assert_eq!(keys_of(&sent), BTreeSet::from(["candidateVersion".to_owned()]));
+        assert_eq!(sent["candidateVersion"], 2);
+        let headers = &calls[0].2;
+        assert_eq!(
+            header(headers, "idempotency-key"),
+            Some(reopen_key_for(&input).as_str())
+        );
+        assert_eq!(header(headers, "content-type"), Some("application/json"));
+        assert_eq!(header(headers, "origin"), Some("http://127.0.0.1:4100"));
+        assert_eq!(header(headers, "x-erpx-receipt-version"), None);
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(name, _)| name.eq_ignore_ascii_case("x-erpx-context-company"))
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            vec!["company"]
+        );
+        assert_eq!(header(headers, "x-erpx-context-user"), Some("actor-1"));
+        assert_eq!(header(headers, "x-erpx-context-assignment"), Some("assignment-1"));
+        assert_eq!(header(headers, "x-erpx-workspace-branch"), Some("main"));
+        assert_eq!(header(headers, "cookie"), Some("session=1"));
+    }
+
+    #[test]
+    fn workspace_preview_gets_versioned_url_and_returns_wire() {
+        let body = format!("{{\"data\":{}}}", preview_envelope());
+        let stub = Stub::new(vec![reply(200, &body)]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![
+                ("x-erpx-requested-company".to_owned(), "company".to_owned()),
+                ("x-erpx-context-company".to_owned(), "forged".to_owned()),
+                ("cookie".to_owned(), "session=1".to_owned()),
+            ],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let preview = run(port.workspace_preview("leave-menu", 2)).expect("draft preview");
+        assert_eq!(preview.version, 2);
+        assert_eq!(
+            serde_json::from_str::<Value>(&preview.wire).expect("preview wire"),
+            serde_json::from_str::<Value>(preview_envelope()).expect("preview envelope")
+        );
+        let calls = seen.calls.lock().expect("calls");
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "GET");
+        assert_eq!(
+            calls[0].1,
+            "http://127.0.0.1:4100/api/v1/holdings/acme/agent/supplementary-menus/leave-menu/workspace-preview?version=2"
+        );
+        assert_eq!(calls[0].3, "");
+        assert_eq!(header(&calls[0].2, "idempotency-key"), None);
+        assert_eq!(
+            header(&calls[0].2, "x-erpx-requested-company"),
+            Some("company")
+        );
+        assert_eq!(header(&calls[0].2, "cookie"), Some("session=1"));
+        assert_eq!(header(&calls[0].2, "origin"), Some("http://127.0.0.1:4100"));
+        assert!(calls[0]
+            .2
+            .iter()
+            .all(|(name, _)| !name.to_ascii_lowercase().starts_with("x-erpx-context-")));
+    }
+
+    #[test]
+    fn draft_preview_and_reopen_unconfigured_scope_and_input_write_nothing() {
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub);
+        let error = run(port.reopen_workspace_draft(&reopen_input()))
+            .expect_err("unconfigured reopen");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        let error = run(port.workspace_preview("leave-menu", 2)).expect_err("unconfigured preview");
+        assert!(matches!(error, MenuEditorError::Unavailable(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let scoped = HttpMenuEditorPort::new(
+            "http://127.0.0.1:4100",
+            "acme",
+            vec![("x-erpx-requested-company".to_owned(), "other".to_owned())],
+            stub,
+        )
+        .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(scoped.reopen_workspace_draft(&reopen_input()))
+            .expect_err("reopen scope mismatch");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        let error = run(scoped.workspace_preview("leave-menu", 2))
+            .expect_err("preview scope mismatch");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let padded = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), " actor-1");
+        let error = run(padded.reopen_workspace_draft(&reopen_input()))
+            .expect_err("reopen padded actor");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        let error = run(padded.workspace_preview("leave-menu", 2))
+            .expect_err("preview padded actor");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        for version in [0, -1, SAFE_INT + 1] {
+            let error = run(port.workspace_preview("leave-menu", version))
+                .expect_err("bad preview version");
+            assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        }
+        let mut bad_version = reopen_input();
+        bad_version.candidate_version = 0;
+        let error = run(port.reopen_workspace_draft(&bad_version)).expect_err("bad reopen");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        let mut bad_workspace = reopen_input();
+        bad_workspace.workspace = "a/b".to_owned();
+        let error = run(port.reopen_workspace_draft(&bad_workspace)).expect_err("bad workspace");
+        assert!(matches!(error, MenuEditorError::Invalid(_)), "{error:?}");
+        assert!(seen.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn workspace_reopen_rejects_stale_receipts_without_leaking() {
+        let input = reopen_input();
+        let needle = format!("idempotency-key {}", reopen_key_for(&input));
+        let good = reopen_reply();
+        for stale in [
+            good.replace("\"workspaceId\":\"hr\"", "\"workspaceId\":\"other\""),
+            good.replace("\"companyId\":\"company\"", "\"companyId\":\"other\""),
+            good.replace("\"createdBy\":\"actor-1\"", "\"createdBy\":\"actor-2\""),
+            good.replace("\"actorId\":\"actor-1\"", "\"actorId\":\"actor-2\""),
+            good.replace("\"version\":2,\"document\"", "\"version\":3,\"document\""),
+            good.replace("\"createdAt\":10", "\"createdAt\":0"),
+            good.replace("\"state\":\"draft\"", "\"state\":\"published\""),
+            good.replace(
+                "\"menuId\":\"leave-menu\",\"pages\"",
+                "\"menuId\":\"other-menu\",\"pages\"",
+            ),
+            good.replace(
+                "\"actorId\":\"actor-1\"}}",
+                "\"actorId\":\"actor-1\",\"unexpected\":true}}",
+            ),
+        ] {
+            let stub = Stub::new(vec![reply(200, &stale)]);
+            let seen = stub.clone();
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.reopen_workspace_draft(&input)).expect_err("stale reopen");
+            assert!(
+                matches!(&error, MenuEditorError::Unavailable(message) if message.contains(needle.as_str())),
+                "{error:?}"
+            );
+            assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+            drop(seen);
+        }
+    }
+
+    #[test]
+    fn workspace_reopen_error_mapping_keeps_code_and_key() {
+        let input = reopen_input();
+        let needle = format!("idempotency-key {}", reopen_key_for(&input));
+        for (status, body, kind, code) in [
+            (
+                403,
+                r#"{"error":{"code":"WORKSPACE_DRAFT_ACTOR_FORBIDDEN","message":"Reopen only your own saved draft."}}"#,
+                "forbidden",
+                "WORKSPACE_DRAFT_ACTOR_FORBIDDEN",
+            ),
+            (
+                409,
+                r#"{"error":{"code":"WORKSPACE_DRAFT_NOT_REOPENABLE","message":"Reopen only a saved draft."}}"#,
+                "conflict",
+                "WORKSPACE_DRAFT_NOT_REOPENABLE",
+            ),
+            (
+                422,
+                r#"{"error":{"code":"WORKSPACE_PUBLICATION_HTTP_INVALID","message":"Provide a bounded workspace draft version."}}"#,
+                "invalid",
+                "WORKSPACE_PUBLICATION_HTTP_INVALID",
+            ),
+            (
+                404,
+                r#"{"error":{"code":"WORKSPACE_DRAFT_NOT_FOUND","message":"Not found."}}"#,
+                "not-found",
+                "WORKSPACE_DRAFT_NOT_FOUND",
+            ),
+            (
+                401,
+                r#"{"error":{"code":"SESSION_EXPIRED","message":"session gone"}}"#,
+                "unauthorized",
+                "SESSION_EXPIRED",
+            ),
+        ] {
+            let stub = Stub::new(vec![reply(status, body)]);
+            let seen = stub.clone();
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.reopen_workspace_draft(&input)).expect_err("reopen error");
+            match kind {
+                "forbidden" => assert!(
+                    matches!(&error, MenuEditorError::Forbidden(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+                "conflict" => assert!(
+                    matches!(&error, MenuEditorError::Conflict(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+                "invalid" => assert!(
+                    matches!(&error, MenuEditorError::Invalid(message) if message.contains(code) && message.contains(needle.as_str())),
+                    "{error:?}"
+                ),
+                "not-found" => {
+                    assert!(matches!(error, MenuEditorError::NotFound), "{error:?}")
+                }
+                _ => {
+                    assert!(matches!(error, MenuEditorError::Unauthorized), "{error:?}")
+                }
+            }
+            assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+            drop(seen);
+        }
+    }
+
+    #[test]
+    fn workspace_preview_rejects_stale_version_and_maps_not_found() {
+        let envelope = preview_envelope();
+        for stale in [
+            envelope.replace("\"version\":2", "\"version\":3"),
+            envelope.replace("\"id\":\"hr\"", "\"id\":\"\""),
+            envelope.replace(
+                "\"version\":2,\"pages\"",
+                "\"version\":2,\"unexpected\":true,\"pages\"",
+            ),
+        ] {
+            let stub = Stub::new(vec![reply(200, &format!("{{\"data\":{stale}}}"))]);
+            let seen = stub.clone();
+            let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+                .with_workspace_actor(workspace_context(), "actor-1");
+            let error = run(port.workspace_preview("leave-menu", 2)).expect_err("stale preview");
+            assert!(
+                matches!(error, MenuEditorError::Unavailable(_)),
+                "{error:?}"
+            );
+            assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+            drop(seen);
+        }
+        let stub = Stub::new(vec![reply(
+            404,
+            r#"{"error":{"code":"MENU_WORKSPACE_PREVIEW_NOT_FOUND","message":"Not found."}}"#,
+        )]);
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let error = run(port.workspace_preview("leave-menu", 2)).expect_err("preview not found");
+        assert!(matches!(error, MenuEditorError::NotFound), "{error:?}");
+    }
+
+    #[test]
+    fn draft_preview_and_reopen_guards_block_stale_and_allow_current() {
+        let input = reopen_input();
+        let stub = Stub::new(vec![reply(200, &reopen_reply())]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        let reopened = run(port.reopen_workspace_draft_if_current(&input, &guard, stamp))
+            .expect("current guarded reopen");
+        assert_eq!(reopened.version, 2);
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+
+        let stub = Stub::new(vec![reply(
+            200,
+            &format!("{{\"data\":{}}}", preview_envelope()),
+        )]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        let preview = run(port.workspace_preview_if_current("leave-menu", 2, &guard, stamp))
+            .expect("current guarded preview");
+        assert_eq!(preview.version, 2);
+        assert_eq!(seen.calls.lock().expect("calls").len(), 1);
+        drop(seen);
+
+        let stub = Stub::new(vec![]);
+        let seen = stub.clone();
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], stub)
+            .with_workspace_actor(workspace_context(), "actor-1");
+        let guard = port.submission_guard();
+        let stamp = guard.stamp();
+        guard.invalidate();
+        let error = run(port.reopen_workspace_draft_if_current(&input, &guard, stamp))
+            .expect_err("stale guarded reopen");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt")),
+            "{error:?}"
+        );
+        let error = run(port.workspace_preview_if_current("leave-menu", 2, &guard, stamp))
+            .expect_err("stale guarded preview");
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt")),
+            "{error:?}"
+        );
+        assert!(seen.calls.lock().expect("calls").is_empty());
+    }
+
+    #[test]
+    fn workspace_reopen_guard_rejects_response_after_invalidation_during_post() {
+        let input = reopen_input();
+        let guard = SubmissionGuard::new();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let flip = Flip {
+            guard: guard.clone(),
+            calls: calls.clone(),
+            body: reopen_reply(),
+        };
+        let port = HttpMenuEditorPort::new("http://127.0.0.1:4100", "acme", vec![], flip)
+            .with_workspace_actor(workspace_context(), "actor-1")
+            .with_submission_guard(guard.clone());
+        let error = run(port.reopen_workspace_draft(&input))
+            .expect_err("reopen response after invalidation rejected");
+        let needle = format!("idempotency-key {}", reopen_key_for(&input));
+        assert!(
+            matches!(&error, MenuEditorError::Unavailable(message) if message.contains("stale or malformed submission receipt") && message.contains(needle.as_str())),
+            "{error:?}"
+        );
+        assert_eq!(calls.lock().expect("calls").len(), 1);
+    }
+
+    #[test]
+    fn default_workspace_preview_and_reopen_are_unavailable() {
+        let port = Down;
+        let error = run(port.workspace_preview("leave-menu", 2)).expect_err("unavailable");
+        assert!(
+            matches!(error, MenuEditorError::Unavailable(_)),
+            "{error:?}"
+        );
+        let error = run(port.reopen_workspace_draft(&reopen_input())).expect_err("unavailable");
         assert!(
             matches!(error, MenuEditorError::Unavailable(_)),
             "{error:?}"

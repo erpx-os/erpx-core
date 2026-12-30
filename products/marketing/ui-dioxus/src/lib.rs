@@ -1,8 +1,17 @@
+pub mod asset_port;
 pub mod campaign_create;
 pub mod feature_engagement;
 pub mod feature_lead_candidates;
 pub(crate) mod port;
 pub(crate) mod screens;
+
+pub use asset_port::{
+    ASSET_JSON_LIMIT, ASSET_KINDS, ASSET_PAGE_LIMIT, AssetAction, AssetReadiness, AssetReceipt,
+    AssetRow, CreateAsset, HttpMarketingAssetPort, MarketingAssetPort, ReviewAsset,
+    asset_action_ready, asset_preview_lines, asset_preview_of, asset_readiness, assets_of,
+    build_create_asset, build_review_asset, create_asset_key, create_asset_receipt_of,
+    review_asset_key, review_asset_receipt_of,
+};
 
 pub use feature_engagement::{
     EngagementAccess, EngagementEntryState, EngagementJourney, EngagementReportEntry,
