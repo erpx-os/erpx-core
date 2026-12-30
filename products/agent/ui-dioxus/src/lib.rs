@@ -1,5 +1,12 @@
+pub mod evidence;
+pub mod generate;
+pub mod impact;
+pub mod menu;
 pub mod port;
+pub mod review;
 pub mod screens;
+pub mod shared;
+pub mod submissions;
 
 pub use port::{
     AffectedField, DECISIONS, FUNDINGS, Fut, GenerateInput, GenerationRecord, HttpMenuEditorPort,
@@ -15,8 +22,8 @@ pub use port::{
 pub use screens::{
     DraftFieldRow, GeneratePanel, InvocationEvidencePanel, MenuEditor, PendingReviewPanel,
     PermissionImpactPanel, SubmissionRowLine, SubmissionsPanel, View, access_change_line,
-    affected_field_line, affected_fields_line, decision_options, definition_line,
-    draft_field_rows, error_line, funding_line, gate_line, generate_ready, impact_headline,
-    impact_records_line, impact_reasons_line, invocation_line, parse_count, parse_version,
-    receipt_line, retryable, submission_rows, view,
+    affected_field_line, affected_fields_line, decision_options, definition_line, draft_field_rows,
+    error_line, funding_line, gate_line, generate_ready, impact_headline, impact_reasons_line,
+    impact_records_line, invocation_line, parse_count, parse_version, receipt_line, retryable,
+    submission_rows, view,
 };
