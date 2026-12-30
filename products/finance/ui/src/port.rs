@@ -10950,10 +10950,10 @@ impl<T: Transport> HttpFinancePort<T> {
         start_date: Option<&str>,
         end_date: Option<&str>,
     ) -> Result<FinancialReport, FinanceError> {
-        let mut suffix = "/reports".to_owned();
+        let mut suffix = "/statements".to_owned();
         let mut query: Vec<String> = Vec::new();
         if let Some(chart_id) = chart_id.filter(|value| !value.trim().is_empty()) {
-            query.push(format!("chart={}", escape(chart_id)));
+            query.push(format!("chartId={}", escape(chart_id)));
         }
         if let Some(period_id) = period_id.filter(|value| !value.trim().is_empty()) {
             query.push(format!("periodId={}", escape(period_id)));
@@ -35511,9 +35511,52 @@ mod detail_tests {
         assert!(report.access.read && !report.access.can_write());
         let calls = seen.lock().expect("lock");
         assert_eq!(calls.len(), 1);
-        assert!(calls[0].contains("/finance/reports?chart=chart-1"), "{}", calls[0]);
+        assert!(
+            calls[0].contains("/finance/statements?chartId=chart-1"),
+            "{}",
+            calls[0]
+        );
+        assert!(!calls[0].contains("/finance/reports?"), "{}", calls[0]);
         assert!(calls[0].contains("startDate=2026-01-01"), "{}", calls[0]);
         assert!(calls[0].contains("endDate=2026-01-31"), "{}", calls[0]);
+    }
+
+    #[test]
+    fn financial_report_routes_period_to_statements_with_omitted_dates() {
+        let body = serde_json::json!({
+            "data": {
+                "dates": {},
+                "balanceSheet": {"assets": "999.00", "liabilities": "0.00", "equity": "999.00", "recordedEquity": "999.00", "unclosedProfit": "0.00"},
+                "profitAndLoss": {"revenue": "0.00", "expenses": "0.00", "otherIncome": "0.00", "otherExpenses": "0.00", "netProfit": "0.00"},
+                "trialBalance": [
+                    {"id": "acct-cash", "code": "1000", "name": "Cash", "category": "asset", "debit": "100000", "credit": "0", "balance": "100000", "status": "active", "version": 1, "chart_id": "chart-1", "currency": "THB", "parent_id": null, "company_id": "co-a", "created_at": "2026-01-01T00:00:00Z"}
+                ]
+            },
+            "context": {"companyId": "co-a", "userId": "u-1", "permissions": ["finance.read"], "role": "accountant"}
+        })
+        .to_string();
+        let (port, seen) = get_port(vec![reply(&body)]);
+        let port = port
+            .with_context(Context::new("co-a", "asg-a", 1, 1, None, None).expect("context"))
+            .with_context_user("u-1");
+        let report = run(port.get_financial_report(Some("chart-1"), Some("period-1"), None, None))
+            .expect("report");
+        assert_eq!(report.start_date, None);
+        assert_eq!(report.end_date, None);
+        assert_eq!(report.balance_sheet.assets, "999.00");
+        assert_eq!(report.trial_balance.len(), 1);
+        assert_eq!(report.trial_balance[0].debit_minor, 100_000);
+        assert_eq!(report.trial_balance[0].balance_minor, 100_000);
+        let calls = seen.lock().expect("lock");
+        assert_eq!(calls.len(), 1);
+        assert!(
+            calls[0].contains("/finance/statements?chartId=chart-1&periodId=period-1"),
+            "{}",
+            calls[0]
+        );
+        assert!(!calls[0].contains("startDate="), "{}", calls[0]);
+        assert!(!calls[0].contains("endDate="), "{}", calls[0]);
+        assert!(!calls[0].contains("/finance/reports?"), "{}", calls[0]);
     }
 
     #[test]

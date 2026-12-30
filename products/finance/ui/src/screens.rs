@@ -5544,6 +5544,83 @@ pub fn report_dates_line(report: &FinancialReport) -> String {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReportScope {
+    pub chart: Option<String>,
+    pub period: Option<String>,
+    pub start: Option<String>,
+    pub end: Option<String>,
+}
+
+pub fn report_scope(
+    chart: &str,
+    first_chart: Option<&str>,
+    period: &str,
+    start: &str,
+    end: &str,
+) -> Result<ReportScope, FinanceError> {
+    let chart = if chart.trim().is_empty() {
+        first_chart.filter(|value| !value.trim().is_empty()).map(str::to_owned)
+    } else {
+        Some(chart.to_owned())
+    };
+    let period = period.trim();
+    if !period.is_empty() {
+        return Ok(ReportScope {
+            chart,
+            period: Some(period.to_owned()),
+            start: None,
+            end: None,
+        });
+    }
+    let date = |value: &str, label: &str| -> Result<Option<String>, FinanceError> {
+        let value = value.trim();
+        if value.is_empty() {
+            Ok(None)
+        } else if valid_date(value) {
+            Ok(Some(value.to_owned()))
+        } else {
+            Err(FinanceError::Invalid(format!("Use a valid {label} date.")))
+        }
+    };
+    let start = date(start, "start")?;
+    let end = date(end, "end")?;
+    if start.as_deref().zip(end.as_deref()).is_some_and(|(first, last)| first > last) {
+        return Err(FinanceError::Invalid(
+            "Start date must be on or before the end date.".to_owned(),
+        ));
+    }
+    Ok(ReportScope {
+        chart,
+        period: None,
+        start,
+        end,
+    })
+}
+
+pub fn report_trial_totals(report: &FinancialReport) -> (i128, i128) {
+    report.trial_balance.iter().fold((0i128, 0i128), |(debit, credit), row| {
+        (
+            debit + i128::from(row.debit_minor),
+            credit + i128::from(row.credit_minor),
+        )
+    })
+}
+
+pub fn report_totals_line(report: &FinancialReport, currency: &str) -> String {
+    let (debit, credit) = report_trial_totals(report);
+    let verdict = if debit == credit {
+        "Balanced".to_owned()
+    } else {
+        format!("Out of balance by {}", money128((debit - credit).abs(), currency))
+    };
+    format!(
+        "Total debits {} · Total credits {} · {verdict}",
+        money128(debit, currency),
+        money128(credit, currency)
+    )
+}
+
 pub fn statement_package_row(package: &StatementPackage) -> Row {
     Row {
         id: package.id.clone(),
@@ -49398,11 +49475,18 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
             let period = period_sig.read().clone();
             let start = start_sig.read().clone();
             let end = end_sig.read().clone();
+            let first_chart = if chart.trim().is_empty() {
+                let charts = p.list_charts().await?;
+                charts.first().map(|first| first.id.clone())
+            } else {
+                None
+            };
+            let scope = report_scope(&chart, first_chart.as_deref(), &period, &start, &end)?;
             p.get_financial_report(
-                if chart.is_empty() { None } else { Some(chart.as_str()) },
-                if period.is_empty() { None } else { Some(period.as_str()) },
-                if start.is_empty() { None } else { Some(start.as_str()) },
-                if end.is_empty() { None } else { Some(end.as_str()) },
+                scope.chart.as_deref(),
+                scope.period.as_deref(),
+                scope.start.as_deref(),
+                scope.end.as_deref(),
             )
             .await
         }
@@ -49910,6 +49994,7 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                                     period_fallback.set(Some(period.clone()));
                                 }
                                 period_in.set(value);
+                                apply_cb.call(());
                             },
                             option { value: "", "Custom date range" }
                             for period in periods_display.clone() {
@@ -49970,6 +50055,9 @@ fn ReportsBody(port: Arc<dyn FinancePort>, holding_slug: String) -> Element {
                             p { class: "fin-empty-title", "No trial balance rows for this scope" }
                             p { class: "fin-muted", "Posted entries will appear here as soon as they are recorded for the selected ledger and dates." }
                         }
+                    }
+                    if !rows.is_empty() {
+                        p { class: "fin-muted", "{report_totals_line(report, &chart_currency)}" }
                     }
                     div { class: "fin-rows",
                         for (row, acct) in rows.clone().into_iter().zip(report.trial_balance.clone()) {
@@ -63970,6 +64058,111 @@ mod review_tests {
         assert!(rows[0].sub.contains("asset"));
         assert_eq!(rows[0].amount, "1,000.00");
         assert_eq!(report_dates_line(&report), "2026-01-01 to 2026-01-31");
+    }
+
+    #[test]
+    fn report_scope_resolves_chart_period_and_dates() {
+        let picked = report_scope("chart-2", Some("chart-1"), "", "2026-01-01", "2026-01-31")
+            .expect("picked chart");
+        assert_eq!(picked.chart.as_deref(), Some("chart-2"));
+        assert_eq!(picked.period, None);
+        assert_eq!(picked.start.as_deref(), Some("2026-01-01"));
+        assert_eq!(picked.end.as_deref(), Some("2026-01-31"));
+
+        let defaulted = report_scope("", Some("chart-1"), "", "", "").expect("default chart");
+        assert_eq!(defaulted.chart.as_deref(), Some("chart-1"));
+        assert_eq!(defaulted.period, None);
+        assert_eq!(defaulted.start, None);
+        assert_eq!(defaulted.end, None);
+
+        let by_period = report_scope("", Some("chart-1"), "per-1", "2026-01-01", "2026-01-31")
+            .expect("period scope");
+        assert_eq!(by_period.chart.as_deref(), Some("chart-1"));
+        assert_eq!(by_period.period.as_deref(), Some("per-1"));
+        assert_eq!(by_period.start, None);
+        assert_eq!(by_period.end, None);
+
+        let none = report_scope("", None, "", "", "").expect("empty scope");
+        assert_eq!(
+            none,
+            ReportScope {
+                chart: None,
+                period: None,
+                start: None,
+                end: None,
+            }
+        );
+
+        assert!(matches!(
+            report_scope("", None, "", "2026-02-01", "2026-01-31"),
+            Err(FinanceError::Invalid(_))
+        ));
+        assert!(matches!(
+            report_scope("", None, "", "2026-13-01", ""),
+            Err(FinanceError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn report_trial_totals_balance_and_name_difference() {
+        let mut report = FinancialReport {
+            start_date: None,
+            end_date: None,
+            balance_sheet: ReportBalanceSheet {
+                assets: "1000.00".to_owned(),
+                liabilities: "1000.00".to_owned(),
+                equity: "0.00".to_owned(),
+                recorded_equity: "0.00".to_owned(),
+                unclosed_profit: "0.00".to_owned(),
+            },
+            profit_and_loss: ReportProfitAndLoss {
+                revenue: "0.00".to_owned(),
+                expenses: "0.00".to_owned(),
+                other_income: "0.00".to_owned(),
+                other_expenses: "0.00".to_owned(),
+                net_profit: "0.00".to_owned(),
+            },
+            trial_balance: vec![
+                TrialBalanceRow {
+                    id: "acct-cash".to_owned(),
+                    code: "1000".to_owned(),
+                    name: "Cash".to_owned(),
+                    category: "asset".to_owned(),
+                    debit_minor: 100_000,
+                    credit_minor: 0,
+                    balance_minor: 100_000,
+                },
+                TrialBalanceRow {
+                    id: "acct-sales".to_owned(),
+                    code: "4000".to_owned(),
+                    name: "Sales".to_owned(),
+                    category: "revenue".to_owned(),
+                    debit_minor: 0,
+                    credit_minor: 100_000,
+                    balance_minor: -100_000,
+                },
+            ],
+            access: full_access(),
+        };
+        assert_eq!(report_trial_totals(&report), (100_000, 100_000));
+        assert_eq!(
+            report_totals_line(&report, "THB"),
+            "Total debits 1,000.00 THB · Total credits 1,000.00 THB · Balanced"
+        );
+
+        report.trial_balance[1].credit_minor = 90_000;
+        assert_eq!(report_trial_totals(&report), (100_000, 90_000));
+        assert_eq!(
+            report_totals_line(&report, "THB"),
+            "Total debits 1,000.00 THB · Total credits 900.00 THB · Out of balance by 100.00 THB"
+        );
+
+        report.trial_balance.clear();
+        assert_eq!(report_trial_totals(&report), (0, 0));
+        assert_eq!(
+            report_totals_line(&report, ""),
+            "Total debits 0.00 · Total credits 0.00 · Balanced"
+        );
     }
 
     #[test]
