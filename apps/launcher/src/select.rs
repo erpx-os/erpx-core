@@ -405,6 +405,7 @@ pub fn account_entry_path(path: &str) -> bool {
             | "/my-profile"
             | "/my-access"
             | "/my-access/assignment"
+            | "/access-reviews"
             | "/security"
             | "/account/launch"
             | "/account/device-return"
@@ -6499,6 +6500,30 @@ mod tests {
             None
         );
         assert_eq!(recovery_route_from_args(&args(&[])), None);
+    }
+
+    #[test]
+    fn access_reviews_selects_only_the_exact_account_entry() {
+        let account = Some("account-dev-erpx.jesadakorn.com");
+        for path in ["/access-reviews", "/dom/access-reviews", "/blitz/access-reviews"] {
+            assert_eq!(
+                super::selection_from_search_path("", Some(path), account),
+                Selection::Product(Product::Account)
+            );
+            assert_eq!(
+                super::selection_from_search_path("?product=finance", Some(path), account),
+                Selection::Invalid("?product=")
+            );
+            for host in ["acme.jesadakorn.com", "account-dev-erpx.jesadakorn.com:8443"] {
+                assert_eq!(
+                    super::selection_from_search_path("", Some(path), Some(host)),
+                    Selection::None
+                );
+            }
+        }
+        for path in ["/access-reviews/", "/access-reviews/extra", "/dom/blitz/access-reviews"] {
+            assert!(!super::account_entry_path(path), "{path}");
+        }
     }
 
     #[test]

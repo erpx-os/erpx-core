@@ -7258,6 +7258,7 @@ fn account_entry(raw: Option<String>) -> AccountEntry {
             "/my-profile"
                 | "/my-access"
                 | "/my-access/assignment"
+                | "/access-reviews"
                 | "/security"
                 | "/work-role"
                 | "/work-context"
@@ -7539,6 +7540,10 @@ fn account_entry_opens_authenticated_self_routes_only() {
         AccountEntry::Nav
     );
     assert_eq!(
+        account_entry(Some("/access-reviews/extra".to_owned())),
+        AccountEntry::Nav
+    );
+    assert_eq!(
         account_entry(Some("/holdings/acme/front?x=%zz".to_owned())),
         AccountEntry::Nav
     );
@@ -7557,6 +7562,18 @@ fn account_entry_opens_authenticated_self_routes_only() {
         })
     );
     assert_eq!(
+        account_entry(Some("/access-reviews".to_owned())),
+        AccountEntry::Account(AccountRoute::AccessReviews)
+    );
+    assert_eq!(
+        account_entry(Some("/access-reviews#top".to_owned())),
+        AccountEntry::Account(AccountRoute::AccessReviews)
+    );
+    assert_eq!(
+        account_entry(Some("/dom/access-reviews".to_owned())),
+        AccountEntry::Account(AccountRoute::AccessReviews)
+    );
+    assert_eq!(
         account_entry(Some("/security#top".to_owned())),
         AccountEntry::Account(AccountRoute::Security)
     );
@@ -7572,6 +7589,8 @@ fn account_entry_opens_authenticated_self_routes_only() {
     );
     for raw in [
         "/my-profile?token=secret",
+        "/access-reviews?token=secret",
+        "/access-reviews?x=%zz",
         "/security?error=secret",
         "/my-access?x=%zz",
         "/my%2Dprofile?x=%zz",
@@ -36693,7 +36712,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
         let customer_user_now = user_now.clone();
         let projects_user_now = user_now.clone();
         let ports_key = format!(
-            "{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}",
+            state.read().2,
             people_key(&held_now),
             selector_stamp(snapshot_now.as_ref()),
             user_now.as_deref().unwrap_or_default(),
@@ -36835,7 +36855,8 @@ fn screen_with<P: erpx_client::InboxPort + 'static>(
             .and_then(|work| work.user_id().map(str::to_owned))
     };
     let ports_now = format!(
-        "{}|{}|{}|{}",
+        "{}|{}|{}|{}|{}",
+        panel_slug,
         people_key(&held_now),
         selector_stamp(snap_now.as_ref()),
         user_now.as_deref().unwrap_or_default(),
@@ -48943,6 +48964,10 @@ mod tests {
     #[test]
     fn shell_ports_key_tracks_the_confirmed_snapshot_stamp() {
         let source = include_str!("foundation.rs");
+        let effect = source.find("let ports_key = format!(").expect("effect key");
+        let render = source.find("let ports_now = format!(").expect("render key");
+        assert!(source[effect..effect + 400].contains("state.read().2,"));
+        assert!(source[render..render + 400].contains("panel_slug,"));
         let key = source.find("people_key(&held_now)").expect("held key");
         let stamp = source
             .find("selector_stamp(snapshot_now.as_ref())")
