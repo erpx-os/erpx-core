@@ -37,6 +37,8 @@ pub(crate) mod finance_collection_command;
 pub(crate) mod finance_configuration_command;
 pub(crate) mod finance_configuration_command_http;
 pub(crate) mod finance_payment_export_stub_http;
+pub(crate) mod finance_payment_export;
+pub(crate) mod finance_payment_export_http;
 pub(crate) mod finance_invoice_command;
 pub(crate) mod finance_invoice_command_http;
 pub(crate) mod finance_payment_command;

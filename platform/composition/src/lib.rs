@@ -53,6 +53,7 @@ pub mod finance_starter_command;
 pub mod finance_expense_setup_command;
 pub mod finance_tax_identity_command;
 pub mod finance_payment_export_stub;
+pub mod finance_payment_export;
 pub mod finance_export_workspace;
 pub mod finance_company_workspace;
 #[cfg(feature = "existing-business")]

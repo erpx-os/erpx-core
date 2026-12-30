@@ -199,6 +199,8 @@ pub mod finance_collection_command;
 pub mod finance_configuration_command;
 pub mod finance_configuration_command_http;
 pub mod finance_payment_export_stub_http;
+pub mod finance_payment_export;
+pub mod finance_payment_export_http;
 pub mod finance_invoice_command;
 pub mod finance_invoice_command_http;
 pub mod finance_payment_command;

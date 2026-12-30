@@ -7,7 +7,13 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
-use erpx_commercial_server::public::purchases::current_package_catalogue;
+use erpx_commercial_server::public::purchases::{PackageEnforcementMode, current_package_catalogue};
+use erpx_finance_server::public::finance_payment_export::{
+    PaymentExportActor, PaymentExportFacts, PaymentExportInput, export_payment_file,
+};
+use erpx_finance_server::public::finance_payment_export_http::{
+    FinancePaymentExportHttpTarget, finance_payment_export_http_router,
+};
 use erpx_identity_access_server::public::account_holding_bindings::{
     ConfiguredAccountHolding, ConfiguredHoldingRegistry,
 };
@@ -15,8 +21,10 @@ use erpx_platform_composition::finance_generic_payment_http::{
     GenericPaymentTarget, finance_generic_payment_router,
 };
 use erpx_platform_composition::finance_journal_create::FinanceJournalCreateConfiguration;
+use erpx_platform_composition::finance_journal_detail_http::FinanceJournalReadScopeHeaders;
 use erpx_platform_composition::finance_journal_review::FinanceJournalEnvironment;
-use erpx_platform_shared_server::public::{CompanyId, HoldingId};
+use erpx_platform_composition::finance_payment_export::FinancePaymentExportBackend;
+use erpx_platform_shared_server::public::{CommandKey, CompanyId, HoldingId};
 use std::sync::Arc;
 use tower::ServiceExt;
 
@@ -182,4 +190,261 @@ async fn two_company_targets_require_normal_sessions_and_isolate_payment_effects
         sqlx::raw_sql("DROP TRIGGER generic_payment_drift_fault ON outbox_events; DROP FUNCTION generic_payment_drift_fault(); DROP SEQUENCE generic_payment_drift_calls").execute(db.raw()).await.unwrap();
         for key in ["missing-duplicate","missing-company","missing-unknown","duplicate-company","selected-missing","selected-unknown","selected-forged","selected-stale","foreign-reference","foreign-bank","foreign-party","payment-invoice-drift"] {let effects:(i64,i64,i64,i64)=sqlx::query_as("SELECT (SELECT count(*) FROM command_receipts WHERE command_id=$1),(SELECT count(*) FROM audit_events WHERE command_id=$1),(SELECT count(*) FROM outbox_events WHERE command_id=$1),(SELECT count(*) FROM finance_payments WHERE payment_number=$2)").bind(key).bind(format!("PAY-{key}")).fetch_one(db.raw()).await.unwrap();assert_eq!(effects,(0,0,0,0),"{key}");}
     }).await;
+}
+
+async fn seed_export_payments(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO finance_parties(id,company_id,kind,code,name,currency,status,version,created_at,updated_at)VALUES\
+         ('export-supplier','company','supplier','SUP-X','Synthetic Export Supplier','THB','active',1,0,0)\
+         ON CONFLICT DO NOTHING;\
+         INSERT INTO finance_payments(id,company_id,party_id,kind,payment_number,payment_date,currency,amount_minor,outstanding_minor,withheld_minor,bank_account,status,version,created_by,created_at,updated_at)VALUES\
+         ('pay-export-a','company','export-supplier','payment','PAY-EXP-A','2026-01-15','THB',10000,2550,50,'bank','released',1,'fixture-a',0,0),\
+         ('pay-export-b','company','export-supplier','payment','PAY-EXP-B','2026-01-16','THB',10000,1000,0,NULL,'released',1,'fixture-a',0,0),\
+         ('pay-export-draft','company','export-supplier','payment','PAY-EXP-D','2026-01-17','THB',5000,5000,0,'bank','approved',1,'fixture-a',0,0),\
+         ('pay-export-foreign','company-b','export-supplier','payment','PAY-EXP-F','2026-01-15','THB',10000,1000,0,'bank','released',1,'fixture-a',0,0)\
+         ON CONFLICT DO NOTHING;",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+fn export_router(p: &review::Prepared) -> axum::Router {
+    let backend = Arc::new(FinancePaymentExportBackend {
+        policy: Arc::new(review::account::fixture::account::policy()),
+        scopes: Arc::new(FinanceJournalReadScopeHeaders),
+        authorizer: p.authorizer.clone(),
+        holding: HoldingId::new("h001").unwrap(),
+        catalogue: Arc::new(current_package_catalogue().unwrap()),
+        clock: p.system.scenario.clock.clone(),
+        purchase_mode: PackageEnforcementMode::Enforced,
+    });
+    finance_payment_export_http_router(vec![FinancePaymentExportHttpTarget {
+        host: "acme.example.test".into(),
+        holding_slug: "acme".into(),
+        origin: "https://acme.example.test".into(),
+        backend,
+    }])
+    .unwrap()
+}
+
+fn export_request(
+    p: &review::Prepared,
+    key: Option<&str>,
+    company: &str,
+    ids: &[&str],
+) -> Request<Body> {
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri("/api/v1/holdings/acme/finance/payments/export")
+        .header("host", "acme.example.test")
+        .header("cookie", format!("__Host-erpx-product={}", p.maker_token.expose()))
+        .header("origin", "https://acme.example.test")
+        .header("x-erpx-context-company", company)
+        .header("x-erpx-context-assignment", "finance-fixture-a")
+        .header("x-erpx-context-revision", "7")
+        .header("x-erpx-context-assignment-version", "3")
+        .header("content-type", "application/json");
+    if let Some(key) = key {
+        builder = builder.header("idempotency-key", key);
+    }
+    builder
+        .body(Body::from(
+            serde_json::json!({"paymentIds": ids}).to_string(),
+        ))
+        .unwrap()
+}
+
+async fn export_value(
+    response: axum::http::Response<Body>,
+) -> (StatusCode, serde_json::Value) {
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+#[tokio::test]
+async fn payment_export_http_releases_company_csv_replays_and_denies_mismatch_and_scope() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, true).await;
+        seed_export_payments(&p).await;
+        let db = &p.system.holdings[0];
+        let app = export_router(&p);
+        let (status, value) = export_value(
+            app.clone()
+                .oneshot(export_request(
+                    &p,
+                    Some("export-key-1"),
+                    "company",
+                    &["pay-export-b", "pay-export-a"],
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{value}");
+        assert_eq!(value["data"]["format"], "csv");
+        assert_eq!(value["data"]["rows"].as_i64(), Some(2));
+        assert_eq!(value["data"]["settlementRequired"].as_bool(), Some(true));
+        assert_eq!(
+            value["data"]["content"],
+            "payment_id,payment_number,payment_date,currency,amount,bank_account\n\"pay-export-a\",\"PAY-EXP-A\",\"2026-01-15\",\"THB\",\"25.00\",\"bank\"\n\"pay-export-b\",\"PAY-EXP-B\",\"2026-01-16\",\"THB\",\"10.00\",\"\""
+        );
+        assert_eq!(
+            value["data"]["sha256"],
+            "8435a1f1d2794b2ec81ff55e2f36fd35103ef803870ce5b90546cbf4fe0b4885"
+        );
+        let (count, operation): (i64, String) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='export-key-1'),\
+             (SELECT operation FROM command_receipts WHERE command_id='export-key-1')",
+        )
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!((count, operation.as_str()), (1, "finance.payment.export"));
+        let (status, replay) = export_value(
+            app.clone()
+                .oneshot(export_request(
+                    &p,
+                    Some("export-key-1"),
+                    "company",
+                    &["pay-export-b", "pay-export-a"],
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{replay}");
+        assert_eq!(replay, value);
+        let (status, value) = export_value(
+            app.clone()
+                .oneshot(export_request(
+                    &p,
+                    Some("export-key-1"),
+                    "company",
+                    &["pay-export-a"],
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{value}");
+        assert_eq!(value["error"]["code"], "IDEMPOTENCY_CONFLICT");
+        for (key, ids) in [
+            ("export-key-draft", &["pay-export-a", "pay-export-draft"][..]),
+            ("export-key-foreign", &["pay-export-a", "pay-export-foreign"][..]),
+        ] {
+            let (status, value) = export_value(
+                app.clone()
+                    .oneshot(export_request(&p, Some(key), "company", ids))
+                    .await
+                    .unwrap(),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT, "{value}");
+            assert_eq!(value["error"]["code"], "PAYMENT_BATCH_INVALID");
+            let receipts: i64 =
+                sqlx::query_scalar("SELECT count(*)::bigint FROM command_receipts WHERE command_id=$1")
+                    .bind(key)
+                    .fetch_one(db.raw())
+                    .await
+                    .unwrap();
+            assert_eq!(receipts, 0, "{key}");
+        }
+        let (status, value) = export_value(
+            app.clone()
+                .oneshot(export_request(&p, Some("export-key-empty"), "company", &[]))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+        assert_eq!(value["error"]["code"], "VALIDATION_FAILED");
+        let (status, value) = export_value(
+            app.clone()
+                .oneshot(export_request(&p, None, "company", &["pay-export-a"]))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{value}");
+        assert_eq!(value["error"]["code"], "IDEMPOTENCY_KEY_REQUIRED");
+        let (status, value) = export_value(
+            app.clone()
+                .oneshot(export_request(
+                    &p,
+                    Some("export-key-forged-company"),
+                    "company-b",
+                    &["pay-export-a"],
+                ))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{value}");
+        assert_eq!(value["error"]["code"], "WORKSPACE_NOT_FOUND");
+        let forged_effects: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*)::bigint FROM command_receipts WHERE command_id='export-key-forged-company'),\
+             (SELECT count(*)::bigint FROM audit_events WHERE command_id='export-key-forged-company'),\
+             (SELECT count(*)::bigint FROM outbox_events WHERE command_id='export-key-forged-company')",
+        )
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(forged_effects, (0, 0, 0));
+        let receipts: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM command_receipts WHERE command_id='export-key-1'",
+        )
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(receipts, 1);
+        let released: i64 = sqlx::query_scalar(
+            "SELECT count(*)::bigint FROM finance_payments WHERE company_id='company' AND status='released'",
+        )
+        .fetch_one(db.raw())
+        .await
+        .unwrap();
+        assert_eq!(released, 2);
+        let mut tx = db.raw().begin().await.unwrap();
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let actor = PaymentExportActor {
+            user_id: "fixture-a".into(),
+            assignment_id: "finance-fixture-a".into(),
+            role: "custom_finance_review".into(),
+            authority: None,
+            iam: None,
+            company_id: "company".into(),
+            branch_id: Some("branch-1".into()),
+            department_id: None,
+        };
+        let facts = PaymentExportFacts {
+            has_write_permission: true,
+            purchased: true,
+            enforcement_disabled: false,
+        };
+        match export_payment_file(
+            &mut tx,
+            &actor,
+            &facts,
+            &CommandKey::new("export-branch-key").unwrap(),
+            &PaymentExportInput {
+                payment_ids: vec!["pay-export-a".into()],
+            },
+            1_700_000_000_000,
+        )
+        .await
+        {
+            Err(erpx_platform_runtime_server::public::postgres::PgTransactionError::Business(e)) => {
+                assert_eq!(e.code, "COMPANY_FINANCE_REQUIRED")
+            }
+            Err(other) => panic!("expected scope denial, got {other:?}"),
+            Ok(_) => panic!("expected scope denial, got success"),
+        }
+        tx.rollback().await.unwrap();
+    })
+    .await;
 }

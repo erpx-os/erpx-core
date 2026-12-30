@@ -16580,7 +16580,7 @@ async fn assemble_checked(
         let mut finance_configuration_command_targets: Vec<erpx_finance_server::public::finance_configuration_command_http::FinanceConfigurationCommandHttpTarget> = Vec::new();
         let mut finance_consolidation_command_targets: Vec<erpx_finance_server::public::finance_consolidation_command_http::FinanceConsolidationCommandHttpTarget> = Vec::new();
         let mut finance_intercompany_command_targets: Vec<erpx_finance_server::public::intercompany_command_http::FinanceIntercompanyCommandHttpTarget> = Vec::new();
-        let mut finance_payment_export_stub_targets: Vec<erpx_finance_server::public::finance_payment_export_stub_http::FinancePaymentExportStubHttpTarget> = Vec::new();
+        let mut finance_payment_export_targets: Vec<erpx_finance_server::public::finance_payment_export_http::FinancePaymentExportHttpTarget> = Vec::new();
         let mut finance_refund_command_targets: Vec<erpx_finance_server::public::finance_refund_command_http::FinanceRefundCommandHttpTarget> = Vec::new();
         let mut finance_starter_command_targets: Vec<erpx_finance_server::public::finance_starter_command_http::FinanceStarterCommandHttpTarget> = Vec::new();
         let mut finance_expense_setup_command_targets: Vec<erpx_finance_server::public::finance_expense_setup_command_http::FinanceExpenseSetupCommandHttpTarget> = Vec::new();
@@ -24126,11 +24126,20 @@ finance_tax_identity_command_targets.push(
         }),
     },
 );
-finance_payment_export_stub_targets.push(
-    erpx_finance_server::public::finance_payment_export_stub_http::FinancePaymentExportStubHttpTarget {
+finance_payment_export_targets.push(
+    erpx_finance_server::public::finance_payment_export_http::FinancePaymentExportHttpTarget {
         host: holding.host.clone(),
         holding_slug: holding.registration.slug.clone(),
         origin: format!("https://{}", holding.host),
+        backend: Arc::new(crate::finance_payment_export::FinancePaymentExportBackend {
+            policy: config.policy.clone(),
+            scopes: Arc::new(FinanceJournalReadScopeHeaders),
+            authorizer: authorizer.clone(),
+            holding: holding.registration.holding_id.clone(),
+            catalogue: catalogue.clone(),
+            clock: Arc::new(SystemAccountClock),
+            purchase_mode: finance_package_mode,
+        }),
     },
 );
                 revenue_targets.push(
@@ -24380,7 +24389,7 @@ finance_payment_export_stub_targets.push(
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
             });
             seen.clear();
-            finance_payment_export_stub_targets.retain(|target| {
+            finance_payment_export_targets.retain(|target| {
                 seen.insert((target.host.clone(), target.holding_slug.clone()))
             });
             seen.clear();
@@ -25923,15 +25932,15 @@ if !finance_tax_identity_command_targets.is_empty() {
         .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
     );
 }
-if !finance_payment_export_stub_targets.is_empty() {
+if !finance_payment_export_targets.is_empty() {
     let origin_policy = if config.environment == "development" {
-        erpx_finance_server::public::finance_payment_export_stub_http::FinancePaymentExportStubOriginPolicy::NonProduction
+        erpx_finance_server::public::finance_payment_export_http::FinancePaymentExportOriginPolicy::NonProduction
     } else {
-        erpx_finance_server::public::finance_payment_export_stub_http::FinancePaymentExportStubOriginPolicy::Production
+        erpx_finance_server::public::finance_payment_export_http::FinancePaymentExportOriginPolicy::Production
     };
     router = router.merge(
-        erpx_finance_server::public::finance_payment_export_stub_http::finance_payment_export_stub_http_router_with_origin_policy(
-            finance_payment_export_stub_targets,
+        erpx_finance_server::public::finance_payment_export_http::finance_payment_export_http_router_with_origin_policy(
+            finance_payment_export_targets,
             origin_policy,
         )
         .map_err(|_| "PRIVATE_API_FINANCE_CONFIGURATION_INVALID")?,
