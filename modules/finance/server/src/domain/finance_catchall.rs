@@ -29,6 +29,8 @@
 //!   (finance-ai queue env/resources, CSV/HTML export streams with
 //!   SHA-256 headers) beyond owner SQL parity.
 
+mod bank;
+
 /// One retained error fact: HTTP status, stable code, exact message.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatchAllError {
@@ -644,8 +646,8 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             _ => {}
         }
     }
-    if n == 1 && s0 == "bank" {
-        return Ok(classified(Action::BankWorkspace, TRANSPORT));
+    if let Some(c) = bank::workspace(segments) {
+        return Ok(c);
     }
     if s0.starts_with("expense-setup") {
         if s0 != "expense-setup" || n != 1 {
@@ -659,6 +661,9 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             ));
         }
         return Ok(classified(Action::ExpenseSetupWorkspace, CROSS));
+    }
+    if let Some(c) = bank::match_workspace(segments) {
+        return Ok(c);
     }
     match s0 {
         "due-drafts" if n == 1 => return Ok(classified(Action::DueDraftWorkspace, RUST)),
@@ -680,9 +685,6 @@ pub fn classify_get(segments: &[&str], query: GetQuery) -> Result<Classification
             return Ok(classified(Action::BusinessContractWorkspace, RUST));
         }
         "company-tools" if n == 1 => return Ok(classified(Action::CompanyToolsList, RUST)),
-        "bank-match-groups" if n == 1 => {
-            return Ok(classified(Action::BankMatchGroupWorkspace, RUST));
-        }
         "collection-cases" if n == 1 => return Ok(classified(Action::CollectionWorkspace, RUST)),
         "cash-forecast" if n == 1 => return Ok(classified(Action::CashForecast, RUST)),
         "book-mappings" if n == 1 => return Ok(classified(Action::BookMappingWorkspace, RUST)),
@@ -1010,22 +1012,8 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
     // Bank native command (line 307): the whole `bank` family is
     // offered to the transport first; import/reconcile misses are 503,
     // every other miss falls through to the TS tail (404).
-    if s0 == "bank" {
-        if segments.get(1) == Some(&"statements") && segments.get(2) == Some(&"import") {
-            return Ok(classified(Action::BankStatementsImport, PINNED));
-        }
-        if n == 3 && segments[1] == "statements" && segments[2] == "generic-import" {
-            return Ok(classified(Action::BankGenericImport, PINNED));
-        }
-        if n == 4 && segments[1] == "transactions" && segments[3] == "reconcile" {
-            return Ok(classified(
-                Action::BankTransactionReconcile {
-                    id: id(segments, 2),
-                },
-                PINNED,
-            ));
-        }
-        return Ok(classified(Action::BankOther, TRANSPORT));
+    if let Some(c) = bank::command(segments) {
+        return Ok(c);
     }
     // Service-payment native command (line 314): retained predicate
     // `parts[0]==='payments' || parts[0]==='bank'&&...` (bank handled
@@ -1309,25 +1297,9 @@ pub fn classify_post(segments: &[&str]) -> Result<Classification, CatchAllError>
                 RUST,
             ));
         }
-    if s0 == "bank-csv-mappings" && n == 1 {
-        return Ok(classified(Action::BankCsvMappingCreate, RUST));
+    if let Some(c) = bank::csv_match(segments) {
+        return Ok(c);
     }
-    if s0 == "bank-csv-imports" && n == 1 {
-        return Ok(classified(Action::BankCsvImportCreate, RUST));
-    }
-    if s0 == "bank-match-groups" && n == 1 {
-        return Ok(classified(Action::BankMatchGroupPropose, RUST));
-    }
-    if s0 == "bank-match-groups" && n == 3
-        && let Some(a) = sub_action(segments, 2, &["confirm", "reverse", "reject"]) {
-            return Ok(classified(
-                Action::BankMatchGroupDecide {
-                    id: id(segments, 1),
-                    action: a,
-                },
-                RUST,
-            ));
-        }
     if s0 == "collection-cases" && n == 1 {
         return Ok(classified(Action::CollectionCasePrepare, RUST));
     }
