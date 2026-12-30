@@ -3,6 +3,8 @@ use crate::domain::supplementary_menu::{
     ApprovedFields, MAX_FIELDS, MenuDefinition, MenuDefinitionState, MenuField, MenuFieldKind,
     MenuSubmissionValue, identifier,
 };
+use crate::domain::schema_projection::{FieldAccess, ProjectedSchema, project_schema};
+use crate::domain::synthetic_rows::synthetic_rows;
 use crate::domain::workspace_document::{DocumentNode, NodePropValue, WorkspaceDocument};
 use erpx_contracts::workspace::safe_href;
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -33,6 +35,17 @@ pub struct WorkspaceProjectionInput {
     pub record_department_id: Option<String>,
     pub record_version: i64,
     pub stored_values: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorkspacePreviewInput {
+    pub company_id: String,
+    pub expected_menu_version: i64,
+    pub expected_document_version: i64,
+    pub approved_extension_fields: BTreeSet<String>,
+    pub actor_roles: BTreeSet<String>,
+    pub authorized_fields: BTreeSet<String>,
+    pub money_allowed: bool,
 }
 
 const MAX_CHART_SERIES: usize = 8;
@@ -107,6 +120,34 @@ fn document_version_mismatch() -> BusinessError {
         FailureKind::Conflict,
         "WORKSPACE_PROJECTION_DOCUMENT_VERSION_MISMATCH",
         "Project a supplementary workspace view only from the current workspace document version.",
+    )
+}
+
+fn preview_invalid(message: &'static str) -> BusinessError {
+    BusinessError::invalid("WORKSPACE_PREVIEW_INVALID", message)
+}
+
+fn preview_not_draft() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_PREVIEW_DOCUMENT_NOT_DRAFT",
+        "Preview only a supplementary workspace draft; published documents use the production workspace projection.",
+    )
+}
+
+fn preview_disabled() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Conflict,
+        "WORKSPACE_PREVIEW_MENU_DISABLED",
+        "Preview a supplementary workspace draft only for an active supplementary menu.",
+    )
+}
+
+fn preview_field_denied() -> BusinessError {
+    BusinessError::new(
+        FailureKind::Forbidden,
+        "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED",
+        "Preview a supplementary workspace draft only from fields permitted in the projected schema for this actor.",
     )
 }
 
@@ -544,6 +585,224 @@ pub fn project_published_workspace(
     })
 }
 
+fn bound_fields(nodes: &[DocumentNode], bound: &mut BTreeSet<String>) -> bool {
+    for node in nodes {
+        if let Some(field) = &node.field {
+            bound.insert(field.clone());
+        }
+        match node.props.get("field") {
+            Some(NodePropValue::Text(field)) => {
+                bound.insert(field.clone());
+            }
+            Some(_) => return false,
+            None => {}
+        }
+        if !bound_fields(&node.children, bound) {
+            return false;
+        }
+    }
+    true
+}
+
+fn projected_ok(
+    projected: &ProjectedSchema,
+    menu: &MenuDefinition,
+    approved: &ApprovedFields,
+) -> Option<Vec<MenuField>> {
+    if projected.fields.is_empty() || projected.fields.len() > MAX_FIELDS {
+        return None;
+    }
+    let access: BTreeMap<String, FieldAccess> = menu
+        .fields
+        .iter()
+        .map(|field| {
+            (
+                field.name.clone(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            )
+        })
+        .collect();
+    let trusted = project_schema(menu, approved, &access, true).ok()?;
+    let by_name: BTreeMap<&str, &MenuField> = trusted
+        .fields
+        .iter()
+        .map(|field| (field.name.as_str(), field))
+        .collect();
+    let expected_types: Vec<_> = trusted
+        .field_types
+        .iter()
+        .filter(|descriptor| {
+            projected
+                .fields
+                .iter()
+                .any(|field| field.kind == descriptor.kind)
+        })
+        .cloned()
+        .collect();
+    if expected_types.is_empty() || expected_types != projected.field_types {
+        return None;
+    }
+    let mut seen = BTreeSet::new();
+    let mut fields = Vec::with_capacity(projected.fields.len());
+    for field in &projected.fields {
+        if !seen.insert(field.name.as_str()) {
+            return None;
+        }
+        let trusted_field = by_name.get(field.name.as_str())?;
+        if field != *trusted_field {
+            return None;
+        }
+        fields.push((*trusted_field).clone());
+    }
+    Some(fields)
+}
+
+pub fn project_workspace_preview(
+    document: &WorkspaceDocument,
+    menu: &MenuDefinition,
+    projected: &ProjectedSchema,
+    input: &WorkspacePreviewInput,
+) -> Result<ProjectedWorkspaceDocument, BusinessError> {
+    let meta_invalid: &'static str =
+        "Provide permitted projected schema metadata for the supplementary workspace preview.";
+    if !bounded(&input.company_id, 180) {
+        return Err(preview_invalid(
+            "Provide a bounded supplementary workspace preview for the selected Company.",
+        ));
+    }
+    if input.company_id != document.company_id
+        || input.company_id != menu.company_id
+        || document.menu_id != menu.id
+    {
+        return Err(not_found());
+    }
+    if menu.state == MenuDefinitionState::Disabled {
+        return Err(preview_disabled());
+    }
+    if document.state != MenuDefinitionState::Draft {
+        return Err(preview_not_draft());
+    }
+    if input.expected_menu_version != menu.version {
+        return Err(menu_version_mismatch());
+    }
+    if input.expected_document_version != document.version {
+        return Err(document_version_mismatch());
+    }
+    let approved = ApprovedFields::new(input.approved_extension_fields.iter().cloned());
+    let ctx_input = WorkspaceProjectionInput {
+        company_id: input.company_id.clone(),
+        expected_menu_version: input.expected_menu_version,
+        expected_document_version: input.expected_document_version,
+        approved_extension_fields: input.approved_extension_fields.clone(),
+        actor_roles: input.actor_roles.clone(),
+        authorized_fields: input.authorized_fields.clone(),
+        money_allowed: input.money_allowed,
+        actor_id: None,
+        read_all_records: false,
+        branch_id: None,
+        department_id: None,
+        record_actor_id: String::new(),
+        record_branch_id: None,
+        record_department_id: None,
+        record_version: menu.version,
+        stored_values: BTreeMap::new(),
+    };
+    if !authorized_ok(&ctx_input) {
+        return Err(preview_invalid(
+            "Provide bounded supplementary workspace authorized fields.",
+        ));
+    }
+    menu.validate_approved(&approved)?;
+    document.validate(menu, &approved)?;
+    if !id_ok(&document.id) || !id_ok(&document.title) {
+        return Err(preview_invalid(
+            "Provide a schema-safe supplementary workspace document title.",
+        ));
+    }
+    let mut owned = menu.clone();
+    owned.materialize_audiences();
+    let Some(trusted_fields) = projected_ok(projected, menu, &approved) else {
+        return Err(preview_invalid(meta_invalid));
+    };
+    let permitted: BTreeSet<&str> = trusted_fields
+        .iter()
+        .map(|field| field.name.as_str())
+        .collect();
+    let mut bound = BTreeSet::new();
+    for page in &document.pages {
+        if !bound_fields(&page.children, &mut bound) {
+            return Err(preview_field_denied());
+        }
+    }
+    for name in &bound {
+        let Some(field) = owned.fields.iter().find(|field| &field.name == name) else {
+            return Err(preview_field_denied());
+        };
+        if !permitted.contains(name.as_str()) || !field_permitted(field, &ctx_input, &approved) {
+            return Err(preview_field_denied());
+        }
+    }
+    let rows = synthetic_rows(&trusted_fields, 1).map_err(|_| preview_invalid(meta_invalid))?;
+    let Some(row) = rows.first() else {
+        return Err(preview_invalid(meta_invalid));
+    };
+    let visible = owned.visible_values(
+        approved.fields(),
+        &ctx_input.actor_roles,
+        &ctx_input.authorized_fields,
+        ctx_input.money_allowed,
+        false,
+        &row.values,
+    )?;
+    let ctx = ProjectCtx {
+        fields: owned
+            .fields
+            .iter()
+            .map(|field| (field.name.as_str(), field))
+            .collect(),
+        visible: &visible,
+        input: &ctx_input,
+        approved: &approved,
+    };
+    let mut pages = Vec::new();
+    for page in &document.pages {
+        if !id_ok(&page.id) || !id_ok(&page.title) {
+            continue;
+        }
+        let mut nodes = Vec::new();
+        project_nodes(&page.children, &ctx, &mut nodes);
+        if !nodes.is_empty() {
+            pages.push(ProjectedWorkspacePage {
+                id: page.id.clone(),
+                title: page.title.clone(),
+                route: page.route.clone(),
+                nodes,
+            });
+        }
+    }
+    if pages.is_empty() {
+        return Err(preview_invalid(
+            "Provide a supplementary workspace draft with at least one previewable page.",
+        ));
+    }
+    let view = ProjectedWorkspaceDocument {
+        id: document.id.clone(),
+        title: document.title.clone(),
+        version: document.version,
+        pages,
+    };
+    let wire =
+        serde_json::to_string(&view).map_err(|_| preview_invalid(meta_invalid))?;
+    let parsed = parse_projected_document(&wire).map_err(|_| preview_invalid(meta_invalid))?;
+    if parsed != view {
+        return Err(preview_invalid(meta_invalid));
+    }
+    Ok(view)
+}
+
 pub fn project_approved_chart(
     menu: &MenuDefinition,
     input: &WorkspaceProjectionInput,
@@ -626,7 +885,7 @@ pub fn project_approved_chart(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::supplementary_menu::{MenuField, MenuStorageBinding};
+    use crate::domain::supplementary_menu::{MenuField, MenuFieldRule, MenuStorageBinding};
     use crate::domain::workspace_document::PageDocument;
     use serde_json::json;
 
@@ -2219,5 +2478,459 @@ mod tests {
         assert!(!text.contains("987"), "{text}");
         assert!(!text.contains("xxxxx"), "{text}");
         assert!(!text.contains("yyyyy"), "{text}");
+    }
+
+    fn draft_document() -> WorkspaceDocument {
+        let mut document = document();
+        document.state = MenuDefinitionState::Draft;
+        document
+    }
+
+    fn projected() -> ProjectedSchema {
+        let fields: Vec<MenuField> = menu()
+            .fields
+            .iter()
+            .map(|field| MenuField {
+                label: field.name.clone(),
+                default: None,
+                audience: Vec::new(),
+                read_audience: Vec::new(),
+                export_audience: Vec::new(),
+                ..field.clone()
+            })
+            .collect();
+        let field_types = crate::domain::schema_projection::field_types()
+            .into_iter()
+            .filter(|descriptor| fields.iter().any(|field| field.kind == descriptor.kind))
+            .collect();
+        ProjectedSchema { fields, field_types }
+    }
+
+    fn preview_input() -> WorkspacePreviewInput {
+        WorkspacePreviewInput {
+            company_id: "company".to_owned(),
+            expected_menu_version: 1,
+            expected_document_version: 1,
+            approved_extension_fields: approved(),
+            actor_roles: ["managers".to_owned()].into_iter().collect(),
+            authorized_fields: ["note", "hours", "amount", "reviewed"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            money_allowed: true,
+        }
+    }
+
+    #[test]
+    fn draft_preview_serves_synthetic_values_only() {
+        let view = project_workspace_preview(
+            &draft_document(),
+            &menu(),
+            &projected(),
+            &preview_input(),
+        )
+        .unwrap();
+        assert_eq!(view.pages.len(), 1);
+        assert!(matches!(
+            find(&view, "node-hours"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(10)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            find(&view, "node-amount"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(1250)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            find(&view, "node-reviewed"),
+            Some(ProjectedWorkspaceNode::Status {
+                value: Some(true),
+                ..
+            })
+        ));
+        assert!(matches!(
+            find(&view, "node-note"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Text(text)),
+                ..
+            }) if text == "synthetic note 1"
+        ));
+        let text = wire(&view);
+        assert!(text.contains("synthetic note 1"), "{text}");
+        for denied in ["hello-note", "987", ":500"] {
+            assert!(!text.contains(denied), "{denied} in {text}");
+        }
+        assert_eq!(parse_projected_document(&text).unwrap(), view);
+        assert_eq!(
+            project_workspace_view(&draft_document(), &menu(), &base_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_DOCUMENT_NOT_PUBLISHED"
+        );
+    }
+
+    #[test]
+    fn draft_preview_accepts_draft_menu() {
+        let mut draft_menu = menu();
+        draft_menu.state = MenuDefinitionState::Draft;
+        assert!(project_workspace_preview(
+            &draft_document(),
+            &draft_menu,
+            &projected(),
+            &preview_input()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn preview_rejects_published_document_and_disabled_menu() {
+        assert_eq!(
+            project_workspace_preview(&document(), &menu(), &projected(), &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_DOCUMENT_NOT_DRAFT"
+        );
+        let mut disabled = menu();
+        disabled.state = MenuDefinitionState::Disabled;
+        assert_eq!(
+            project_workspace_preview(
+                &draft_document(),
+                &disabled,
+                &projected(),
+                &preview_input()
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_PREVIEW_MENU_DISABLED"
+        );
+    }
+
+    #[test]
+    fn preview_rejects_tenant_and_version_mismatch() {
+        let mut input = preview_input();
+        input.company_id = "other-company".to_owned();
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &projected(), &input)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let mut foreign = draft_document();
+        foreign.menu_id = "menu-other".to_owned();
+        assert_eq!(
+            project_workspace_preview(&foreign, &menu(), &projected(), &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_NOT_FOUND"
+        );
+        let mut input = preview_input();
+        input.expected_menu_version = 2;
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &projected(), &input)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_MENU_VERSION_MISMATCH"
+        );
+        let mut input = preview_input();
+        input.expected_document_version = 9;
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &projected(), &input)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PROJECTION_DOCUMENT_VERSION_MISMATCH"
+        );
+    }
+
+    #[test]
+    fn preview_rejects_revoked_fields_without_leaking() {
+        let mut input = preview_input();
+        input.authorized_fields.remove("hours");
+        let error =
+            project_workspace_preview(&draft_document(), &menu(), &projected(), &input)
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED");
+        assert!(!error.message.contains("987"), "{}", error.message);
+        assert!(!error.message.contains("Hours worked"), "{}", error.message);
+        let mut narrowed = projected();
+        narrowed.fields.retain(|field| field.name != "hours");
+        narrowed
+            .field_types
+            .retain(|descriptor| descriptor.kind != MenuFieldKind::Number);
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &narrowed, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED"
+        );
+        let mut input = preview_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let error =
+            project_workspace_preview(&draft_document(), &menu(), &projected(), &input)
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED");
+        assert!(!error.message.contains("hello-note"), "{}", error.message);
+        let mut input = preview_input();
+        input.money_allowed = false;
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &projected(), &input)
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED"
+        );
+    }
+
+    #[test]
+    fn preview_rejects_unknown_component_and_overlong_title() {
+        let mut document = draft_document();
+        document.pages[0].children[0]
+            .children
+            .push(node("node-evil", "evil_widget"));
+        let error =
+            project_workspace_preview(&document, &menu(), &projected(), &preview_input())
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_DOCUMENT_INVALID");
+        assert!(!error.message.contains("evil"), "{}", error.message);
+        let mut document = draft_document();
+        document.title = "x".repeat(181);
+        let error =
+            project_workspace_preview(&document, &menu(), &projected(), &preview_input())
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PREVIEW_INVALID");
+        assert!(!error.message.contains("xxx"), "{}", error.message);
+    }
+
+    #[test]
+    fn preview_rejects_forged_projected_metadata() {
+        let mut forged = projected();
+        forged.fields[1].kind = MenuFieldKind::Text;
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut planted = projected();
+        planted.fields[0].default = Some(json!("planted"));
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &planted, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut duplicate = projected();
+        let copy = duplicate.fields[0].clone();
+        duplicate.fields.push(copy);
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &duplicate, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        forged.fields[1].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(999_999),
+            max_value: Some(999_999),
+        });
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        forged.fields[0].validation = Some(MenuFieldRule::default());
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        forged.fields[1].required = true;
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        forged.fields[1].extension_field = "shift.other".to_owned();
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        let mut salary = forged.fields[0].clone();
+        salary.name = "salary".to_owned();
+        salary.label = "salary".to_owned();
+        salary.extension_field = "shift.salary".to_owned();
+        forged.fields.push(salary);
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+    }
+
+    #[test]
+    fn preview_rejects_empty_projected_metadata() {
+        let mut forged = projected();
+        forged.field_types.clear();
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        forged.fields.clear();
+        forged.field_types.clear();
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+        let mut forged = projected();
+        forged.field_types[0].money = true;
+        assert_eq!(
+            project_workspace_preview(&draft_document(), &menu(), &forged, &preview_input())
+                .unwrap_err()
+                .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+    }
+
+    #[test]
+    fn preview_uses_trusted_validation_for_synthetic_values() {
+        let mut validated_menu = menu();
+        validated_menu.fields[0].validation = Some(MenuFieldRule {
+            min_length: Some(30),
+            max_length: None,
+            min_value: None,
+            max_value: None,
+        });
+        validated_menu.fields[1].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(5),
+            max_value: Some(9),
+        });
+        let access: BTreeMap<String, crate::domain::schema_projection::FieldAccess> =
+            validated_menu
+                .fields
+                .iter()
+                .map(|field| {
+                    (
+                        field.name.clone(),
+                        crate::domain::schema_projection::FieldAccess {
+                            locked: false,
+                            readable: true,
+                        },
+                    )
+                })
+                .collect();
+        let trusted = crate::domain::schema_projection::project_schema(
+            &validated_menu,
+            &ApprovedFields::new(approved()),
+            &access,
+            true,
+        )
+        .unwrap();
+        let view = project_workspace_preview(
+            &draft_document(),
+            &validated_menu,
+            &trusted,
+            &preview_input(),
+        )
+        .unwrap();
+        assert!(matches!(
+            find(&view, "node-hours"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Number(5)),
+                ..
+            })
+        ));
+        assert!(matches!(
+            find(&view, "node-note"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Text(text)),
+                ..
+            }) if text.chars().count() >= 30
+        ));
+        let mut forged = trusted.clone();
+        forged.fields[1].validation = Some(MenuFieldRule {
+            min_length: None,
+            max_length: None,
+            min_value: Some(999),
+            max_value: Some(999),
+        });
+        assert_eq!(
+            project_workspace_preview(
+                &draft_document(),
+                &validated_menu,
+                &forged,
+                &preview_input()
+            )
+            .unwrap_err()
+            .code,
+            "WORKSPACE_PREVIEW_INVALID"
+        );
+    }
+
+    #[test]
+    fn preview_rejects_field_bound_only_via_component_props() {
+        let mut note = bound(
+            "node-note",
+            "menu_field_value",
+            "note",
+            "Restricted note heading",
+        );
+        note.field = None;
+        let mut section = node("node-manager", "section");
+        section.label = Some("Manager notes".to_owned());
+        section.children = vec![note];
+        let mut document = draft_document();
+        document.pages[0].children = vec![section.clone()];
+        let view =
+            project_workspace_preview(&document, &menu(), &projected(), &preview_input())
+                .unwrap();
+        assert!(matches!(
+            find(&view, "node-note"),
+            Some(ProjectedWorkspaceNode::FieldValue {
+                value: Some(ProjectedFieldValue::Text(text)),
+                ..
+            }) if text == "synthetic note 1"
+        ));
+        let mut input = preview_input();
+        input.actor_roles = ["staff".to_owned()].into_iter().collect();
+        let error =
+            project_workspace_preview(&document, &menu(), &projected(), &input).unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED");
+        assert!(!error.message.contains("hello-note"), "{}", error.message);
+        assert!(!error.message.contains("Restricted"), "{}", error.message);
+        let mut salary = bound(
+            "node-salary",
+            "menu_field_value",
+            "salary",
+            "Salary heading",
+        );
+        salary.field = None;
+        section.children = vec![salary];
+        document.pages[0].children = vec![section];
+        let error =
+            project_workspace_preview(&document, &menu(), &projected(), &preview_input())
+                .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_DOCUMENT_UNKNOWN_FIELD");
+        assert!(!error.message.contains("Salary"), "{}", error.message);
     }
 }

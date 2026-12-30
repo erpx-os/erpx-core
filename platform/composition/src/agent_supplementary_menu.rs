@@ -1,10 +1,11 @@
 use erpx_agent_server::public::supplementary_menu::{
-    ApprovedFields, MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE, MENU_PUBLISHED_RAW_BATCH,
-    MENU_SUBMISSION_READ_LIMIT, MenuDefinitionState, MenuFieldKind, MenuPublishGate,
-    MenuPublishedSummary,
-    PermissionImpact, PgSupplementaryMenu, PublishedWorkspace, SupplementaryMenuError,
+    ApprovedFields, FieldAccess, MENU_PUBLISHED_MAX_BATCHES, MENU_PUBLISHED_PAGE_SIZE,
+    MENU_PUBLISHED_RAW_BATCH, MENU_SUBMISSION_READ_LIMIT, MenuDefinitionState, MenuFieldKind,
+    MenuPublishGate, MenuPublishedSummary, PermissionImpact, PgSupplementaryMenu,
+    ProjectedSchema, ProjectedWorkspaceDocument, PublishedWorkspace, SupplementaryMenuError,
     SupplementaryMenuPorts, ValidatedMenuSubmission, VisibleMenuSubmission,
-    WorkspaceProjectionInput, encode_menu_cursor, parse_menu_definition, project_workspace_view,
+    WorkspacePreviewInput, WorkspaceProjectionInput, encode_menu_cursor, parse_menu_definition,
+    project_schema, project_workspace_view,
 };
 use erpx_agent_server::public::supplementary_menu::{MenuDefinition, validate_menu_definition};
 use erpx_agent_server::public::supplementary_menu_http::{
@@ -17,11 +18,12 @@ use erpx_agent_server::public::supplementary_menu_http::{
     SupplementaryMenuPublishedWorkspaceHttpRequest,
     SupplementaryMenuReviewDecisionHttpRequest, SupplementaryMenuSubmissionEditHttpRequest,
     SupplementaryMenuSubmissionHttpRequest, SupplementaryMenuSubmissionReadHttpRequest,
+    SupplementaryMenuWorkspacePreviewHttpRequest,
     disable_http, edit_menu_submission_http, export_menu_submissions_http, list_assessments_http,
     list_published_http, pending_review_http, permission_impact_http, publish_http,
     publish_initial_http, published_http, published_workspace_http, read_menu_submissions_http,
-    review_decision_http,
-    submit_menu_http, supplementary_menu_http_router, uninstall_http,
+    review_decision_http, submit_menu_http, supplementary_menu_http_router, uninstall_http,
+    workspace_preview_http,
 };
 use erpx_agent_server::public::workspace_revision::{PgWorkspaceRevision, WorkspaceDocument};
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName, Router};
@@ -454,6 +456,88 @@ async fn run_published_workspace<P: SupplementaryMenuPorts>(
     let mut derived = base.clone();
     derived.visible_menu_ids.insert(menu_id.to_owned());
     published_workspace_http(ports, &derived, menu_id, &document, &input, &page_id).await
+}
+
+fn preview_field_access(
+    definition: &MenuDefinition,
+    roles: &BTreeSet<String>,
+    money_read: bool,
+) -> BTreeMap<String, FieldAccess> {
+    let mut materialized = definition.clone();
+    materialized.materialize_audiences();
+    materialized
+        .fields
+        .iter()
+        .filter(|field| field.read_permitted(roles))
+        .filter(|field| field.kind != MenuFieldKind::Money || money_read)
+        .map(|field| {
+            (
+                field.name.clone(),
+                FieldAccess {
+                    locked: false,
+                    readable: true,
+                },
+            )
+        })
+        .collect()
+}
+
+async fn run_workspace_preview<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    base: &MenuPublishContext,
+    permissions: &BTreeSet<String>,
+    roles: &BTreeSet<String>,
+    menu_id: &str,
+    document: Option<WorkspaceDocument>,
+) -> Result<Option<ProjectedWorkspaceDocument>, P::Error> {
+    if !authenticated(base) {
+        return Err(unauthenticated().into());
+    }
+    if !base.has_publish_permission {
+        return Ok(None);
+    }
+    let definition = match ports.published(menu_id, &base.company_id).await? {
+        Some(definition) => Some(definition),
+        None => match ports.pending_review(menu_id, &base.company_id).await? {
+            Some((definition, _gate)) => Some(definition),
+            None => None,
+        },
+    };
+    let Some(definition) = definition else {
+        return Ok(None);
+    };
+    if definition.id != menu_id
+        || definition.company_id != base.company_id
+        || definition.state == MenuDefinitionState::Disabled
+    {
+        return Ok(None);
+    }
+    require_approved(&definition, &base.approved_extension_fields)?;
+    let Some(document) = document else {
+        return Ok(None);
+    };
+    if document.company_id != base.company_id
+        || document.menu_id != menu_id
+        || document.state != MenuDefinitionState::Draft
+    {
+        return Ok(None);
+    }
+    let money_read = permissions.contains(MENU_MONEY_READ_PERMISSION);
+    let approved = ApprovedFields::new(base.approved_extension_fields.iter().cloned());
+    let access = preview_field_access(&definition, roles, money_read);
+    let projected: ProjectedSchema = project_schema(&definition, &approved, &access, money_read)?;
+    let input = WorkspacePreviewInput {
+        company_id: base.company_id.clone(),
+        expected_menu_version: definition.version,
+        expected_document_version: document.version,
+        approved_extension_fields: base.approved_extension_fields.clone(),
+        actor_roles: roles.clone(),
+        authorized_fields: read_fields(&definition, roles, false),
+        money_allowed: money_read,
+    };
+    let mut derived = base.clone();
+    derived.visible_menu_ids.insert(menu_id.to_owned());
+    workspace_preview_http(ports, &derived, menu_id, &document, &projected, &input).await
 }
 
 fn require_approved(
@@ -984,6 +1068,58 @@ impl SupplementaryMenuHttpBackend for SupplementaryMenuBackend {
         })
     }
 
+    fn workspace_preview<'a>(
+        &'a self,
+        request: SupplementaryMenuWorkspacePreviewHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Option<ProjectedWorkspaceDocument>> {
+        Box::pin(async move {
+            let pool = self
+                .holdings
+                .get(request.holding_slug)
+                .ok_or_else(unavailable)?
+                .clone();
+            let context = self.context(request.headers, request.holding_slug)?;
+            if !authenticated(&context) {
+                return Err(unauthenticated());
+            }
+            if !context.has_publish_permission {
+                return Ok(None);
+            }
+            let permissions = permission_set(request.headers)?;
+            let roles = parse_roles(single_header(request.headers, CONTEXT_ROLES)?)?;
+            let menu_id = request.menu_id.to_owned();
+            let version = request.version;
+            PgUnitOfWork::new(pool)
+                .run::<_, BusinessError, _>(TransactionOptions::default(), move |connection| {
+                    let context = context.clone();
+                    let permissions = permissions.clone();
+                    let roles = roles.clone();
+                    let menu_id = menu_id.clone();
+                    Box::pin(async move {
+                        let document = {
+                            let mut revisions = PgWorkspaceRevision::new(&mut *connection);
+                            let record = revisions
+                                .revision_by_menu_version(&context.company_id, &menu_id, version)
+                                .await?;
+                            record.map(|record| record.document)
+                        };
+                        let mut ports = PgSupplementaryMenu::new(&mut *connection);
+                        run_workspace_preview(
+                            &mut ports,
+                            &context,
+                            &permissions,
+                            &roles,
+                            &menu_id,
+                            document,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(business)
+        })
+    }
+
     fn list_published<'a>(
         &'a self,
         request: SupplementaryMenuPublishedListHttpRequest<'a>,
@@ -1310,8 +1446,9 @@ mod submission_context_tests {
         ApprovedFields, MenuPublishContext, SupplementaryMenuBackend, authorized_fields,
         collect_published_page, definition_qualifies, derive_write_authorized, parse_permissions,
         parse_roles, pending_hidden, permitted_fields, placements, read_context, redact_published,
-        require_approved, run_permission_impact, run_published_workspace, run_submission_read,
-        sanitize, stored_author, valid_extension_field, visible_grants,
+        preview_field_access, require_approved, run_permission_impact, run_published_workspace,
+        run_submission_read, run_workspace_preview, sanitize, stored_author,
+        valid_extension_field, visible_grants,
     };
     use erpx_agent_server::public::supplementary_menu::{
         MenuDefinition, MenuDefinitionState, MenuDraftRecord, MenuField, MenuFieldKind,
@@ -2724,6 +2861,134 @@ mod submission_context_tests {
             rows.truncate(limit);
             Ok(rows)
         }
+    }
+
+    fn preview_context() -> MenuPublishContext {
+        MenuPublishContext {
+            actor_id: Some("editor-1".to_owned()),
+            company_id: "co-1".to_owned(),
+            has_publish_permission: true,
+            money_write: false,
+            visible_menu_ids: BTreeSet::new(),
+            approved_extension_fields: set(&["menu.note", "menu.hours", "menu.audit"]),
+            approver_roles: BTreeSet::new(),
+            organization_approver: false,
+            author_id: None,
+        }
+    }
+
+    fn preview_document(state: MenuDefinitionState) -> erpx_agent_server::public::workspace_revision::WorkspaceDocument {
+        use erpx_agent_server::public::workspace_revision::{
+            DocumentNode, NodePropValue, PageDocument, WorkspaceDocument,
+        };
+        use std::collections::BTreeMap;
+        let node = DocumentNode {
+            id: "node-note".to_owned(),
+            component: "menu_field_value".to_owned(),
+            field: Some("note".to_owned()),
+            label: Some("Note".to_owned()),
+            text: None,
+            props: BTreeMap::from([
+                (
+                    "field".to_owned(),
+                    NodePropValue::Text("note".to_owned()),
+                ),
+                (
+                    "label".to_owned(),
+                    NodePropValue::Text("Note".to_owned()),
+                ),
+                (
+                    "show_empty".to_owned(),
+                    NodePropValue::Boolean(false),
+                ),
+            ]),
+            children: Vec::new(),
+        };
+        WorkspaceDocument {
+            id: "workspace-1".to_owned(),
+            company_id: "co-1".to_owned(),
+            title: "Workspace".to_owned(),
+            version: 2,
+            state,
+            menu_id: "menu-1".to_owned(),
+            pages: vec![PageDocument {
+                id: "page-main".to_owned(),
+                title: "Main".to_owned(),
+                route: "ext/menu-1".to_owned(),
+                children: vec![node],
+            }],
+        }
+    }
+
+    #[test]
+    fn preview_field_access_follows_read_audience_and_money() {
+        let access = preview_field_access(&definition(), &set(&["managers"]), false);
+        let names: BTreeSet<String> = access.keys().cloned().collect();
+        assert_eq!(names, set(&["note", "hours"]));
+        assert!(access.values().all(|grant| !grant.locked && grant.readable));
+    }
+
+    #[tokio::test]
+    async fn workspace_preview_run_serves_synthetic_only_from_persisted_draft() {
+        let mut fake = ImpactFake {
+            published: vec![definition()],
+            stored: vec![stored(1, "note")],
+        };
+        let permissions = set(&["agent.menu.publish"]);
+        let roles = set(&["managers"]);
+        let found = run_workspace_preview(
+            &mut fake,
+            &preview_context(),
+            &permissions,
+            &roles,
+            "menu-1",
+            Some(preview_document(MenuDefinitionState::Draft)),
+        )
+        .await
+        .unwrap();
+        let view = found.unwrap();
+        assert_eq!(view.id, "workspace-1");
+        assert_eq!(view.version, 2);
+        let wire = serde_json::to_string(&view).unwrap();
+        assert!(wire.contains("synthetic note 1"), "{wire}");
+        assert!(!wire.contains("\"done\""), "{wire}");
+        let mut denied = preview_context();
+        denied.has_publish_permission = false;
+        let found = run_workspace_preview(
+            &mut fake,
+            &denied,
+            &permissions,
+            &roles,
+            "menu-1",
+            Some(preview_document(MenuDefinitionState::Draft)),
+        )
+        .await
+        .unwrap();
+        assert!(found.is_none());
+        let found = run_workspace_preview(
+            &mut fake,
+            &preview_context(),
+            &permissions,
+            &roles,
+            "menu-1",
+            Some(preview_document(MenuDefinitionState::Published)),
+        )
+        .await
+        .unwrap();
+        assert!(found.is_none());
+        let mut anonymous = preview_context();
+        anonymous.actor_id = None;
+        let error = run_workspace_preview(
+            &mut fake,
+            &anonymous,
+            &permissions,
+            &roles,
+            "menu-1",
+            Some(preview_document(MenuDefinitionState::Draft)),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_PUBLISH_UNAUTHENTICATED");
     }
 
     fn impact_backend() -> SupplementaryMenuBackend {

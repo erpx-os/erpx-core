@@ -9,12 +9,14 @@ use crate::application::supplementary_menu::{
     validate_menu_submission,
 };
 use crate::application::workspace_projection::{
-    PublishedWorkspace, WorkspaceProjectionInput, project_published_workspace,
+    ProjectedWorkspaceDocument, PublishedWorkspace, WorkspacePreviewInput,
+    WorkspaceProjectionInput, project_published_workspace, project_workspace_preview,
 };
 use crate::domain::menu_impact::{
     MenuHumanDecision, MenuImpactAssessment, MenuImpactReason,
     PermissionImpact, classify_menu_impact,
 };
+use crate::domain::schema_projection::ProjectedSchema;
 use crate::domain::supplementary_menu::{
     MenuDefinition, MenuDefinitionState, MenuFieldKind, ValidatedMenuSubmission,
 };
@@ -142,6 +144,14 @@ pub struct SupplementaryMenuPublishedWorkspaceHttpRequest<'a> {
     pub menu_id: &'a str,
 }
 
+pub struct SupplementaryMenuWorkspacePreviewHttpRequest<'a> {
+    pub host: &'a str,
+    pub holding_slug: &'a str,
+    pub headers: &'a HeaderMap,
+    pub menu_id: &'a str,
+    pub version: i64,
+}
+
 pub struct SupplementaryMenuAssessmentsHttpRequest<'a> {
     pub host: &'a str,
     pub holding_slug: &'a str,
@@ -244,6 +254,14 @@ pub trait SupplementaryMenuHttpBackend: Send + Sync {
         &'a self,
         request: SupplementaryMenuPublishedWorkspaceHttpRequest<'a>,
     ) -> SupplementaryMenuHttpFuture<'a, Option<PublishedWorkspace>> {
+        let _ = request;
+        Box::pin(async move { Err(unavailable()) })
+    }
+
+    fn workspace_preview<'a>(
+        &'a self,
+        request: SupplementaryMenuWorkspacePreviewHttpRequest<'a>,
+    ) -> SupplementaryMenuHttpFuture<'a, Option<ProjectedWorkspaceDocument>> {
         let _ = request;
         Box::pin(async move { Err(unavailable()) })
     }
@@ -387,6 +405,14 @@ fn published_not_found() -> BusinessError {
         FailureKind::NotFound,
         "MENU_PUBLISHED_NOT_FOUND",
         "No published supplementary menu exists for this menu.",
+    )
+}
+
+fn preview_not_found() -> BusinessError {
+    BusinessError::new(
+        FailureKind::NotFound,
+        "MENU_WORKSPACE_PREVIEW_NOT_FOUND",
+        "No supplementary workspace draft preview exists for this menu.",
     )
 }
 
@@ -1133,6 +1159,42 @@ pub async fn published_workspace_http<P: SupplementaryMenuPorts>(
     }
 }
 
+pub async fn workspace_preview_http<P: SupplementaryMenuPorts>(
+    ports: &mut P,
+    context: &MenuPublishContext,
+    menu_id: &str,
+    document: &WorkspaceDocument,
+    projected: &ProjectedSchema,
+    input: &WorkspacePreviewInput,
+) -> Result<Option<ProjectedWorkspaceDocument>, P::Error> {
+    require_actor::<P>(context)?;
+    if !context.has_publish_permission {
+        return Ok(None);
+    }
+    let found = match ports.published(menu_id, &context.company_id).await? {
+        Some(definition) => Some(definition),
+        None => match ports.pending_review(menu_id, &context.company_id).await? {
+            Some((definition, _gate)) => Some(definition),
+            None => None,
+        },
+    };
+    let Some(definition) = found else {
+        return Ok(None);
+    };
+    if definition.id != menu_id
+        || definition.company_id != context.company_id
+        || definition.state == MenuDefinitionState::Disabled
+    {
+        return Ok(None);
+    }
+    validate_menu_definition(&definition, &context.approved_extension_fields)?;
+    match project_workspace_preview(document, &definition, projected, input) {
+        Ok(view) => Ok(Some(view)),
+        Err(error) if error.code == "WORKSPACE_PROJECTION_NOT_FOUND" => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub async fn list_published_http<P: SupplementaryMenuPorts>(
     ports: &mut P,
     context: &MenuPublishContext,
@@ -1763,6 +1825,10 @@ pub fn supplementary_menu_http_router(
             get(published_workspace),
         )
         .route(
+            "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/workspace-preview",
+            get(workspace_preview),
+        )
+        .route(
             "/api/v1/holdings/{holding_slug}/agent/supplementary-menus/{menu_id}/pending-review/decisions",
             post(review_decision),
         )
@@ -2091,6 +2157,39 @@ async fn published_workspace(
             .await?
             .ok_or_else(published_not_found)?;
         Ok(serde_json::json!({"data": serde_json::to_value(workspace).map_err(|_| invalid())?}))
+    }
+    .await;
+    match result {
+        Ok(data) => bounded(data),
+        Err(error) => error_response(error),
+    }
+}
+
+async fn workspace_preview(
+    State(state): State<Arc<SupplementaryMenuHttpState>>,
+    Path((slug, menu_id)): Path<(String, String)>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let query = request.uri().query().map(str::to_owned);
+    let result = async {
+        let target = target(&state, &headers, &slug)?;
+        if !valid_menu_id(&menu_id) {
+            return Err(invalid());
+        }
+        let version = parse_read_version(query.as_deref())?;
+        let view = target
+            .backend
+            .workspace_preview(SupplementaryMenuWorkspacePreviewHttpRequest {
+                host: &target.host,
+                holding_slug: &target.holding_slug,
+                headers: &headers,
+                menu_id: &menu_id,
+                version,
+            })
+            .await?
+            .ok_or_else(preview_not_found)?;
+        Ok(serde_json::json!({"data": serde_json::to_value(view).map_err(|_| invalid())?}))
     }
     .await;
     match result {
@@ -2524,6 +2623,8 @@ mod tests {
         published_list: Vec<MenuDefinition>,
         workspace_document: Option<WorkspaceDocument>,
         workspace_input: Option<WorkspaceProjectionInput>,
+        preview_projected: Option<ProjectedSchema>,
+        preview_input: Option<WorkspacePreviewInput>,
         raw: bool,
     }
 
@@ -2789,6 +2890,34 @@ mod tests {
                     &document,
                     &input,
                     "page-main",
+                )
+                .await
+            })
+        }
+
+        fn workspace_preview<'a>(
+            &'a self,
+            request: SupplementaryMenuWorkspacePreviewHttpRequest<'a>,
+        ) -> SupplementaryMenuHttpFuture<'a, Option<ProjectedWorkspaceDocument>> {
+            Box::pin(async move {
+                let context = self.context.lock().await.clone();
+                let mut store = self.store.lock().await;
+                let Some(document) = store.workspace_document.clone() else {
+                    return Ok(None);
+                };
+                let Some(projected) = store.preview_projected.clone() else {
+                    return Ok(None);
+                };
+                let Some(input) = store.preview_input.clone() else {
+                    return Ok(None);
+                };
+                workspace_preview_http(
+                    &mut *store,
+                    &context,
+                    request.menu_id,
+                    &document,
+                    &projected,
+                    &input,
                 )
                 .await
             })
@@ -3521,6 +3650,12 @@ mod tests {
     fn get_published_workspace(menu_id: &str) -> String {
         format!(
             "GET /api/v1/holdings/acme/agent/supplementary-menus/{menu_id}/published/workspace HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nConnection: close\r\n\r\n"
+        )
+    }
+
+    fn get_workspace_preview(menu_id: &str, version: i64) -> String {
+        format!(
+            "GET /api/v1/holdings/acme/agent/supplementary-menus/{menu_id}/workspace-preview?version={version} HTTP/1.1\r\nHost: acme.example.test\r\nOrigin: https://acme.example.test\r\nConnection: close\r\n\r\n"
         )
     }
 
@@ -4518,6 +4653,48 @@ mod tests {
         }
     }
 
+    fn draft_workspace_document() -> WorkspaceDocument {
+        let mut document = workspace_document();
+        document.state = MenuDefinitionState::Draft;
+        document
+    }
+
+    fn preview_input() -> WorkspacePreviewInput {
+        WorkspacePreviewInput {
+            company_id: "company".to_owned(),
+            expected_menu_version: 1,
+            expected_document_version: 1,
+            approved_extension_fields: context().approved_extension_fields.clone(),
+            actor_roles: ["managers".to_owned()].into_iter().collect(),
+            authorized_fields: ["note".to_owned()].into_iter().collect(),
+            money_allowed: false,
+        }
+    }
+
+    fn preview_projected() -> ProjectedSchema {
+        use crate::domain::schema_projection::{FieldAccess, project_schema};
+        let definition = seeded_definition(1, "Shift record", true);
+        let approved = crate::domain::supplementary_menu::ApprovedFields::new(
+            context().approved_extension_fields.iter().cloned(),
+        );
+        let access = BTreeMap::from([(
+            "note".to_owned(),
+            FieldAccess {
+                locked: false,
+                readable: true,
+            },
+        )]);
+        project_schema(&definition, &approved, &access, false).unwrap()
+    }
+
+    fn preview_store() -> Fake {
+        let mut fake = workspace_store();
+        fake.workspace_document = Some(draft_workspace_document());
+        fake.preview_projected = Some(preview_projected());
+        fake.preview_input = Some(preview_input());
+        fake
+    }
+
     #[tokio::test]
     async fn published_workspace_http_projects_visible_published_menu() {
         let mut fake = workspace_store();
@@ -4639,6 +4816,134 @@ mod tests {
 
         ctx.lock().await.actor_id = None;
         let (status, body) = http(addr, get_published_workspace("menu-shift-record")).await;
+        assert_eq!(status, 401);
+        assert_eq!(body["error"]["code"], "MENU_PUBLISH_UNAUTHENTICATED");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn workspace_preview_http_projects_draft_with_synthetic_only() {
+        let mut fake = preview_store();
+        let found = workspace_preview_http(
+            &mut fake,
+            &context(),
+            "menu-shift-record",
+            &draft_workspace_document(),
+            &preview_projected(),
+            &preview_input(),
+        )
+        .await
+        .unwrap();
+        let view = found.unwrap();
+        assert_eq!(view.id, "workspace-shift");
+        assert_eq!(view.version, 1);
+        assert_eq!(view.pages.len(), 1);
+        assert_eq!(view.pages[0].id, "page-main");
+        let wire = serde_json::to_string(&view).unwrap();
+        assert!(wire.contains("synthetic note 1"), "{wire}");
+        assert!(!wire.contains("Morning shift"), "{wire}");
+    }
+
+    #[tokio::test]
+    async fn workspace_preview_http_denies_without_permission_foreign_and_anonymous() {
+        let mut fake = preview_store();
+        let mut denied = context();
+        denied.has_publish_permission = false;
+        let found = workspace_preview_http(
+            &mut fake,
+            &denied,
+            "menu-shift-record",
+            &draft_workspace_document(),
+            &preview_projected(),
+            &preview_input(),
+        )
+        .await
+        .unwrap();
+        assert!(found.is_none());
+        let mut foreign_fake = preview_store();
+        foreign_fake.published.as_mut().unwrap().company_id = "other-company".to_owned();
+        let found = workspace_preview_http(
+            &mut foreign_fake,
+            &context(),
+            "menu-shift-record",
+            &draft_workspace_document(),
+            &preview_projected(),
+            &preview_input(),
+        )
+        .await
+        .unwrap();
+        assert!(found.is_none());
+        let mut anonymous = context();
+        anonymous.actor_id = None;
+        let error = workspace_preview_http(
+            &mut fake,
+            &anonymous,
+            "menu-shift-record",
+            &draft_workspace_document(),
+            &preview_projected(),
+            &preview_input(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "MENU_PUBLISH_UNAUTHENTICATED");
+    }
+
+    #[tokio::test]
+    async fn workspace_preview_http_rejects_revoked_field_and_published_document() {
+        let mut fake = preview_store();
+        let mut input = preview_input();
+        input.authorized_fields.clear();
+        let error = workspace_preview_http(
+            &mut fake,
+            &context(),
+            "menu-shift-record",
+            &draft_workspace_document(),
+            &preview_projected(),
+            &input,
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PREVIEW_FIELD_NOT_PERMITTED");
+        assert!(!error.message.contains("synthetic"), "{}", error.message);
+        let error = workspace_preview_http(
+            &mut fake,
+            &context(),
+            "menu-shift-record",
+            &workspace_document(),
+            &preview_projected(),
+            &preview_input(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "WORKSPACE_PREVIEW_DOCUMENT_NOT_DRAFT");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_workspace_preview_scoped_and_fail_closed() {
+        let store = Arc::new(tokio::sync::Mutex::new(preview_store()));
+        let ctx = Arc::new(tokio::sync::Mutex::new(context()));
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let (addr, server) = serve_review_backend(store.clone(), ctx.clone(), keys.clone()).await;
+
+        let (status, body) = http(addr, get_workspace_preview("menu-shift-record", 1)).await;
+        assert_eq!(status, 200);
+        assert_eq!(body["data"]["id"], "workspace-shift");
+        assert_eq!(body["data"]["pages"][0]["id"], "page-main");
+        assert!(body.to_string().contains("synthetic note 1"));
+        assert!(!body.to_string().contains("Morning shift"));
+
+        let (status, body) = http(addr, get_workspace_preview("menu-missing", 1)).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MENU_WORKSPACE_PREVIEW_NOT_FOUND");
+
+        ctx.lock().await.has_publish_permission = false;
+        let (status, body) = http(addr, get_workspace_preview("menu-shift-record", 1)).await;
+        assert_eq!(status, 404);
+        assert_eq!(body["error"]["code"], "MENU_WORKSPACE_PREVIEW_NOT_FOUND");
+        ctx.lock().await.has_publish_permission = true;
+
+        ctx.lock().await.actor_id = None;
+        let (status, body) = http(addr, get_workspace_preview("menu-shift-record", 1)).await;
         assert_eq!(status, 401);
         assert_eq!(body["error"]["code"], "MENU_PUBLISH_UNAUTHENTICATED");
         server.abort();

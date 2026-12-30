@@ -28,8 +28,9 @@ pub use crate::application::workspace_generation::{
 pub use crate::application::workspace_projection::{
     ApprovedChart, ApprovedChartPoint, ApprovedChartSeries, ProjectedFieldValue,
     ProjectedWorkspaceDocument, ProjectedWorkspaceNode, ProjectedWorkspacePage,
-    PublishedWorkspace, WorkspaceProjectionInput, parse_projected_document,
-    project_approved_chart, project_published_workspace, project_workspace_view,
+    PublishedWorkspace, WorkspacePreviewInput, WorkspaceProjectionInput,
+    parse_projected_document, project_approved_chart, project_published_workspace,
+    project_workspace_preview, project_workspace_view,
 };
 pub use crate::application::workspace_relation::{
     RelationDeleteInput, RelationReadInput, RelationWriteInput, check_relation_before_write,
