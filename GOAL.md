@@ -673,6 +673,7 @@ Product
 Business Owner
 Workflow
 Base SHA
+Worker ID (local private only)
 Allowed Write Paths
 Read-only Dependencies
 Required Contracts
@@ -813,7 +814,7 @@ Repository and GitHub documents use English; owner reports use Thai.
 - This rewrite replaces GOAL v4.4 with Master Goal 5.0 as the single versioned goal. Never keep multiple active GOAL versions.
 - Remove instructions that conflict with Master Goal 5.0 from active documentation.
 - Fold still-valid handoff content into the single resume procedure above.
-- After checking references and Git status, remove `plans/central-core-rust-wave.md` and other expired plans from the active path.
+- Retired: `plans/central-core-rust-wave.md` removed from the active path after reference and Git status checks; recoverable at `4c841be58fc37b30f7b079572606f13c1fd75969`. Remove other expired plans from the active path.
 - Move any still-valid condition from `p04-ready-plan.md` into the governing plan and its issue before retiring that document.
 - Retire the spent community conversion plan from active instructions.
 - Preserve immutable evidence, checksum-protected files, ADR history and migration-branch data that must stay separate.
