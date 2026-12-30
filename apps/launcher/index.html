@@ -17,6 +17,10 @@
             var path = window.location.pathname;
             var onBlitz = path === "/blitz" || path.indexOf("/blitz/") === 0;
             var onDom = path === "/dom" || path.indexOf("/dom/") === 0;
+            var canonical = path;
+            if (path === "/dom" || path.indexOf("/dom/") === 0) canonical = path.slice(4);
+            else if (path === "/blitz" || path.indexOf("/blitz/") === 0) canonical = path.slice(6);
+            if (canonical === "") canonical = "/";
             function showLoading() {
                 if (document.documentElement.className.indexOf("fx-loading") >= 0) return;
                 document.documentElement.className += " fx-loading";
@@ -30,7 +34,6 @@
                 });
                 obs.observe(document, { childList: true, subtree: true });
             }
-            if (onDom) { showLoading(); return; }
             if (path === "/forgot-password" || path === "/reset-password") return;
             if (path.indexOf("/support/") === 0) return;
             if (path.indexOf("/forms/") === 0) return;
@@ -39,57 +42,161 @@
                 if (host.slice(-4) === ":443") host = host.slice(0, -4);
                 if (host === "acme.jesadakorn.com" || host === "northstar.jesadakorn.com" || host === "admin.jesadakorn.com" || host === "ezze-dev.jesadakorn.com" || host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]") return;
             }
-            var forced = null;
-            try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
-            if (forced === "self") return;
-            if (onBlitz && forced === "blitz") { showLoading(); return; }
-            showLoading();
+            function dec(s) {
+                var t = s || "";
+                for (var i = 0; i < 4; i++) {
+                    var p = t.replace(/\+/g, " ").replace(/%([0-9a-fA-F]{2})/g, function (m, h) { return String.fromCharCode(parseInt(h, 16)); });
+                    if (p === t) break;
+                    t = p;
+                }
+                return t;
+            }
+            function keyOf(seg) {
+                return dec(seg.split("=")[0]).split("=")[0].replace(/^[\s?#]+/, "").replace(/\s+$/, "").toLowerCase().replace(/[-_\s]/g, "");
+            }
+            function bad(seg) {
+                var k = keyOf(seg);
+                return k.indexOf("token") >= 0 || k.indexOf("error") >= 0 || k.indexOf("password") >= 0 || k.indexOf("secret") >= 0 || k === "passwd" || k === "pwd" || k === "apikey" || k === "jwt" || k === "bearer" || k === "authorization" || k === "authcode" || k === "authorizationcode" || k === "sessionid" || k === "sessionkey" || k === "ticket" || k === "assertion" || k === "credential" || k === "credentials" || k === "privatekey";
+            }
+            function bareBad(seg) {
+                var k = keyOf(seg);
+                return k === "token" || k === "error" || k === "password" || k === "secret" || k === "passwd" || k === "pwd" || k === "apikey" || k === "jwt" || k === "bearer" || k === "authorization" || k === "authcode" || k === "authorizationcode" || k === "sessionid" || k === "sessionkey" || k === "ticket" || k === "assertion" || k === "credential" || k === "credentials" || k === "privatekey";
+            }
+            function strictDecode(raw, plusSpace) {
+                try {
+                    var v = decodeURIComponent(plusSpace ? raw.replace(/\+/g, " ") : raw);
+                    if (/%[0-9a-fA-F]{2}/.test(v)) return null;
+                    for (var i = 0; i < v.length; i++) {
+                        var c = v.charCodeAt(i);
+                        if (c <= 31 || (c >= 127 && c <= 159)) return null;
+                    }
+                    return v;
+                } catch (e) { return null; }
+            }
+            function rawBad(raw) {
+                return /[\u0000-\u0020\u007f-\uffff\\]/.test(raw);
+            }
+            function decodedSeg(raw) {
+                if (rawBad(raw)) return null;
+                var v = strictDecode(raw, false);
+                if (v === null) return null;
+                if (v.indexOf("/") >= 0 || v.indexOf("\\") >= 0 || v === "." || v === "..") return null;
+                return v;
+            }
+            function ticketRoute() {
+                if (rawBad(canonical)) return false;
+                var parts = canonical.slice(1).split("/");
+                if (parts.length !== 3) return false;
+                if (decodedSeg(parts[0]) !== "customer-portal") return false;
+                var slug = decodedSeg(parts[1]);
+                if (slug === null || slug.length < 1 || slug.length > 128 || !/^[a-z0-9_-]+$/.test(slug)) return false;
+                return decodedSeg(parts[2]) === "tickets";
+            }
+            function boundKey(seg) {
+                var exact = dec(seg.split("=")[0]).split("=")[0].replace(/^[\s?#]+/, "").replace(/\s+$/, "");
+                return exact === "ticket" || exact === "binding";
+            }
+            function validBound(seg) {
+                var eq = seg.indexOf("=");
+                if (eq < 0) return false;
+                var rawK = seg.slice(0, eq);
+                var rawV = seg.slice(eq + 1);
+                if (rawBad(rawK) || rawBad(rawV)) return false;
+                var k = strictDecode(rawK, true);
+                var v = strictDecode(rawV, true);
+                if (k !== "ticket" && k !== "binding") return false;
+                if (!v || v.indexOf("/") >= 0) return false;
+                var n = 0;
+                for (var i = 0; i < v.length; i++) {
+                    var c = v.charCodeAt(i);
+                    if (c >= 56320 && c <= 57343) continue;
+                    n++;
+                }
+                return n <= 200;
+            }
+            function cleanParams(text, allowTicket) {
+                if (!text) return "";
+                var parts = text.split(/([&;])/);
+                var boundCount = 0;
+                var boundAt = -1;
+                if (allowTicket) {
+                    for (var j = 0; j < parts.length; j += 2) {
+                        if (boundKey(parts[j])) { boundCount++; boundAt = j; }
+                    }
+                }
+                var boundOk = allowTicket && boundCount === 1 && validBound(parts[boundAt]);
+                var out = "";
+                var sep = "";
+                for (var i = 0; i < parts.length; i += 2) {
+                    var seg = parts[i];
+                    var keepBound = boundOk && i === boundAt;
+                    if (seg && (keepBound || (!boundKey(seg) && !bad(seg)))) {
+                        if (out) out += sep;
+                        out += seg;
+                    }
+                    sep = parts[i + 1] || "&";
+                }
+                return out;
+            }
+            function cleanSearch(s) {
+                if (!s) return "";
+                var c = cleanParams(s.charAt(0) === "?" ? s.slice(1) : s, ticketRoute());
+                return c ? "?" + c : "";
+            }
+            function cleanHash(h) {
+                if (!h) return "";
+                var body = h.charAt(0) === "#" ? h.slice(1) : h;
+                if (!body) return "";
+                var q = body.indexOf("?");
+                if (q >= 0) {
+                    var head = body.slice(0, q);
+                    var c = cleanParams(body.slice(q + 1), false);
+                    if (!c) return head ? "#" + head : "";
+                    return "#" + head + "?" + c;
+                }
+                var slash = body.charAt(0) === "/";
+                var rest = slash ? body.slice(1) : body;
+                if (rest.indexOf("=") >= 0 || rest.indexOf("&") >= 0 || rest.indexOf(";") >= 0) {
+                    var p = cleanParams(rest, false);
+                    if (!p) return slash ? "#/" : "";
+                    return "#" + (slash ? "/" : "") + p;
+                }
+                if (bareBad(rest)) return slash ? "#/" : "";
+                return h;
+            }
             var done = false;
-            function cleanParams(raw) {
-                var text = raw && raw.charAt(0) === "?" ? raw.slice(1) : raw || "";
-                var kept = [];
-                var pairs = text.split("&");
-                for (var i = 0; i < pairs.length; i++) {
-                    var pair = pairs[i];
-                    if (!pair) continue;
-                    var name = pair.split("=")[0];
-                    try { name = decodeURIComponent(name); } catch (e) { }
-                    var lowered = name.toLowerCase();
-                    if (lowered === "token" || lowered === "error") continue;
-                    kept.push(pair);
-                }
-                return kept.length ? "?" + kept.join("&") : "";
-            }
-            function cleanHash(hash) {
-                var q = hash.indexOf("?");
-                if (q < 0) {
-                    var body = hash.charAt(0) === "#" ? hash.slice(1) : hash;
-                    var prefix = body.charAt(0) === "/" ? "/" : "";
-                    var params = prefix ? body.slice(1) : body;
-                    var cleaned = cleanParams(params);
-                    if (cleaned) return "#" + prefix + cleaned.slice(1);
-                    return prefix ? "#" + prefix : "";
-                }
-                return hash.slice(0, q) + cleanParams(hash.slice(q));
-            }
-            var suffix = onBlitz ? path.slice("/blitz".length) : path;
             function go(renderer) {
                 if (done) return;
                 done = true;
-                window.location.replace("/" + renderer + suffix + cleanParams(window.location.search) + cleanHash(window.location.hash));
+                window.location.replace("/" + renderer + canonical + cleanSearch(window.location.search) + cleanHash(window.location.hash));
             }
-            if (forced === "dom") { go("dom"); return; }
-            if (forced === "blitz") { go("blitz"); return; }
+            var forced = null;
+            try { forced = new URLSearchParams(window.location.search).get("renderer"); } catch (e) { forced = null; }
+            if (forced === "self") return;
+            if (forced === "dom" || forced === "blitz") {
+                var prefix = "/" + forced;
+                var onTarget = path === prefix || path.indexOf(prefix + "/") === 0;
+                if (!onTarget) { go(forced); return; }
+                showLoading();
+                return;
+            }
+            if (onDom) { showLoading(); return; }
+            showLoading();
             if (!window.isSecureContext || !navigator.gpu || typeof navigator.gpu.requestAdapter !== "function") { go("dom"); return; }
             var timer = window.setTimeout(function () { go("dom"); }, 1500);
-            navigator.gpu.requestAdapter().then(function (adapter) {
-                window.clearTimeout(timer);
-                if (adapter) { if (!onBlitz) go("blitz"); }
-                else go("dom");
-            }, function () {
+            try {
+                navigator.gpu.requestAdapter().then(function (adapter) {
+                    window.clearTimeout(timer);
+                    if (adapter) { if (!onBlitz) go("blitz"); }
+                    else go("dom");
+                }, function () {
+                    window.clearTimeout(timer);
+                    go("dom");
+                });
+            } catch (e) {
                 window.clearTimeout(timer);
                 go("dom");
-            });
+            }
         })();
     </script>
 </head>
