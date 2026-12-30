@@ -12,7 +12,7 @@ import {readContributorActionKey, type ContributorActionApp} from "./contributor
 import { appDefinitions, appDirectory, appForHost, unregisteredDevelopmentProductHost } from "@erpx/platform-contracts/apps";
 import {holdingRoutingEnabled,holdingHostForHost,holdingPathMatches,contributorExactOrigin,contributorOriginProfile,originProfile,originProfileForEnvironment} from '@erpx/platform-runtime-ui/lib/holding-hosts';
 import { accountDevelopmentOrigin, activeHoldingHosts, holdingHostForHost as holdingHostForProfile, holdingHostForSlug } from "@erpx/platform-contracts/holding-hosts";
-import { accountGatewayRoute, accountLoginBundleUrl, accountNativeTransportOptions, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
+import { accountGatewayRoute, accountLoginBundleUrl, accountNativeTransportOptions, accountRecoveryCanonicalLocation, accountSsoRoute, browserAccountTransportOptions, proxyNativeAccount } from "./native-account-cutover";
 import {holdingGatewayApp,holdingGatewayLocation} from './holding-gateway';
 import { consoleWorkspaceCutoverBlockers } from "./console-workspace-cutover";
 import {consoleRetirementResult,developmentConsoleRetired} from '@erpx/platform-contracts/console-retirement';
@@ -478,6 +478,18 @@ const server = createServer(async (req, res) => {
   const projectsPageSlug = projectsBridgeEnabled ? projectsPagePathSlug(requestUrl) : null;
   if (projectsPageSlug !== null && (hostHeaderCount !== 1 || holdingHostForProfile(req.headers.host, profile)?.holdingSlug !== projectsPageSlug)) {
     nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+  }
+  const accountCanonicalLocation = accountRecoveryCanonicalLocation(requestUrl, accountDevelopmentOrigin(profile));
+  if (accountCanonicalLocation && req.headers.host === new URL(accountDevelopmentOrigin(profile)).host) {
+    if (hostHeaderCount !== 1) {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      nativeApiError(res, 404, "NOT_FOUND", "Not found."); return;
+    }
+    res.writeHead(303, { Location: accountCanonicalLocation, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
+    res.end();
+    return;
   }
   const accountLoginUrl = accountLoginBundleUrl(requestUrl);
   if (accountLoginUrl && req.headers.host === new URL(accountDevelopmentOrigin(profile)).host) {

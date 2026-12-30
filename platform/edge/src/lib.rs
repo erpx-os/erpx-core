@@ -390,11 +390,16 @@ fn head_stripped(method: &Method, mut response: Response) -> Response {
 }
 
 fn redirect(location: &str) -> Response {
+    let value = match HeaderValue::from_str(location) {
+        Ok(value) => value,
+        Err(_) => {
+            let mut response = StatusCode::NOT_FOUND.into_response();
+            refusal_headers(&mut response);
+            return response;
+        }
+    };
     let mut response = StatusCode::SEE_OTHER.into_response();
-    response.headers_mut().insert(
-        header::LOCATION,
-        HeaderValue::from_str(location).expect("validated SSO redirect location"),
-    );
+    response.headers_mut().insert(header::LOCATION, value);
     response.headers_mut().insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
@@ -409,6 +414,15 @@ fn sso_redirect_response(location: &str) -> UpstreamResponse {
         headers: response.headers().clone(),
         body: axum::body::Body::empty(),
     }
+}
+
+fn recovery_redirect_response(location: &str) -> UpstreamResponse {
+    let mut response = sso_redirect_response(location);
+    response.headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
+    response
 }
 
 async fn gate(mut request: Request, downstream: Next) -> Response {
@@ -1506,6 +1520,13 @@ fn learn_page_shape(holding: &Holding, path: &str) -> bool {
     }
     let segments: Vec<&str> = path.split('/').collect();
     match segments.as_slice() {
+        ["", "holdings", slug, "knowledge", "learning"] if *slug == holding.slug => true,
+        ["", "holdings", slug, "knowledge", "learning", "courses"] if *slug == holding.slug => {
+            true
+        }
+        ["", "holdings", slug, "knowledge", "learning", "mine"] if *slug == holding.slug => {
+            true
+        }
         ["", "holdings", slug, "knowledge", "learning", "settings"] if *slug == holding.slug => {
             true
         }
@@ -1749,7 +1770,72 @@ fn assets_page_id(segment: &str) -> bool {
         })
 }
 
+fn assets_maintenance_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    match segments.as_slice() {
+        ["", "holdings", slug, "services", "assets", "maintenance"]
+            if *slug == holding.slug =>
+        {
+            true
+        }
+        ["", "holdings", slug, "services", "assets", "maintenance", work_id]
+            if *slug == holding.slug && assets_page_id(work_id) =>
+        {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn assets_plans_page_shape(holding: &Holding, path: &str) -> bool {
+    if selector_unsafe(path) {
+        return false;
+    }
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.first() != Some(&"") || segments.get(1) != Some(&"holdings") {
+        return false;
+    }
+    let Some(slug) = segments.get(2) else {
+        return false;
+    };
+    if *slug != holding.slug {
+        return false;
+    }
+    let mut index = 3;
+    if segments.get(index) == Some(&"branches") {
+        match segments.get(index + 1) {
+            Some(branch) if sales_page_slug(branch) => index += 2,
+            _ => return false,
+        }
+        if segments.get(index) == Some(&"departments") {
+            match segments.get(index + 1) {
+                Some(department) if sales_page_slug(department) => index += 2,
+                _ => return false,
+            }
+        }
+    } else if segments.get(index) == Some(&"departments") {
+        match segments.get(index + 1) {
+            Some(department) if sales_page_slug(department) => index += 2,
+            _ => return false,
+        }
+    }
+    match &segments[index..] {
+        ["services", "assets", "plans"] => true,
+        ["services", "assets", "plans", plan_id] => assets_page_id(plan_id),
+        _ => false,
+    }
+}
+
 fn assets_page_shape(holding: &Holding, path: &str) -> bool {
+    if assets_maintenance_page_shape(holding, path) {
+        return true;
+    }
+    if assets_plans_page_shape(holding, path) {
+        return true;
+    }
     if selector_unsafe(path) {
         return false;
     }
@@ -2122,6 +2208,13 @@ pub fn select_route_with_identity(
     if !path.starts_with('/') || path.contains('\\') || path.contains("//") {
         return Route::Fallback;
     }
+    if host == ACCOUNT_HOST && path == "/sso/authorize" {
+        return if *method == Method::GET {
+            Route::Native
+        } else {
+            Route::Rejected
+        };
+    }
     let Some(holding) = holding_for(&host) else {
         return Route::Fallback;
     };
@@ -2139,6 +2232,27 @@ pub fn select_route_with_identity(
     }
     if path == CATALOG_VERIFY_PATH {
         return if has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if native_page_family(holding, path) == Some(NativePageFamily::Learn) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if assets_maintenance_page_shape(holding, path) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
+            Route::Native
+        } else {
+            Route::Fallback
+        };
+    }
+    if assets_plans_page_shape(holding, path) {
+        return if matches!(*method, Method::GET | Method::HEAD) && has_product_cookie(headers) {
             Route::Native
         } else {
             Route::Fallback
@@ -2331,12 +2445,35 @@ pub fn select_web_route(host: &str, path_and_query: &str) -> WebRoute {
     web_route_inner(path_and_query)
 }
 
-pub const ACCOUNT_RECOVERY_PATHS: [&str; 2] = ["/forgot-password", "/reset-password"];
-pub const ACCOUNT_RECOVERY_BUNDLE: &str = "/blitz";
+pub const ACCOUNT_RECOVERY_PATHS: [&str; 3] = ["/forgot-password", "/reset-password", "/login"];
+pub const ACCOUNT_RECOVERY_BUNDLE: &str = "/dom";
+
+fn account_recovery_canonical_location(path_and_query: &str) -> Option<String> {
+    if path_and_query.contains('#')
+        || path_and_query
+            .chars()
+            .any(|character| !('\u{21}'..='\u{7e}').contains(&character))
+    {
+        return None;
+    }
+    let (path, query) = match path_and_query.split_once('?') {
+        Some((path, query)) => (path, format!("?{query}")),
+        None => (path_and_query, String::new()),
+    };
+    for bundle in WEB_BUNDLES {
+        if let Some(bare) = path.strip_prefix(bundle) {
+            if ACCOUNT_RECOVERY_PATHS.contains(&bare) {
+                return Some(format!("{ACCOUNT_ORIGIN}{bare}{query}"));
+            }
+        }
+    }
+    None
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountRecoveryRoute {
     Page,
+    CanonicalRedirect,
     Asset(&'static str),
     Rejected,
     Legacy,
@@ -2379,6 +2516,17 @@ pub fn select_account_recovery_route(host: &str, path_and_query: &str) -> Accoun
         {
             return AccountRecoveryRoute::Rejected;
         }
+    }
+    if account_recovery_canonical_location(path_and_query).is_some() {
+        return AccountRecoveryRoute::CanonicalRedirect;
+    }
+    let head = path_and_query.split(['?', '#']).next().unwrap_or("");
+    if WEB_BUNDLES.iter().any(|bundle| {
+        ACCOUNT_RECOVERY_PATHS
+            .iter()
+            .any(|bare| head == format!("{bundle}{bare}"))
+    }) {
+        return AccountRecoveryRoute::Rejected;
     }
     match web_route_inner(path_and_query) {
         WebRoute::Bundle(prefix) => AccountRecoveryRoute::Asset(prefix),
@@ -2727,6 +2875,17 @@ impl Exchange for Cutover {
                     AccountRecoveryRoute::Page => {
                         self.serve_web(request, ACCOUNT_RECOVERY_BUNDLE, true).await
                     }
+                    AccountRecoveryRoute::CanonicalRedirect
+                        if matches!(request.method, Method::GET | Method::HEAD) =>
+                    {
+                        match account_recovery_canonical_location(&request.path_and_query) {
+                            Some(location) => Ok(recovery_redirect_response(&location)),
+                            None => Ok(web_refused(&request.method)),
+                        }
+                    }
+                    AccountRecoveryRoute::CanonicalRedirect => {
+                        Ok(web_refused(&request.method))
+                    }
                     AccountRecoveryRoute::Asset(prefix) => {
                         self.serve_web(request, prefix, false).await
                     }
@@ -2780,6 +2939,17 @@ impl Exchange for Cutover {
                             );
                         }
                         Ok(upgraded)
+                    }
+                    AccountRecoveryRoute::CanonicalRedirect
+                        if matches!(request.method, Method::GET | Method::HEAD) =>
+                    {
+                        match account_recovery_canonical_location(&request.path_and_query) {
+                            Some(location) => Ok(recovery_redirect_response(&location).into()),
+                            None => Ok(web_refused(&request.method).into()),
+                        }
+                    }
+                    AccountRecoveryRoute::CanonicalRedirect => {
+                        Ok(web_refused(&request.method).into())
                     }
                     AccountRecoveryRoute::Asset(prefix) => {
                         if !matches!(request.method, Method::GET | Method::HEAD) {
@@ -2979,6 +3149,54 @@ mod tests {
         assert_eq!(
             decide(holding.host, Method::GET, "/sso/callback", None),
             Decision::ForwardHolding(holding)
+        );
+    }
+
+    #[test]
+    fn account_sso_authorize_selects_native_get_only() {
+        let unauthed = cookie_headers(&[]);
+        assert_eq!(
+            select_route_with_identity(
+                ACCOUNT_HOST,
+                &Method::GET,
+                "/sso/authorize?transaction=t1",
+                &unauthed,
+                false,
+            ),
+            Route::Native
+        );
+        for method in [Method::HEAD, Method::POST, Method::PUT, Method::DELETE] {
+            assert_eq!(
+                select_route_with_identity(
+                    ACCOUNT_HOST,
+                    &method,
+                    "/sso/authorize",
+                    &unauthed,
+                    false,
+                ),
+                Route::Rejected,
+                "{method}"
+            );
+        }
+        assert_eq!(
+            select_route_with_identity(
+                HOLDINGS[0].host,
+                &Method::GET,
+                "/sso/authorize",
+                &unauthed,
+                false,
+            ),
+            Route::Fallback
+        );
+        assert_eq!(
+            select_route_with_identity(
+                ACCOUNT_HOST,
+                &Method::GET,
+                "/sso/authorize/",
+                &unauthed,
+                false,
+            ),
+            Route::Fallback
         );
     }
 
@@ -4317,6 +4535,18 @@ mod tests {
                 NativePageFamily::Finance,
             ),
             (
+                "/holdings/acme/knowledge/learning",
+                NativePageFamily::Learn,
+            ),
+            (
+                "/holdings/acme/knowledge/learning/courses",
+                NativePageFamily::Learn,
+            ),
+            (
+                "/holdings/acme/knowledge/learning/mine",
+                NativePageFamily::Learn,
+            ),
+            (
                 "/holdings/acme/knowledge/learning/settings/learners",
                 NativePageFamily::Learn,
             ),
@@ -4334,6 +4564,46 @@ mod tests {
             ),
             (
                 "/holdings/acme/services/assets/accounting/f1",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/services/assets/maintenance/w1",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/services/assets/plans",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/services/assets/plans/p1",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/branches/bkk/services/assets/plans",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/branches/bkk/services/assets/plans/p1",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/departments/ops/services/assets/plans",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/departments/ops/services/assets/plans/p1",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/branches/bkk/departments/ops/services/assets/plans",
+                NativePageFamily::Assets,
+            ),
+            (
+                "/holdings/acme/branches/bkk/departments/ops/services/assets/plans/p1",
                 NativePageFamily::Assets,
             ),
             (
@@ -4414,11 +4684,53 @@ mod tests {
             "/holdings/acme/services/assets/register/",
             "/holdings/acme/branches/bkk/services/assets/register",
             "/holdings/acme/services/assets/accounting",
+            "/holdings/acme/services/assets/maintenance/w1/overview",
+            "/holdings/acme/services/assets/maintenance/w1/history",
+            "/holdings/acme/services/assets/maintenance/w1/",
+            "/holdings/acme/services/assets/maintenance/",
+            "/holdings/acme/@record/services/assets/maintenance/w1",
+            "/holdings/acme/@record/services/assets/maintenance",
+            "/holdings/acme/branches/bkk/services/assets/maintenance/w1",
+            "/holdings/acme/departments/ops/services/assets/maintenance/w1",
+            "/holdings/acme/services/assets/maintenance/%2e%2e",
+            "/holdings/acme/services/assets/maintenance/a%2f1",
+            "/holdings/acme/services/assets/maintenance/a%20b",
+            "/holdings/acme/services/assets/plans/p1/overview",
+            "/holdings/acme/services/assets/plans/p1/history",
+            "/holdings/acme/services/assets/plans/p1/",
+            "/holdings/acme/services/assets/plans/",
+            "/holdings/acme/@record/services/assets/plans/p1",
+            "/holdings/acme/@record/services/assets/plans",
+            "/holdings/acme/branches//services/assets/plans/p1",
+            "/holdings/acme/branches/BKK/services/assets/plans/p1",
+            "/holdings/acme/branches/bkk/departments/services/assets/plans/p1",
+            "/holdings/acme/departments/ops/branches/bkk/services/assets/plans/p1",
+            "/holdings/acme/branches/bkk/@record/services/assets/plans/p1",
+            "/holdings/acme/branches/bkk/services/assets/plans/p1/overview",
+            "/holdings/northstar/branches/bkk/services/assets/plans/p1",
+            "/holdings/acme/services/assets/plans/%2e%2e",
+            "/holdings/acme/services/assets/plans/a%2f1",
+            "/holdings/acme/services/assets/plans/a%20b",
             "/holdings/acme/@record/services/assets/accounting/f1",
             "/holdings/acme/services/legal/contract/c1/overview",
             "/customer-portal/northstar",
             "/holdings/acme/knowledge/learning/settings/learners/person-1/extra",
             "/holdings/northstar/knowledge/learning/settings/learners",
+            "/holdings/acme/knowledge/learning/",
+            "/holdings/acme/knowledge/learning/courses/",
+            "/holdings/acme/knowledge/learning/courses/extra",
+            "/holdings/acme/knowledge/learning/mine/",
+            "/holdings/acme/knowledge/learning/mine/extra",
+            "/holdings/northstar/knowledge/learning",
+            "/holdings/northstar/knowledge/learning/courses",
+            "/holdings/northstar/knowledge/learning/mine",
+            "/holdings/ACME/knowledge/learning/courses",
+            "/holdings/%61cme/knowledge/learning/mine",
+            "/holdings/acme/knowledge/learning/%63ourses",
+            "/holdings/acme/knowledge/learning/courses%2f..",
+            "/holdings/acme/@record/knowledge/learning",
+            "/holdings/acme/@record/knowledge/learning/courses",
+            "/holdings/acme/@record/knowledge/learning/mine",
             "/holdings/acme/staff-tasks/t1",
             "/holdings/acme/projects-routines/tasks/new",
             "/holdings/acme/projects-routines/tasks/t1/history",
@@ -4453,6 +4765,13 @@ mod tests {
         let holding = &HOLDINGS[0];
         let authed = cookie_headers(&["theme=dark; __Host-erpx-product=tok-1"]);
         for path in [
+            "/holdings/acme/knowledge/learning",
+            "/holdings/acme/knowledge/learning?view=mine",
+            "/holdings/acme/knowledge/learning?filter=a&filter=b",
+            "/holdings/acme/knowledge/learning/courses",
+            "/holdings/acme/knowledge/learning/courses?filter=a&filter=b&view=courses",
+            "/holdings/acme/knowledge/learning/mine",
+            "/holdings/acme/knowledge/learning/mine?filter=a&filter=b",
             "/holdings/acme/knowledge/learning/settings",
             "/holdings/acme/knowledge/learning/settings/learners",
             "/holdings/acme/knowledge/learning/settings/learners/person-1",
@@ -4472,6 +4791,57 @@ mod tests {
             ),
             Route::Native
         );
+        for path in [
+            "/holdings/acme/knowledge/learning",
+            "/holdings/acme/knowledge/learning/courses",
+            "/holdings/acme/knowledge/learning/mine",
+            "/holdings/acme/knowledge/learning/settings",
+            "/holdings/acme/knowledge/learning/settings/learners",
+            "/holdings/acme/knowledge/learning/settings/learners/person-1",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, path, &authed, false),
+                    Route::Native,
+                    "{method} {path}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, path, &authed, false),
+                    Route::Fallback,
+                    "{method} {path}"
+                );
+                assert_eq!(
+                    select_route_with_identity(
+                        holding.host,
+                        &method,
+                        path,
+                        &cookie_headers(&[]),
+                        false
+                    ),
+                    Route::Fallback,
+                    "{method} {path} unauthed"
+                );
+            }
+            assert_eq!(
+                select_route_with_identity(
+                    holding.host,
+                    &Method::GET,
+                    path,
+                    &cookie_headers(&[]),
+                    false
+                ),
+                Route::Fallback,
+                "GET {path} unauthed"
+            );
+        }
         let list = "/holdings/acme/knowledge/learning/settings/learners";
         for headers in [
             cookie_headers(&[]),
@@ -4480,6 +4850,27 @@ mod tests {
             cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
         ] {
             assert_eq!(select_route(holding.host, list, &headers), Route::Fallback);
+        }
+        for path in [
+            "/holdings/acme/knowledge/learning",
+            "/holdings/acme/knowledge/learning?view=mine",
+            "/holdings/acme/knowledge/learning/courses",
+            "/holdings/acme/knowledge/learning/mine?filter=a",
+        ] {
+            assert_eq!(
+                select_route(holding.host, path, &cookie_headers(&[])),
+                Route::Fallback,
+                "{path}"
+            );
+            assert_eq!(
+                select_route(
+                    holding.host,
+                    path,
+                    &cookie_headers(&["__Host-erpx-product="]),
+                ),
+                Route::Fallback,
+                "{path}"
+            );
         }
         for (host, path) in [
             (ACCOUNT_HOST, list),
@@ -4522,10 +4913,51 @@ mod tests {
                 holding.host,
                 "/holdings//knowledge/learning/settings/learners",
             ),
-            (holding.host, "/holdings/acme/knowledge/learning"),
             (
                 holding.host,
                 "/holdings/acme/knowledge/learning/settings/unknown",
+            ),
+            (holding.host, "/holdings/acme/knowledge/learning/"),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/courses/",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/courses/extra",
+            ),
+            (holding.host, "/holdings/acme/knowledge/learning/mine/"),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/mine/extra",
+            ),
+            (
+                holding.host,
+                "/holdings/northstar/knowledge/learning/courses",
+            ),
+            (
+                holding.host,
+                "/holdings/northstar/knowledge/learning/mine?view=mine",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/knowledge/learning?view=mine",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/knowledge/learning/courses",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/knowledge/learning/%63ourses",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/@record/knowledge/learning/courses",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/@record/knowledge/learning/mine",
             ),
         ] {
             assert_eq!(
@@ -6558,6 +6990,18 @@ mod tests {
             "/holdings/acme/services/assets/register/ast-1?tab=pay",
             "/holdings/acme/services/assets/accounting/f1",
             "/holdings/acme/services/assets/accounting/f1?tab=pay",
+            "/holdings/acme/services/assets/maintenance",
+            "/holdings/acme/services/assets/maintenance?x=1",
+            "/holdings/acme/services/assets/maintenance/w1",
+            "/holdings/acme/services/assets/maintenance/w1?x=1",
+            "/holdings/acme/services/assets/plans",
+            "/holdings/acme/services/assets/plans?x=1",
+            "/holdings/acme/services/assets/plans/p1",
+            "/holdings/acme/services/assets/plans/p1?x=1",
+            "/holdings/acme/branches/bkk/services/assets/plans",
+            "/holdings/acme/branches/bkk/services/assets/plans/p1",
+            "/holdings/acme/departments/ops/services/assets/plans/p1",
+            "/holdings/acme/branches/bkk/departments/ops/services/assets/plans/p1",
             "/holdings/acme/@record/services/assets/register/ast-1",
             "/holdings/acme/@record/services/assets/register/ast-1/overview",
         ] {
@@ -6575,6 +7019,70 @@ mod tests {
             ),
             Route::Native
         );
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/services/assets/plans/p1",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/branches/bkk/departments/ops/services/assets/plans/p1",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        assert_eq!(
+            select_route(
+                "ACME.JESADAKORN.COM:443",
+                "/holdings/acme/services/assets/maintenance/w1",
+                &cookie_headers(&["__Host-erpx-product=tok-1"]),
+            ),
+            Route::Native
+        );
+        for path in [
+            "/holdings/acme/services/assets/maintenance",
+            "/holdings/acme/services/assets/maintenance/w1",
+            "/holdings/acme/services/assets/plans",
+            "/holdings/acme/services/assets/plans/p1",
+            "/holdings/acme/branches/bkk/services/assets/plans/p1",
+            "/holdings/acme/departments/ops/services/assets/plans",
+        ] {
+            for method in [Method::GET, Method::HEAD] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, path, &authed, false),
+                    Route::Native,
+                    "{method} {path}"
+                );
+            }
+            for method in [
+                Method::POST,
+                Method::PUT,
+                Method::PATCH,
+                Method::DELETE,
+                Method::OPTIONS,
+            ] {
+                assert_eq!(
+                    select_route_with_identity(holding.host, &method, path, &authed, false),
+                    Route::Fallback,
+                    "{method} {path}"
+                );
+            }
+            assert_eq!(
+                select_route_with_identity(
+                    holding.host,
+                    &Method::GET,
+                    path,
+                    &cookie_headers(&[]),
+                    false
+                ),
+                Route::Fallback,
+                "GET {path} unauthed"
+            );
+        }
         let record = "/holdings/acme/services/assets/register/ast-1";
         for headers in [
             cookie_headers(&[]),
@@ -6644,9 +7152,124 @@ mod tests {
             (holding.host, "/holdings/acme/services/assets"),
             (
                 holding.host,
-                "/holdings/acme/services/assets/maintenance/w1",
+                "/holdings/acme/services/assets/maintenance/w1/overview",
             ),
-            (holding.host, "/holdings/acme/services/assets/plans/p1"),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/maintenance/w1/history",
+            ),
+            (holding.host, "/holdings/acme/services/assets/maintenance/w1/"),
+            (holding.host, "/holdings/acme/services/assets/maintenance/"),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/assets/maintenance/w1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/assets/maintenance",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/services/assets/maintenance/w1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/departments/ops/services/assets/maintenance/w1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/maintenance/%2e%2e",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/maintenance/a%2f1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/maintenance/a%20b",
+            ),
+            (
+                holding.host,
+                "/holdings/northstar/services/assets/maintenance/w1",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/services/assets/maintenance/w1",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/services/assets/maintenance/w1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/plans/p1/overview",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/plans/p1/history",
+            ),
+            (holding.host, "/holdings/acme/services/assets/plans/p1/"),
+            (holding.host, "/holdings/acme/services/assets/plans/"),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/@record/services/assets/plans",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches//services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/BKK/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/departments/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/departments/ops/branches/bkk/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/@record/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/branches/bkk/services/assets/plans/p1/overview",
+            ),
+            (
+                holding.host,
+                "/holdings/northstar/branches/bkk/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/plans/%2e%2e",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/plans/a%2f1",
+            ),
+            (
+                holding.host,
+                "/holdings/acme/services/assets/plans/a%20b",
+            ),
+            (
+                holding.host,
+                "/holdings/northstar/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/ACME/services/assets/plans/p1",
+            ),
+            (
+                holding.host,
+                "/holdings/%61cme/services/assets/plans/p1",
+            ),
             (
                 holding.host,
                 "/holdings/acme/services/assets/accounting",
@@ -6672,6 +7295,68 @@ mod tests {
             select_route(holding.host, &overlong, &authed),
             Route::Fallback
         );
+        let overlong_maintenance = format!(
+            "/holdings/acme/services/assets/maintenance/{}",
+            "a".repeat(181)
+        );
+        assert_eq!(
+            select_route(holding.host, &overlong_maintenance, &authed),
+            Route::Fallback
+        );
+        let overlong_plans = format!(
+            "/holdings/acme/services/assets/plans/{}",
+            "a".repeat(181)
+        );
+        assert_eq!(
+            select_route(holding.host, &overlong_plans, &authed),
+            Route::Fallback
+        );
+        let maintenance = "/holdings/acme/services/assets/maintenance/w1";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(
+                select_route(holding.host, maintenance, &headers),
+                Route::Fallback
+            );
+        }
+        for (host, path) in [
+            (ACCOUNT_HOST, maintenance),
+            (RETIRED_CONSOLE_HOST, maintenance),
+            ("unknown.test", maintenance),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
+        let plans = "/holdings/acme/services/assets/plans/p1";
+        for headers in [
+            cookie_headers(&[]),
+            cookie_headers(&["theme=dark"]),
+            cookie_headers(&["__Host-erpx-product="]),
+            cookie_headers(&["__Host-erpx-product=tok-1; __Host-erpx-product=tok-2"]),
+        ] {
+            assert_eq!(
+                select_route(holding.host, plans, &headers),
+                Route::Fallback
+            );
+        }
+        for (host, path) in [
+            (ACCOUNT_HOST, plans),
+            (RETIRED_CONSOLE_HOST, plans),
+            ("unknown.test", plans),
+        ] {
+            assert_eq!(
+                select_route(host, path, &authed),
+                Route::Fallback,
+                "{host} {path}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -6727,11 +7412,22 @@ mod tests {
         let record = "/holdings/acme/services/assets/register/ast-1";
         let list = "/holdings/acme/services/assets/register";
         let accounting = "/holdings/acme/services/assets/accounting/f1";
+        let maintenance_list = "/holdings/acme/services/assets/maintenance";
+        let maintenance = "/holdings/acme/services/assets/maintenance/w1";
+        let plans_list = "/holdings/acme/services/assets/plans";
+        let plans = "/holdings/acme/services/assets/plans/p1";
+        let plans_branch =
+            "/holdings/acme/branches/bkk/departments/ops/services/assets/plans/p1";
         for path in [
             list,
             record,
             "/holdings/acme/services/assets/register/ast-1/overview",
             accounting,
+            maintenance_list,
+            maintenance,
+            plans_list,
+            plans,
+            plans_branch,
         ] {
             let (status, body) = call_cutover(
                 router.clone(),
@@ -6743,13 +7439,22 @@ mod tests {
             .await;
             assert_eq!((status, body.as_str()), (StatusCode::OK, "native"), "{path}");
         }
-        for path in [list, record, accounting] {
+        for path in [
+            list,
+            record,
+            accounting,
+            plans_branch,
+            maintenance_list,
+            maintenance,
+            plans_list,
+            plans,
+        ] {
             let (status, body) =
                 call_cutover(router.clone(), Method::GET, holding.host, path, None).await;
             assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"), "{path}");
         }
-        assert_eq!(native_calls.load(Ordering::SeqCst), 4);
-        assert_eq!(legacy_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 9);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 8);
     }
 
 
@@ -7351,17 +8056,114 @@ mod tests {
             decide(HOLDINGS[0].host, Method::GET, "/forgot-password", None),
             Decision::ForwardHolding(&HOLDINGS[0])
         );
-        for path in [
-            "/login",
-            "/api/auth/request-password-reset",
-            "/sso/authorize",
-        ] {
+        for path in ["/api/auth/request-password-reset", "/sso/authorize"] {
             assert_eq!(
                 select_account_recovery_route(ACCOUNT_HOST, path),
                 AccountRecoveryRoute::Legacy,
                 "{path}"
             );
         }
+    }
+
+    #[test]
+    fn account_recovery_prefixed_paths_canonicalize_only_on_account_host() {
+        assert_eq!(ACCOUNT_RECOVERY_BUNDLE, "/dom");
+        assert!(WEB_BUNDLES.contains(&ACCOUNT_RECOVERY_BUNDLE));
+        for bundle in WEB_BUNDLES {
+            for path in ACCOUNT_RECOVERY_PATHS {
+                let prefixed = format!("{bundle}{path}");
+                assert_eq!(
+                    select_account_recovery_route(ACCOUNT_HOST, &prefixed),
+                    AccountRecoveryRoute::CanonicalRedirect,
+                    "{prefixed}"
+                );
+                assert_eq!(
+                    select_account_recovery_route(
+                        ACCOUNT_HOST,
+                        &format!("{prefixed}?token=secret")
+                    ),
+                    AccountRecoveryRoute::CanonicalRedirect,
+                    "{prefixed}?token=secret"
+                );
+                assert_eq!(
+                    account_recovery_canonical_location(&prefixed).as_deref(),
+                    Some(format!("{ACCOUNT_ORIGIN}{path}").as_str()),
+                    "{prefixed}"
+                );
+                assert_eq!(
+                    account_recovery_canonical_location(&format!("{prefixed}?token=secret&x=1"))
+                        .as_deref(),
+                    Some(format!("{ACCOUNT_ORIGIN}{path}?token=secret&x=1").as_str()),
+                    "{prefixed}?token=secret&x=1"
+                );
+                for host in [HOLDINGS[0].host, RETIRED_CONSOLE_HOST, "unknown.test", ""] {
+                    assert_ne!(
+                        select_account_recovery_route(host, &prefixed),
+                        AccountRecoveryRoute::CanonicalRedirect,
+                        "{host} {prefixed}"
+                    );
+                }
+            }
+        }
+        for (path, expected) in [
+            ("/dom/forgot-password/", AccountRecoveryRoute::Asset("/dom")),
+            ("/dom/forgot-passwordx", AccountRecoveryRoute::Asset("/dom")),
+            (
+                "/blitz/reset-password/extra",
+                AccountRecoveryRoute::Asset("/blitz"),
+            ),
+            ("/dom/%66orgot-password", AccountRecoveryRoute::Asset("/dom")),
+            (
+                "/blitz/%72eset-password",
+                AccountRecoveryRoute::Asset("/blitz"),
+            ),
+            ("/%64om/forgot-password", AccountRecoveryRoute::Legacy),
+            (
+                "/dom/dom/forgot-password",
+                AccountRecoveryRoute::Asset("/dom"),
+            ),
+            (
+                "/dom/blitz/forgot-password",
+                AccountRecoveryRoute::Asset("/dom"),
+            ),
+            ("/domx/forgot-password", AccountRecoveryRoute::Legacy),
+        ] {
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                expected,
+                "{path}"
+            );
+            assert_eq!(account_recovery_canonical_location(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn account_recovery_canonical_rejects_invalid_query_chars() {
+        for path in [
+            "/dom/login?next=a b",
+            "/dom/login?next=a\rb",
+            "/dom/login?next=a\nb",
+            "/dom/login?next=a\tb",
+            "/dom/login?next=a\u{7f}b",
+            "/dom/login?next=caf\u{e9}",
+            "/dom/login#frag",
+            "/dom/login#frag?x=1",
+            "/blitz/reset-password?token=a\u{1f}b",
+        ] {
+            assert_eq!(account_recovery_canonical_location(path), None, "{path:?}");
+            assert_eq!(
+                select_account_recovery_route(ACCOUNT_HOST, path),
+                AccountRecoveryRoute::Rejected,
+                "{path:?}"
+            );
+        }
+        assert_eq!(
+            account_recovery_canonical_location("/dom/login?next=a%0d%0a").as_deref(),
+            Some(format!("{ACCOUNT_ORIGIN}/login?next=a%0d%0a").as_str())
+        );
+        let refused = recovery_redirect_response("/login?next=a\r\nInjected: 1");
+        assert_eq!(refused.status, StatusCode::NOT_FOUND);
+        assert!(!refused.headers.contains_key(header::LOCATION));
     }
 
     #[test]
@@ -7384,6 +8186,11 @@ mod tests {
             "/%72eset-password/%2ez%zz",
             "/%2566orgot-password%zz",
             "/forgot-password%5cextra%zz",
+            "/login/",
+            "/login/extra",
+            "/loginx",
+            "/%6cogin",
+            "/login%zz",
         ] {
             assert_eq!(
                 select_account_recovery_route(ACCOUNT_HOST, path),
@@ -7409,7 +8216,6 @@ mod tests {
         );
         for path in [
             "/%zz",
-            "/login%zz",
             "/%66orgot%zz",
             "/forgot-pass%zzword",
             "/api/auth/%zz",
@@ -7541,7 +8347,7 @@ mod tests {
         }
         assert_eq!(
             web_paths.lock().unwrap().clone(),
-            vec!["/blitz/index.html".to_owned()]
+            vec!["/dom/index.html".to_owned()]
         );
         assert_eq!(web_referers.lock().unwrap().clone(), vec![None]);
         assert_eq!(web_cookies.lock().unwrap().clone(), vec![false]);
@@ -7632,9 +8438,139 @@ mod tests {
         assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
         let (status, _, body) =
             call_web(router.clone(), Method::GET, ACCOUNT_HOST, "/login", None).await;
-        assert_eq!((status, body.as_str()), (StatusCode::OK, "legacy"));
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "web"));
         assert_eq!(native_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(legacy_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(web_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn account_recovery_prefixed_paths_redirect_to_canonical_url() {
+        let web_calls = Arc::new(AtomicUsize::new(0));
+        let web_paths = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let native_calls = Arc::new(AtomicUsize::new(0));
+        let legacy_calls = Arc::new(AtomicUsize::new(0));
+        let router = proxy_cutover_web_recovery(
+            Arc::new(Marked {
+                body: "native",
+                calls: native_calls.clone(),
+            }),
+            Arc::new(Marked {
+                body: "legacy",
+                calls: legacy_calls.clone(),
+            }),
+            Arc::new(PageStub {
+                calls: web_calls.clone(),
+                paths: web_paths.clone(),
+                referers: Arc::new(std::sync::Mutex::new(Vec::new())),
+                cookies: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }),
+        );
+        for (uri, location) in [
+            (
+                "/dom/reset-password?token=secret-token-3",
+                format!("{ACCOUNT_ORIGIN}/reset-password?token=secret-token-3"),
+            ),
+            (
+                "/blitz/forgot-password",
+                format!("{ACCOUNT_ORIGIN}/forgot-password"),
+            ),
+            (
+                "/dom/login?next=%2Fsecurity",
+                format!("{ACCOUNT_ORIGIN}/login?next=%2Fsecurity"),
+            ),
+        ] {
+            let (status, headers, _) =
+                call_web(router.clone(), Method::GET, ACCOUNT_HOST, uri, None).await;
+            assert_eq!(status, StatusCode::SEE_OTHER, "{uri}");
+            assert_eq!(
+                headers[header::LOCATION].to_str().unwrap(),
+                location,
+                "{uri}"
+            );
+            assert_eq!(
+                headers[header::CACHE_CONTROL].to_str().unwrap(),
+                "private, no-store",
+                "{uri}"
+            );
+            assert_eq!(
+                headers[header::REFERRER_POLICY].to_str().unwrap(),
+                "no-referrer",
+                "{uri}"
+            );
+            let parsed = Url::parse(&location).unwrap();
+            assert_eq!(parsed.host_str(), Some(ACCOUNT_HOST), "{uri}");
+            assert!(
+                parsed.username().is_empty() && parsed.password().is_none(),
+                "{uri}"
+            );
+        }
+        let (status, headers, body) = call_web(
+            router.clone(),
+            Method::HEAD,
+            ACCOUNT_HOST,
+            "/blitz/login",
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            headers[header::LOCATION].to_str().unwrap(),
+            format!("{ACCOUNT_ORIGIN}/login")
+        );
+        assert_eq!(
+            headers[header::REFERRER_POLICY].to_str().unwrap(),
+            "no-referrer"
+        );
+        assert_eq!(body, "");
+        for method in [Method::POST, Method::PUT] {
+            let (status, _, body) = call_web(
+                router.clone(),
+                method.clone(),
+                ACCOUNT_HOST,
+                "/dom/reset-password?token=secret-token-3",
+                None,
+            )
+            .await;
+            assert_eq!(
+                (status, body.as_str()),
+                (StatusCode::NOT_FOUND, "Not Found\n"),
+                "{method}"
+            );
+        }
+        assert_eq!(web_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
+        let (status, headers, body) = call_web(
+            router.clone(),
+            Method::GET,
+            HOLDINGS[0].host,
+            "/dom/forgot-password",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "web"));
+        assert!(!headers.contains_key(header::LOCATION));
+        assert_eq!(web_calls.load(Ordering::SeqCst), 1);
+        let (status, _, body) = call_web(
+            router.clone(),
+            Method::GET,
+            ACCOUNT_HOST,
+            "/forgot-password",
+            None,
+        )
+        .await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, "web"));
+        assert_eq!(web_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            web_paths.lock().unwrap().clone(),
+            vec![
+                "/dom/index.html".to_owned(),
+                "/dom/index.html".to_owned()
+            ]
+        );
+        assert_eq!(native_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(legacy_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

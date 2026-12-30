@@ -35,11 +35,34 @@ export function accountGatewayRoute(url: string, environment: Readonly<NodeJS.Pr
   return route;
 }
 
+const accountPagePaths = new Set(['/login', '/forgot-password', '/reset-password']);
+const accountBundles = ['/dom', '/blitz'] as const;
+
 export function accountLoginBundleUrl(url: string) {
   const queryStart = url.indexOf('?');
   const path = queryStart === -1 ? url : url.slice(0, queryStart);
-  if (path !== '/login' && path !== '/dom/login' && path !== '/blitz/login') return undefined;
+  if (!accountPagePaths.has(path)) return undefined;
   return queryStart === -1 ? '/dom/index.html' : `/dom/index.html?${url.slice(queryStart + 1)}`;
+}
+
+export function accountRecoveryCanonicalLocation(url: string, accountOrigin: string) {
+  if (url.includes('#') || /[^\x21-\x7e]/.test(url)) return undefined;
+  let origin: URL;
+  try {
+    origin = new URL(accountOrigin);
+  } catch {
+    return undefined;
+  }
+  if (origin.origin !== accountOrigin || origin.protocol !== 'https:' || origin.username || origin.password) return undefined;
+  const queryStart = url.indexOf('?');
+  const path = queryStart === -1 ? url : url.slice(0, queryStart);
+  for (const bundle of accountBundles) {
+    if (!path.startsWith(`${bundle}/`)) continue;
+    const bare = path.slice(bundle.length);
+    if (!accountPagePaths.has(bare)) return undefined;
+    return queryStart === -1 ? `${accountOrigin}${bare}` : `${accountOrigin}${bare}?${url.slice(queryStart + 1)}`;
+  }
+  return undefined;
 }
 
 const allowedMethods = {

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { connect, type AddressInfo } from "node:net";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { isPmsRecordShellPath, isShellBundlePath, isSupportShellPath, pmsRecordPathSlug, proxyShellBundle, respondToShellBundleMethod, supportPathSlug } from "../../../scripts/local/native-api-proxy";
-import { accountLoginBundleUrl } from "../../../scripts/local/native-account-cutover";
+import { accountLoginBundleUrl, accountRecoveryCanonicalLocation } from "../../../scripts/local/native-account-cutover";
 import { financeReportsCompanyPagePath, financeReportsCompanyPageSlug, financeReportsCompanyRoute, financeSalesReceiptListRoute, financeSalesReceiptListSlug, financeSalesReceiptPagePath, financeSalesReceiptSlug, isFinanceReportsCompanyShortPath, isFinanceSalesReceiptListShortPath } from "../../../scripts/local/native-cutover-routes";
 import { holdingHostForSlug, holdingRoutingEnabled } from "@erpx/platform-contracts/holding-hosts";
 import { originProfileForEnvironment } from "@erpx/platform-runtime-ui/lib/holding-hosts";
@@ -656,16 +656,29 @@ describe("shell bundle proxy", () => {
 });
 
 describe("account login bundle url", () => {
-  it("rewrites only the exact /login and launcher alias paths to the dom index preserving the query verbatim", () => {
-    expect(accountLoginBundleUrl("/login")).toBe("/dom/index.html");
-    expect(accountLoginBundleUrl("/login?next=%2Fmy-access&sso=opaque%2Bcontinuation")).toBe("/dom/index.html?next=%2Fmy-access&sso=opaque%2Bcontinuation");
-    expect(accountLoginBundleUrl("/login?")).toBe("/dom/index.html?");
-    expect(accountLoginBundleUrl("/dom/login")).toBe("/dom/index.html");
-    expect(accountLoginBundleUrl("/dom/login?next=%2Fmy-access&sso=opaque%2Bcontinuation")).toBe("/dom/index.html?next=%2Fmy-access&sso=opaque%2Bcontinuation");
-    expect(accountLoginBundleUrl("/dom/login?")).toBe("/dom/index.html?");
-    expect(accountLoginBundleUrl("/blitz/login")).toBe("/dom/index.html");
-    expect(accountLoginBundleUrl("/blitz/login?next=%2Fmy-access&sso=opaque%2Bcontinuation")).toBe("/dom/index.html?next=%2Fmy-access&sso=opaque%2Bcontinuation");
-    expect(accountLoginBundleUrl("/blitz/login?")).toBe("/dom/index.html?");
+  it("rewrites only the exact bare account pages to the dom index preserving the query verbatim", () => {
+    for (const page of ["/login", "/forgot-password", "/reset-password"]) {
+      expect(accountLoginBundleUrl(page)).toBe("/dom/index.html");
+      expect(accountLoginBundleUrl(`${page}?next=%2Fmy-access&sso=opaque%2Bcontinuation`)).toBe("/dom/index.html?next=%2Fmy-access&sso=opaque%2Bcontinuation");
+      expect(accountLoginBundleUrl(`${page}?`)).toBe("/dom/index.html?");
+      expect(accountLoginBundleUrl(`/dom${page}`)).toBeUndefined();
+      expect(accountLoginBundleUrl(`/blitz${page}`)).toBeUndefined();
+    }
+  });
+
+  it("canonicalizes only exact prefixed account pages onto the fixed account origin preserving the query verbatim", () => {
+    const origin = "https://account.example.test";
+    expect(accountRecoveryCanonicalLocation("/dom/reset-password?token=synthetic-secret", origin)).toBe(`${origin}/reset-password?token=synthetic-secret`);
+    expect(accountRecoveryCanonicalLocation("/blitz/forgot-password", origin)).toBe(`${origin}/forgot-password`);
+    expect(accountRecoveryCanonicalLocation("/dom/login?next=%2Fsecurity", origin)).toBe(`${origin}/login?next=%2Fsecurity`);
+    expect(accountRecoveryCanonicalLocation("/blitz/login?", origin)).toBe(`${origin}/login?`);
+    expect(accountRecoveryCanonicalLocation("/dom/login?next=a%0d%0a", origin)).toBe(`${origin}/login?next=a%0d%0a`);
+    for (const url of ["/login", "/forgot-password?token=x", "/reset-password", "/dom/login/", "/dom/login/extra", "/dom/loginx", "/DOM/login", "/dom/LOGIN", "//dom/login", "/dom%2flogin", "/dom/login#frag", "/dom/login#frag?x=1", "/dom/login?next=a b", "/dom/login?next=a\rb", "/blitz/%6cogin", "/dom/index.html", "", "/"]) {
+      expect(accountRecoveryCanonicalLocation(url, origin), url).toBeUndefined();
+    }
+    for (const badOrigin of ["http://account.example.test", "https://user@account.example.test", "https://account.example.test/path", "https://account.example.test?x=1", "//account.example.test", "not a url"]) {
+      expect(accountRecoveryCanonicalLocation("/dom/login", badOrigin), badOrigin).toBeUndefined();
+    }
   });
 
   it("rejects lookalikes, subpaths, encoded and fragment forms", () => {
@@ -674,16 +687,20 @@ describe("account login bundle url", () => {
     }
   });
 
-  it("routes exact Account-host /login and launcher aliases through the guarded shell bundle branch in the workspace gateway", () => {
+  it("routes exact Account-host bare pages through the guarded shell bundle branch and prefixed pages through the canonical redirect in the workspace gateway", () => {
     const source = readFileSync(new URL("../../../scripts/local/workspace-gateway-runtime.ts", import.meta.url), "utf8");
     expect(source).toContain("accountLoginBundleUrl");
+    expect(source).toContain("accountRecoveryCanonicalLocation");
     expect(source).toContain("req.headers.host === new URL(accountDevelopmentOrigin(profile)).host");
     expect(source).toContain("hostHeaderCount !== 1");
     expect(source).toContain("respondToShellBundleMethod(res, req.method)");
     expect(source).toContain("NATIVE_ACCOUNT_LOGIN_UNAVAILABLE");
+    expect(source).toContain('res.writeHead(303, { Location: accountCanonicalLocation, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" })');
+    expect(source.indexOf("accountRecoveryCanonicalLocation(requestUrl, accountDevelopmentOrigin(profile))"))
+      .toBeLessThan(source.indexOf("accountLoginBundleUrl(requestUrl)"));
     expect(source.indexOf("accountLoginBundleUrl(requestUrl)"))
       .toBeLessThan(source.indexOf("if (isShellBundlePath(requestUrl)"));
-    expect(source.indexOf("accountLoginBundleUrl(requestUrl)"))
+    expect(source.indexOf("accountRecoveryCanonicalLocation(requestUrl, accountDevelopmentOrigin(profile))"))
       .toBeLessThan(source.indexOf("const accountRoute = accountGatewayRoute(requestUrl, environment)"));
     expect(source.indexOf("proxyShellBundle({ base: nativeBase, req, res, url: accountLoginUrl })"))
       .toBeGreaterThan(source.indexOf("accountLoginBundleUrl(requestUrl)"));
@@ -691,7 +708,7 @@ describe("account login bundle url", () => {
       .toBeLessThan(source.indexOf("if (isShellBundlePath(requestUrl)"));
   });
 
-  it("serves the dom document at /login and its /dom assets on the same host through an ephemeral gateway", async () => {
+  it("serves the dom document at bare account pages, 303-redirects prefixed forms to the canonical origin, and serves /dom assets through an ephemeral gateway", async () => {
     const loginSeen: Seen = {};
     const loginUpstream = createServer((req, res) => {
       loginSeen.method = req.method;
@@ -706,6 +723,13 @@ describe("account login bundle url", () => {
     });
     const loginGateway = createServer((req: IncomingMessage, res) => {
       void (async () => {
+        const canonicalLocation = accountRecoveryCanonicalLocation(req.url ?? "/", "https://account.example.test");
+        if (canonicalLocation) {
+          if (req.method !== "GET" && req.method !== "HEAD") { res.writeHead(404); res.end("Not Found\n"); return; }
+          res.writeHead(303, { Location: canonicalLocation, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" });
+          res.end();
+          return;
+        }
         const loginUrl = accountLoginBundleUrl(req.url ?? "/");
         const shellUrl = loginUrl ?? (isShellBundlePath(req.url ?? "/") ? req.url : undefined);
         if (!shellUrl) { res.writeHead(404); res.end(); return; }
@@ -716,11 +740,11 @@ describe("account login bundle url", () => {
     const loginPort = await new Promise<number>((resolve) => {
       loginGateway.listen(0, "127.0.0.1", () => resolve((loginGateway.address() as AddressInfo).port));
     });
-    const call = (path: string, method = "GET") => new Promise<{ status: number; body: string }>((resolve, reject) => {
+    const call = (path: string, method = "GET") => new Promise<{ status: number; body: string; headers: IncomingMessage["headers"] }>((resolve, reject) => {
       const req = request({ host: "127.0.0.1", port: loginPort, path, method, headers: { host: "account.example.test", cookie: "session=synthetic-test", "x-erpx-forged": "1" } }, (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
-        res.once("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8") }));
+        res.once("end", () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString("utf8"), headers: res.headers }));
       });
       req.once("error", reject);
       req.end();
@@ -731,17 +755,28 @@ describe("account login bundle url", () => {
       expect(doc.body).toBe("<html>dom</html>");
       expect(loginSeen).toMatchObject({ method: "GET", url: "/dom/index.html?next=%2Fmy-access", host: "account.example.test" });
       expect(loginSeen.forged).toBeUndefined();
-      for (const alias of ["/dom/login", "/blitz/login"]) {
-        const aliasDoc = await call(`${alias}?next=%2Fmy-access&sso=opaque%2Bcontinuation`);
-        expect(aliasDoc.status, alias).toBe(200);
-        expect(aliasDoc.body, alias).toBe("<html>dom</html>");
-        expect(loginSeen, alias).toMatchObject({ method: "GET", url: "/dom/index.html?next=%2Fmy-access&sso=opaque%2Bcontinuation", host: "account.example.test" });
-        expect(loginSeen.forged, alias).toBeUndefined();
+      for (const [alias, bare] of [["/dom/login", "/login"], ["/blitz/login", "/login"], ["/dom/reset-password", "/reset-password"], ["/blitz/forgot-password", "/forgot-password"]] as const) {
         loginSeen.method = undefined;
-        const aliasPost = await call(alias, "POST");
-        expect(aliasPost.status, alias).toBe(405);
+        const aliasRes = await call(`${alias}?next=%2Fmy-access&sso=opaque%2Bcontinuation`);
+        expect(aliasRes.status, alias).toBe(303);
+        expect(aliasRes.headers.location, alias).toBe(`https://account.example.test${bare}?next=%2Fmy-access&sso=opaque%2Bcontinuation`);
+        expect(aliasRes.headers["cache-control"], alias).toBe("private, no-store");
+        expect(aliasRes.headers["referrer-policy"], alias).toBe("no-referrer");
+        expect(aliasRes.body, alias).toBe("");
+        expect(loginSeen.method, alias).toBeUndefined();
+        const aliasHead = await call(alias, "HEAD");
+        expect(aliasHead.status, alias).toBe(303);
+        expect(aliasHead.headers.location, alias).toBe(`https://account.example.test${bare}`);
+        expect(aliasHead.body, alias).toBe("");
+        expect(loginSeen.method, alias).toBeUndefined();
+        const aliasPost = await call(`${alias}?token=synthetic-secret`, "POST");
+        expect(aliasPost.status, alias).toBe(404);
+        expect(aliasPost.headers.location, alias).toBeUndefined();
         expect(loginSeen.method, alias).toBeUndefined();
       }
+      const bareReset = await call("/reset-password?token=synthetic-secret");
+      expect(bareReset.status).toBe(200);
+      expect(loginSeen).toMatchObject({ method: "GET", url: "/dom/index.html?token=synthetic-secret", host: "account.example.test" });
       const asset = await call("/dom/assets/app.wasm?v=2");
       expect(asset.status).toBe(200);
       expect(loginSeen).toMatchObject({ method: "GET", url: "/dom/assets/app.wasm?v=2", host: "account.example.test" });
