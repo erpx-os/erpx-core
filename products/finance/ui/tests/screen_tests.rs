@@ -8601,12 +8601,13 @@ fn finance_report_row_record_pane_section_identity_section_and_fallbacks() {
     );
     assert!(case_has(&allowed_texts, "Report row 1000"));
     assert!(case_has(&allowed_texts, "100.00"));
+    assert!(case_has(&allowed_texts, "25.00"));
     assert!(case_has(&allowed_texts, "75.00"));
     let calls = found_rec.calls();
     assert_eq!(calls[0].0, "GET");
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/reports"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/statements"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     let pane_texts = render_screen_record(
@@ -8703,7 +8704,7 @@ fn finance_report_row_record_pane_section_identity_section_and_fallbacks() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/reports"
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/statements"
     );
 }
 
@@ -10641,12 +10642,13 @@ fn finance_report_row_record_full_identity_and_http_fallbacks() {
     );
     assert!(case_has(&allowed_texts, "Report row 1000"));
     assert!(case_has(&allowed_texts, "100.00"));
+    assert!(case_has(&allowed_texts, "25.00"));
     assert!(case_has(&allowed_texts, "75.00"));
     let calls = found_rec.calls();
     assert_eq!(calls[0].0, "GET");
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/reports"
+        "http://127.0.0.1:4100/api/v1/holdings/acme/finance/statements"
     );
     assert_eq!(header(&calls[0].2, "x-erpx-context-company"), Some("co1"));
     let trimmed_texts = render_screen_record(
@@ -10720,7 +10722,7 @@ fn finance_report_row_record_full_identity_and_http_fallbacks() {
     assert_eq!(calls.len(), 1);
     assert_eq!(
         calls[0].1,
-        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/reports"
+        "http://127.0.0.1:4100/api/v1/holdings/northstar/finance/statements"
     );
 }
 
