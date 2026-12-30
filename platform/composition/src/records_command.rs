@@ -718,7 +718,17 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for ReferenceEffects<'_, C> {
         .bind(self.record_id)
         .fetch_one(&mut *connection)
         .await?;
-        if count >= MAX_REFERENCES {
+        let linked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM record_reference_edges \
+             WHERE host_module=$1 AND host_id=$2 AND target_module=$3 AND target_id=$4",
+        )
+        .bind(self.module_id)
+        .bind(self.record_id)
+        .bind(&self.input.target_module)
+        .bind(&self.input.target_id)
+        .fetch_one(&mut *connection)
+        .await?;
+        if linked == 0 && count >= MAX_REFERENCES {
             return Err(reference_limit().into());
         }
         self.prepared = Some(version);
@@ -3328,14 +3338,18 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for ActEffects<'_, C> {
                     BusinessError::invalid("ORDER_REQUIRED", "Choose a purchase order.")
                 })?;
             let quotations: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM procurement_rfqs WHERE request_id=$1 AND status<>'cancelled'",
+                "SELECT count(*) FROM procurement_rfqs \
+                 WHERE company_id=$1 AND request_id=$2 AND status<>'cancelled'",
             )
+            .bind(company)
             .bind(&row.id)
             .fetch_one(&mut *connection)
             .await?;
             let quotation: Option<(String, Option<String>)> = sqlx::query_as(
-                "SELECT id,order_id FROM procurement_rfqs WHERE request_id=$1 AND order_id=$2 AND status='ordered'",
+                "SELECT id,order_id FROM procurement_rfqs \
+                 WHERE company_id=$1 AND request_id=$2 AND order_id=$3 AND status='ordered'",
             )
+            .bind(company)
             .bind(&row.id)
             .bind(order_id)
             .fetch_optional(&mut *connection)
@@ -3400,7 +3414,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for ActEffects<'_, C> {
                     "The request items are invalid.",
                 ))?;
             let statement = erpx_procurement_server::public::native_procurement_read::read_statement(
-                erpx_procurement_server::public::native_procurement_read::RD_REQUEST_ALLOCATIONS,
+                erpx_procurement_server::public::native_procurement_read::RD_REQUEST_ALLOCATIONS_SCOPED,
             )
             .ok_or_else(unavailable)?;
             let allocations: Vec<(i64, i64)> =
@@ -3408,6 +3422,7 @@ impl<C: Clock + Sync> PgOwnerCommandEffects for ActEffects<'_, C> {
                     "SELECT ordinal::bigint,allocated_milli::bigint FROM ({}) allocated",
                     statement.sql
                 ))))
+                    .bind(company)
                     .bind(&row.id)
                     .fetch_all(&mut *connection)
                     .await?;

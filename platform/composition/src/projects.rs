@@ -162,8 +162,18 @@ fn finance_cost_sources_project_id(
     origin: Result<Option<&str>, BusinessError>,
     registered_origin: &str,
 ) -> Result<String, BusinessError> {
-    let project_id = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
-        .find_map(|(key, value)| (key == "projectId").then(|| value.into_owned()))
+    let invalid = || finance_cost_sources_unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
+    let mut project_id: Option<String> = None;
+    for (key, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        if key != "projectId" {
+            continue;
+        }
+        if project_id.is_some() {
+            return Err(invalid());
+        }
+        project_id = Some(value.into_owned());
+    }
+    let project_id = project_id
         .filter(|value| !value.is_empty())
         .ok_or_else(|| {
             BusinessError::invalid(
@@ -171,14 +181,20 @@ fn finance_cost_sources_project_id(
                 "Select a project for posted cost sources.",
             )
         })?;
-    let invalid = || finance_cost_sources_unavailable("PROJECT_ACTUALS_LANE27_REQUEST_INVALID");
     if !finance_cost_source_identifier(&project_id) {
         return Err(invalid());
     }
     if let Some(origin) = origin.map_err(|_| invalid())? {
         let supplied = url::Url::parse(origin).map_err(|_| invalid())?;
         let registered = url::Url::parse(registered_origin).map_err(|_| invalid())?;
-        if (supplied.host_str(), supplied.port()) != (registered.host_str(), registered.port()) {
+        if supplied.scheme() != registered.scheme()
+            || (supplied.host_str(), supplied.port()) != (registered.host_str(), registered.port())
+            || !supplied.username().is_empty()
+            || supplied.password().is_some()
+            || supplied.path() != "/"
+            || supplied.query().is_some()
+            || supplied.fragment().is_some()
+        {
             return Err(finance_cost_sources_unavailable("WORK_CONTEXT_CHANGED"));
         }
     }
@@ -3425,5 +3441,65 @@ impl<C: Clock + Send + Sync + 'static>
                 .await
                 .map_err(business)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finance_cost_sources_project_id;
+
+    fn code(q: Option<&str>, o: Option<&str>) -> Result<String, &'static str> {
+        finance_cost_sources_project_id(q, Ok(o), "https://acme.example.test")
+            .map_err(|e| e.code)
+    }
+
+    #[test]
+    fn fin_src_id_exact_origin() {
+        assert_eq!(
+            code(Some("projectId=p1"), Some("https://acme.example.test")),
+            Ok("p1".to_owned())
+        );
+        assert_eq!(
+            code(Some("projectId=p1"), Some("https://acme.example.test/")),
+            Ok("p1".to_owned())
+        );
+        assert_eq!(code(Some("projectId=p1"), None), Ok("p1".to_owned()));
+    }
+
+    #[test]
+    fn fin_src_id_rejects_foreign_origin() {
+        for o in [
+            "http://acme.example.test",
+            "https://acme.example.test:8443",
+            "https://other.example.test",
+            "https://user@acme.example.test",
+            "https://acme.example.test/path",
+            "https://acme.example.test/?x=1",
+            "https://acme.example.test/#x",
+        ] {
+            assert_eq!(
+                code(Some("projectId=p1"), Some(o)),
+                Err("WORK_CONTEXT_CHANGED"),
+                "{o}"
+            );
+        }
+        assert_eq!(
+            code(Some("projectId=p1"), Some("::bad")),
+            Err("PROJECT_ACTUALS_LANE27_REQUEST_INVALID")
+        );
+    }
+
+    #[test]
+    fn fin_src_id_rejects_ambiguous_or_missing() {
+        assert_eq!(
+            code(Some("projectId=p1&projectId=p2"), None),
+            Err("PROJECT_ACTUALS_LANE27_REQUEST_INVALID")
+        );
+        assert_eq!(code(None, None), Err("PROJECT_ID_REQUIRED"));
+        assert_eq!(code(Some("projectId="), None), Err("PROJECT_ID_REQUIRED"));
+        assert_eq!(
+            code(Some("projectId=p%2F1"), None),
+            Err("PROJECT_ACTUALS_LANE27_REQUEST_INVALID")
+        );
     }
 }

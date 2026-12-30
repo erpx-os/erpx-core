@@ -1292,6 +1292,57 @@ impl Clock for AssetCostClock<'_> {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use erpx_assets_server::public::asset_register::require_independent_retirement_review;
+    use erpx_platform_shared_server::public::UserId;
+
+    fn actor(user: &str, permissions: &[&str]) -> AssetActor {
+        AssetActor {
+            user_id: UserId::new(user).unwrap(),
+            company_id: CompanyId::new("company-1").unwrap(),
+            branch_id: None,
+            department_id: None,
+            permissions: permissions.iter().map(|value| (*value).to_owned()).collect(),
+            modules: vec!["assets".into()],
+        }
+    }
+
+    #[test]
+    fn retire_approve_requires_current_independent_review_permission() {
+        let command = decode_asset_command(&serde_json::json!({
+            "id": "asset-1",
+            "action": "retire-approve",
+            "expectedVersion": 4,
+            "reason": "Reviewed and approved"
+        }))
+        .unwrap();
+        assert_eq!(
+            command,
+            AssetHttpCommand::Change {
+                id: "asset-1".into(),
+                operation: "asset.retire-approve".into()
+            }
+        );
+        let requester = UserId::new("requester-1").unwrap();
+        let reviewer = actor("reviewer-1", &["records.write", "records.review"]);
+        reviewer.require("records.review").unwrap();
+        require_independent_retirement_review(&requester, &reviewer.user_id).unwrap();
+        let revoked = actor("reviewer-1", &["records.write"]);
+        let error = revoked.require("records.review").unwrap_err();
+        assert_eq!(error.code, "ASSETS_ACCESS_CHANGED");
+        assert_eq!(error.kind, FailureKind::Forbidden);
+        let self_review = actor("requester-1", &["records.write", "records.review"]);
+        assert_eq!(
+            require_independent_retirement_review(&requester, &self_review.user_id)
+                .unwrap_err()
+                .code,
+            "ASSET_RETIREMENT_REVIEW_INDEPENDENT"
+        );
+    }
+}
+
 impl AcquisitionCostProvider for FinanceAssetCost {
     fn prepare<'a>(
         &'a self,

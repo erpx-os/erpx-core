@@ -34,7 +34,6 @@ use erpx_crm_server::public::activity_source::{
 use erpx_crm_server::public::commands_http::{CommandHttpFuture, CrmCommandHttpReply};
 use erpx_crm_server::public::leads_http::{
     CrmLeadCommandHttpBackend, CrmLeadCommandHttpFuture, CrmLeadCommandHttpRequest,
-    CrmLeadCommandHttpTarget, crm_lead_command_http_router,
 };
 use erpx_crm_server::public::leads_native::{
     ChangedCrmLeadFacts, ChangedCrmOpportunityFacts, CrmQualificationArgs, LeadActor,
@@ -2408,11 +2407,6 @@ fn command_request_invalid() -> BusinessError {
         "CRM_COMMAND_REQUEST_INVALID",
         "Use one bounded CRM command.",
     )
-}
-
-#[allow(dead_code)]
-fn _command_router(targets: Vec<CrmLeadCommandHttpTarget>) -> Result<axum::Router, BusinessError> {
-    crm_lead_command_http_router(targets)
 }
 
 // ---------------------------------------------------------------------------

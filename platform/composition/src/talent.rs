@@ -520,10 +520,3 @@ impl<C: Clock + Send + Sync + 'static> TalentRequisitionHttpBackend for TalentBa
         })
     }
 }
-
-#[allow(dead_code)]
-fn _router(
-    targets: Vec<erpx_talent_server::public::requisition_http::TalentRequisitionHttpTarget>,
-) -> Result<axum::Router, BusinessError> {
-    erpx_talent_server::public::requisition_http::talent_requisition_http_router(targets)
-}
