@@ -390,6 +390,19 @@ fn advance_actor(who: &MoneyActor) -> Value {
     json!({"userId": who.user_id, "permissions": permissions})
 }
 
+fn recovery_actor(who: &MoneyActor) -> Value {
+    let permissions: Vec<&str> = [
+        "payroll.prepare",
+        "payroll.approve",
+        "self.requests",
+        "finance.approve",
+    ]
+    .into_iter()
+    .filter(|&permission| who.has(permission))
+    .collect();
+    json!({"userId": who.user_id, "permissions": permissions})
+}
+
 fn recovery_policy() -> Result<Value, BusinessError> {
     serde_json::from_str(RECOVERY_POLICY_JSON).map_err(|_| invalid())
 }
@@ -420,6 +433,7 @@ async fn recoveries(
             "items": items,
             "events": events,
             "policy": recovery_policy()?,
+            "actor": recovery_actor(&who),
         }))
     }
     .await;
@@ -840,6 +854,81 @@ mod tests {
             actor_json["data"]["actor"],
             json!({"userId": "user-1", "permissions": ["payroll.approve", "payroll.prepare", "self.requests"]})
         );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recoveries_actor_context_carries_only_applicable_permissions() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let base = "/api/v1/holdings/acme/people/payroll/recoveries";
+
+        let reader = http(addr, get(base, "payroll.read")).await;
+        assert_eq!(reader.0, 200, "{}", reader.2);
+        let reader_json: Value = serde_json::from_str(&reader.2).unwrap();
+        assert_eq!(reader_json["data"]["actor"]["userId"], "user-1");
+        assert_eq!(reader_json["data"]["actor"]["permissions"], json!([]));
+
+        let actor = http(
+            addr,
+            get(
+                base,
+                "people.view,finance.approve,self.requests,payroll.read,payroll.prepare,payroll.approve",
+            ),
+        )
+        .await;
+        assert_eq!(actor.0, 200, "{}", actor.2);
+        let actor_json: Value = serde_json::from_str(&actor.2).unwrap();
+        assert_eq!(
+            actor_json["data"]["actor"],
+            json!({"userId": "user-1", "permissions": ["payroll.prepare", "payroll.approve", "self.requests", "finance.approve"]})
+        );
+
+        let denied = http(addr, get(base, "people.view")).await;
+        assert_eq!(denied.0, 403, "{}", denied.2);
+        assert!(denied.2.contains("PERMISSION_REQUIRED"));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recoveries_disclose_finance_approve_only_actor() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let finance = http(
+            addr,
+            get(
+                "/api/v1/holdings/acme/people/payroll/recoveries",
+                "finance.approve",
+            ),
+        )
+        .await;
+        assert_eq!(finance.0, 200, "{}", finance.2);
+        let body: Value = serde_json::from_str(&finance.2).unwrap();
+        assert_eq!(
+            body["data"]["actor"],
+            json!({"userId": "user-1", "permissions": ["finance.approve"]})
+        );
+        assert_eq!(body["data"]["items"][0]["id"], "rec-1");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn recoveries_branch_scoped_finance_actor_is_denied_without_disclosure() {
+        let router = router_with_reader(vec![(target("acme.test", "acme"), probe())]).unwrap();
+        let (addr, server) = serve(router).await;
+        let scoped = http(
+            addr,
+            "GET /api/v1/holdings/acme/people/payroll/recoveries HTTP/1.1\r\nHost: acme.test\r\nConnection: close\r\n\
+             x-erpx-context-company: acme-co\r\nx-erpx-context-user: user-1\r\n\
+             x-erpx-context-assignment: assign-1\r\nx-erpx-context-permissions: finance.approve\r\n\
+             x-erpx-workspace-branch: br-1\r\n\r\n"
+                .to_owned(),
+        )
+        .await;
+        assert_eq!(scoped.0, 403, "{}", scoped.2);
+        assert!(scoped.2.contains("PERMISSION_REQUIRED"));
+        assert!(!scoped.2.contains("\"actor\""));
+        assert!(!scoped.2.contains("rec-1"));
         server.abort();
     }
 
