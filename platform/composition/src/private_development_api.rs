@@ -14494,9 +14494,7 @@ fn generic_reserve_intake(
 ) -> Option<
     std::sync::Arc<dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort>,
 > {
-    let scanner =
-        erpx_files_server::public::malware_scanner::ClamAvScanner::new(providers.scanner.clone())
-            .ok()?;
+    let scanner = providers.clam_av_scanner().ok()?;
     let renderer = erpx_files_server::public::preview::BoundedPreviewRenderer::new(
         &providers.preview_binary,
         &providers.temporary_root,
@@ -16857,13 +16855,6 @@ async fn assemble_checked(
         let mut rfq_targets = Vec::new();
         let rfq_mode = crate::rfq_bind::rfq_enforcement_mode()
             .map_err(|_| "PRIVATE_API_PROCUREMENT_CONFIGURATION_INVALID")?;
-        let billing_evidence_intake = erpx_billing_server::public::evidence_transfer_backend::ClamdBillingEvidenceScanner::from_env().ok().map(|scanner| {
-            Arc::new(
-                erpx_billing_server::public::evidence_transfer_backend::BillingEvidenceIntake::environment(
-                    Arc::new(scanner),
-                ),
-            )
-        });
         let billing_evidence_root = std::env::var_os("ERPX_DATA_DIR")
             .map(std::path::PathBuf::from)
             .filter(|data_dir| data_dir.is_absolute())
@@ -18572,9 +18563,66 @@ async fn assemble_checked(
                         );
                     }
                 }
-                if let (Some(intake), Some(root)) =
-                    (&billing_evidence_intake, &billing_evidence_root)
-                {
+                let billing_use_clamd =
+                    erpx_platform_runtime_server::public::malware_scan::use_clamd_from_env().ok();
+                #[cfg(feature = "files-scan-worker")]
+                let billing_provider = pos_image_providers
+                    .get(&holding.registration.holding_id)
+                    .map(|(_, providers)| providers.scanner.clone());
+                #[cfg(feature = "files-scan-worker")]
+                let billing_intake = match &billing_provider {
+                    Some(scanner) => scanner.billing_scanner().ok().map(|port| {
+                        Arc::new(
+                            erpx_billing_server::public::evidence_transfer_backend::BillingEvidenceIntake::environment(
+                                port,
+                            ),
+                        )
+                    }),
+                    None => match billing_use_clamd {
+                        Some(true) => erpx_billing_server::public::evidence_transfer_backend::ClamdBillingEvidenceScanner::from_env()
+                            .ok()
+                            .map(|scanner| {
+                                Arc::new(
+                                    erpx_billing_server::public::evidence_transfer_backend::BillingEvidenceIntake::environment(
+                                        Arc::new(scanner),
+                                    ),
+                                )
+                            }),
+                        Some(false) => erpx_billing_server::public::evidence_transfer_backend::ClamScanBillingEvidenceScanner::from_env()
+                            .ok()
+                            .map(|scanner| {
+                                Arc::new(
+                                    erpx_billing_server::public::evidence_transfer_backend::BillingEvidenceIntake::environment(
+                                        Arc::new(scanner),
+                                    ),
+                                )
+                            }),
+                        None => None,
+                    },
+                };
+                #[cfg(not(feature = "files-scan-worker"))]
+                let billing_intake = match billing_use_clamd {
+                    Some(true) => erpx_billing_server::public::evidence_transfer_backend::ClamdBillingEvidenceScanner::from_env()
+                        .ok()
+                        .map(|scanner| {
+                            Arc::new(
+                                erpx_billing_server::public::evidence_transfer_backend::BillingEvidenceIntake::environment(
+                                    Arc::new(scanner),
+                                ),
+                            )
+                        }),
+                    Some(false) => erpx_billing_server::public::evidence_transfer_backend::ClamScanBillingEvidenceScanner::from_env()
+                        .ok()
+                        .map(|scanner| {
+                            Arc::new(
+                                erpx_billing_server::public::evidence_transfer_backend::BillingEvidenceIntake::environment(
+                                    Arc::new(scanner),
+                                ),
+                            )
+                        }),
+                    None => None,
+                };
+                if let (Some(intake), Some(root)) = (&billing_intake, &billing_evidence_root) {
                     billing_evidence_transfer_targets.push(
                         erpx_billing_server::public::evidence_transfer_http::BillingEvidenceTransferHttpTarget {
                             host: holding.host.clone(),
@@ -18597,9 +18645,50 @@ async fn assemble_checked(
                             ),
                         },
                     );
-                    if let Ok(scan_port) =
-                        erpx_billing_server::public::evidence_scan_backend::ClamdBillingEvidenceScanPort::from_env()
-                    {
+                    #[cfg(feature = "files-scan-worker")]
+                    let billing_scan_port = match &billing_provider {
+                        Some(scanner) => scanner.billing_scan_port().ok(),
+                        None => match billing_use_clamd {
+                            Some(true) => erpx_billing_server::public::evidence_scan_backend::ClamdBillingEvidenceScanPort::from_env()
+                                .ok()
+                                .map(|port| {
+                                    Arc::new(port)
+                                        as Arc<
+                                            dyn erpx_billing_server::public::evidence_scan::EvidenceScanPort,
+                                        >
+                                }),
+                            Some(false) => erpx_billing_server::public::evidence_scan_backend::ClamScanBillingEvidenceScanPort::from_env()
+                                .ok()
+                                .map(|port| {
+                                    Arc::new(port)
+                                        as Arc<
+                                            dyn erpx_billing_server::public::evidence_scan::EvidenceScanPort,
+                                        >
+                                }),
+                            None => None,
+                        },
+                    };
+                    #[cfg(not(feature = "files-scan-worker"))]
+                    let billing_scan_port = match billing_use_clamd {
+                        Some(true) => erpx_billing_server::public::evidence_scan_backend::ClamdBillingEvidenceScanPort::from_env()
+                            .ok()
+                            .map(|port| {
+                                Arc::new(port)
+                                    as Arc<
+                                        dyn erpx_billing_server::public::evidence_scan::EvidenceScanPort,
+                                    >
+                            }),
+                        Some(false) => erpx_billing_server::public::evidence_scan_backend::ClamScanBillingEvidenceScanPort::from_env()
+                            .ok()
+                            .map(|port| {
+                                Arc::new(port)
+                                    as Arc<
+                                        dyn erpx_billing_server::public::evidence_scan::EvidenceScanPort,
+                                    >
+                            }),
+                        None => None,
+                    };
+                    if let Some(scan_port) = billing_scan_port {
                         billing_evidence_scan_targets.push(
                             erpx_billing_server::public::evidence_scan_http::BillingEvidenceScanHttpTarget {
                                 host: holding.host.clone(),
@@ -18617,7 +18706,7 @@ async fn assemble_checked(
                                                 root.clone(),
                                             ),
                                         ),
-                                        Arc::new(scan_port),
+                                        scan_port,
                                         intake.clone(),
                                         std::env::var("ERPX_BILLING_EVIDENCE_SYSTEM_SECRET")
                                             .ok()
@@ -19798,11 +19887,7 @@ async fn assemble_checked(
                             let upload_ports = pos_image_providers
                                 .get(&holding.registration.holding_id)
                                 .and_then(|(_, providers)| {
-                                    let scanner =
-                                        erpx_files_server::public::malware_scanner::ClamAvScanner::new(
-                                            providers.scanner.clone(),
-                                        )
-                                        .ok()?;
+                                    let scanner = providers.clam_av_scanner().ok()?;
                                     let writer = erpx_files_server::public::field_visit_upload::LocalFieldQuarantineWriter::open(
                                         root, 2,
                                     )
@@ -29567,7 +29652,14 @@ if !finance_payment_export_targets.is_empty() {
             }
             if !cust360_targets.is_empty() {
                 cust360_attachments_mounted = true;
-                router = router.merge(erpx_customer_360_server::public::customer_portal_attachments_http::customer_portal_attachments_http_router(cust360_targets).map_err(|_| "PRIVATE_API_CUST360_CONFIGURATION_INVALID")?);
+                let cust360_router = erpx_customer_360_server::public::customer_portal_attachments_http::customer_portal_attachments_http_router(cust360_targets).map_err(|_| "PRIVATE_API_CUST360_CONFIGURATION_INVALID")?;
+                let cust360_router = if portal_attachment_targets.is_empty() {
+                    cust360_router
+                } else {
+                    let evidence_method = erpx_files_server::public::portal_attachment_http::portal_attachment_evidence_download_method(portal_evidence::targets(&portal_attachment_targets)).map_err(|_| "PRIVATE_API_FILES_CONFIGURATION_INVALID")?;
+                    portal_evidence::wrap(cust360_router, evidence_method)
+                };
+                router = router.merge(cust360_router);
             }
         }
         #[cfg(feature = "existing-business")]
@@ -30609,17 +30701,9 @@ if !finance_payment_export_targets.is_empty() {
         // overlapping method route. The sanitized preview GET has no cust360
         // owner, so it mounts in both cases via the preview-only router.
         #[cfg(feature = "existing-business")]
-        let portal_evidence_targets = portal_attachment_targets
-            .iter()
-            .map(|target| {
-                erpx_files_server::public::portal_attachment_http::PortalAttachmentHttpTarget {
-                    host: target.host.clone(),
-                    holding_slug: target.holding_slug.clone(),
-                    origin: target.origin.clone(),
-                    backend: target.backend.clone(),
-                }
-            })
-            .collect::<Vec<_>>();
+        let portal_evidence_targets = (!portal_attachment_targets.is_empty()
+            && !cust360_attachments_mounted)
+            .then(|| portal_evidence::targets(&portal_attachment_targets));
         #[cfg(feature = "existing-business")]
         if !portal_attachment_targets.is_empty() && cust360_attachments_mounted {
             router = router.merge(
@@ -30637,7 +30721,7 @@ if !finance_payment_export_targets.is_empty() {
             );
         }
         #[cfg(feature = "existing-business")]
-        if !portal_evidence_targets.is_empty() {
+        if let Some(portal_evidence_targets) = portal_evidence_targets {
             router = router.merge(
                 erpx_files_server::public::portal_attachment_http::portal_attachment_evidence_download_http_router(
                     portal_evidence_targets,
@@ -33050,7 +33134,7 @@ if !finance_payment_export_targets.is_empty() {
     }
     #[cfg(feature = "files-scan-worker")]
     let (files_router, files_workers, field_files_targets, field_file_writers, finance_withdrawal) =
-        field_files::assemble(config, pools, clock.clone()).await?;
+        Box::pin(field_files::assemble(config, pools, clock.clone())).await?;
     #[cfg(feature = "files-scan-worker")]
     let files_workers = Arc::new(tokio::sync::Mutex::new(files_workers));
     // POS product images (register [141]): late loop mirroring the uploads
@@ -33135,11 +33219,7 @@ if !finance_payment_export_targets.is_empty() {
                 let intake: StdArc<
                     dyn erpx_files_server::public::attachment_create_set::AttachmentIntakeReadinessPort,
                 > = {
-                    let Ok(scanner) =
-                        erpx_files_server::public::malware_scanner::ClamAvScanner::new(
-                            providers.scanner.clone(),
-                        )
-                    else {
+                    let Ok(scanner) = providers.clam_av_scanner() else {
                         continue;
                     };
                     let Ok(renderer) =
@@ -41318,6 +41398,8 @@ fn group_finance_withdrawal_bindings(
 
 mod detach_proof;
 mod edge_identity;
+#[cfg(feature = "existing-business")]
+mod portal_evidence;
 mod pms_night_jobs;
 
 #[cfg(feature = "files-scan-worker")]

@@ -1618,14 +1618,14 @@ mod service_invoice_posting_cases {
                     preview_binary: provider.preview,
                     preview_tools: PreviewToolConfiguration::new(&provider.heif, &provider.pdf)
                         .unwrap(),
-                    scanner: ClamAvConfig {
+                    scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                         socket: provider.socket,
                         database_directory: provider.definitions,
                         maximum_definition_age: Duration::from_secs(7 * 86400),
                         command_timeout: Duration::from_secs(5),
                         scan_timeout: Duration::from_secs(30),
                         concurrent_scans: 1,
-                    },
+                    }),
                 },
                 clock.clone(),
             )
@@ -4307,14 +4307,14 @@ mod service_invoice_posting_cases {
                 preview_binary: provider.preview,
                 preview_tools: PreviewToolConfiguration::new(&provider.heif, &provider.pdf)
                     .unwrap(),
-                scanner: ClamAvConfig {
+                scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                     socket: provider.socket,
                     database_directory: provider.definitions,
                     maximum_definition_age: Duration::from_secs(7 * 86400),
                     command_timeout: Duration::from_secs(5),
                     scan_timeout: Duration::from_secs(30),
                     concurrent_scans: 1,
-                },
+                }),
             },
             p.review.system.scenario.clock.clone(),
         ))

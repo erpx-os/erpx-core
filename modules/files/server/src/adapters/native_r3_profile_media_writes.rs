@@ -19,7 +19,7 @@ use std::{
     path::PathBuf,
     pin::Pin,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use erpx_platform_runtime_server::public::http_support::{
@@ -36,7 +36,7 @@ use erpx_platform_shared_server::public::{
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 
-use crate::adapters::clamav::{ClamAvConfig, ClamAvScanner};
+use crate::adapters::clamav::ClamAvScanner;
 use crate::adapters::native_r3_profile_media::{
     MediaKind, ProfileMediaAuthority, ProfileMediaFileStore, ProfileMediaRowStore,
     ProfileMediaTarget, ProfileMediaWriteActor, valid_slug,
@@ -300,40 +300,8 @@ impl Clock for SystemClock {
     }
 }
 
-fn bounded_timeout_ms(raw: Option<String>, fallback: u64, max: u64) -> u64 {
-    raw.and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value >= 25 && *value <= max)
-        .unwrap_or(fallback)
-}
-
 fn scanner_from_env() -> Option<ClamAvScanner> {
-    let configured = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-    let socket = PathBuf::from(configured("ERPX_CLAMD_SOCKET")?);
-    let database = PathBuf::from(configured("ERPX_CLAMAV_DATABASE_DIR")?);
-    if !socket.is_absolute() || !database.is_absolute() {
-        return None;
-    }
-    let max_definition_age_ms = configured("ERPX_CLAMAV_MAX_DEFINITION_AGE_MS")
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| *value >= 60_000)
-        .unwrap_or(24 * 60 * 60_000);
-    ClamAvScanner::new(ClamAvConfig {
-        socket,
-        database_directory: database,
-        maximum_definition_age: Duration::from_millis(max_definition_age_ms),
-        command_timeout: Duration::from_millis(bounded_timeout_ms(
-            configured("ERPX_CLAMD_COMMAND_TIMEOUT_MS"),
-            5_000,
-            5_000,
-        )),
-        scan_timeout: Duration::from_millis(bounded_timeout_ms(
-            configured("ERPX_CLAMD_SCAN_TIMEOUT_MS"),
-            30_000,
-            30_000,
-        )),
-        concurrent_scans: 4,
-    })
-    .ok()
+    ClamAvScanner::from_env().ok()
 }
 
 #[cfg(feature = "preview-provider")]

@@ -29,7 +29,8 @@ use crate::adapters::evidence_scan_http::{
 use crate::adapters::evidence_scan_postgres::PgBillingEvidenceScan;
 use crate::adapters::evidence_transfer_backend::{
     BillingEvidenceSessionPort, ClamdBillingEvidenceConfig, ClamdBillingEvidenceScanner,
-    FailClosedBillingEvidenceSessionPort, detect_evidence_media_type, sha256_hex,
+    FailClosedBillingEvidenceSessionPort, detect_evidence_media_type, malware_scan_failure,
+    sha256_hex,
 };
 use crate::application::BillingFuture;
 use crate::application::evidence_scan::{
@@ -40,6 +41,7 @@ use crate::application::evidence_transfer::{
 };
 use crate::domain::evidence_scan::ScanVerdict;
 use erpx_platform_runtime_server::public::http_support::HeaderMap;
+use erpx_platform_runtime_server::public::malware_scan::{ClamScan, MalwareScanPort, ScanOutcome};
 use erpx_platform_runtime_server::public::postgres::{DatabasePool, PgTransactionError};
 use erpx_platform_shared_server::public::{BusinessError, FailureKind, HoldingId, TimestampMillis};
 use std::path::Path;
@@ -238,6 +240,46 @@ impl EvidenceScanPort for ClamdBillingEvidenceScanPort {
     fn scan<'a>(&'a self, bytes: &'a [u8]) -> BillingFuture<'a, ScanVerdict, BusinessError> {
         let result = self.scan_now(bytes);
         Box::pin(async move { result })
+    }
+}
+
+pub struct ClamScanBillingEvidenceScanPort<P = ClamScan> {
+    inner: P,
+}
+
+impl<P: MalwareScanPort> ClamScanBillingEvidenceScanPort<P> {
+    pub fn new(inner: P) -> Self {
+        Self { inner }
+    }
+}
+
+impl ClamScanBillingEvidenceScanPort<ClamScan> {
+    pub fn from_env() -> Result<Self, BusinessError> {
+        Ok(Self::new(
+            ClamScan::from_env().map_err(malware_scan_failure)?,
+        ))
+    }
+}
+
+impl<P: MalwareScanPort> EvidenceScanPort for ClamScanBillingEvidenceScanPort<P> {
+    fn scan<'a>(&'a self, bytes: &'a [u8]) -> BillingFuture<'a, ScanVerdict, BusinessError> {
+        let now = now_millis().get();
+        Box::pin(async move {
+            let (identity, outcome) = self
+                .inner
+                .scan(bytes, now)
+                .await
+                .map_err(malware_scan_failure)?;
+            Ok(ScanVerdict {
+                clean: matches!(outcome, ScanOutcome::Clean),
+                engine: identity.engine,
+                signature: match outcome {
+                    ScanOutcome::Infected(signature) => Some(signature),
+                    ScanOutcome::Clean => None,
+                },
+                definition_updated_at: identity.definition_updated_at_ms,
+            })
+        })
     }
 }
 
@@ -444,6 +486,74 @@ mod tests {
         );
         let err = block_on(port.scan(b"%PDF-1.7 body")).unwrap_err();
         assert_eq!(err.code, "CLAMD_UNHEALTHY");
+    }
+
+    #[test]
+    fn clamscan_port_fails_closed_without_definitions() {
+        let port = ClamScanBillingEvidenceScanPort::new(
+            ClamScan::new(
+                std::path::PathBuf::from("/nonexistent-erpx-clamscan"),
+                std::path::PathBuf::from("/nonexistent-erpx-clamav-db"),
+                Duration::from_secs(60),
+                Duration::from_millis(250),
+                Duration::from_millis(250),
+            )
+            .unwrap(),
+        );
+        let err = block_on(port.scan(b"%PDF-1.7 body")).unwrap_err();
+        assert_eq!(err.code, "CLAMAV_DEFINITIONS_MISSING");
+    }
+
+    #[test]
+    fn generic_scan_port_maps_fake_outcome_and_failure() {
+        use erpx_platform_runtime_server::public::malware_scan::ScanIdentity;
+        struct FakeMalwareScanPort(bool);
+        impl MalwareScanPort for FakeMalwareScanPort {
+            fn readiness(
+                &self,
+                _now_ms: i64,
+            ) -> impl std::future::Future<Output = Result<ScanIdentity, &'static str>> + Send
+            {
+                async move {
+                    Ok(ScanIdentity {
+                        engine: "fake".to_owned(),
+                        definition_updated_at_ms: 7,
+                    })
+                }
+            }
+            fn scan(
+                &self,
+                _bytes: &[u8],
+                _now_ms: i64,
+            ) -> impl std::future::Future<
+                Output = Result<(ScanIdentity, ScanOutcome), &'static str>,
+            > + Send {
+                let fail = self.0;
+                async move {
+                    if fail {
+                        return Err("CLAMSCAN_CONFIGURATION");
+                    }
+                    Ok((
+                        ScanIdentity {
+                            engine: "fake".to_owned(),
+                            definition_updated_at_ms: 7,
+                        },
+                        ScanOutcome::Infected("Test.Signature".to_owned()),
+                    ))
+                }
+            }
+        }
+        let infected =
+            block_on(ClamScanBillingEvidenceScanPort::new(FakeMalwareScanPort(false)).scan(b"x"))
+                .unwrap();
+        assert!(!infected.clean);
+        assert_eq!(infected.engine, "fake");
+        assert_eq!(infected.signature.as_deref(), Some("Test.Signature"));
+        assert_eq!(infected.definition_updated_at, 7);
+        let err =
+            block_on(ClamScanBillingEvidenceScanPort::new(FakeMalwareScanPort(true)).scan(b"x"))
+                .unwrap_err();
+        assert_eq!(err.code, "CLAMD_CONFIGURATION");
     }
 
     #[test]

@@ -7815,7 +7815,10 @@ async fn exercise_mounted_files_withdraw(finance_provider: bool) {
                     malware_scanner::ClamAvConfig, preview::PreviewToolConfiguration,
                 };
                 use erpx_platform_composition::{
-                    files_scan_native::{NativeFilesScanConfiguration, assemble_native_field_files_scan},
+                    files_scan_native::{
+                        NativeFilesScanConfiguration, NativeFilesScannerConfig,
+                        assemble_native_field_files_scan,
+                    },
                     files_system_scan::DevelopmentFilesScanConfiguration,
                 };
                 use erpx_platform_runtime_server::public::postgres::LeasedDevelopmentDatabase;
@@ -7852,14 +7855,14 @@ async fn exercise_mounted_files_withdraw(finance_provider: bool) {
                         preview_tools: PreviewToolConfiguration::new(
                             &provider("ERPX_HEIF_CONVERT"), &provider("ERPX_PDFTOPPM_BIN"),
                         ).unwrap(),
-                        scanner: ClamAvConfig {
+                        scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                             socket: provider("ERPX_CLAMD_SOCKET"),
                             database_directory: provider("ERPX_CLAMAV_DATABASE_DIR"),
                             maximum_definition_age: Duration::from_secs(7 * 86400),
                             command_timeout: Duration::from_secs(5),
                             scan_timeout: Duration::from_secs(30),
                             concurrent_scans: 1,
-                        },
+                        }),
                     },
                     system.scenario.clock.clone(),
                 )).await.unwrap();

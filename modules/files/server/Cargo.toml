@@ -67,6 +67,10 @@ path = "../../../tests/unit/files/rust-malware-scanner.test.rs"
 name = "clamav_provider"
 path = "../../../tests/provider/files/rust-clamav.test.rs"
 
+[[test]]
+name = "clamscan_provider"
+path = "../../../tests/provider/files/rust-clamscan.test.rs"
+
 [lints]
 workspace = true
 

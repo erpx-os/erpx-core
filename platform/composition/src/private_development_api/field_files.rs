@@ -875,6 +875,7 @@ mod tests {
     use crate::field_files_runtime_configuration::FieldFilesProviderTarget;
     use crate::files_scan_native::{
         IndependentFieldFilesCleanupWorker, NativeFilesScanConfiguration,
+        NativeFilesScannerConfig,
         assemble_independent_files_scan_with_proof_and_pool,
     };
     use crate::files_system_scan::{require_pool_identity, verify_isolated_files};
@@ -1107,14 +1108,14 @@ mod tests {
                     Path::new("/usr/bin/true"),
                 )
                 .unwrap(),
-                scanner: ClamAvConfig {
+                scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                     socket: tmp.join("clamd.sock"),
                     database_directory: tmp.join("clamdb"),
                     maximum_definition_age: Duration::from_secs(86400),
                     command_timeout: Duration::from_secs(1),
                     scan_timeout: Duration::from_secs(5),
                     concurrent_scans: 1,
-                },
+                }),
             },
         }
     }

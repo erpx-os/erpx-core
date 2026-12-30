@@ -18,6 +18,15 @@ use erpx_files_server::public::{
     malware_scanner::{ClamAvConfig, ClamAvScanner},
     preview::{BoundedPreviewRenderer, PreviewToolConfiguration},
 };
+use erpx_billing_server::public::{
+    evidence_scan::EvidenceScanPort,
+    evidence_scan_backend::{ClamScanBillingEvidenceScanPort, ClamdBillingEvidenceScanPort},
+    evidence_transfer_backend::{
+        BillingEvidenceScannerPort, ClamScanBillingEvidenceScanner, ClamdBillingEvidenceConfig,
+        ClamdBillingEvidenceScanner,
+    },
+};
+use erpx_platform_runtime_server::public::malware_scan::ClamScan;
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, PgWorkFuture, PoolLimits, TransactionOptions,
 };
@@ -49,7 +58,55 @@ pub struct NativeFilesScanConfiguration {
     pub temporary_root: PathBuf,
     pub preview_binary: PathBuf,
     pub preview_tools: PreviewToolConfiguration,
-    pub scanner: ClamAvConfig,
+    pub scanner: NativeFilesScannerConfig,
+}
+
+#[derive(Clone)]
+pub enum NativeFilesScannerConfig {
+    Clamd(ClamAvConfig),
+    ClamScan(ClamScan),
+}
+impl NativeFilesScannerConfig {
+    pub fn scanner(&self) -> Result<ClamAvScanner, BusinessError> {
+        match self {
+            Self::Clamd(config) => ClamAvScanner::new(config.clone()),
+            Self::ClamScan(scanner) => Ok(ClamAvScanner::on_demand(scanner.clone())),
+        }
+    }
+    fn billing_config(config: &ClamAvConfig) -> Result<ClamdBillingEvidenceConfig, BusinessError> {
+        Ok(ClamdBillingEvidenceConfig::new(
+            config.socket.clone(),
+            config.database_directory.clone(),
+            i64::try_from(config.maximum_definition_age.as_millis())
+                .map_err(|_| unavailable())?,
+            u64::try_from(config.command_timeout.as_millis()).map_err(|_| unavailable())?,
+        )?)
+    }
+    pub fn billing_scanner(&self) -> Result<Arc<dyn BillingEvidenceScannerPort>, BusinessError> {
+        match self {
+            Self::Clamd(config) => Ok(Arc::new(ClamdBillingEvidenceScanner::new(
+                Self::billing_config(config)?,
+            ))),
+            Self::ClamScan(scanner) => Ok(Arc::new(ClamScanBillingEvidenceScanner::new(
+                scanner.clone(),
+            ))),
+        }
+    }
+    pub fn billing_scan_port(&self) -> Result<Arc<dyn EvidenceScanPort>, BusinessError> {
+        match self {
+            Self::Clamd(config) => Ok(Arc::new(ClamdBillingEvidenceScanPort::new(
+                Self::billing_config(config)?,
+            ))),
+            Self::ClamScan(scanner) => Ok(Arc::new(ClamScanBillingEvidenceScanPort::new(
+                scanner.clone(),
+            ))),
+        }
+    }
+}
+impl NativeFilesScanConfiguration {
+    pub fn clam_av_scanner(&self) -> Result<ClamAvScanner, BusinessError> {
+        self.scanner.scanner()
+    }
 }
 enum ScanTransactions<C> {
     Legacy(DevelopmentFilesScanTransactions<C>),
@@ -403,7 +460,7 @@ async fn native_sanitizer<C: Clock + Send + Sync + 'static>(
         .get(files_binding)
         .ok_or_else(unavailable)?;
     let storage = LocalSanitizationStore::open(root, 1)?;
-    let scanner = ClamAvScanner::new(providers.scanner)?;
+    let scanner = providers.clam_av_scanner()?;
     let renderer = BoundedPreviewRenderer::new(
         &providers.preview_binary,
         &providers.temporary_root,
@@ -1182,14 +1239,14 @@ mod tests {
                 Path::new("/usr/bin/true"),
             )
             .unwrap(),
-            scanner: ClamAvConfig {
+            scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                 socket: root.join("clamd.sock"),
                 database_directory: root.join("clamdb"),
                 maximum_definition_age: Duration::from_millis(86_400_000),
                 command_timeout: Duration::from_millis(1000),
                 scan_timeout: Duration::from_millis(5000),
                 concurrent_scans: 1,
-            },
+            }),
         }
     }
     #[test]

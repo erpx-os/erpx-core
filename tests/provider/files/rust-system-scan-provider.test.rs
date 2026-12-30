@@ -89,7 +89,7 @@ impl Providers {
                 &pdf,
             )
             .unwrap(),
-            scanner: ClamAvConfig {
+            scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                 socket: PathBuf::from(std::env::var("ERPX_CLAMD_SOCKET").unwrap()),
                 database_directory: PathBuf::from(
                     std::env::var("ERPX_CLAMAV_DATABASE_DIR").unwrap(),
@@ -98,7 +98,7 @@ impl Providers {
                 command_timeout: Duration::from_secs(5),
                 scan_timeout: Duration::from_secs(30),
                 concurrent_scans: 1,
-            },
+            }),
         }
     }
     fn original(&self, name: &str, body: &[u8]) {

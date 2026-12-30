@@ -4,6 +4,7 @@ pub use crate::adapters::cli::{
     validate_tailscale_lan_listen, validate_tailscale_node_key,
 };
 pub mod control_plane_read_port;
+pub mod malware_scan;
 pub mod native_command;
 pub mod native_command_http;
 pub use crate::adapters::http::{

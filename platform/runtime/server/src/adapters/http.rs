@@ -7,6 +7,7 @@ use crate::{
         MigrationInventoryReader, OwnerCompositionCoverage, inspect_migration,
     },
 };
+use crate::public::malware_scan::{ClamScan, use_clamd_from_env};
 use axum::{
     Json, Router,
     extract::State,
@@ -604,11 +605,42 @@ fn bounded_timeout_ms(name: &str, fallback: u64) -> u64 {
         .unwrap_or(fallback)
 }
 
+async fn probe_scanner() -> ScannerRaw {
+    let fail = |error: &str| ScannerRaw {
+        enabled: true,
+        ready: false,
+        engine: None,
+        definition_updated_at: None,
+        error: Some(error.to_owned()),
+    };
+    let use_clamd = match use_clamd_from_env() {
+        Ok(value) => value,
+        Err(error) => return fail(error),
+    };
+    if use_clamd {
+        return probe_scanner_clamd().await;
+    }
+    let scanner = match ClamScan::from_env() {
+        Ok(scanner) => scanner,
+        Err(error) => return fail(error),
+    };
+    match scanner.readiness(now_ms()).await {
+        Ok(identity) => ScannerRaw {
+            enabled: true,
+            ready: true,
+            engine: Some(identity.engine),
+            definition_updated_at: Some(identity.definition_updated_at_ms),
+            error: None,
+        },
+        Err(error) => fail(error),
+    }
+}
+
 /// `attachmentScannerReadiness` with the scanner forced enabled, as the
 /// readiness wrapper always probes clamd (readiness.ts). Failures return the
 /// bounded `{enabled:true, ready:false, engine:null,
 /// definitionUpdatedAt:null, error}` shape, never local paths.
-async fn probe_scanner() -> ScannerRaw {
+async fn probe_scanner_clamd() -> ScannerRaw {
     let fail = |error: &str| ScannerRaw {
         enabled: true,
         ready: false,
@@ -807,9 +839,16 @@ fn wrap_scanner(raw: ScannerRaw, expected_clamav: &str) -> ScannerBody {
             .as_deref()
             .is_some_and(|engine| engine.starts_with(&format!("ClamAV {expected_clamav}/")));
     let kept = raw.error.clone().filter(|error| {
-        ["CLAMD_", "CLAMAV_", "ERPX_CLAMD_"]
-            .iter()
-            .any(|prefix| error.starts_with(prefix))
+        [
+            "CLAMD_",
+            "CLAMAV_",
+            "CLAMSCAN_",
+            "ERPX_CLAMD_",
+            "ERPX_CLAMAV_",
+            "ERPX_CLAMSCAN_",
+        ]
+        .iter()
+        .any(|prefix| error.starts_with(prefix))
     });
     let error = if !engine_matches {
         Some("CLAMAV_ENGINE_VERSION_MISMATCH".to_owned())

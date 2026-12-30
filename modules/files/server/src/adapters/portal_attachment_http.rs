@@ -16,7 +16,7 @@ use erpx_platform_runtime_server::public::http_support::{
     StatusCode,
     body::to_bytes,
     header,
-    routing::{get, post},
+    routing::{MethodRouter, get, post},
     serde_json,
 };
 use erpx_platform_shared_server::public::{BusinessError, FailureKind};
@@ -292,15 +292,19 @@ pub fn portal_attachment_preview_http_router(
         .with_state(portal_attachment_state(targets)?))
 }
 
+pub fn portal_attachment_evidence_download_method(
+    targets: Vec<PortalAttachmentHttpTarget>,
+) -> Result<MethodRouter, BusinessError> {
+    Ok(get(evidence_file_download).with_state(portal_attachment_state(targets)?))
+}
+
 pub fn portal_attachment_evidence_download_http_router(
     targets: Vec<PortalAttachmentHttpTarget>,
 ) -> Result<Router, BusinessError> {
-    Ok(Router::new()
-        .route(
-            "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/content",
-            get(evidence_file_download),
-        )
-        .with_state(portal_attachment_state(targets)?))
+    Ok(Router::new().route(
+        "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/content",
+        portal_attachment_evidence_download_method(targets)?,
+    ))
 }
 
 fn portal_attachment_state(

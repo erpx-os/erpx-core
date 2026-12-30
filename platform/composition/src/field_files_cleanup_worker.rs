@@ -233,7 +233,7 @@ impl<C: Clock + Send + Sync + 'static> FieldFilesCleanupWorker<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::files_scan_native::NativeFilesScanConfiguration;
+    use crate::files_scan_native::{NativeFilesScanConfiguration, NativeFilesScannerConfig};
     use erpx_files_server::public::{
         malware_scanner::ClamAvConfig, preview::PreviewToolConfiguration,
     };
@@ -260,14 +260,14 @@ mod tests {
                     Path::new("/usr/bin/true"),
                 )
                 .unwrap(),
-                scanner: ClamAvConfig {
+                scanner: NativeFilesScannerConfig::Clamd(ClamAvConfig {
                     socket: root.join("clamd.sock"),
                     database_directory: root.join("clamdb"),
                     maximum_definition_age: Duration::from_millis(86_400_000),
                     command_timeout: Duration::from_millis(1000),
                     scan_timeout: Duration::from_millis(5000),
                     concurrent_scans: 1,
-                },
+                }),
             },
         }
     }

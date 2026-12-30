@@ -689,3 +689,142 @@ fn leased_swapped_metadata_is_rejected() {
     full_swap["holdings"][1]["database"] = first;
     assert!(parses(&full_swap), "full swap binds by slot position");
 }
+
+#[cfg(feature = "existing-business")]
+#[allow(dead_code)]
+#[path = "../../../platform/composition/src/private_development_api/portal_evidence.rs"]
+mod portal_evidence;
+
+#[cfg(feature = "existing-business")]
+#[tokio::test]
+async fn portal_evidence_wrap_selects_preview_original_and_rejects_invalid_before_handler() {
+    use axum::{
+        Router,
+        extract::{Path, State},
+        http::{HeaderMap, Method, Request, StatusCode, header},
+        response::{IntoResponse, Response},
+        routing::get,
+    };
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use tower::ServiceExt;
+    const CONTENT: &str =
+        "/api/customer-portal/{holding_slug}/attachments/attachment-links/{link_id}/content";
+    const PATH: &str = "/api/customer-portal/acme/attachments/attachment-links/link-1/content";
+    async fn preview_hit(
+        Path((slug, link_id)): Path<(String, String)>,
+        State(hits): State<Arc<AtomicUsize>>,
+    ) -> Response {
+        hits.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(slug, "acme");
+        assert_eq!(link_id, "link-1");
+        "preview-marker".into_response()
+    }
+    async fn unrelated_hit() -> &'static str {
+        "unrelated-marker"
+    }
+    async fn evidence_hit(
+        Path((slug, link_id)): Path<(String, String)>,
+        State(hits): State<Arc<AtomicUsize>>,
+        headers: HeaderMap,
+    ) -> Response {
+        hits.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(slug, "acme");
+        assert_eq!(link_id, "link-1");
+        if headers.contains_key("x-fixture-auth") {
+            "evidence-marker".into_response()
+        } else {
+            (StatusCode::UNAUTHORIZED, "evidence-denied").into_response()
+        }
+    }
+    async fn text(response: Response) -> String {
+        String::from_utf8(
+            axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    }
+    async fn send(app: &Router, method: Method, uri: &str, auth: bool) -> Response {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if auth {
+            builder = builder.header("x-fixture-auth", "fixture");
+        }
+        app.clone()
+            .oneshot(builder.body(axum::body::Body::empty()).unwrap())
+            .await
+            .unwrap()
+    }
+    let preview_hits = Arc::new(AtomicUsize::new(0));
+    let evidence_hits = Arc::new(AtomicUsize::new(0));
+    let preview = Router::new()
+        .route(CONTENT, get(preview_hit))
+        .route("/unrelated", get(unrelated_hit))
+        .with_state(preview_hits.clone());
+    let evidence = get(evidence_hit).with_state(evidence_hits.clone());
+    let app = portal_evidence::wrap(preview, evidence);
+    for uri in [
+        PATH.to_owned(),
+        format!("{PATH}?"),
+        format!("{PATH}?variant=preview"),
+    ] {
+        let response = send(&app, Method::GET, &uri, false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(text(response).await, "preview-marker", "{uri}");
+    }
+    assert_eq!(preview_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(evidence_hits.load(Ordering::SeqCst), 0);
+    let response = send(&app, Method::GET, &format!("{PATH}?variant=original"), true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(text(response).await, "evidence-marker");
+    let response = send(&app, Method::GET, &format!("{PATH}?variant=original"), false).await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(text(response).await, "evidence-denied");
+    assert_eq!(
+        preview_hits.load(Ordering::SeqCst),
+        3,
+        "auth denial must not fall back to preview"
+    );
+    assert_eq!(evidence_hits.load(Ordering::SeqCst), 2);
+    for uri in [
+        format!("{PATH}?variant=original&variant=preview"),
+        format!("{PATH}?variant=original&extra=1"),
+        format!("{PATH}?variant=bogus"),
+        format!("{PATH}?extra=1"),
+    ] {
+        let response = send(&app, Method::GET, &uri, true).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL].to_str().unwrap(),
+            "private, no-store",
+            "{uri}"
+        );
+        assert!(text(response).await.contains("VALIDATION_FAILED"), "{uri}");
+    }
+    assert_eq!(
+        preview_hits.load(Ordering::SeqCst),
+        3,
+        "invalid selector rejected before handler"
+    );
+    assert_eq!(
+        evidence_hits.load(Ordering::SeqCst),
+        2,
+        "invalid selector rejected before handler"
+    );
+    for uri in ["/unrelated".to_owned(), "/unrelated?variant=bogus".to_owned()] {
+        let response = send(&app, Method::GET, &uri, false).await;
+        assert_eq!(response.status(), StatusCode::OK, "{uri}");
+        assert_eq!(text(response).await, "unrelated-marker", "{uri}");
+    }
+    let response = send(&app, Method::HEAD, PATH, false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(&app, Method::HEAD, &format!("{PATH}?variant=original"), true).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(&app, Method::HEAD, &format!("{PATH}?variant=bogus"), false).await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(preview_hits.load(Ordering::SeqCst), 4);
+    assert_eq!(evidence_hits.load(Ordering::SeqCst), 3);
+}

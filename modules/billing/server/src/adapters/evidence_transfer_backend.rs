@@ -48,6 +48,7 @@ use crate::domain::actor::BillingActor;
 use crate::domain::command::request_invalid;
 use crate::domain::evidence_transfer::evidence_store_unavailable;
 use erpx_platform_runtime_server::public::http_support::{HeaderMap, HeaderName};
+use erpx_platform_runtime_server::public::malware_scan::{ClamScan, MalwareScanPort};
 use erpx_platform_runtime_server::public::postgres::{
     DatabasePool, PgTransactionError, PgUnitOfWork, TransactionOptions,
 };
@@ -226,6 +227,20 @@ fn clamd_configuration() -> BusinessError {
     )
 }
 
+pub(crate) fn malware_scan_failure(code: &'static str) -> BusinessError {
+    BusinessError::new(
+        FailureKind::Unavailable,
+        match code {
+            "CLAMAV_DEFINITIONS_MISSING" | "CLAMAV_DEFINITIONS_STALE"
+            | "CLAMAV_DEFINITIONS_INVALID" => code,
+            "CLAMSCAN_CONFIGURATION" => "CLAMD_CONFIGURATION",
+            "CLAMSCAN_SCAN_RESPONSE" => "CLAMD_SCAN_RESPONSE",
+            _ => "CLAMD_UNAVAILABLE",
+        },
+        "The private malware scanner is unavailable.",
+    )
+}
+
 /// Deployment configuration for the owner-local ClamAV readiness port.
 /// Bounds mirror the files crate `ClamAvConfig` validation.
 #[derive(Clone, Debug)]
@@ -373,6 +388,31 @@ impl ClamdBillingEvidenceScanner {
 impl BillingEvidenceScannerPort for ClamdBillingEvidenceScanner {
     fn ready<'a>(&'a self) -> BillingFuture<'a, bool, BusinessError> {
         Box::pin(async move { Ok(self.ready_now()) })
+    }
+}
+
+pub struct ClamScanBillingEvidenceScanner<P = ClamScan> {
+    inner: P,
+}
+
+impl<P: MalwareScanPort> ClamScanBillingEvidenceScanner<P> {
+    pub fn new(inner: P) -> Self {
+        Self { inner }
+    }
+}
+
+impl ClamScanBillingEvidenceScanner<ClamScan> {
+    pub fn from_env() -> Result<Self, BusinessError> {
+        Ok(Self::new(
+            ClamScan::from_env().map_err(malware_scan_failure)?,
+        ))
+    }
+}
+
+impl<P: MalwareScanPort> BillingEvidenceScannerPort for ClamScanBillingEvidenceScanner<P> {
+    fn ready<'a>(&'a self) -> BillingFuture<'a, bool, BusinessError> {
+        let now = now_millis().get();
+        Box::pin(async move { Ok(self.inner.readiness(now).await.is_ok()) })
     }
 }
 

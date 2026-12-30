@@ -1,11 +1,12 @@
 //! Trusted, explicitly supplied development Files provider configuration.
 //! This parser grants no Account, Holding, database or filesystem authority.
-use crate::files_scan_native::NativeFilesScanConfiguration;
+use crate::files_scan_native::{NativeFilesScanConfiguration, NativeFilesScannerConfig};
 use erpx_files_server::public::{
     malware_scanner::{ClamAvConfig, ClamAvScanner},
     preview::PreviewToolConfiguration,
 };
 use erpx_identity_access_server::public::account_holding_bindings::ConfiguredHoldingRegistry;
+use erpx_platform_runtime_server::public::malware_scan::ClamScan;
 use erpx_platform_shared_server::public::{BusinessError, CompanyId, FailureKind, HoldingId};
 use serde::Deserialize;
 use std::{
@@ -51,12 +52,15 @@ struct Target {
     preview_binary: PathBuf,
     heif_convert: PathBuf,
     pdftoppm: PathBuf,
-    clamav_socket: PathBuf,
+    clamav_socket: Option<PathBuf>,
+    #[serde(rename = "clamScanBinary")]
+    clamscan_binary: Option<PathBuf>,
+    malware_scanner_provider: Option<String>,
     clamav_database_directory: PathBuf,
     maximum_definition_age_ms: u64,
     command_timeout_ms: u64,
     scan_timeout_ms: u64,
-    concurrent_scans: usize,
+    concurrent_scans: Option<usize>,
 }
 fn invalid() -> BusinessError {
     BusinessError::new(
@@ -130,11 +134,15 @@ fn parse_inner(
             &t.preview_binary,
             &t.heif_convert,
             &t.pdftoppm,
-            &t.clamav_socket,
             &t.clamav_database_directory,
         ]
         .iter()
         .any(|p| !explicit_path(p))
+        {
+            return Err(invalid());
+        }
+        if t.clamav_socket.as_deref().is_some_and(|p| !explicit_path(p))
+            || t.clamscan_binary.as_deref().is_some_and(|p| !explicit_path(p))
         {
             return Err(invalid());
         }
@@ -169,15 +177,43 @@ fn parse_inner(
         temporary_roots.push(t.temporary_root.clone());
         let tools =
             PreviewToolConfiguration::new(&t.heif_convert, &t.pdftoppm).map_err(|_| invalid())?;
-        let scanner = ClamAvConfig {
-            socket: t.clamav_socket,
-            database_directory: t.clamav_database_directory,
-            maximum_definition_age: Duration::from_millis(t.maximum_definition_age_ms),
-            command_timeout: Duration::from_millis(t.command_timeout_ms),
-            scan_timeout: Duration::from_millis(t.scan_timeout_ms),
-            concurrent_scans: t.concurrent_scans,
+        if t.concurrent_scans.is_some_and(|value| !(1..=16).contains(&value)) {
+            return Err(invalid());
+        }
+        let on_demand = match t.malware_scanner_provider.as_deref() {
+            Some("clamscan") => true,
+            Some("clamd") => false,
+            None => t.clamscan_binary.is_some(),
+            Some(_) => return Err(invalid()),
         };
-        ClamAvScanner::new(scanner.clone()).map_err(|_| invalid())?;
+        let scanner = if on_demand {
+            if t.clamav_socket.is_some() {
+                return Err(invalid());
+            }
+            let scanner = ClamScan::new(
+                t.clamscan_binary.ok_or_else(invalid)?,
+                t.clamav_database_directory,
+                Duration::from_millis(t.maximum_definition_age_ms),
+                Duration::from_millis(t.command_timeout_ms),
+                Duration::from_millis(t.scan_timeout_ms),
+            )
+            .map_err(|_| invalid())?;
+            NativeFilesScannerConfig::ClamScan(scanner)
+        } else {
+            if t.clamscan_binary.is_some() {
+                return Err(invalid());
+            }
+            let config = ClamAvConfig {
+                socket: t.clamav_socket.ok_or_else(invalid)?,
+                database_directory: t.clamav_database_directory,
+                maximum_definition_age: Duration::from_millis(t.maximum_definition_age_ms),
+                command_timeout: Duration::from_millis(t.command_timeout_ms),
+                scan_timeout: Duration::from_millis(t.scan_timeout_ms),
+                concurrent_scans: t.concurrent_scans.ok_or_else(invalid)?,
+            };
+            ClamAvScanner::new(config.clone()).map_err(|_| invalid())?;
+            NativeFilesScannerConfig::Clamd(config)
+        };
         let files_root = t.files_root.clone();
         let mut files_roots = BTreeMap::new();
         files_roots.insert(t.files_binding.clone(), t.files_root.clone());
@@ -393,6 +429,58 @@ mod tests {
         assert!(parsed.files_root_for("OTHER").is_err());
         assert!(parsed.files_root_for("").is_err());
         assert!(parsed.files_root_for("h001_files").is_err());
+    }
+    #[test]
+    fn accepts_explicit_clamscan_and_rejects_mixed_or_unknown_provider() {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(fixture.path().join("clamdb")).unwrap();
+        let binary = fixture.path().join("clamscan");
+        std::fs::write(&binary, b"stub").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&binary, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let mut scan = target(fixture.path());
+        scan.as_object_mut().unwrap().remove("clamavSocket");
+        scan["malwareScannerProvider"] = "clamscan".into();
+        scan["clamScanBinary"] = binary.to_str().unwrap().into();
+        let result = parse(serde_json::json!({"targets":[scan.clone()]})).unwrap();
+        assert!(matches!(
+            result[0].providers.scanner,
+            NativeFilesScannerConfig::ClamScan(_)
+        ));
+        let mut both = scan.clone();
+        both["clamavSocket"] = fixture.path().join("clamd.sock").to_str().unwrap().into();
+        assert!(parse(serde_json::json!({"targets":[both]})).is_err());
+        let mut no_binary = scan.clone();
+        no_binary.as_object_mut().unwrap().remove("clamScanBinary");
+        assert!(parse(serde_json::json!({"targets":[no_binary]})).is_err());
+        let mut unknown = scan.clone();
+        unknown["malwareScannerProvider"] = "other".into();
+        assert!(parse(serde_json::json!({"targets":[unknown]})).is_err());
+        let mut binary_alone = scan.clone();
+        binary_alone
+            .as_object_mut()
+            .unwrap()
+            .remove("malwareScannerProvider");
+        let result = parse(serde_json::json!({"targets":[binary_alone.clone()]})).unwrap();
+        assert!(matches!(
+            result[0].providers.scanner,
+            NativeFilesScannerConfig::ClamScan(_)
+        ));
+        let mut ambiguous = binary_alone.clone();
+        ambiguous["clamavSocket"] = fixture.path().join("clamd.sock").to_str().unwrap().into();
+        assert!(parse(serde_json::json!({"targets":[ambiguous]})).is_err());
+        let mut neither = binary_alone.clone();
+        neither.as_object_mut().unwrap().remove("clamScanBinary");
+        assert!(parse(serde_json::json!({"targets":[neither]})).is_err());
+        let mut clamd_with_binary = binary_alone;
+        clamd_with_binary["malwareScannerProvider"] = "clamd".into();
+        assert!(parse(serde_json::json!({"targets":[clamd_with_binary]})).is_err());
+        let mut relative = scan;
+        relative["clamScanBinary"] = "clamscan".into();
+        assert!(parse(serde_json::json!({"targets":[relative]})).is_err());
     }
     #[test]
     fn rejects_provider_root_drift_from_carried_binding() {

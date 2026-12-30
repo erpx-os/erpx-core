@@ -496,3 +496,735 @@ fn r3_template_matching_splits_pin_direct_transport() {
         "acme.jesadakorn.com|POST|/api/v1/holdings/acme/agent/workspace-read"
     );
 }
+
+#[cfg(unix)]
+mod clamscan {
+    use erpx_platform_runtime_server::public::malware_scan::{
+        ClamScan, MalwareScanPort, ScanOutcome, use_clamd_from_env,
+    };
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        path::{Path, PathBuf},
+        time::{Duration, Instant, UNIX_EPOCH},
+    };
+
+    const EPOCH_S: i64 = 1_798_611_904;
+    const NOW_MS: i64 = 1_798_611_904_000 + 3_600_000;
+    const VERSION: &str = "ClamAV 1.5.5/28226/Wed Dec 30 13:25:04 2026";
+
+    async fn bounded<T>(future: impl std::future::Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(3), future)
+            .await
+            .expect("synthetic deadline exceeded")
+    }
+
+    fn stub_raw(root: &Path, script: &str) -> PathBuf {
+        let bin = root.join("clamscan-stub");
+        fs::write(&bin, script).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        bin
+    }
+
+    fn stub(root: &Path, version: &str, scan_body: &str) -> PathBuf {
+        let version = version.replace('\'', "");
+        stub_raw(
+            root,
+            &format!(
+                "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = \"--version\" ]; then printf '{version}\\n'; exit 0; fi\ndone\n/bin/cat >/dev/null\n{scan_body}\n"
+            ),
+        )
+    }
+
+    fn database(root: &Path, name: &str, content: &str, mtime_ms: Option<i64>) -> PathBuf {
+        let db = root.join("db");
+        fs::create_dir_all(&db).unwrap();
+        if !name.is_empty() {
+            let path = db.join(name);
+            fs::write(&path, content).unwrap();
+            if let Some(ms) = mtime_ms {
+                let at = UNIX_EPOCH + Duration::from_millis(ms as u64);
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_times(fs::FileTimes::new().set_modified(at))
+                    .unwrap();
+            }
+        }
+        db
+    }
+
+    fn header(epoch_s: i64, version: &str) -> String {
+        format!(
+            "ClamAV-VDB:30 Dec 2026 06-25 +0000:{version}:355841:90:X:X:svc.clamav-publisher:{epoch_s}\nsynthetic-padding\n"
+        )
+    }
+
+    fn scanner_with(bin: PathBuf, db: PathBuf, command_ms: u64, scan_ms: u64) -> ClamScan {
+        ClamScan::new(
+            bin,
+            db,
+            Duration::from_secs(86_400),
+            Duration::from_millis(command_ms),
+            Duration::from_millis(scan_ms),
+        )
+        .unwrap()
+    }
+
+    fn scanner(bin: PathBuf, db: PathBuf, scan_ms: u64) -> ClamScan {
+        scanner_with(bin, db, 2_000, scan_ms)
+    }
+
+    fn ready_fixture(root: &Path, body: &str) -> (PathBuf, PathBuf) {
+        let db = database(root, "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub(root, VERSION, body);
+        (bin, db)
+    }
+
+    #[tokio::test]
+    async fn clamscan_strict_clean_and_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, db) = ready_fixture(dir.path(), "printf 'stdin: OK\\n'; exit 0");
+        let scan = scanner(bin, db, 5_000);
+        assert!(format!("{scan:?}").contains("ClamScan"));
+        let clone = scan.clone();
+        fn assert_send<T: Send>(_: &T) {}
+        assert_send(&scan.readiness(NOW_MS));
+        let ready = bounded(scan.readiness(NOW_MS)).await.unwrap();
+        assert_eq!(ready.engine, VERSION);
+        assert_eq!(ready.definition_updated_at_ms, EPOCH_S * 1000);
+        assert_send(&scan.scan(b"synthetic benign", NOW_MS));
+        let (identity, outcome) = bounded(clone.scan(b"synthetic benign", NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(identity, ready);
+        assert_eq!(outcome, ScanOutcome::Clean);
+    }
+
+    #[tokio::test]
+    async fn clamscan_identity_change_during_scan_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let counter = dir.path().join("version-count").display().to_string();
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then
+    n=0; if [ -f '{0}' ]; then n=$(/bin/cat '{0}'); fi; n=$((n+1)); printf '%s' "$n" > '{0}'
+    if [ "$n" -le 1 ]; then printf '{1}\n'; else printf 'ClamAV 1.5.5/28226/Wed Dec 30 13:25:05 2026\n'; fi
+    exit 0
+  fi
+done
+/bin/cat >/dev/null
+printf 'stdin: OK\n'; exit 0
+"#,
+                counter, VERSION
+            ),
+        );
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).scan(b"synthetic", NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn clamscan_infected_signature_only_on_exact_pair() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, db) = ready_fixture(
+            dir.path(),
+            "printf 'stdin: Eicar-Test-Signature FOUND\\n'; exit 1",
+        );
+        let (_identity, outcome) = bounded(scanner(bin, db, 5_000).scan(b"synthetic", NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(
+            outcome,
+            ScanOutcome::Infected("Eicar-Test-Signature".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn clamscan_missing_final_newline_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, db) = ready_fixture(dir.path(), "printf 'stdin: OK'; exit 0");
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).scan(b"synthetic", NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_SCAN_RESPONSE"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, db) = ready_fixture(dir.path(), "printf 'stdin: Synthetic.Sig FOUND'; exit 1");
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).scan(b"synthetic", NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_SCAN_RESPONSE"
+        );
+    }
+
+    #[tokio::test]
+    async fn clamscan_forged_incomplete_and_limit_responses_fail_closed() {
+        let cases = [
+            "printf 'stdin: OK\\nextra\\n'; exit 0",
+            "printf 'stdin: OK\\n' >&2; printf 'stdin: OK\\n'; exit 0",
+            "printf 'leaked-secret-path\\n' >&2; printf 'stdin: OK\\n'; exit 0",
+            "printf 'stdin: OK\\n'; exit 1",
+            "printf 'stdin: Synthetic.Sig FOUND\\n'; exit 0",
+            "printf 'stdin: OK\\n'; exit 2",
+            "printf 'stdin: Heuristics.Limits.Exceeded.MaxFiles FOUND\\n'; exit 1",
+            "printf 'stdin: Synthetic.Sig FOUND\\r\\n'; exit 1",
+            "printf 'stdin:  FOUND\\n'; exit 1",
+            "printf 'stdin:  Foo FOUND\\n'; exit 1",
+            "printf 'stdin: Foo Bar FOUND\\n'; exit 1",
+            "printf 'stdin: Foo\\tBar FOUND\\n'; exit 1",
+            "printf 'stdin: OK FOUND\\n'; exit 1",
+            "exit 0",
+            "i=0; while [ $i -lt 5000 ]; do printf x; i=$((i+1)); done; exit 0",
+            "printf 'skipped and assumed clean\\n'; exit 0",
+        ];
+        for body in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let (bin, db) = ready_fixture(dir.path(), body);
+            let error = bounded(scanner(bin, db, 5_000).scan(b"synthetic", NOW_MS))
+                .await
+                .unwrap_err();
+            assert_eq!(error, "CLAMSCAN_SCAN_RESPONSE", "case {body}");
+            assert!(!error.contains("stdin") && !error.contains('/'));
+        }
+    }
+
+    #[tokio::test]
+    async fn clamscan_timeout_is_bounded_and_releases_scan_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let marker = dir.path().join("seen").display().to_string();
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '{0}\n'; exit 0; fi
+done
+/bin/cat >/dev/null
+if [ ! -e '{1}' ]; then : > '{1}'; exec /bin/sleep 5; fi
+printf 'stdin: OK\n'; exit 0
+"#,
+                VERSION, marker
+            ),
+        );
+        let scan = scanner(bin, db, 500);
+        let started = Instant::now();
+        let error = bounded(scan.scan(b"synthetic", NOW_MS)).await.unwrap_err();
+        assert_eq!(error, "CLAMSCAN_SCAN_TIMEOUT");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let (_, outcome) = bounded(scan.scan(b"synthetic", NOW_MS)).await.unwrap();
+        assert_eq!(outcome, ScanOutcome::Clean);
+    }
+
+    #[tokio::test]
+    async fn clamscan_timeout_kills_non_reading_flooding_child() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let marker = dir.path().join("seen").display().to_string();
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '{0}\n'; exit 0; fi
+done
+if [ ! -e '{1}' ]; then : > '{1}'; i=0; while [ $i -lt 5000 ]; do printf x; i=$((i+1)); done; exec /bin/sleep 5; fi
+/bin/cat >/dev/null
+printf 'stdin: OK\n'; exit 0
+"#,
+                VERSION, marker
+            ),
+        );
+        let scan = scanner(bin, db, 1_000);
+        let payload = vec![0u8; 256 * 1024];
+        let started = Instant::now();
+        let error = bounded(scan.scan(&payload, NOW_MS)).await.unwrap_err();
+        assert_eq!(error, "CLAMSCAN_SCAN_TIMEOUT");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let (_, outcome) = bounded(scan.scan(b"synthetic", NOW_MS)).await.unwrap();
+        assert_eq!(outcome, ScanOutcome::Clean);
+    }
+
+    #[tokio::test]
+    async fn clamscan_refuses_empty_and_oversize_before_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, db) = ready_fixture(dir.path(), "exec /bin/sleep 5");
+        let scan = scanner(bin, db, 5_000);
+        let started = Instant::now();
+        assert_eq!(
+            bounded(scan.scan(b"", NOW_MS)).await.unwrap_err(),
+            "CLAMSCAN_STREAM_LIMIT"
+        );
+        let big = vec![0u8; 10 * 1024 * 1024 + 1];
+        assert_eq!(
+            bounded(scan.scan(&big, NOW_MS)).await.unwrap_err(),
+            "CLAMSCAN_STREAM_LIMIT"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, db) = ready_fixture(dir.path(), "printf 'stdin: OK\\n'; exit 0");
+        let exact = vec![0u8; 10 * 1024 * 1024];
+        let (_, outcome) = bounded(scanner(bin, db, 5_000).scan(&exact, NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(outcome, ScanOutcome::Clean);
+    }
+
+    #[tokio::test]
+    async fn clamscan_padded_daily_header_with_binary_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "", "", None);
+        let mut bytes = header(EPOCH_S, "28226").into_bytes();
+        bytes.extend_from_slice(&[0xFF; 8]);
+        while bytes.len() < 512 {
+            bytes.push(b'x');
+        }
+        bytes.extend_from_slice(&[0xFF; 256]);
+        fs::write(db.join("daily.cld"), &bytes).unwrap();
+        let bin = stub(dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        let ready = bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(ready.definition_updated_at_ms, EPOCH_S * 1000);
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "", "", None);
+        let line = header(EPOCH_S, "28226");
+        let line = line.split('\n').next().unwrap();
+        let mut bytes = line.as_bytes().to_owned();
+        bytes.extend_from_slice(&[0xFF; 600]);
+        fs::write(db.join("daily.cld"), &bytes).unwrap();
+        let bin = stub(dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_INVALID"
+        );
+    }
+
+    #[tokio::test]
+    async fn clamscan_freshness_uses_daily_header_epoch_not_mtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let stale_db = database(
+            dir.path(),
+            "daily.cld",
+            &header(EPOCH_S - 90_000, "28226"),
+            Some(NOW_MS),
+        );
+        let bin = stub(dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(bin.clone(), stale_db.clone(), 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_STALE"
+        );
+        assert_eq!(
+            bounded(scanner(bin.clone(), stale_db, 5_000).scan(b"synthetic", NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_STALE"
+        );
+        let future_dir = tempfile::tempdir().unwrap();
+        let future_db = database(
+            future_dir.path(),
+            "daily.cvd",
+            &header(EPOCH_S + 90_000, "28226"),
+            Some(NOW_MS),
+        );
+        let future_bin = stub(future_dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(future_bin, future_db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_INVALID"
+        );
+        let boundary_dir = tempfile::tempdir().unwrap();
+        let boundary_db = database(
+            boundary_dir.path(),
+            "daily.cld",
+            &header(EPOCH_S - 82_800, "28226"),
+            None,
+        );
+        let boundary_bin = stub(
+            boundary_dir.path(),
+            VERSION,
+            "printf 'stdin: OK\\n'; exit 0",
+        );
+        let ready = bounded(scanner(boundary_bin, boundary_db, 5_000).readiness(NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(ready.definition_updated_at_ms, (EPOCH_S - 82_800) * 1000);
+        let older_dir = tempfile::tempdir().unwrap();
+        let older_db = database(
+            older_dir.path(),
+            "daily.cld",
+            &header(EPOCH_S - 82_801, "28226"),
+            None,
+        );
+        let older_bin = stub(older_dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(older_bin, older_db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_STALE"
+        );
+        let mixed_dir = tempfile::tempdir().unwrap();
+        let mixed_db = database(
+            mixed_dir.path(),
+            "daily.cld",
+            &header(EPOCH_S, "28226"),
+            None,
+        );
+        fs::write(mixed_db.join("daily.cvd"), "garbage\n").unwrap();
+        let mixed_bin = stub(mixed_dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(mixed_bin, mixed_db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_INVALID"
+        );
+        let eol_dir = tempfile::tempdir().unwrap();
+        let line = header(EPOCH_S, "28226");
+        let line = line.split('\n').next().unwrap().to_owned();
+        let eol_db = database(eol_dir.path(), "daily.cld", &line, None);
+        let eol_bin = stub(eol_dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        let ready = bounded(scanner(eol_bin, eol_db, 5_000).readiness(NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(ready.definition_updated_at_ms, EPOCH_S * 1000);
+    }
+
+    #[tokio::test]
+    async fn clamscan_missing_garbage_and_version_mismatch_fail_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty_db = database(dir.path(), "", "", None);
+        let bin = stub(dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(bin, empty_db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_MISSING"
+        );
+        let garbage_dir = tempfile::tempdir().unwrap();
+        let garbage_db = database(garbage_dir.path(), "daily.cld", "not a header\n", None);
+        let garbage_bin = stub(garbage_dir.path(), VERSION, "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(garbage_bin, garbage_db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMAV_DEFINITIONS_INVALID"
+        );
+        let mismatch_dir = tempfile::tempdir().unwrap();
+        let mismatch_db = database(
+            mismatch_dir.path(),
+            "daily.cld",
+            &header(EPOCH_S, "28226"),
+            None,
+        );
+        let mismatch_bin = stub(
+            mismatch_dir.path(),
+            "ClamAV 1.5.5/99999/Wed Dec 30 13:25:04 2026",
+            "printf 'stdin: OK\\n'; exit 0",
+        );
+        let error = bounded(scanner(mismatch_bin, mismatch_db, 5_000).readiness(NOW_MS))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "CLAMSCAN_UNAVAILABLE");
+        assert!(!error.contains("99999"));
+    }
+
+    #[tokio::test]
+    async fn clamscan_version_output_edges_are_strict() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub(dir.path(), "ClamAV 1.5.5", "printf 'stdin: OK\\n'; exit 0");
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_SCAN_RESPONSE"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub(
+            dir.path(),
+            "ClamAV 1.5.5/28226/",
+            "printf 'stdin: OK\\n'; exit 0",
+        );
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_UNAVAILABLE"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '{}'; exit 0; fi
+done
+/bin/cat >/dev/null
+printf 'stdin: OK\n'; exit 0
+"#,
+                VERSION
+            ),
+        );
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_SCAN_RESPONSE"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '{}\nextra\n'; exit 0; fi
+done
+/bin/cat >/dev/null
+printf 'stdin: OK\n'; exit 0
+"#,
+                VERSION
+            ),
+        );
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_SCAN_RESPONSE"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf '{}\n'; exit 3; fi
+done
+/bin/cat >/dev/null
+printf 'stdin: OK\n'; exit 0
+"#,
+                VERSION
+            ),
+        );
+        assert_eq!(
+            bounded(scanner(bin, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_UNAVAILABLE"
+        );
+    }
+
+    #[tokio::test]
+    async fn clamscan_scan_argv_sets_hard_max_scantime() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub_raw(
+            dir.path(),
+            r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then printf 'ClamAV 1.5.5/28226/Wed Dec 30 13:25:04 2026\n'; exit 0; fi
+done
+a=0; b=0; c=0; d=0; e=0
+for x in "$@"; do
+  case "$x" in
+    --max-scantime=60000) a=1 ;;
+    --fail-if-cvd-older-than=1) b=1 ;;
+    --max-scansize=10485760) c=1 ;;
+    --max-filesize=10485760) d=1 ;;
+    -) e=1 ;;
+  esac
+done
+if [ $a -eq 1 ] && [ $b -eq 1 ] && [ $c -eq 1 ] && [ $d -eq 1 ] && [ $e -eq 1 ]; then
+  /bin/cat >/dev/null
+  printf 'stdin: OK\n'; exit 0
+fi
+exit 99
+"#,
+        );
+        let (_, outcome) = bounded(scanner(bin, db, 5_000).scan(b"synthetic", NOW_MS))
+            .await
+            .unwrap();
+        assert_eq!(outcome, ScanOutcome::Clean);
+    }
+
+    #[tokio::test]
+    async fn clamscan_readiness_and_scan_deadlines_are_bounded() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let bin = stub_raw(
+            dir.path(),
+            r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then exec /bin/sleep 5; fi
+done
+exec /bin/sleep 5
+"#,
+        );
+        let started = Instant::now();
+        let error = bounded(scanner_with(bin.clone(), db.clone(), 200, 5_000).readiness(NOW_MS))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "CLAMSCAN_COMMAND_TIMEOUT");
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let started = Instant::now();
+        let error = bounded(scanner_with(bin, db, 2_000, 200).scan(b"synthetic", NOW_MS))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "CLAMSCAN_SCAN_TIMEOUT");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn clamscan_rejects_relative_paths_and_out_of_range_durations() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let good = stub(dir.path(), VERSION, "exit 0");
+        for binary in [
+            PathBuf::from("clamscan"),
+            PathBuf::from("relative/clamscan"),
+        ] {
+            assert_eq!(
+                ClamScan::new(
+                    binary,
+                    db.clone(),
+                    Duration::from_secs(86_400),
+                    Duration::from_millis(2_000),
+                    Duration::from_millis(5_000),
+                )
+                .unwrap_err(),
+                "CLAMSCAN_CONFIGURATION"
+            );
+        }
+        assert_eq!(
+            ClamScan::new(
+                good.clone(),
+                PathBuf::from("relative-db"),
+                Duration::from_secs(86_400),
+                Duration::from_millis(2_000),
+                Duration::from_millis(5_000),
+            )
+            .unwrap_err(),
+            "CLAMSCAN_CONFIGURATION"
+        );
+        for (max_age, command, scan) in [
+            (
+                Duration::from_secs(59),
+                Duration::from_millis(2_000),
+                Duration::from_millis(5_000),
+            ),
+            (
+                Duration::from_secs(86_400),
+                Duration::from_millis(24),
+                Duration::from_millis(5_000),
+            ),
+            (
+                Duration::from_secs(86_400),
+                Duration::from_millis(5_001),
+                Duration::from_millis(5_000),
+            ),
+            (
+                Duration::from_secs(86_400),
+                Duration::from_millis(2_000),
+                Duration::from_millis(30_001),
+            ),
+            (
+                Duration::from_secs(86_400),
+                Duration::from_millis(2_000),
+                Duration::from_millis(24),
+            ),
+        ] {
+            assert!(ClamScan::new(good.clone(), db.clone(), max_age, command, scan).is_err());
+        }
+        for (max_age, command, scan) in [
+            (
+                Duration::from_secs(60),
+                Duration::from_millis(25),
+                Duration::from_millis(25),
+            ),
+            (
+                Duration::from_secs(86_400),
+                Duration::from_millis(5_000),
+                Duration::from_millis(30_000),
+            ),
+        ] {
+            assert!(ClamScan::new(good.clone(), db.clone(), max_age, command, scan).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn clamscan_missing_binary_fails_closed_at_spawn() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let missing = dir.path().join("missing-clamscan");
+        assert_eq!(
+            bounded(scanner(missing, db, 5_000).readiness(NOW_MS))
+                .await
+                .unwrap_err(),
+            "CLAMSCAN_UNAVAILABLE"
+        );
+    }
+
+    #[test]
+    fn clamscan_env_reads_without_mutating_global_state() {
+        match use_clamd_from_env() {
+            Ok(true) => assert!(ClamScan::from_env().is_err()),
+            Ok(false) => match ClamScan::from_env() {
+                Ok(_) => {}
+                Err(code) => assert_eq!(code, "CLAMSCAN_CONFIGURATION"),
+            },
+            Err(code) => {
+                assert_eq!(code, "CLAMSCAN_CONFIGURATION");
+                assert_eq!(ClamScan::from_env().unwrap_err(), "CLAMSCAN_CONFIGURATION");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn clamscan_scan_deadline_bounds_post_scan_readiness() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = database(dir.path(), "daily.cld", &header(EPOCH_S, "28226"), None);
+        let counter = dir.path().join("version-count").display().to_string();
+        let bin = stub_raw(
+            dir.path(),
+            &format!(
+                r#"#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "--version" ]; then
+    n=0; if [ -f '{0}' ]; then n=$(/bin/cat '{0}'); fi; n=$((n+1)); printf '%s' "$n" > '{0}'
+    if [ "$n" -le 1 ]; then printf '{1}\n'; exit 0; fi
+    exec /bin/sleep 5
+  fi
+done
+/bin/cat >/dev/null
+printf 'stdin: OK\n'; exit 0
+"#,
+                counter, VERSION
+            ),
+        );
+        let started = Instant::now();
+        let error = bounded(scanner_with(bin, db, 5_000, 700).scan(b"synthetic", NOW_MS))
+            .await
+            .unwrap_err();
+        assert_eq!(error, "CLAMSCAN_SCAN_TIMEOUT");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+}

@@ -652,9 +652,16 @@ fn wrap_scanner(raw: ScannerRaw, expected: &str) -> Value {
             .as_deref()
             .is_some_and(|engine| engine.starts_with(&format!("ClamAV {expected}/")));
     let kept = raw.error.clone().filter(|error| {
-        ["CLAMD_", "CLAMAV_", "ERPX_CLAMD_"]
-            .iter()
-            .any(|prefix| error.starts_with(prefix))
+        [
+            "CLAMD_",
+            "CLAMAV_",
+            "CLAMSCAN_",
+            "ERPX_CLAMD_",
+            "ERPX_CLAMAV_",
+            "ERPX_CLAMSCAN_",
+        ]
+        .iter()
+        .any(|prefix| error.starts_with(prefix))
     });
     let error = if !matches {
         Some("CLAMAV_ENGINE_VERSION_MISMATCH".to_owned())

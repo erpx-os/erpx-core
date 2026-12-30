@@ -1,21 +1,9 @@
-use erpx_files_server::public::malware_scanner::{ClamAvConfig, ClamAvScanner, MalwareVerdict};
-use erpx_platform_shared_server::public::{Clock, TimestampMillis};
+use erpx_files_server::public::malware_scanner::{ClamAvConfig, ClamAvScanner};
+use erpx_platform_runtime_server::public::malware_scan::{MalwareScanPort, ScanOutcome};
 use std::{
     path::PathBuf,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-
-struct Now;
-impl Clock for Now {
-    fn now(&self) -> TimestampMillis {
-        TimestampMillis::new(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as i64,
-        )
-    }
-}
 
 #[tokio::test]
 async fn real_local_clamav_proves_clean_and_standard_test_signature_verdicts() {
@@ -36,23 +24,33 @@ async fn real_local_clamav_proves_clean_and_standard_test_signature_verdicts() {
         concurrent_scans: 1,
     })
     .unwrap();
-    let clean = scanner
-        .scan(b"ERPX synthetic native scanner provider fixture", &Now)
-        .await
-        .unwrap();
-    assert_eq!(clean.verdict, MalwareVerdict::Clean);
-    assert!(clean.readiness.engine.starts_with("ClamAV "));
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let (identity, clean) = <ClamAvScanner as MalwareScanPort>::scan(
+        &scanner,
+        b"ERPX synthetic native scanner provider fixture",
+        now,
+    )
+    .await
+    .unwrap();
+    assert_eq!(clean, ScanOutcome::Clean);
+    assert!(identity.engine.starts_with("ClamAV "));
     // This public standard test signature is sent in memory only; never create
     // a quarantined file in the checkout, operator storage or installed data.
     let standard = concat!(
         "X5O!P%@AP[4\\PZX54(P^)7CC)7}$",
         "EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"
     );
-    let infected = scanner.scan(standard.as_bytes(), &Now).await.unwrap();
-    match infected.verdict {
-        MalwareVerdict::Infected { signature } => {
+    let (_, infected) =
+        <ClamAvScanner as MalwareScanPort>::scan(&scanner, standard.as_bytes(), now)
+            .await
+            .unwrap();
+    match infected {
+        ScanOutcome::Infected(signature) => {
             assert!(signature.contains("Eicar") || signature.contains("EICAR"))
         }
-        MalwareVerdict::Clean => panic!("The real daemon failed its standard detection test"),
+        ScanOutcome::Clean => panic!("The real daemon failed its standard detection test"),
     }
 }
