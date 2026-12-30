@@ -225,6 +225,62 @@ async fn grant_marketing_without_finance_read(p: &review::Prepared) {
     .unwrap();
 }
 
+async fn grant_marketing_without_records_write(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+         VALUES('*','custom_finance_review',2,'[\"finance.read\",\"records.read\",\"module.marketing.read\"]','[]','[\"holding\"]','fixture',0);\
+         UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
+         UPDATE assignments SET modules_json='[\"finance\",\"marketing\"]',version=4 WHERE id='finance-fixture-a';\
+         UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a'",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+    let now = p.system.scenario.clock.now().get();
+    let expires = now + 3_600_000;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) \
+         VALUES('company','sales-marketing',1,'active',0,{expires},1,'Synthetic reviewed marketing purchase','public synthetic evidence',{now}),\
+               ('company','sales',1,'active',0,{expires},1,'Synthetic reviewed sales dependency','public synthetic evidence',{now}),\
+               ('company','inventory',1,'active',0,{expires},1,'Synthetic reviewed inventory dependency','public synthetic evidence',{now}),\
+               ('company','finance',1,'active',0,{expires},1,'Synthetic reviewed finance dependency','public synthetic evidence',{now});\
+         INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+         SELECT 'marketing-grant-'||package_id,company_id,package_id,'fixture-a','synthetic-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),{now} \
+         FROM company_package_grants WHERE company_id='company' AND package_id IN ('sales-marketing','sales','inventory','finance')"
+    )))
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
+async fn grant_marketing_without_module(p: &review::Prepared) {
+    sqlx::raw_sql(
+        "INSERT INTO iam_role_revisions(company_id,role_id,revision,permissions_json,grantable_json,scopes_json,created_by,created_at) \
+         VALUES('*','custom_finance_review',2,'[\"finance.read\",\"records.read\",\"records.write\"]','[]','[\"holding\"]','fixture',0);\
+         UPDATE iam_roles SET published_revision=2 WHERE company_id='*' AND id='custom_finance_review';\
+         UPDATE assignments SET modules_json='[\"finance\"]',version=4 WHERE id='finance-fixture-a';\
+         UPDATE active_work_contexts SET assignment_version=4 WHERE assignment_id='finance-fixture-a'",
+    )
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+    let now = p.system.scenario.clock.now().get();
+    let expires = now + 3_600_000;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO company_package_grants(company_id,package_id,package_version,state,starts_at,ends_at,version,reason,evidence,updated_at) \
+         VALUES('company','sales-marketing',1,'active',0,{expires},1,'Synthetic reviewed marketing purchase','public synthetic evidence',{now}),\
+               ('company','sales',1,'active',0,{expires},1,'Synthetic reviewed sales dependency','public synthetic evidence',{now}),\
+               ('company','inventory',1,'active',0,{expires},1,'Synthetic reviewed inventory dependency','public synthetic evidence',{now}),\
+               ('company','finance',1,'active',0,{expires},1,'Synthetic reviewed finance dependency','public synthetic evidence',{now});\
+         INSERT INTO company_package_grant_events(id,company_id,package_id,actor_id,request_hash,before_json,after_json,created_at) \
+         SELECT 'marketing-grant-'||package_id,company_id,package_id,'fixture-a','synthetic-request',NULL,jsonb_build_object('companyId',company_id,'packageId',package_id,'packageVersion',package_version,'state',state,'startsAt',starts_at,'endsAt',ends_at,'version',version,'reason',reason,'evidence',evidence),{now} \
+         FROM company_package_grants WHERE company_id='company' AND package_id IN ('sales-marketing','sales','inventory','finance')"
+    )))
+    .execute(p.system.holdings[0].raw())
+    .await
+    .unwrap();
+}
+
 async fn grant_second_company(p: &review::Prepared) {
     sqlx::raw_sql(
         "INSERT INTO assignments(id,user_id,role,modules_json,company_id,valid_from,valid_until,version,scope_kind) \
@@ -639,6 +695,76 @@ async fn marketing_lead_command_denies_without_purchase_and_non_native_actions()
             json(handoff).await["error"]["code"],
             "MARKETING_COMMAND_NOT_NATIVE"
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marketing_campaign_create_denies_without_records_write_before_mutation() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing_without_records_write(&p).await;
+        let app = command_router(&p);
+        let db = p.system.holdings[0].raw();
+
+        let denied = app
+            .oneshot(command_request(
+                "/api/v1/holdings/acme/marketing/campaigns",
+                &p,
+                "campaign-no-records-write",
+                serde_json::json!({"code": "DENIEDWRITE", "name": "Denied write demand"}),
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(denied["error"]["code"], "PERMISSION_REQUIRED", "{denied}");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaigns WHERE company_id='company' AND code='DENIEDWRITE'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(effects(&p, "campaign-no-records-write").await, (0, 0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn marketing_campaign_create_denies_without_module_before_mutation() {
+    review::account::with_system(|system| async move {
+        let p = review::setup_with_finance(system, false).await;
+        grant_marketing_without_module(&p).await;
+        let app = command_router(&p);
+        let db = p.system.holdings[0].raw();
+
+        let denied = app
+            .oneshot(command_request(
+                "/api/v1/holdings/acme/marketing/campaigns",
+                &p,
+                "campaign-no-module",
+                serde_json::json!({"code": "DENIEDMODULE", "name": "Denied module demand"}),
+            ))
+            .await
+            .unwrap();
+        let status = denied.status();
+        let denied = json(denied).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert_eq!(denied["error"]["code"], "MODULE_UNAVAILABLE", "{denied}");
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(
+                "SELECT count(*) FROM marketing_campaigns WHERE company_id='company' AND code='DENIEDMODULE'",
+            )
+            .fetch_one(db)
+            .await
+            .unwrap(),
+            0
+        );
+        assert_eq!(effects(&p, "campaign-no-module").await, (0, 0, 0));
     })
     .await;
 }
