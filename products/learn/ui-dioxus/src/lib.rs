@@ -1,5 +1,13 @@
+pub mod assignments;
+pub mod courses;
+pub mod documents;
+pub mod home;
+pub mod metrics;
 pub mod port;
 pub mod screens;
+pub mod shared;
+pub mod work_role;
+pub mod workers;
 
 pub use port::{
     Assignment, AssignmentAction, AssignmentChange, AssignmentDetail, AssignmentPage,
