@@ -1,3 +1,5 @@
+pub mod query;
+
 use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
