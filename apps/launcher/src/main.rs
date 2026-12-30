@@ -18,6 +18,7 @@ mod operations;
 mod people;
 mod pms;
 mod pos;
+mod product;
 mod projects;
 mod quality;
 mod recruit;
